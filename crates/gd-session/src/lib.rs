@@ -172,6 +172,11 @@ impl<'a> EvaluationRuntime<'a> {
 pub struct SessionContext {
     pub target: TargetProfile,
     pub execution: Option<ExecutionProfile>,
+    pub execution_profiles: Vec<gd_evaluator::ensemble::ExecutionSpec>,
+    pub execution_aggregation: Option<gd_evaluator::ensemble::Aggregation>,
+    pub execution_primary_target: Option<String>,
+    pub execution_primary: Option<String>,
+    pub execution_floor: Option<f32>,
 }
 
 impl Default for SessionContext {
@@ -179,6 +184,11 @@ impl Default for SessionContext {
         Self {
             target: TargetProfile::default(),
             execution: None,
+            execution_profiles: Vec::new(),
+            execution_aggregation: None,
+            execution_primary_target: None,
+            execution_primary: None,
+            execution_floor: None,
         }
     }
 }
@@ -351,7 +361,10 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         policy: Option<CompiledBuildPolicy>,
     ) -> Result<Self, SessionError> {
         if let Some(policy) = &policy
-            && policy.baseline.as_ref() != Some(&baseline)
+            && policy
+                .baseline
+                .as_ref()
+                .is_some_and(|anchored| anchored != &baseline)
         {
             return Err(SessionError::PolicyBaselineMismatch);
         }
@@ -530,6 +543,18 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         let old_gear_skills = self.gear_skill_signature(&old);
         let new_gear_skills = self.gear_skill_signature(&candidate);
         let imported = matches!(&mutation, Mutation::ImportedRolls(_));
+        let gear_identity_change = matches!(
+            &mutation,
+            Mutation::GearItem { .. }
+                | Mutation::Prefix { .. }
+                | Mutation::Suffix { .. }
+                | Mutation::Component { .. }
+                | Mutation::Augment { .. }
+                | Mutation::RelicBonus(..)
+        );
+        if self.runtime.evaluator.roll_mode == RollMode::Imported && gear_identity_change {
+            self.validate_roll_identity(&candidate)?;
+        }
         if imported {
             // Validate/reconstruct before publishing the new current build,
             // so an unmodelled imported roll cannot leave half-applied state.
@@ -575,6 +600,15 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
                 folded.devotions = candidate.devotions.clone();
             }
             self.current = folded;
+            if self.runtime.evaluator.roll_mode == RollMode::Imported && gear_identity_change {
+                // BuildDelta changed the ordinary build state above. Publish
+                // the corresponding imported-roll identity before exposing
+                // the new revisions, so evaluator cache entries cannot retain
+                // roll data for the previous gear.
+                self.runtime
+                    .replace_imported_rolls(&self.current)
+                    .map_err(SessionError::Evaluator)?;
+            }
         }
         let mut changed = Invalidation {
             ..Invalidation::default()
@@ -751,6 +785,117 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         Ok(changed)
     }
 
+    /// Set the complete target-by-execution search configuration retained by
+    /// the session. The single execution profile above remains the direct
+    /// rotation-evaluation context; these fields govern matrix operations.
+    pub fn set_execution_configuration(
+        &mut self,
+        profiles: Vec<gd_evaluator::ensemble::ExecutionSpec>,
+        aggregation: Option<gd_evaluator::ensemble::Aggregation>,
+        primary_target: Option<String>,
+        primary_execution: Option<String>,
+        floor: Option<f32>,
+    ) -> Result<Invalidation, SessionError> {
+        Self::validate_execution_configuration(
+            &profiles,
+            aggregation,
+            primary_target.as_deref(),
+            primary_execution.as_deref(),
+            floor,
+        )?;
+        if self.context.execution_profiles == profiles
+            && self.context.execution_aggregation == aggregation
+            && self.context.execution_primary_target == primary_target
+            && self.context.execution_primary == primary_execution
+            && self.context.execution_floor == floor
+        {
+            return Ok(Invalidation::default());
+        }
+        self.context.execution_profiles = profiles;
+        self.context.execution_aggregation = aggregation;
+        self.context.execution_primary_target = primary_target;
+        self.context.execution_primary = primary_execution;
+        self.context.execution_floor = floor;
+        let changed = Invalidation {
+            execution: true,
+            rotation: true,
+            ..Invalidation::default()
+        };
+        self.commit_invalidation(changed);
+        Ok(changed)
+    }
+
+    fn validate_execution_configuration(
+        profiles: &[gd_evaluator::ensemble::ExecutionSpec],
+        aggregation: Option<gd_evaluator::ensemble::Aggregation>,
+        primary_target: Option<&str>,
+        primary_execution: Option<&str>,
+        floor: Option<f32>,
+    ) -> Result<(), SessionError> {
+        if profiles.is_empty()
+            && (aggregation.is_some()
+                || primary_target.is_some()
+                || primary_execution.is_some()
+                || floor.is_some())
+        {
+            return Err(SessionError::Context(
+                "execution options require at least one profile".into(),
+            ));
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for profile in profiles {
+            profile.profile.validate().map_err(SessionError::Context)?;
+            if profile.name.trim().is_empty() {
+                return Err(SessionError::Context(
+                    "execution profile names must not be empty".into(),
+                ));
+            }
+            if !profile.weight.is_finite() || profile.weight < 0.0 {
+                return Err(SessionError::Context(
+                    "execution profile weights must be finite and non-negative".into(),
+                ));
+            }
+            if !names.insert(profile.name.clone()) {
+                return Err(SessionError::Context(format!(
+                    "duplicate execution profile {:?}",
+                    profile.name
+                )));
+            }
+        }
+        if primary_target.is_some() != primary_execution.is_some() {
+            return Err(SessionError::Context(
+                "primary target and primary execution must be set together".into(),
+            ));
+        }
+        if primary_target.is_some_and(|name| name.trim().is_empty()) {
+            return Err(SessionError::Context(
+                "primary target must not be empty".into(),
+            ));
+        }
+        if let Some(execution) = primary_execution
+            && !profiles.iter().any(|profile| profile.name == execution)
+        {
+            return Err(SessionError::Context(format!(
+                "unknown primary execution {execution:?}"
+            )));
+        }
+        if aggregation == Some(gd_evaluator::ensemble::Aggregation::PrimaryWithFloor)
+            && (primary_target.is_none() || primary_execution.is_none())
+        {
+            return Err(SessionError::Context(
+                "primary-with-floor needs a primary target and execution".into(),
+            ));
+        }
+        if let Some(floor) = floor
+            && (!floor.is_finite() || !(0.0..=1.0).contains(&floor))
+        {
+            return Err(SessionError::Context(
+                "execution floor must be finite and in [0, 1]".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn set_roll_mode(&mut self, mode: RollMode) -> Result<Invalidation, SessionError> {
         if self.runtime.evaluator.roll_mode == mode {
             return Ok(Invalidation::default());
@@ -774,7 +919,11 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
             return Ok(Invalidation::default());
         }
         if let Some(policy) = &policy {
-            if policy.baseline.as_ref() != Some(&self.baseline) {
+            if policy
+                .baseline
+                .as_ref()
+                .is_some_and(|anchored| anchored != &self.baseline)
+            {
                 return Err(SessionError::PolicyBaselineMismatch);
             }
             let report = policy.validate(
@@ -937,8 +1086,31 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         if operation_target != self.context.target {
             return Err(SessionError::OperationMismatch { field: "target" });
         }
+        if config.roll_mode != self.runtime.evaluator.roll_mode {
+            return Err(SessionError::OperationMismatch { field: "roll_mode" });
+        }
+        Self::validate_execution_configuration(
+            &config.execution_profiles,
+            config.execution_aggregation,
+            config.execution_primary_target.as_deref(),
+            config.execution_primary.as_deref(),
+            config.execution_floor,
+        )
+        .map_err(|_| SessionError::OperationMismatch {
+            field: "execution_configuration",
+        })?;
         if config.policy.as_ref() != self.policy.as_ref() && config.policy.is_some() {
             return Err(SessionError::OperationMismatch { field: "policy" });
+        }
+        if config.execution_profiles != self.context.execution_profiles
+            || config.execution_aggregation != self.context.execution_aggregation
+            || config.execution_primary_target != self.context.execution_primary_target
+            || config.execution_primary != self.context.execution_primary
+            || config.execution_floor != self.context.execution_floor
+        {
+            return Err(SessionError::OperationMismatch {
+                field: "execution_configuration",
+            });
         }
         match (&self.context.execution, &config.rotation) {
             (Some(expected), Some(actual)) if actual.effective_execution_profile() == *expected => {
@@ -962,7 +1134,9 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         if config.policy.is_none() {
             config.policy = self.policy.clone();
         }
-        config.roll_mode = self.runtime.evaluator.roll_mode;
+        // The operation must carry the same roll identity as this session;
+        // `validate_search_context` rejects a mismatch rather than silently
+        // changing the operation's semantics.
         let ev = self.runtime.fork_evaluator();
         let items = ev.items;
         let mut engine = gd_search::search::SearchEngine::try_new(ev, config)
@@ -1010,9 +1184,11 @@ fn set_slot(map: &mut std::collections::HashMap<Slot, String>, slot: Slot, path:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+
     use gd_model::clear::ClearMeta;
     use gd_model::devotions::DevotionDb;
-    use gd_model::items::ItemDb;
+    use gd_model::items::{Classification, Item, ItemDb};
     use gd_model::skills::{ClassTree, Skill};
     use gd_model::vocab::StatVocab;
 
@@ -1052,6 +1228,503 @@ mod tests {
                 is_charge_skill: false,
             },
             skills: Vec::new(),
+        }
+    }
+
+    fn assert_complete_result_identity(expected: &BuildResult, actual: &BuildResult, label: &str) {
+        // BuildResult intentionally does not implement PartialEq because it
+        // contains model reports whose equality is not part of the public
+        // evaluator contract. Debug output covers every field, including
+        // provenance/report vectors, and therefore makes this an exact
+        // fixture-level identity check rather than a DPS-only assertion.
+        assert_eq!(
+            format!("{expected:?}"),
+            format!("{actual:?}"),
+            "complete BuildResult mismatch for {label}"
+        );
+    }
+
+    fn add_identity_ring(model: &mut gd_search::bench::SyntheticModel) {
+        let path = "fixture_ring".to_string();
+        model.items.items.push(Item {
+            id: 0,
+            path: path.clone(),
+            type_name: "Armor_Jewelry_Ring".into(),
+            name: path.clone(),
+            slot: Slot::Ring1,
+            level: 0,
+            attribute_scale: 0.0,
+            classification: Classification::Common,
+            stats: Vec::new(),
+            conversions: Vec::new(),
+            skill_bonuses: vec![("main".into(), 1)],
+            mastery_bonuses: Vec::new(),
+            skill_modifiers: Vec::new(),
+            pet_bonus: Vec::new(),
+            pierce_ratio: 0.0,
+            augment_slots: Vec::new(),
+            links: Vec::new(),
+            granted_skills: Vec::new(),
+            base_attack_speed: 0.0,
+            attack_speed_tag: None,
+            jitter: 0.0,
+            reqs: [0; 4],
+            set: None,
+            armor: 0.0,
+            block: 0.0,
+            block_chance: 0.0,
+            block_recovery_seconds: 0.0,
+            dual_wield_melee: false,
+            dual_wield_ranged: false,
+            two_hand: false,
+        });
+        model.items.by_path.insert(path, 0);
+        model.items.by_slot[gd_model::items::slot_index(Slot::Ring1)].push(0);
+        model.items.by_slot[gd_model::items::slot_index(Slot::Ring2)].push(0);
+        let mut plain = model.items.items[0].clone();
+        plain.id = 1;
+        plain.path = "fixture_ring_plain".into();
+        plain.name = plain.path.clone();
+        plain.skill_bonuses.clear();
+        model.items.items.push(plain);
+        model.items.by_path.insert("fixture_ring_plain".into(), 1);
+        model.items.by_slot[gd_model::items::slot_index(Slot::Ring1)].push(1);
+        model.items.by_slot[gd_model::items::slot_index(Slot::Ring2)].push(1);
+    }
+
+    #[test]
+    fn complete_static_identity_and_build_delta_mutation_parity() {
+        let mut instance = gd_search::bench::archive_front_instance();
+        add_identity_ring(instance.synthetic.as_mut().unwrap());
+        let build = Build {
+            level: instance.level,
+            classes: instance.classes,
+            mastery: [3, 0],
+            skills: gd_model::build_spec::SkillPoints {
+                points: HashMap::from([(instance.main_skill.clone(), 1)]),
+            },
+            main_skill: Some(instance.main_skill.clone()),
+            ..Build::default()
+        };
+        let cfg = CharConfig::from_allocations(build.level, build.attributes, build.mastery);
+        let standalone = instance.evaluator();
+        let expected =
+            standalone.evaluate_target(&build, build.main_skill.as_deref(), &instance.target, &cfg);
+        let mut runtime = EvaluationRuntime::new(instance.evaluator());
+        let mut session = EvaluationSession::new(
+            &mut runtime,
+            build.clone(),
+            SessionContext {
+                target: instance.target,
+                ..SessionContext::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_complete_result_identity(&expected, &session.evaluate().unwrap(), "baseline");
+
+        let cases = [
+            ("attributes", Mutation::Attributes([1, 2, 3])),
+            (
+                "skill",
+                Mutation::Skill {
+                    path: "alt".into(),
+                    points: 1,
+                },
+            ),
+            ("devotion", Mutation::DevotionStars(Vec::new())),
+            (
+                "base gear",
+                Mutation::GearItem {
+                    slot: Slot::Ring1,
+                    path: Some("fixture_ring_plain".into()),
+                },
+            ),
+            (
+                "gear +skill",
+                Mutation::GearItem {
+                    slot: Slot::Ring1,
+                    path: Some("fixture_ring".into()),
+                },
+            ),
+            (
+                "addon",
+                Mutation::Component {
+                    slot: Slot::Ring1,
+                    path: None,
+                },
+            ),
+            ("main skill", Mutation::MainSkill(Some("alt".into()))),
+        ];
+        for (label, mutation) in cases {
+            let old = session.current().clone();
+            let old_cfg = CharConfig::from_allocations(old.level, old.attributes, old.mastery);
+            let candidate = session.apply_to_build(old.clone(), &mutation).unwrap();
+            let mut delta = gd_evaluator::delta::BuildDelta::new(&standalone, old, old_cfg);
+            match &mutation {
+                Mutation::Attributes(v) => delta.set_attributes(*v),
+                Mutation::Skill { path, points } => delta.set_skill_points(path, *points),
+                Mutation::DevotionStars(v) => delta.set_stars(v.clone()),
+                Mutation::GearItem { slot, path } => delta.set_gear_item(*slot, path.clone()),
+                Mutation::Component { slot, path } => delta.set_gear_component(*slot, path.clone()),
+                Mutation::MainSkill(path) => delta.set_main_skill(path.clone()),
+                _ => unreachable!("test mutation not covered by BuildDelta"),
+            }
+            let delta_build = delta.into_build();
+            assert_eq!(candidate, delta_build, "BuildDelta parity for {label}");
+            let candidate_cfg = CharConfig::from_allocations(
+                delta_build.level,
+                delta_build.attributes,
+                delta_build.mastery,
+            );
+            let expected = standalone.evaluate_target(
+                &delta_build,
+                delta_build.main_skill.as_deref(),
+                &instance.target,
+                &candidate_cfg,
+            );
+            session.apply(mutation).unwrap();
+            let actual = session.evaluate().unwrap();
+            assert_complete_result_identity(&expected, &actual, label);
+        }
+    }
+
+    #[test]
+    fn imported_roll_identity_survives_changed_gear_and_named_comparison() {
+        let mut instance = gd_search::bench::archive_front_instance();
+        add_identity_ring(instance.synthetic.as_mut().unwrap());
+        let model = instance.synthetic.as_ref().unwrap();
+        let devotions = DevotionDb {
+            constellations: model.constellations.clone(),
+            names: model.devotion_names.clone(),
+            star_stats: model.star_stats.clone(),
+            affinity: model.affinity.clone(),
+            procs: model.procs.clone(),
+        };
+        let build = Build {
+            level: instance.level,
+            classes: instance.classes,
+            mastery: [3, 0],
+            skills: gd_model::build_spec::SkillPoints {
+                points: HashMap::from([(instance.main_skill.clone(), 1)]),
+            },
+            gear: gd_model::build_spec::GearChoice {
+                items: HashMap::from([(Slot::Ring1, "fixture_ring".into())]),
+                ..Default::default()
+            },
+            rolls: BTreeMap::from([("Ring 1".into(), SlotRollSeeds::default())]),
+            main_skill: Some(instance.main_skill.clone()),
+            ..Build::default()
+        };
+        let standalone = EvaluationRuntime::from_model(
+            &model.trees,
+            &model.items,
+            &devotions,
+            &model.vocab,
+            0xfeed_beef,
+            RollMode::Imported,
+            &build,
+        )
+        .unwrap();
+        assert_eq!(standalone.data_fingerprint(), 0xfeed_beef);
+        assert_eq!(standalone.evaluator.imported_slot_rolls.len(), 1);
+        let cfg = CharConfig::from_allocations(build.level, build.attributes, build.mastery);
+        let expected = standalone.evaluator().evaluate_target(
+            &build,
+            build.main_skill.as_deref(),
+            &instance.target,
+            &cfg,
+        );
+
+        let mut runtime = EvaluationRuntime::from_model(
+            &model.trees,
+            &model.items,
+            &devotions,
+            &model.vocab,
+            0xfeed_beef,
+            RollMode::Imported,
+            &build,
+        )
+        .unwrap();
+        let mut session = EvaluationSession::new(
+            &mut runtime,
+            build.clone(),
+            SessionContext {
+                target: instance.target,
+                ..SessionContext::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_complete_result_identity(&expected, &session.evaluate().unwrap(), "imported");
+        for mutation in [
+            Mutation::Prefix {
+                slot: Slot::Ring1,
+                path: Some("missing-prefix".into()),
+            },
+            Mutation::Suffix {
+                slot: Slot::Ring1,
+                path: Some("missing-suffix".into()),
+            },
+            Mutation::Component {
+                slot: Slot::Ring1,
+                path: Some("missing-component".into()),
+            },
+            Mutation::Augment {
+                slot: Slot::Ring1,
+                path: Some("missing-augment".into()),
+            },
+            Mutation::RelicBonus(Some("missing-relic-bonus".into())),
+        ] {
+            assert!(matches!(
+                session.apply(mutation),
+                Err(SessionError::Structural(_))
+            ));
+            assert_eq!(session.runtime().evaluator.imported_slot_rolls.len(), 1);
+        }
+
+        let candidate = Build {
+            gear: Default::default(),
+            rolls: BTreeMap::new(),
+            ..build.clone()
+        };
+        let candidate_revision = session.revisions();
+        let named = session
+            .compare_named("removed-ring", candidate.clone())
+            .unwrap()
+            .clone();
+        assert_eq!(named.current_revision, candidate_revision);
+        assert!(!named.stale);
+        assert_ne!(named.delta.current_hash, named.delta.candidate_hash);
+        assert!(!named.delta.confidence.absolute.is_empty());
+        let point = |build: &Build, result: &BuildResult| {
+            let cfg = CharConfig::from_allocations(build.level, build.attributes, build.mastery);
+            gd_search::archive::archive_point(
+                session.runtime().evaluator(),
+                build,
+                build.main_skill.as_deref(),
+                &cfg,
+                None,
+                result.dps_total(),
+                &result.metrics,
+                result.sheet.energy_regen,
+                result.energy_cost_per_sec,
+                result.sheet.life,
+            )
+        };
+        let expected_delta = gd_search::delta::ActionableDelta::from_evaluated(
+            session.runtime().evaluator(),
+            &session.current,
+            &named.baseline,
+            point(&session.current, &named.baseline),
+            &candidate,
+            &named.candidate,
+            point(&candidate, &named.candidate),
+            None,
+            None,
+            session.current.main_skill.as_deref(),
+            candidate.main_skill.as_deref(),
+        );
+        assert_eq!(named.delta, expected_delta);
+        session.set_gear_item(Slot::Ring1, None).unwrap();
+        assert!(session.runtime().evaluator.imported_slot_rolls.is_empty());
+        assert!(session.comparisons()["removed-ring"].stale);
+
+        session
+            .set_gear_item(Slot::Ring1, Some("fixture_ring".into()))
+            .unwrap();
+        let rolls = BTreeMap::from([(
+            "Ring 1".into(),
+            SlotRollSeeds {
+                item_seed: 7,
+                ..SlotRollSeeds::default()
+            },
+        )]);
+        session.replace_imported_rolls(rolls.clone()).unwrap();
+        assert_eq!(session.current().rolls, rolls);
+        assert_eq!(session.runtime().evaluator.imported_slot_rolls.len(), 1);
+        let candidate_cfg = CharConfig::from_allocations(
+            session.current().level,
+            session.current().attributes,
+            session.current().mastery,
+        );
+        let direct = EvaluationRuntime::from_model(
+            &model.trees,
+            &model.items,
+            &devotions,
+            &model.vocab,
+            0xfeed_beef,
+            RollMode::Imported,
+            session.current(),
+        )
+        .unwrap();
+        let expected_rolls = direct.evaluator().evaluate_target(
+            session.current(),
+            session.current().main_skill.as_deref(),
+            &instance.target,
+            &candidate_cfg,
+        );
+        assert_complete_result_identity(
+            &expected_rolls,
+            &session.evaluate().unwrap(),
+            "imported roll replacement",
+        );
+    }
+
+    #[test]
+    fn rotation_target_and_execution_configuration_have_standalone_parity() {
+        let instance = gd_search::bench::archive_front_instance();
+        let build = Build {
+            level: instance.level,
+            classes: instance.classes,
+            mastery: [3, 0],
+            skills: gd_model::build_spec::SkillPoints {
+                points: HashMap::from([(instance.main_skill.clone(), 1)]),
+            },
+            main_skill: Some(instance.main_skill.clone()),
+            ..Build::default()
+        };
+        let standalone = instance.evaluator();
+        let mut runtime = EvaluationRuntime::new(instance.evaluator());
+        let mut session = EvaluationSession::new(
+            &mut runtime,
+            build.clone(),
+            SessionContext {
+                target: instance.target,
+                ..SessionContext::default()
+            },
+            None,
+        )
+        .unwrap();
+        let target = TargetProfile {
+            da: instance.target.da + 5.0,
+            ..instance.target
+        };
+        let target_revision = session.set_target(target).unwrap();
+        assert!(target_revision.target);
+        let cfg = CharConfig::from_allocations(build.level, build.attributes, build.mastery);
+        let expected_static =
+            standalone.evaluate_target(&build, build.main_skill.as_deref(), &target, &cfg);
+        assert_complete_result_identity(
+            &expected_static,
+            &session.evaluate().unwrap(),
+            "target change",
+        );
+
+        let profile = ExecutionProfile::preset("rotation-perfect").unwrap();
+        let rotation_revision = session
+            .set_execution_profile(Some(profile.clone()))
+            .unwrap();
+        assert!(rotation_revision.execution && rotation_revision.rotation);
+        let expected_rotation = gd_rotation::evaluate_rotation_targets(
+            &standalone,
+            &build,
+            build.main_skill.as_deref(),
+            &[target],
+            &cfg,
+            &gd_rotation::RotationConfig::for_profile(profile),
+        )
+        .into_iter()
+        .next()
+        .unwrap();
+        assert_complete_result_identity(
+            &expected_rotation,
+            &session.evaluate().unwrap(),
+            "execution rotation",
+        );
+
+        let invalid_profile = gd_evaluator::ensemble::ExecutionSpec {
+            name: "invalid".into(),
+            profile: ExecutionProfile {
+                duration_seconds: 0.0,
+                ..ExecutionProfile::default()
+            },
+            weight: 1.0,
+        };
+        assert!(matches!(
+            session.set_execution_configuration(vec![invalid_profile], None, None, None, None,),
+            Err(SessionError::Context(_))
+        ));
+        let execution = gd_evaluator::ensemble::ExecutionSpec::preset("rotation-perfect");
+        let execution = vec![execution.unwrap()];
+        session
+            .set_execution_configuration(
+                execution.clone(),
+                Some(gd_evaluator::ensemble::Aggregation::WorstProfile),
+                Some("celestial".into()),
+                Some("rotation-perfect".into()),
+                Some(0.5),
+            )
+            .unwrap();
+        let mut operation = instance.search_config(std::time::Duration::ZERO, 17, true);
+        operation.execution_profiles = execution;
+        operation.execution_aggregation = Some(gd_evaluator::ensemble::Aggregation::WorstProfile);
+        operation.execution_primary_target = Some("celestial".into());
+        operation.execution_primary = Some("rotation-perfect".into());
+        operation.execution_floor = Some(0.5);
+        let mismatch = session.discover(
+            &operation,
+            &gd_search::diverse::DiverseConfig {
+                chain_count: 1,
+                workers: 1,
+                ..Default::default()
+            },
+        );
+        assert!(matches!(
+            mismatch,
+            Err(SessionError::OperationMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn improve_delegation_matches_search_engine_on_deterministic_fixture() {
+        let instance = gd_search::bench::archive_front_instance();
+        let build = Build {
+            level: instance.level,
+            classes: instance.classes,
+            mastery: [3, 0],
+            skills: gd_model::build_spec::SkillPoints {
+                points: HashMap::from([(instance.main_skill.clone(), 1)]),
+            },
+            main_skill: Some(instance.main_skill.clone()),
+            ..Build::default()
+        };
+        let mut runtime = EvaluationRuntime::new(instance.evaluator());
+        let mut session = EvaluationSession::new(
+            &mut runtime,
+            build.clone(),
+            SessionContext {
+                target: instance.target,
+                ..SessionContext::default()
+            },
+            None,
+        )
+        .unwrap();
+        let session_config = instance.search_config(std::time::Duration::ZERO, 23, false);
+        let session_outcome = session.improve(session_config).unwrap();
+
+        let mut direct_config = instance.search_config(std::time::Duration::ZERO, 23, false);
+        direct_config.initial_build = Some(build);
+        direct_config.preserve_initial_build = true;
+        let direct_evaluator = instance.evaluator();
+        let items = direct_evaluator.items;
+        let mut engine =
+            gd_search::search::SearchEngine::try_new(direct_evaluator, direct_config).unwrap();
+        let direct_outcome = engine.run(items);
+        assert_eq!(session_outcome.builds.len(), direct_outcome.builds.len());
+        assert_eq!(session_outcome.evals, direct_outcome.evals);
+        assert_eq!(
+            session_outcome.feasible_restarts,
+            direct_outcome.feasible_restarts
+        );
+        for ((score_a, build_a, result_a), (score_b, build_b, result_b)) in session_outcome
+            .builds
+            .iter()
+            .zip(direct_outcome.builds.iter())
+        {
+            assert_eq!(score_a, score_b);
+            assert_eq!(build_a, build_b);
+            assert_complete_result_identity(result_b, result_a, "improve delegation");
         }
     }
 
@@ -1140,10 +1813,60 @@ mod tests {
             anchored.replace_policy(Some(wrong_policy)),
             Err(SessionError::PolicyBaselineMismatch)
         ));
+
+        let frozen = CompiledBuildPolicy {
+            baseline: Some(build.clone()),
+            attributes: gd_model::build_policy::CompiledAttributePolicy::FrozenToBaseline(
+                build.attributes,
+            ),
+            ..Default::default()
+        };
+        let mut policy_session = EvaluationSession::new(
+            &mut runtime,
+            build.clone(),
+            SessionContext::default(),
+            Some(frozen),
+        )
+        .unwrap();
+        let before = policy_session.current().clone();
+        assert!(matches!(
+            policy_session.set_attributes([1, 0, 0]),
+            Err(SessionError::Policy(_))
+        ));
+        assert_eq!(policy_session.current(), &before);
+
+        for mutation in [
+            Mutation::Classes([9, 10]),
+            Mutation::GearItem {
+                slot: Slot::Ring1,
+                path: Some("missing-item".into()),
+            },
+            Mutation::Prefix {
+                slot: Slot::Ring1,
+                path: Some("missing-prefix".into()),
+            },
+            Mutation::Suffix {
+                slot: Slot::Ring1,
+                path: Some("missing-suffix".into()),
+            },
+            Mutation::Component {
+                slot: Slot::Ring1,
+                path: Some("missing-component".into()),
+            },
+            Mutation::Augment {
+                slot: Slot::Ring1,
+                path: Some("missing-augment".into()),
+            },
+        ] {
+            assert!(matches!(
+                policy_session.apply(mutation),
+                Err(SessionError::Structural(_))
+            ));
+        }
     }
 
     #[test]
-    fn policy_without_matching_baseline_is_rejected() {
+    fn policy_without_baseline_is_valid_and_other_baseline_is_rejected() {
         let trees = vec![tree(1), tree(2)];
         let items = ItemDb::default();
         let devotions = DevotionDb {
@@ -1173,9 +1896,135 @@ mod tests {
             &build,
         )
         .unwrap();
+        let mut session = EvaluationSession::new(
+            &mut runtime,
+            build.clone(),
+            SessionContext::default(),
+            Some(policy),
+        )
+        .unwrap();
+        assert!(session.policy().is_some());
+        let wrong = CompiledBuildPolicy {
+            baseline: Some(Build { level: 2, ..build }),
+            ..Default::default()
+        };
         assert!(matches!(
-            EvaluationSession::new(&mut runtime, build, SessionContext::default(), Some(policy)),
+            session.replace_policy(Some(wrong)),
             Err(SessionError::PolicyBaselineMismatch)
+        ));
+    }
+
+    #[test]
+    fn discover_operation_runs_through_identity_preserving_boundary() {
+        use std::collections::HashMap;
+        use std::time::Duration;
+
+        let mut instance = gd_search::bench::archive_front_instance();
+        add_identity_ring(instance.synthetic.as_mut().unwrap());
+        let model = instance.synthetic.as_ref().unwrap();
+        let build = Build {
+            level: instance.level,
+            classes: instance.classes,
+            mastery: [3, 0],
+            skills: gd_model::build_spec::SkillPoints {
+                points: HashMap::from([(instance.main_skill.clone(), 1)]),
+            },
+            gear: gd_model::build_spec::GearChoice {
+                items: HashMap::from([(Slot::Ring1, "fixture_ring".into())]),
+                ..Default::default()
+            },
+            rolls: BTreeMap::from([("Ring 1".into(), SlotRollSeeds::default())]),
+            main_skill: Some(instance.main_skill.clone()),
+            ..Build::default()
+        };
+        let mut evaluator = gd_evaluator::build::Evaluator {
+            trees: &model.trees,
+            items: &model.items,
+            vocab: &model.vocab,
+            constellations: &model.constellations,
+            star_stats: &model.star_stats,
+            affinity: &model.affinity,
+            devotion_names: &model.devotion_names,
+            procs: &model.procs,
+            sets: &model.items.sets,
+            skill_index: Default::default(),
+            item_sets: Default::default(),
+            refs: Default::default(),
+            sheet_refs: gd_model::charsheet::sheet_refs(&model.vocab),
+            roll_mode: RollMode::Imported,
+            imported_slot_rolls: Arc::new(HashMap::new()),
+            data_fingerprint: 0x1234_5678,
+            hash_values: Default::default(),
+            cache: Default::default(),
+            bonus_cache: Default::default(),
+        };
+        evaluator.build_index();
+        assert_eq!(
+            gd_model::build_spec::imported_slot_rolls(&model.items, &model.vocab, &build)
+                .unwrap()
+                .len(),
+            1
+        );
+        let mut runtime = EvaluationRuntime::new(evaluator);
+        let context = SessionContext {
+            target: instance.target,
+            ..SessionContext::default()
+        };
+        let session = EvaluationSession::new(&mut runtime, build.clone(), context, None).unwrap();
+        let mut config = instance.search_config(Duration::ZERO, 42, false);
+        config.roll_mode = RollMode::Imported;
+        let diverse = gd_search::diverse::DiverseConfig {
+            chain_count: 1,
+            workers: 1,
+            ..Default::default()
+        };
+        let outcome = session.discover(&config, &diverse).unwrap();
+        let mut direct_evaluator = instance.evaluator();
+        direct_evaluator.roll_mode = RollMode::Imported;
+        direct_evaluator.imported_slot_rolls = Arc::new(
+            gd_model::build_spec::imported_slot_rolls(&model.items, &model.vocab, &build).unwrap(),
+        );
+        direct_evaluator.data_fingerprint = 0x1234_5678;
+        let direct = gd_search::diverse::run_diverse_search(
+            &config,
+            &direct_evaluator,
+            &model.items,
+            &diverse,
+        )
+        .unwrap();
+        assert_eq!(outcome.chains.len(), direct.chains.len());
+        assert_eq!(outcome.shared_stats.attempts, direct.shared_stats.attempts);
+        assert_eq!(outcome.shared_stats.inserts, direct.shared_stats.inserts);
+        assert_eq!(
+            outcome.discovered.entries().len(),
+            direct.discovered.entries().len()
+        );
+        assert_eq!(
+            outcome.compacted.entries().len(),
+            direct.compacted.entries().len()
+        );
+        assert_eq!(outcome.hv_discovered, direct.hv_discovered);
+        assert_eq!(outcome.hv_compacted, direct.hv_compacted);
+
+        let mut wrong_roll = instance.search_config(Duration::ZERO, 42, false);
+        wrong_roll.roll_mode = RollMode::Nominal;
+        assert!(matches!(
+            session.discover(&wrong_roll, &diverse),
+            Err(SessionError::OperationMismatch { field: "roll_mode" })
+        ));
+        let mut wrong_target = instance.search_config(Duration::ZERO, 42, false);
+        wrong_target.roll_mode = RollMode::Imported;
+        wrong_target.enemy_da += 1.0;
+        assert!(matches!(
+            session.discover(&wrong_target, &diverse),
+            Err(SessionError::OperationMismatch { field: "target" })
+        ));
+        let mut wrong_policy = instance.search_config(Duration::ZERO, 42, false);
+        wrong_policy.roll_mode = RollMode::Imported;
+        wrong_policy.policy = Some(CompiledBuildPolicy::default());
+        assert!(matches!(
+            session.discover(&wrong_policy, &diverse),
+            Err(SessionError::OperationMismatch { field: "policy" })
         ));
     }
 }
