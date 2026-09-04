@@ -385,6 +385,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gd-session"
+version = "0.1.0"
+dependencies = [
+ "gd-evaluator",
+ "gd-model",
+ "gd-rotation",
+ "gd-search",
+]
+
+[[package]]
 name = "gd-survival"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,12 @@
+[package]
+name = "gd-session"
+version.workspace = true
+edition.workspace = true
+description = "Persistent semantic evaluation session"
+
+[dependencies]
+gd-evaluator = { path = "../gd-evaluator" }
+gd-model = { path = "../gd-model" }
+gd-rotation = { path = "../gd-rotation" }
+gd-search = { path = "../gd-search" }
+
