@@ -1452,7 +1452,11 @@ fn run_chain(
     let cfg = SearchConfig {
         classes: base.classes,
         main_skill: base.main_skill.clone(),
-        budget_evals: None,
+        // Preserve the caller's deterministic work bound for each chain.
+        // Dropping it here made bounded discover runs silently fall back to
+        // a wall-clock stop, which prevented semantic parity tests from
+        // comparing two otherwise identical operations.
+        budget_evals: base.budget_evals,
         objective: Objective::Diverse(scalar),
         baseline: base.baseline,
         constraints: base.constraints.clone(),
