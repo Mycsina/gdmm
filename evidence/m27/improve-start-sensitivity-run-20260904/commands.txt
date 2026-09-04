@@ -1,0 +1,4 @@
+env RAYON_NUM_THREADS=1 cargo run --release --quiet --manifest-path tools/prototypes/Cargo.toml --bin m27-improve-start-sensitivity -- "/Users/mycsina/Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn" evidence/m27/real-starts/survivalist.json evidence/m27/real-starts/high-dps.json evidence/m27/family-c-repair/family-c-repaired.json evidence/m27/improve-start-sensitivity-run-20260904 --run
+
+Inputs were processed sequentially in one process with `RAYON_NUM_THREADS=1`.
+No other build, search, or benchmark process ran during the matrix.
