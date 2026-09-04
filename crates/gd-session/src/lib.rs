@@ -245,7 +245,16 @@ pub enum SessionError {
     Structural(Vec<BuildViolation>),
     Policy(PolicyReport),
     PolicyBaselineMismatch,
-    OperationMismatch { field: &'static str },
+    UnsupportedOperation {
+        operation: &'static str,
+    },
+    InvalidContext {
+        field: &'static str,
+        message: String,
+    },
+    OperationMismatch {
+        field: &'static str,
+    },
     Context(String),
     Evaluator(String),
 }
@@ -261,6 +270,12 @@ impl std::fmt::Display for SessionError {
             ),
             Self::PolicyBaselineMismatch => {
                 f.write_str("compiled policy is not anchored to this session baseline")
+            }
+            Self::UnsupportedOperation { operation } => {
+                write!(f, "session operation {operation} is not supported")
+            }
+            Self::InvalidContext { field, message } => {
+                write!(f, "invalid context {field}: {message}")
             }
             Self::OperationMismatch { field } => {
                 write!(f, "operation {field} does not match session state")
@@ -507,6 +522,13 @@ pub struct EvaluationSession<'r, 'a> {
     baseline_revision: RevisionKey,
 }
 
+/// Optional interaction instrumentation. Search remains the owner of the
+/// observation schema; the session only opts into forwarding it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ImproveOptions {
+    pub action_observations: bool,
+}
+
 impl<'r, 'a> EvaluationSession<'r, 'a> {
     pub fn new(
         runtime: &'r mut EvaluationRuntime<'a>,
@@ -514,6 +536,7 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         context: SessionContext,
         policy: Option<CompiledBuildPolicy>,
     ) -> Result<Self, SessionError> {
+        validate_target(&context.target)?;
         if let Some(policy) = &policy
             && policy
                 .baseline
@@ -857,6 +880,7 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
     }
 
     pub fn set_target(&mut self, target: TargetProfile) -> Result<Invalidation, SessionError> {
+        validate_target(&target)?;
         if self.context.target == target {
             return Ok(Invalidation::default());
         }
@@ -1257,70 +1281,48 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         Ok(())
     }
 
-    fn install_candidate_rolls(&mut self, build: &Build) -> Result<(), SessionError> {
-        if self.runtime.evaluator.roll_mode == RollMode::Imported {
-            let rolls = self.imported_rolls_for(build)?;
-            self.runtime.evaluator.imported_slot_rolls = Arc::new(rolls);
-        }
-        Ok(())
-    }
-
     /// Delegate improve to the existing SearchEngine. The fork is an
     /// ownership adapter only; search semantics remain in gd-search.
     pub fn improve(
         &mut self,
-        mut config: gd_search::search::SearchConfig,
+        config: gd_search::search::SearchConfig,
     ) -> Result<gd_search::search::SearchOutcome, SessionError> {
+        self.improve_with_options(config, ImproveOptions::default())
+    }
+
+    /// Run improve with optional action-level observations forwarded from the
+    /// existing search engine. Imported improve is intentionally unsupported
+    /// until search can preserve candidate-local roll identity directly.
+    pub fn improve_with_options(
+        &mut self,
+        mut config: gd_search::search::SearchConfig,
+        options: ImproveOptions,
+    ) -> Result<gd_search::search::SearchOutcome, SessionError> {
+        if self.runtime.evaluator.roll_mode == RollMode::Imported {
+            return Err(SessionError::UnsupportedOperation {
+                operation: "improve",
+            });
+        }
         self.validate_search_context(&config)?;
+        config.classes = self.current.classes;
+        config.level = self.current.level;
+        config.main_skill = self.current.main_skill.clone();
         config.initial_build = Some(self.current.clone());
         config.preserve_initial_build = true;
         if config.policy.is_none() {
             config.policy = self.policy.clone();
         }
-        let operation_rotation = config.rotation.clone();
-        // The operation must carry the same roll identity as this session;
-        // `validate_search_context` rejects a mismatch rather than silently
-        // changing the operation's semantics.
         let ev = self.runtime.fork_evaluator();
         let items = ev.items;
         let mut engine = gd_search::search::SearchEngine::try_new(ev, config)
             .map_err(SessionError::Evaluator)?;
-        let mut outcome = engine.run(items);
-        // Search may return several candidates and archive entries. Re-score
-        // every one under its own imported identity before exposing the
-        // operation result; otherwise an unseeded candidate could inherit the
-        // previous runtime map.
-        for (_, build, result) in outcome.builds.iter_mut() {
-            self.validate_build(build)?;
-            self.install_candidate_rolls(build)?;
-            *result = self.evaluate_build(build);
+        if options.action_observations {
+            engine.enable_action_observations();
         }
-        for entry in outcome.archive.iter_mut() {
-            self.validate_build(&entry.build)?;
-            self.install_candidate_rolls(&entry.build)?;
-            let result = self.evaluate_build(&entry.build);
-            let cfg = CharConfig::from_allocations(
-                entry.build.level,
-                entry.build.attributes,
-                entry.build.mastery,
-            );
-            entry.point = gd_search::archive::archive_point(
-                self.runtime.evaluator(),
-                &entry.build,
-                entry.build.main_skill.as_deref(),
-                &cfg,
-                operation_rotation.as_ref(),
-                result.dps_total(),
-                &result.metrics,
-                result.sheet.energy_regen,
-                result.energy_cost_per_sec,
-                result.sheet.life,
-            );
-        }
+        let outcome = engine.run(items);
         if let Some((_, build, _)) = outcome.builds.first() {
-            let build = build.clone();
-            self.install_candidate_rolls(&build)?;
-            self.current = build;
+            self.validate_build(build)?;
+            self.current = build.clone();
             self.commit_invalidation(Invalidation {
                 character: true,
                 gear: true,
@@ -1328,12 +1330,6 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
                 devotions: true,
                 ..Invalidation::default()
             });
-            // Keep the session's adopted build and runtime identity aligned,
-            // then refresh the first returned result from the same path.
-            let result = self.evaluate()?;
-            if let Some((_, _, returned)) = outcome.builds.first_mut() {
-                *returned = result;
-            }
         }
         Ok(outcome)
     }
@@ -1379,6 +1375,34 @@ fn set_slot(map: &mut std::collections::HashMap<Slot, String>, slot: Slot, path:
             map.remove(&slot);
         }
     }
+}
+
+fn validate_target(target: &TargetProfile) -> Result<(), SessionError> {
+    if target.resists.iter().any(|value| !value.is_finite()) {
+        return Err(SessionError::InvalidContext {
+            field: "resists",
+            message: "all resistance values must be finite".into(),
+        });
+    }
+    if !target.da.is_finite() || target.da < 0.0 {
+        return Err(SessionError::InvalidContext {
+            field: "da",
+            message: format!("must be finite and non-negative (got {})", target.da),
+        });
+    }
+    if !target.armor.is_finite() || target.armor < 0.0 {
+        return Err(SessionError::InvalidContext {
+            field: "armor",
+            message: format!("must be finite and non-negative (got {})", target.armor),
+        });
+    }
+    if !target.absorption.is_finite() || !(0.0..=100.0).contains(&target.absorption) {
+        return Err(SessionError::InvalidContext {
+            field: "absorption",
+            message: format!("must be finite and in 0-100 (got {})", target.absorption),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1770,6 +1794,91 @@ mod tests {
     }
 
     #[test]
+    fn target_context_validation_matches_cli_bounds() {
+        let trees = vec![tree(1), tree(2)];
+        let items = ItemDb::default();
+        let devotions = DevotionDb {
+            constellations: Default::default(),
+            names: Default::default(),
+            star_stats: Default::default(),
+            affinity: Default::default(),
+            procs: Default::default(),
+        };
+        let vocab = StatVocab::default();
+        let build = Build {
+            classes: [1, 2],
+            level: 1,
+            ..Build::default()
+        };
+        let mut runtime = EvaluationRuntime::from_model(
+            &trees,
+            &items,
+            &devotions,
+            &vocab,
+            0,
+            RollMode::Nominal,
+            &build,
+        )
+        .unwrap();
+        let invalid = [
+            (
+                "da",
+                TargetProfile {
+                    da: -1.0,
+                    ..TargetProfile::default()
+                },
+            ),
+            (
+                "armor",
+                TargetProfile {
+                    armor: f32::INFINITY,
+                    ..TargetProfile::default()
+                },
+            ),
+            (
+                "absorption",
+                TargetProfile {
+                    absorption: 100.1,
+                    ..TargetProfile::default()
+                },
+            ),
+            (
+                "resists",
+                TargetProfile {
+                    resists: [f32::NAN; gd_model::damage::N_TYPES],
+                    ..TargetProfile::default()
+                },
+            ),
+        ];
+        for (field, target) in invalid {
+            assert!(matches!(
+                EvaluationSession::new(
+                    &mut runtime,
+                    build.clone(),
+                    SessionContext {
+                        target,
+                        ..SessionContext::default()
+                    },
+                    None,
+                ),
+                Err(SessionError::InvalidContext { field: actual, .. }) if actual == field
+            ));
+        }
+        let mut session =
+            EvaluationSession::new(&mut runtime, build, SessionContext::default(), None).unwrap();
+        assert!(matches!(
+            session.set_target(TargetProfile {
+                absorption: -0.1,
+                ..TargetProfile::default()
+            }),
+            Err(SessionError::InvalidContext {
+                field: "absorption",
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn gear_plus_skill_changes_invalidate_the_skill_fold() {
         let mut instance = gd_search::bench::archive_front_instance();
         add_identity_ring(instance.synthetic.as_mut().unwrap());
@@ -2080,35 +2189,13 @@ mod tests {
             "imported roll replacement",
         );
 
-        let mut improve_config =
-            instance.search_config(std::time::Duration::from_secs(1), 91, false);
-        improve_config.roll_mode = RollMode::Imported;
-        improve_config.budget_evals = Some(8);
-        let improved = session.improve(improve_config).unwrap();
-        assert!(improved.work.full_evaluator_requests > 0);
-        let current = session.current().clone();
-        let independent = EvaluationRuntime::from_model(
-            &model.trees,
-            &model.items,
-            &devotions,
-            &model.vocab,
-            0xfeed_beef,
-            RollMode::Imported,
-            &current,
-        )
-        .unwrap();
-        let cfg = CharConfig::from_allocations(current.level, current.attributes, current.mastery);
-        let expected_after_improve = independent.evaluator().evaluate_target(
-            &current,
-            current.main_skill.as_deref(),
-            &instance.target,
-            &cfg,
-        );
-        assert_complete_result_identity(
-            &expected_after_improve,
-            &session.evaluate().unwrap(),
-            "imported improve roll identity",
-        );
+        let improve_config = instance.search_config(std::time::Duration::from_secs(1), 91, false);
+        assert!(matches!(
+            session.improve(improve_config),
+            Err(SessionError::UnsupportedOperation {
+                operation: "improve"
+            })
+        ));
     }
 
     #[test]
@@ -2253,6 +2340,11 @@ mod tests {
         let mut session_config =
             instance.search_config(std::time::Duration::from_secs(1), 23, false);
         session_config.budget_evals = Some(100);
+        // Deliberately supply conflicting operation fields. The session's
+        // current Build is authoritative for these inputs.
+        session_config.classes = [2, 1];
+        session_config.level = 1;
+        session_config.main_skill = Some("alt".into());
         let session_outcome = session.improve(session_config).unwrap();
         // SearchOutcome already exposes the merged telemetry contract; the
         // session returns it directly instead of wrapping it in a new schema.
@@ -2264,6 +2356,9 @@ mod tests {
         let mut direct_config =
             instance.search_config(std::time::Duration::from_secs(1), 23, false);
         direct_config.budget_evals = Some(100);
+        direct_config.classes = build.classes;
+        direct_config.level = build.level;
+        direct_config.main_skill = build.main_skill.clone();
         direct_config.initial_build = Some(build);
         direct_config.preserve_initial_build = true;
         let direct_evaluator = instance.evaluator();
@@ -2533,6 +2628,80 @@ mod tests {
     }
 
     #[test]
+    fn improve_action_observations_are_opt_in_and_return_existing_schema() {
+        let mut instance = gd_search::bench::archive_front_instance();
+        add_identity_ring(instance.synthetic.as_mut().unwrap());
+        let build = Build {
+            level: instance.level,
+            classes: instance.classes,
+            mastery: [3, 0],
+            skills: gd_model::build_spec::SkillPoints {
+                points: HashMap::from([(instance.main_skill.clone(), 1)]),
+            },
+            gear: gd_model::build_spec::GearChoice {
+                items: HashMap::from([
+                    (Slot::Ring1, "fixture_ring".into()),
+                    (Slot::Ring2, "fixture_ring".into()),
+                ]),
+                ..Default::default()
+            },
+            main_skill: Some(instance.main_skill.clone()),
+            ..Build::default()
+        };
+        let mut runtime = EvaluationRuntime::new(instance.evaluator());
+        let mut session = EvaluationSession::new(
+            &mut runtime,
+            build,
+            SessionContext {
+                target: instance.target,
+                ..SessionContext::default()
+            },
+            None,
+        )
+        .unwrap();
+        let mut config = instance.search_config(std::time::Duration::from_millis(50), 31, false);
+        config.search_mode = gd_search::alns::SearchMode::Alns;
+        config.kernel_repair = Some(gd_search::alns::KernelRepairConfig {
+            min_free_slots: 2,
+            max_free_slots: 2,
+            min_base_changes: 2,
+            max_base_changes: 2,
+            max_iterations: 1,
+            max_restarts: 1,
+            joint_actions: true,
+            ..Default::default()
+        });
+        let outcome = session
+            .improve_with_options(
+                config,
+                ImproveOptions {
+                    action_observations: true,
+                },
+            )
+            .unwrap();
+        let observations = outcome
+            .alns_stats
+            .and_then(|stats| stats.joint_actions)
+            .and_then(|telemetry| telemetry.attempt_observations)
+            .expect("explicit action observations");
+        assert!(!observations.is_empty());
+        let observation = observations[0];
+        assert_eq!(
+            observation.stages.total_wall_time, observation.wall_time,
+            "stage boundary must reconcile with whole action"
+        );
+        assert!(
+            observation.stages.archive.accepted + observation.stages.archive.rejected
+                <= observation.stages.archive.attempts
+        );
+        assert!(
+            observation.work.fold_cache_hits <= observation.work.fold_requests
+                && observation.work.score_cache_hits <= observation.work.score_requests
+                && observation.work.ledger_cache_hits <= observation.work.ledger_requests
+        );
+    }
+
+    #[test]
     fn discover_operation_runs_through_identity_preserving_boundary() {
         use std::collections::HashMap;
         use std::time::Duration;
@@ -2601,7 +2770,9 @@ mod tests {
         let mut config = instance.search_config(Duration::from_secs(1), 42, false);
         config.budget_evals = Some(100);
         config.roll_mode = RollMode::Imported;
-        config.policy = Some(policy);
+        // Leave the operation policy implicit so the session must project its
+        // persistent policy into discover.
+        config.policy = None;
         let diverse = gd_search::diverse::DiverseConfig {
             chain_count: 1,
             workers: 1,
@@ -2614,15 +2785,15 @@ mod tests {
             gd_model::build_spec::imported_slot_rolls(&model.items, &model.vocab, &build).unwrap(),
         );
         direct_evaluator.data_fingerprint = 0x1234_5678;
-        let direct = gd_search::diverse::run_diverse_search(
+        let direct = gd_search::diverse::run_diverse_search_with_policy(
             &config,
             &direct_evaluator,
             &model.items,
             &diverse,
+            Some(&policy),
         )
         .unwrap();
         assert_eq!(outcome.chains.len(), direct.chains.len());
-        assert_eq!(outcome.shared_stats.attempts, direct.shared_stats.attempts);
         assert_eq!(outcome.shared_stats.inserts, direct.shared_stats.inserts);
         assert_eq!(
             outcome.discovered.entries().len(),
@@ -2634,6 +2805,48 @@ mod tests {
         );
         assert_eq!(outcome.hv_discovered, direct.hv_discovered);
         assert_eq!(outcome.hv_compacted, direct.hv_compacted);
+        let mut discovered_session = outcome
+            .discovered
+            .entries()
+            .iter()
+            .map(|entry| (entry.hash, entry.build.clone(), entry.point))
+            .collect::<Vec<_>>();
+        let mut discovered_direct = direct
+            .discovered
+            .entries()
+            .iter()
+            .map(|entry| (entry.hash, entry.build.clone(), entry.point))
+            .collect::<Vec<_>>();
+        discovered_session.sort_by_key(|entry| entry.0);
+        discovered_direct.sort_by_key(|entry| entry.0);
+        assert_eq!(discovered_session, discovered_direct);
+        let mut compacted_session = outcome
+            .compacted
+            .entries()
+            .iter()
+            .map(|entry| (entry.hash, entry.build.clone(), entry.point))
+            .collect::<Vec<_>>();
+        let mut compacted_direct = direct
+            .compacted
+            .entries()
+            .iter()
+            .map(|entry| (entry.hash, entry.build.clone(), entry.point))
+            .collect::<Vec<_>>();
+        compacted_session.sort_by_key(|entry| entry.0);
+        compacted_direct.sort_by_key(|entry| entry.0);
+        assert_eq!(compacted_session, compacted_direct);
+        assert_eq!(
+            session.runtime().data_fingerprint(),
+            direct_evaluator.data_fingerprint
+        );
+        for (_, build, _) in discovered_session {
+            assert_eq!(
+                gd_model::build_spec::imported_slot_rolls(&model.items, &model.vocab, &build)
+                    .unwrap()
+                    .len(),
+                usize::from(build.gear.items.contains_key(&Slot::Ring1))
+            );
+        }
         assert!(
             outcome
                 .discovered

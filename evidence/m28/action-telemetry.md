@@ -71,6 +71,9 @@ their existing admission semantics.
 This report does not claim that any cache reduces work. It records the inputs
 needed to measure that after session semantics stabilize.
 
+The telemetry change makes no search budget change. Existing timeout and
+evaluation/work-budget semantics remain owned by the search operation.
+
 Attribution limits remain explicit: composed kernel repairs currently expose
 one aggregate specialized repair span, rather than pretending to infer
 unavailable per-stage CPU splits. Constraint-first repairs similarly expose
