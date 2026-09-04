@@ -119,3 +119,22 @@ the same semantic operations and visible assumptions. Revisit improve topology
 only after genuine real starts exist and the session/cost profile makes the
 experiment affordable. Consider macro or hierarchical improve only if that
 later evidence requires it.
+
+## Verification record
+
+All gates were run serially without competing workloads. `cargo fmt --check`
+passed. Normal `cargo clippy --workspace --all-targets --all-features` passed
+with existing warnings; the stricter `-D warnings` variant is not green because
+of pre-existing `type_complexity` diagnostics in `gd-model`.
+
+The focused suite passed 14/14 `gd-session` tests plus the evaluator timing,
+search action-observation, stage-breakdown, and kernel-action telemetry tests
+(1/1 each). Workspace doc-tests passed (0 tests in each of 8 crates).
+
+Fast nextest ran 714 tests before fail-fast cancellation: 713 passed and the
+existing live `transfer::tests::parses_local_crossover_transfer_files_when_present`
+fixture failed. Full nextest completed 1,192 tests: 1,182 passed, 10 failed,
+and 6 skipped. The ten failures are known mutable-data or fixture-drift cases:
+the installed `steam-build-24825149`/fingerprint is not pinned against the
+repository's older fixture registry, and one local transfer expectation has
+changed. These failures are recorded rather than repinned or hidden.
