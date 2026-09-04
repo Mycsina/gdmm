@@ -57,7 +57,7 @@ not a performance project.
 
 The session owns the lifetime of:
 
-- immutable data and game-model references;
+- a reference to the immutable runtime/data identity;
 - baseline and current `Build` values;
 - `BuildPolicy`;
 - target and execution context;

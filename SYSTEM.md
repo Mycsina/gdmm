@@ -326,7 +326,7 @@ The runtime owns:
 The session owns:
 
 ```text
-immutable DataSnapshot/GameModel references
+reference to the immutable runtime/model identity
 baseline Build
 current Build
 CompiledBuildPolicy
