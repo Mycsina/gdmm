@@ -23,7 +23,7 @@ fn ints<const N: usize>(v: Option<&Value>, key: &str) -> Result<[u16; N]> {
     Ok(out)
 }
 
-fn parse_build(spec: &Value) -> Result<Build> {
+pub fn parse_build(spec: &Value) -> Result<Build> {
     let mut build = Build { level: spec.get("level").and_then(Value::as_u64).unwrap_or(100) as u32, classes: ints::<2>(spec.get("classes"), "classes")?.map(|x| x as u8), mastery: ints::<2>(spec.get("mastery"), "mastery")?, attributes: ints::<3>(spec.get("attributes"), "attributes")?, skills: SkillPoints::default(), devotions: DevotionSet::default(), gear: GearChoice::default(), main_skill: spec.get("main_skill").and_then(Value::as_str).map(str::to_owned), ..Build::default() };
     if let Some(xs) = spec.get("skills").and_then(Value::as_object) { for (p, n) in xs { build.skills.points.insert(p.clone(), n.as_u64().context("skill rank")? as u8); } }
     if let Some(xs) = spec.get("devotion_stars").and_then(Value::as_array) { build.devotions.stars = xs.iter().filter_map(Value::as_str).map(str::to_owned).collect(); }
@@ -42,18 +42,18 @@ fn parse_build(spec: &Value) -> Result<Build> {
     Ok(build)
 }
 
-fn evaluator<'a>(trees: &'a [skills::ClassTree], db: &'a ItemDb, vocab: &'a StatVocab, dev: &'a devotions::DevotionDb, fingerprint: u64) -> Evaluator<'a> {
+pub fn evaluator<'a>(trees: &'a [skills::ClassTree], db: &'a ItemDb, vocab: &'a StatVocab, dev: &'a devotions::DevotionDb, fingerprint: u64) -> Evaluator<'a> {
     let mut ev = Evaluator { trees, items: db, vocab, constellations: &dev.constellations, star_stats: &dev.star_stats, affinity: &dev.affinity, devotion_names: &dev.names, procs: &dev.procs, sets: &db.sets, skill_index: Default::default(), item_sets: Default::default(), refs: Default::default(), sheet_refs: gd_model::charsheet::sheet_refs(vocab), roll_mode: gd_model::rolls::RollMode::Nominal, imported_slot_rolls: Default::default(), data_fingerprint: fingerprint, hash_values: HashMap::new(), cache: Default::default(), bonus_cache: Default::default() };
     ev.build_index(); ev
 }
 
-fn policy(build: &Build, trees: &[skills::ClassTree], db: &ItemDb, dev: &devotions::DevotionDb) -> Result<CompiledBuildPolicy> {
+pub fn policy(build: &Build, trees: &[skills::ClassTree], db: &ItemDb, dev: &devotions::DevotionDb) -> Result<CompiledBuildPolicy> {
     let main = build.main_skill.clone().context("main skill")?;
     let user = UserPolicy { masteries: MasteryPolicy::Fixed(build.classes), skills: gd_model::build_policy::SkillPolicy { pins: vec![SkillPin { skill: main, kind: SkillPinKind::Minimum(1) }], frozen_to_baseline: false }, ..Default::default() };
     build_policy::compile(&user, &PolicyCompile { baseline: None, trees, items: db, devotions: dev }).map_err(|e| anyhow::anyhow!("policy compile: {e:?}"))
 }
 
-fn gates(build: &Build, trees: &[skills::ClassTree], db: &ItemDb, dev: &devotions::DevotionDb, policy: &CompiledBuildPolicy, ev: &Evaluator<'_>, target: &gd_model::damage::TargetProfile, constraints: &BuildConstraints) -> Result<Value> {
+pub fn gates(build: &Build, trees: &[skills::ClassTree], db: &ItemDb, dev: &devotions::DevotionDb, policy: &CompiledBuildPolicy, ev: &Evaluator<'_>, target: &gd_model::damage::TargetProfile, constraints: &BuildConstraints) -> Result<Value> {
     let rules = devotions::DevotionRules::new(&dev.constellations, &dev.affinity, &dev.names); let validator = BuildValidator::new(trees, db, rules);
     let violations = validator.validate(build); let structural_errors: Vec<_> = violations.iter().filter(|v| v.severity == Severity::Error).map(ToString::to_string).collect();
     let policy_report = policy.validate(build, db, trees, &dev.constellations); let cfg = CharConfig::from_allocations(build.level, build.attributes, build.mastery); let (base, _, _) = gd_evaluator::build::fold_build_base(ev, build, &cfg);
@@ -65,7 +65,7 @@ fn gates(build: &Build, trees: &[skills::ClassTree], db: &ItemDb, dev: &devotion
     Ok(out)
 }
 
-fn domains(db: &ItemDb) -> BTreeMap<Slot, Layer1Candidates> {
+pub fn domains(db: &ItemDb) -> BTreeMap<Slot, Layer1Candidates> {
     SLOTS.iter().map(|s| {
         let mut paths = db.by_slot[*s as usize].iter().filter_map(|id| db.items.get(*id as usize)).filter(|i| db.is_player_usable(&i.path)).map(|i| i.path.clone()).collect::<Vec<_>>();
         paths.sort();

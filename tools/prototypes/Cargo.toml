@@ -39,4 +39,12 @@ path = "discover_portfolio_starts.rs"
 name = "m27-prepare-starts"
 path = "m27_prepare_starts.rs"
 
+[[bin]]
+name = "family-c-repair"
+path = "family_c_repair.rs"
+
+[[bin]]
+name = "m27-improve-start-sensitivity"
+path = "m27_improve_start_sensitivity.rs"
+
 [workspace]
