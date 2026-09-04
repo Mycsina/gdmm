@@ -369,9 +369,23 @@ impl<'a> BuildDelta<'a> {
         self.dirty.devotions = true;
     }
 
+    /// Replace the constellation representation and clear exact stars. This
+    /// is the complete-build mutation used by interaction layers.
+    pub fn set_constellations_exclusive(&mut self, constellations: Vec<String>) {
+        self.set_constellations(constellations);
+        self.build.devotions.stars.clear();
+    }
+
     pub fn set_stars(&mut self, stars: Vec<String>) {
         self.build.devotions.stars = stars;
         self.dirty.devotions = true;
+    }
+
+    /// Replace the exact-star representation and clear constellations. This
+    /// is the complete-build mutation used by interaction layers.
+    pub fn set_stars_exclusive(&mut self, stars: Vec<String>) {
+        self.set_stars(stars);
+        self.build.devotions.constellations.clear();
     }
 
     pub fn set_main_skill(&mut self, path: Option<String>) {
