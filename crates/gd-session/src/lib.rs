@@ -433,10 +433,10 @@ impl<'a> MutationSink for gd_evaluator::delta::BuildDelta<'a> {
         gd_evaluator::delta::BuildDelta::set_skill_points(self, path, points);
     }
     fn set_constellations(&mut self, value: Vec<String>) {
-        gd_evaluator::delta::BuildDelta::set_constellations(self, value);
+        gd_evaluator::delta::BuildDelta::set_constellations_exclusive(self, value);
     }
     fn set_stars(&mut self, value: Vec<String>) {
-        gd_evaluator::delta::BuildDelta::set_stars(self, value);
+        gd_evaluator::delta::BuildDelta::set_stars_exclusive(self, value);
     }
     fn set_gear_item(&mut self, slot: Slot, path: Option<String>) {
         gd_evaluator::delta::BuildDelta::set_gear_item(self, slot, path);
@@ -625,10 +625,10 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         Ok(())
     }
 
-    /// Reconstruct the imported identity for a candidate. A seeded slot is
-    /// required for every equipped base item: otherwise `Evaluator` would
-    /// legitimately fall back to its long-lived baseline map, which is
-    /// incorrect for a changed candidate.
+    /// Reconstruct the imported identity for a candidate. Missing seeds are
+    /// valid BuildSpec input and mean nominal stats. The caller installs this
+    /// map as the candidate-local runtime identity so an absent slot cannot
+    /// fall through to the session baseline's imported map.
     fn imported_rolls_for(
         &self,
         build: &Build,
@@ -651,18 +651,6 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
                     .join("; "),
             )
         })?;
-        for slot in build.gear.items.keys() {
-            let seeded = build
-                .rolls
-                .keys()
-                .any(|name| slot.name().eq_ignore_ascii_case(name));
-            if !seeded {
-                return Err(SessionError::Evaluator(format!(
-                    "Imported mode requires roll seeds for equipped slot {}",
-                    slot.name()
-                )));
-            }
-        }
         Ok(rolls)
     }
 
@@ -715,18 +703,7 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
                 ),
             );
             apply_mutation(&mut delta, &mutation)?;
-            let mut folded = delta.into_build();
-            // BuildDelta's historical mutators intentionally operate on one
-            // representation at a time. The session mutation is a complete
-            // representation replacement, so preserve the validated
-            // mutually-exclusive devotion state exactly.
-            if matches!(
-                &mutation,
-                Mutation::Constellations(_) | Mutation::DevotionStars(_)
-            ) {
-                folded.devotions = candidate.devotions.clone();
-            }
-            self.current = folded;
+            self.current = delta.into_build();
             if self.runtime.evaluator.roll_mode == RollMode::Imported && gear_identity_change {
                 // BuildDelta changed the ordinary build state above. Publish
                 // the corresponding imported-roll identity before exposing
@@ -1078,16 +1055,21 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
                 return Ok(cache.result.clone());
             }
         }
-        let cfg = CharConfig::from_allocations(
-            self.current.level,
-            self.current.attributes,
-            self.current.mastery,
-        );
-        let main = self.current.main_skill.as_deref();
-        let result = match &self.context.execution {
+        let result = self.evaluate_build(&self.current);
+        self.cached = Some(CachedEvaluation {
+            revision: self.revisions,
+            result: result.clone(),
+        });
+        Ok(result)
+    }
+
+    fn evaluate_build(&self, build: &Build) -> BuildResult {
+        let cfg = CharConfig::from_allocations(build.level, build.attributes, build.mastery);
+        let main = build.main_skill.as_deref();
+        match &self.context.execution {
             Some(profile) => gd_rotation::evaluate_rotation_targets(
                 self.runtime.evaluator(),
-                &self.current,
+                build,
                 main,
                 &[self.context.target],
                 &cfg,
@@ -1096,18 +1078,33 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
             .into_iter()
             .next()
             .unwrap(),
-            None => self.runtime.evaluator().evaluate_target(
-                &self.current,
-                main,
-                &self.context.target,
-                &cfg,
-            ),
-        };
-        self.cached = Some(CachedEvaluation {
-            revision: self.revisions,
-            result: result.clone(),
-        });
-        Ok(result)
+            None => {
+                self.runtime
+                    .evaluator()
+                    .evaluate_target(build, main, &self.context.target, &cfg)
+            }
+        }
+    }
+
+    fn archive_point_for(
+        &self,
+        build: &Build,
+        result: &BuildResult,
+        rotation: Option<&gd_rotation::RotationConfig>,
+    ) -> gd_search::archive::ArchivePoint {
+        let cfg = CharConfig::from_allocations(build.level, build.attributes, build.mastery);
+        gd_search::archive::archive_point(
+            self.runtime.evaluator(),
+            build,
+            build.main_skill.as_deref(),
+            &cfg,
+            rotation,
+            result.dps_total(),
+            &result.metrics,
+            result.sheet.energy_regen,
+            result.energy_cost_per_sec,
+            result.sheet.life,
+        )
     }
 
     /// Compare the current build with a candidate using existing archive
@@ -1119,6 +1116,19 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
     ) -> Result<&NamedComparison, SessionError> {
         let name = name.into();
         let baseline_result = self.evaluate()?;
+        let comparison_rotation = self
+            .context
+            .execution
+            .as_ref()
+            .map(|p| gd_rotation::RotationConfig::for_profile(p.clone()));
+        // The baseline result and archive point both use the session's
+        // original identity. Candidate-local rolls are installed only after
+        // this point is complete.
+        let baseline_point = self.archive_point_for(
+            &self.current,
+            &baseline_result,
+            comparison_rotation.as_ref(),
+        );
         let cfg =
             CharConfig::from_allocations(candidate.level, candidate.attributes, candidate.mastery);
         self.validate_build(&candidate)?;
@@ -1156,29 +1166,14 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
                 &cfg,
             ),
         };
-        let comparison_rotation = self
-            .context
-            .execution
-            .as_ref()
-            .map(|p| gd_rotation::RotationConfig::for_profile(p.clone()));
-        let point = |build: &Build, result: &BuildResult| {
-            let build_cfg =
-                CharConfig::from_allocations(build.level, build.attributes, build.mastery);
-            gd_search::archive::archive_point(
-                self.runtime.evaluator(),
-                build,
-                build.main_skill.as_deref(),
-                &build_cfg,
-                comparison_rotation.as_ref(),
-                result.dps_total(),
-                &result.metrics,
-                result.sheet.energy_regen,
-                result.energy_cost_per_sec,
-                result.sheet.life,
-            )
-        };
-        let baseline_point = point(&self.current, &baseline_result);
-        let candidate_point = point(&candidate, &candidate_result);
+        let candidate_point =
+            self.archive_point_for(&candidate, &candidate_result, comparison_rotation.as_ref());
+        if self.runtime.evaluator.roll_mode == RollMode::Imported {
+            // Delta construction consumes the already-computed points and
+            // results. Restore the session identity before it reads any
+            // evaluator-derived distance/confidence inputs.
+            self.runtime.evaluator.imported_slot_rolls = original_imported_rolls;
+        }
         let delta = gd_search::delta::ActionableDelta::from_evaluated(
             self.runtime.evaluator(),
             &self.current,
@@ -1192,9 +1187,6 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
             self.current.main_skill.as_deref(),
             candidate.main_skill.as_deref(),
         );
-        if self.runtime.evaluator.roll_mode == RollMode::Imported {
-            self.runtime.evaluator.imported_slot_rolls = original_imported_rolls;
-        }
         self.comparisons.insert(
             name.clone(),
             NamedComparison {
@@ -1265,6 +1257,14 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         Ok(())
     }
 
+    fn install_candidate_rolls(&mut self, build: &Build) -> Result<(), SessionError> {
+        if self.runtime.evaluator.roll_mode == RollMode::Imported {
+            let rolls = self.imported_rolls_for(build)?;
+            self.runtime.evaluator.imported_slot_rolls = Arc::new(rolls);
+        }
+        Ok(())
+    }
+
     /// Delegate improve to the existing SearchEngine. The fork is an
     /// ownership adapter only; search semantics remain in gd-search.
     pub fn improve(
@@ -1277,6 +1277,7 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         if config.policy.is_none() {
             config.policy = self.policy.clone();
         }
+        let operation_rotation = config.rotation.clone();
         // The operation must carry the same roll identity as this session;
         // `validate_search_context` rejects a mismatch rather than silently
         // changing the operation's semantics.
@@ -1285,15 +1286,40 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         let mut engine = gd_search::search::SearchEngine::try_new(ev, config)
             .map_err(SessionError::Evaluator)?;
         let mut outcome = engine.run(items);
+        // Search may return several candidates and archive entries. Re-score
+        // every one under its own imported identity before exposing the
+        // operation result; otherwise an unseeded candidate could inherit the
+        // previous runtime map.
+        for (_, build, result) in outcome.builds.iter_mut() {
+            self.validate_build(build)?;
+            self.install_candidate_rolls(build)?;
+            *result = self.evaluate_build(build);
+        }
+        for entry in outcome.archive.iter_mut() {
+            self.validate_build(&entry.build)?;
+            self.install_candidate_rolls(&entry.build)?;
+            let result = self.evaluate_build(&entry.build);
+            let cfg = CharConfig::from_allocations(
+                entry.build.level,
+                entry.build.attributes,
+                entry.build.mastery,
+            );
+            entry.point = gd_search::archive::archive_point(
+                self.runtime.evaluator(),
+                &entry.build,
+                entry.build.main_skill.as_deref(),
+                &cfg,
+                operation_rotation.as_ref(),
+                result.dps_total(),
+                &result.metrics,
+                result.sheet.energy_regen,
+                result.energy_cost_per_sec,
+                result.sheet.life,
+            );
+        }
         if let Some((_, build, _)) = outcome.builds.first() {
             let build = build.clone();
-            self.validate_build(&build)?;
-            if self.runtime.evaluator.roll_mode == RollMode::Imported {
-                self.validate_roll_identity(&build)?;
-                self.runtime
-                    .replace_imported_rolls(&build)
-                    .map_err(SessionError::Evaluator)?;
-            }
+            self.install_candidate_rolls(&build)?;
             self.current = build;
             self.commit_invalidation(Invalidation {
                 character: true,
@@ -1302,10 +1328,8 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
                 devotions: true,
                 ..Invalidation::default()
             });
-            // Search owns its evaluator today and may have evaluated a
-            // changed imported candidate against the old fallback map. The
-            // session's adopted result is always recomputed through the
-            // authoritative runtime identity before it is returned.
+            // Keep the session's adopted build and runtime identity aligned,
+            // then refresh the first returned result from the same path.
             let result = self.evaluate()?;
             if let Some((_, _, returned)) = outcome.builds.first_mut() {
                 *returned = result;
