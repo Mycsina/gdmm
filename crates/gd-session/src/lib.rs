@@ -1931,6 +1931,16 @@ mod tests {
         )
         .unwrap();
         assert_complete_result_identity(&expected, &session.evaluate().unwrap(), "imported");
+        let original_rolls = session.current().rolls.clone();
+        // An equipped item without a seed is a valid BuildSpec input: it
+        // means nominal stats. The session must not accidentally retain the
+        // baseline's imported map while evaluating that candidate.
+        session.replace_imported_rolls(BTreeMap::new()).unwrap();
+        assert!(session.runtime().evaluator.imported_slot_rolls.is_empty());
+        session
+            .replace_imported_rolls(original_rolls.clone())
+            .unwrap();
+        assert_eq!(session.current().rolls, original_rolls);
         for mutation in [
             Mutation::Prefix {
                 slot: Slot::Ring1,
@@ -2068,6 +2078,36 @@ mod tests {
             &expected_rolls,
             &session.evaluate().unwrap(),
             "imported roll replacement",
+        );
+
+        let mut improve_config =
+            instance.search_config(std::time::Duration::from_secs(1), 91, false);
+        improve_config.roll_mode = RollMode::Imported;
+        improve_config.budget_evals = Some(8);
+        let improved = session.improve(improve_config).unwrap();
+        assert!(improved.work.full_evaluator_requests > 0);
+        let current = session.current().clone();
+        let independent = EvaluationRuntime::from_model(
+            &model.trees,
+            &model.items,
+            &devotions,
+            &model.vocab,
+            0xfeed_beef,
+            RollMode::Imported,
+            &current,
+        )
+        .unwrap();
+        let cfg = CharConfig::from_allocations(current.level, current.attributes, current.mastery);
+        let expected_after_improve = independent.evaluator().evaluate_target(
+            &current,
+            current.main_skill.as_deref(),
+            &instance.target,
+            &cfg,
+        );
+        assert_complete_result_identity(
+            &expected_after_improve,
+            &session.evaluate().unwrap(),
+            "imported improve roll identity",
         );
     }
 
