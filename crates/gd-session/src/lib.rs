@@ -85,6 +85,13 @@ impl<'a> EvaluationRuntime<'a> {
         &self.evaluator
     }
 
+    /// Configure the existing score-path proc-credit switch for operation
+    /// delegates. This is an interaction setting; it does not alter search
+    /// or evaluator semantics.
+    pub fn set_proc_credit_enabled(&mut self, enabled: bool) {
+        self.evaluator.cache.set_proc_credit_enabled(enabled);
+    }
+
     pub fn data_fingerprint(&self) -> u64 {
         self.evaluator.data_fingerprint
     }
@@ -163,6 +170,10 @@ impl<'a> EvaluationRuntime<'a> {
             bonus_cache: Default::default(),
         };
         fork.build_index();
+        // Preserve the existing score-path switch when an operation obtains
+        // its evaluator fork through the persistent runtime.
+        fork.cache
+            .set_proc_credit_enabled(e.cache.proc_credit_enabled());
         fork
     }
 }
@@ -526,6 +537,7 @@ pub struct EvaluationSession<'r, 'a> {
     cached: Option<CachedEvaluation>,
     comparisons: BTreeMap<String, NamedComparison>,
     baseline_revision: RevisionKey,
+    last_improve_telemetry: Option<gd_search::search::SearchTelemetry>,
 }
 
 /// Optional interaction instrumentation. Search remains the owner of the
@@ -611,6 +623,7 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
             cached: None,
             comparisons: BTreeMap::new(),
             baseline_revision: RevisionKey::default(),
+            last_improve_telemetry: None,
         };
         session
             .runtime
@@ -621,6 +634,9 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
     }
 
     pub fn runtime(&self) -> &EvaluationRuntime<'a> {
+        self.runtime
+    }
+    pub fn runtime_mut(&mut self) -> &mut EvaluationRuntime<'a> {
         self.runtime
     }
     pub fn baseline(&self) -> &Build {
@@ -669,6 +685,13 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
     }
     pub fn comparisons(&self) -> &BTreeMap<String, NamedComparison> {
         &self.comparisons
+    }
+
+    /// Telemetry from the most recent delegated improve operation. Search
+    /// remains the owner of the telemetry schema; this accessor only exposes
+    /// the operation result for CLI presentation.
+    pub fn last_improve_telemetry(&self) -> Option<&gd_search::search::SearchTelemetry> {
+        self.last_improve_telemetry.as_ref()
     }
 
     fn rules(&self) -> DevotionRules<'a> {
@@ -1257,12 +1280,43 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         )
     }
 
+    /// Build the existing archive projection for a result produced under the
+    /// session context. Archive ownership remains with the calling
+    /// operation; this only centralizes the evaluator/context projection.
+    pub fn archive_point_for_result(
+        &self,
+        build: &Build,
+        result: &BuildResult,
+    ) -> gd_search::archive::ArchivePoint {
+        let rotation = self.context.rotation.clone().or_else(|| {
+            self.context
+                .execution
+                .as_ref()
+                .map(|profile| gd_rotation::RotationConfig::for_profile(profile.clone()))
+        });
+        self.archive_point_for(build, result, rotation.as_ref())
+    }
+
     /// Compare the current build with a candidate using existing archive
     /// point and `ActionableDelta` construction.
     pub fn compare_named(
         &mut self,
         name: impl Into<String>,
         candidate: Build,
+    ) -> Result<&NamedComparison, SessionError> {
+        self.compare_named_with_practical(name, candidate, None)
+    }
+
+    /// Compare the current build with a candidate and optionally attach an
+    /// already-measured practical-DPS pair. Search-owned operations can keep
+    /// their existing practical execution measurement while routing the
+    /// semantic comparison and candidate-local roll identity through the
+    /// session. The optional value does not change any evaluator result.
+    pub fn compare_named_with_practical(
+        &mut self,
+        name: impl Into<String>,
+        candidate: Build,
+        practical: Option<gd_search::delta::PracticalDpsPair>,
     ) -> Result<&NamedComparison, SessionError> {
         let name = name.into();
         let baseline_result = self.evaluate()?;
@@ -1325,7 +1379,7 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
             // evaluator-derived distance/confidence inputs.
             self.runtime.evaluator.imported_slot_rolls = original_imported_rolls;
         }
-        let delta = gd_search::delta::ActionableDelta::from_evaluated(
+        let delta = gd_search::delta::ActionableDelta::from_evaluated_with_practical(
             self.runtime.evaluator(),
             &self.current,
             &baseline_result,
@@ -1337,6 +1391,7 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
             comparison_rotation.as_ref(),
             self.current.main_skill.as_deref(),
             candidate.main_skill.as_deref(),
+            practical,
         );
         self.comparisons.insert(
             name.clone(),
@@ -1364,9 +1419,9 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
             armor: config.enemy_armor,
             absorption: config.enemy_absorption,
             freeze_eligible: config.enemy_freeze_eligible,
-            // Search's selected target is a single target. Pack size is
-            // intentionally not taken from SearchConfig's clear metadata.
-            pack_size: 1.0,
+            // Preserve the operation's complete target, including clear
+            // metadata, when validating a CLI-provided search context.
+            pack_size: config.enemy_pack_size,
             pack_radius: config.enemy_pack_radius,
         };
         if operation_target != self.context.target {
@@ -1450,10 +1505,12 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         let items = ev.items;
         let mut engine = gd_search::search::SearchEngine::try_new(ev, config)
             .map_err(SessionError::Evaluator)?;
+        engine.enable_result_timing();
         if options.action_observations {
             engine.enable_action_observations();
         }
         let outcome = engine.run(items);
+        self.last_improve_telemetry = Some(engine.telemetry_snapshot());
         if let Some((_, build, _)) = outcome.builds.first() {
             self.validate_build(build)?;
             self.current = build.clone();

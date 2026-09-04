@@ -8,7 +8,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 use gd_cli::study;
 use gd_data::{arc, arz, tags};
 use gd_search::ablation::{DevotionAblation, MasteryAblation, SkillAblation, SlotAblation};
-use gd_session::{EvaluationRuntime, EvaluationSession, SessionContext};
+use gd_session::{EvaluationRuntime, EvaluationSession, SessionAssumptions, SessionContext};
 
 mod archetypes;
 pub(crate) mod campaign;
@@ -1494,6 +1494,40 @@ where
     let mut session =
         EvaluationSession::new(&mut runtime, build, context, policy).map_err(anyhow::Error::msg)?;
     f(&mut session)
+}
+
+/// Render the shared semantic assumptions used by workflow commands. The
+/// evaluator/result layers still own confidence and approximation detail;
+/// this block names the target, execution, policy, roll identity, and data
+/// provenance that surround those result-specific reports.
+fn render_session_assumptions(assumptions: &SessionAssumptions) -> String {
+    let execution = assumptions
+        .execution
+        .as_ref()
+        .map(|profile| format!("profile {profile:?}"))
+        .or_else(|| {
+            assumptions
+                .rotation
+                .as_ref()
+                .map(|rotation| format!("custom rotation {rotation:?}"))
+        })
+        .unwrap_or_else(|| "static".to_string());
+    let policy = assumptions
+        .policy_change_budgets
+        .as_ref()
+        .map(|budgets| format!("compiled (change budgets {budgets:?})"))
+        .unwrap_or_else(|| "none".to_string());
+    format!(
+        "session assumptions:\n  target: resists {:?}, DA {}, armor {}, absorption {}\n  execution: {execution}\n  policy: {policy}\n  roll mode: {} (identity {})\n  provenance: data fingerprint {} evaluator identity {}\n",
+        assumptions.target.resists,
+        assumptions.target.da,
+        assumptions.target.armor,
+        assumptions.target.absorption,
+        assumptions.roll_mode.label(),
+        assumptions.roll_identity,
+        assumptions.data_fingerprint,
+        assumptions.evaluator_semantic_identity,
+    )
 }
 
 /// Load the store (hashed for the provenance block) and build the typed
@@ -4926,7 +4960,7 @@ fn run_improve_with_profile(
 ) -> Result<ImproveRun> {
     use gd_model::build_policy::{PolicyCompile, UserPolicy, compile, parse_subsystems};
     use gd_search::archive::{ArchiveConfig, ArchiveEntry, ImprovementFile, ImprovementFront};
-    use gd_search::search::{Objective, SearchConfig, SearchEngine};
+    use gd_search::search::{Objective, SearchConfig};
 
     let ImproveOptions {
         seconds,
@@ -5035,14 +5069,17 @@ fn run_improve_with_profile(
     } else {
         gd_model::rolls::RollMode::Imported
     };
-    let data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
-    let mut evaluator = new_evaluator(&trees, &items, &vocab, &devotions);
-    evaluator.data_fingerprint = data_fingerprint;
-    evaluator.roll_mode = roll_mode;
-    if no_proc_credit {
-        evaluator.cache.set_proc_credit_enabled(false);
+    if roll_mode == gd_model::rolls::RollMode::Nominal
+        && !build.gear.items.is_empty()
+        && raw
+            .get("rolls")
+            .and_then(serde_json::Value::as_object)
+            .is_none_or(|rolls| rolls.is_empty())
+    {
+        eprintln!(
+            "warning: improve spec has no imported roll seeds; nominal values apply to equipped gear"
+        );
     }
-    attach_imported_rolls(&mut evaluator, &build, &items, &vocab)?;
     let archive_config = ArchiveConfig::default();
     let effective_profile = execution_profile;
     let rotation = effective_profile
@@ -5059,6 +5096,7 @@ fn run_improve_with_profile(
     let frontier_cost_weights = use_product_frontier
         .then(|| change_cost_weights_from_spec(&raw, change_cost))
         .transpose()?;
+    let search_rotation = rotation.clone();
     let cfg = SearchConfig {
         classes: build.classes,
         main_skill: Some(main_skill.clone()),
@@ -5082,7 +5120,7 @@ fn run_improve_with_profile(
         skill_budget: None,
         attribute_budget: None,
         devotion_budget: None,
-        rotation,
+        rotation: search_rotation.clone(),
         execution_profiles: effective_profile
             .map(|profile| {
                 vec![
@@ -5110,40 +5148,77 @@ fn run_improve_with_profile(
         init_budget_seconds: Some((seconds as f64 * 0.2).min(60.0)),
         locked_items: Vec::new(),
         item_pool: None,
-        policy: Some(policy),
+        policy: Some(policy.clone()),
         improve_subsystems: selected.as_ref().map(|set| set.iter().copied().collect()),
     };
     cfg.validate_frontier().map_err(anyhow::Error::msg)?;
-    let mut engine = SearchEngine::try_new(evaluator, cfg).map_err(anyhow::Error::msg)?;
-    engine.set_dispatch_path(dispatch.name());
-    engine.enable_result_timing();
-    let build = engine.normalize_build_for_evaluation(&build);
-
-    // Evaluate the pristine baseline once. It stays outside the candidate
-    // archive and remains visible even when no improvement exists.
-    let baseline_outcome = engine.evaluate_once(&build);
-    let baseline_point = engine
-        .archive_point_for_build(&build, &baseline_outcome)
+    let context = gd_session::SessionContext {
+        target,
+        rotation: search_rotation.clone(),
+        execution_profiles: cfg.execution_profiles.clone(),
+        execution_aggregation: cfg.execution_aggregation,
+        execution_primary_target: cfg.execution_primary_target.clone(),
+        execution_primary: cfg.execution_primary.clone(),
+        execution_floor: cfg.execution_floor,
+        ..Default::default()
+    };
+    let fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
+    let mut runtime = EvaluationRuntime::from_model(
+        &trees,
+        &items,
+        &devotions,
+        &vocab,
+        fingerprint,
+        roll_mode,
+        &build,
+    )
+    .map_err(anyhow::Error::msg)?;
+    runtime.set_proc_credit_enabled(!no_proc_credit);
+    // The session owns the improve operation boundary. Front/archive state
+    // remains below this point in the CLI, exactly as before.
+    let (baseline_result, outcome, telemetry, assumptions) = {
+        let mut session = EvaluationSession::new(
+            &mut runtime,
+            build.clone(),
+            context.clone(),
+            Some(policy.clone()),
+        )
         .map_err(anyhow::Error::msg)?;
-    let baseline_hash = baseline_outcome
-        .hash
-        .unwrap_or_else(|| engine.ev.build_hash(&build));
+        let baseline_result = session.evaluate().map_err(anyhow::Error::msg)?;
+        let assumptions = session.assumptions();
+        let outcome = session
+            .improve_with_options(cfg, gd_session::ImproveOptions::default())
+            .map_err(anyhow::Error::msg)?;
+        let mut telemetry = session
+            .last_improve_telemetry()
+            .cloned()
+            .unwrap_or_default();
+        telemetry.dispatch_path = Some(dispatch.name().to_string());
+        (baseline_result, outcome, telemetry, assumptions)
+    };
+    print!("{}", render_session_assumptions(&assumptions));
+    let baseline_hash = runtime.evaluator().build_hash(&build);
+    let baseline_point = {
+        let session = EvaluationSession::new(
+            &mut runtime,
+            build.clone(),
+            context.clone(),
+            Some(policy.clone()),
+        )
+        .map_err(anyhow::Error::msg)?;
+        session.archive_point_for_result(&build, &baseline_result)
+    };
     let baseline_entry = ArchiveEntry {
         hash: baseline_hash,
         build: build.clone(),
         point: baseline_point,
     };
     let mut front = ImprovementFront::new(archive_config, baseline_entry);
-    let outcome = engine.run(&items);
     // C3 practical DPS is a post-search diagnostic. It must be available
     // even when the search used static or another execution profile.
     let practical_rotation = gd_rotation::RotationConfig::for_profile(
         gd_model::execution::ExecutionProfile::preset("practical").unwrap(),
     );
-    let search_rotation = engine.cfg.rotation.clone();
-    engine.cfg.rotation = Some(practical_rotation.clone());
-    let practical_baseline_outcome = engine.evaluate_once(&build);
-    engine.cfg.rotation = search_rotation.clone();
     let mut filtered = 0usize;
     let mut mixed_roll_warnings = 0usize;
     let mut deltas = std::collections::HashMap::new();
@@ -5152,37 +5227,74 @@ fn run_improve_with_profile(
     let mut stamps: std::collections::BTreeMap<u64, std::time::Duration> = Default::default();
     let mut rejections = RejectionCounts::default();
     let mut archive_entries = outcome.archive;
+    let mut needs_projection = false;
     // Optimize mode has a narrow addon result and does not populate the
     // general archive. Convert its final build into the C1 front here.
     if archive_entries.is_empty() {
+        needs_projection = true;
         archive_entries = outcome
             .builds
             .into_iter()
-            .filter_map(|(_, candidate, _)| {
-                let candidate_outcome = engine.evaluate_once(&candidate);
-                let point = match engine.archive_point_for_build(&candidate, &candidate_outcome) {
-                    Ok(point) => point,
-                    Err(error) => {
-                        eprintln!("filtered candidate: {error}");
-                        return None;
-                    }
-                };
-                Some(ArchiveEntry {
-                    hash: candidate_outcome
-                        .hash
-                        .unwrap_or_else(|| engine.ev.build_hash(&candidate)),
-                    build: candidate,
-                    point,
-                })
+            .map(|(_, candidate, _)| ArchiveEntry {
+                hash: 0,
+                build: candidate,
+                point: baseline_point.clone(),
             })
             .collect();
     }
+    let candidate_builds: Vec<_> = archive_entries
+        .iter()
+        .map(|entry| entry.build.clone())
+        .collect();
+    // Measure the existing post-search practical profile through a second
+    // session context. This keeps the profile explicit while leaving the
+    // search operation and front ownership outside the session.
+    let practical_context = gd_session::SessionContext {
+        target,
+        rotation: Some(practical_rotation.clone()),
+        ..Default::default()
+    };
+    let practical_pairs = {
+        let mut practical_session = EvaluationSession::new(
+            &mut runtime,
+            build.clone(),
+            practical_context,
+            Some(policy.clone()),
+        )
+        .map_err(anyhow::Error::msg)?;
+        let practical_baseline = practical_session
+            .evaluate()
+            .map_err(anyhow::Error::msg)?
+            .dps_total();
+        let mut pairs = std::collections::HashMap::new();
+        for candidate in &candidate_builds {
+            let hash = practical_session
+                .runtime()
+                .evaluator()
+                .build_hash(candidate);
+            let name = format!("practical-{hash}");
+            let comparison = practical_session
+                .compare_named(name, candidate.clone())
+                .map_err(anyhow::Error::msg)?
+                .candidate
+                .clone();
+            pairs.insert(
+                hash,
+                gd_search::delta::PracticalDpsPair {
+                    current: practical_baseline,
+                    candidate: comparison.dps_total(),
+                },
+            );
+        }
+        pairs
+    };
+    let mut comparison_session =
+        EvaluationSession::new(&mut runtime, build.clone(), context, Some(policy.clone()))
+            .map_err(anyhow::Error::msg)?;
     for entry in archive_entries {
-        let candidate = engine.normalize_build_for_evaluation(&entry.build);
-        if let Some(report) = engine
-            .policy_report(&candidate)
-            .filter(|report| !report.is_ok())
-        {
+        let candidate = entry.build.clone();
+        let report = policy.validate(&candidate, &items, &trees, &devotions.constellations);
+        if !report.is_ok() {
             filtered += 1;
             rejections.policy += 1;
             if rejections.first_policy_detail.is_none() {
@@ -5205,50 +5317,30 @@ fn run_improve_with_profile(
                 mixed_roll_warning(&changed_roll_slots, candidate.rolls.len())
             );
         }
-        // Re-evaluate the normalized build before insertion. This keeps the
-        // build, hash, point, and C3 delta from using different roll states.
-        let candidate_outcome = engine.evaluate_once(&candidate);
-        let candidate_point = if candidate == entry.build {
+        // Re-evaluate through the session before insertion. This keeps the
+        // build, hash, point, and comparison from using different contexts.
+        let hash = comparison_session
+            .runtime()
+            .evaluator()
+            .build_hash(&candidate);
+        let name = format!("improve-{hash}");
+        let practical = practical_pairs.get(&hash).copied();
+        let comparison = comparison_session
+            .compare_named_with_practical(name, candidate.clone(), practical)
+            .map_err(anyhow::Error::msg)?
+            .clone();
+        let candidate_outcome = comparison.candidate.clone();
+        let candidate_point = if !needs_projection && candidate == entry.build {
             entry.point
         } else {
-            match engine.archive_point_for_build(&candidate, &candidate_outcome) {
-                Ok(point) => point,
-                Err(error) => {
-                    filtered += 1;
-                    if rejections.first_projection_detail.is_none() {
-                        rejections.first_projection_detail = Some(error.to_string());
-                    }
-                    rejections.projection += 1;
-                    eprintln!("filtered candidate: {error}");
-                    continue;
-                }
-            }
+            comparison_session.archive_point_for_result(&candidate, &candidate_outcome)
         };
         let entry = ArchiveEntry {
-            hash: candidate_outcome
-                .hash
-                .unwrap_or_else(|| engine.ev.build_hash(&candidate)),
+            hash,
             build: candidate.clone(),
             point: candidate_point,
         };
-        engine.cfg.rotation = Some(practical_rotation.clone());
-        let practical_candidate_outcome = engine.evaluate_once(&candidate);
-        engine.cfg.rotation = search_rotation.clone();
-        let practical = gd_search::delta::PracticalDpsPair {
-            current: practical_baseline_outcome.result.dps_total(),
-            candidate: practical_candidate_outcome.result.dps_total(),
-        };
-        let delta = engine.actionable_delta_with_practical(
-            &build,
-            &baseline_outcome,
-            baseline_point,
-            &candidate,
-            &candidate_outcome,
-            candidate_point,
-            search_rotation.as_ref(),
-            search_rotation.as_ref(),
-            Some(practical),
-        );
+        let delta = comparison.delta;
         let hash = entry.hash;
         match front.insert(entry) {
             Err(gd_search::archive::ImprovementRejection::BaselineDominated) => {
@@ -5352,7 +5444,7 @@ fn run_improve_with_profile(
         cache_hits: outcome.cache_stats.total_hits(),
         cache_requests: outcome.cache_stats.total_requests(),
         first_feasible_secs: outcome.first_feasible.map(|d| d.as_secs_f32()),
-        telemetry: engine.telemetry_snapshot(),
+        telemetry,
         deltas,
         timing,
     })
@@ -7763,13 +7855,7 @@ fn evaluate_spec_file(
             }
             print_survival_scores(&report.scores);
         }
-        // Keep the loaded identity visible at the workflow boundary. The
-        // existing provenance block remains printed by load_model; this line
-        // ties the result to the exact evaluator identity used by session.
-        println!(
-            "session assumptions: data fingerprint {} evaluator identity {}",
-            assumptions.data_fingerprint, assumptions.evaluator_semantic_identity
-        );
+        print!("{}", render_session_assumptions(&assumptions));
         Ok(())
     })
 }
@@ -12390,6 +12476,41 @@ mod tests {
         )
         .unwrap();
         assert_eq!(format!("{standalone:?}"), format!("{actual:?}"));
+    }
+
+    #[test]
+    fn nominal_improve_uses_session_named_delta_and_preserves_policy_context() {
+        let mut raw = tiny_spec();
+        raw["policy"] = serde_json::json!({"skills": {"frozen_to_baseline": false}});
+        let run = run_improve(raw, tiny_loaded_model(false), 1, 1, None, None, None).unwrap();
+        let candidates = run.front.ordered_candidates();
+        assert!(!candidates.is_empty());
+        assert_eq!(run.deltas.len(), candidates.len());
+        assert!(run.deltas.values().all(|delta| {
+            delta.metrics.dps.current.is_some()
+                && delta.metrics.dps.candidate.is_some()
+                && delta.confidence.absolute != ""
+        }));
+        assert_eq!(run.telemetry.dispatch_path.as_deref(), Some("alns"));
+    }
+
+    #[test]
+    fn imported_improve_returns_the_session_unsupported_operation() {
+        let error = run_improve(
+            tiny_rolled_spec(),
+            tiny_loaded_model(false),
+            1,
+            1,
+            None,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("session operation improve is not supported")
+        );
     }
 
     #[test]
