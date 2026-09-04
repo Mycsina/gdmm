@@ -2794,6 +2794,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(outcome.chains.len(), direct.chains.len());
+        assert!(outcome.shared_stats.attempts > 0);
+        assert!(direct.shared_stats.attempts > 0);
         assert_eq!(outcome.shared_stats.inserts, direct.shared_stats.inserts);
         assert_eq!(
             outcome.discovered.entries().len(),
