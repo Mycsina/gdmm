@@ -17,8 +17,9 @@ checks the selected alternative against an independently constructed
 - candidate DPS delta;
 - repair tier;
 - imported-roll mode and candidate-local roll reconstruction;
-- owned candidate identity;
-- `gdmm-gear-swap` report format.
+- owned candidate identity, source, and every stored seed/record field;
+- the complete structured alternative and top-level `gdmm-gear-swap` report
+  schema.
 
 The existing session fixture suite separately compares static and complete
 custom-rotation results with standalone evaluator results, and checks imported
@@ -28,8 +29,9 @@ is required for these checks.
 The explain path performs the same session baseline evaluation for static and
 complete custom rotation contexts, then compares it to the existing ablation
 baseline with `first_disagreement`. Its ablation candidate pools, honesty
-checks, and report remain operation-owned. Session assumptions are rendered
-through the shared presentation helper.
+checks, and report remain operation-owned. Session assumptions, including the
+actual result confidence/approximation report, are rendered through the shared
+presentation helper.
 
 `explain` now rejects a spec containing imported roll seeds with the typed
 `SessionError::UnsupportedOperation` value `explain imported-roll ablation`.
@@ -39,10 +41,14 @@ never silently evaluates imported input as nominal.
 
 ## Intentional exclusions
 
-- `why` is a stat/provenance diagnostic. It does not represent a loaded build
-  workflow and remains outside `EvaluationSession`.
-- `optimize` is a specialized addon search. Its result ownership and
-  imported-versus-nominal semantics remain operation-specific; it is not
+- `why` is a stat/provenance diagnostic. It reuses session construction for
+  the parsed build, target, roll identity, provenance, and baseline assumptions
+  before invoking its specialized source query. It has no typed mutation or
+  front/archive ownership, so it does not become a session operation.
+- `optimize` is a specialized addon search. The session owns its parsed build,
+  target/roll context, assumptions, and baseline; a forked evaluator is passed
+  to the operation-owned `SearchEngine`. Candidate mutation, imported-roll
+  behavior, front, and archive ownership remain operation-specific; it is not
   rewritten as nominal session improve.
 - `search` and `discover` create builds or skeletons from scratch. Their
   candidate pools, stage budgets, search state, and archives remain owned by

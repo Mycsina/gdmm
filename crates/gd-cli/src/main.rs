@@ -1605,6 +1605,24 @@ fn projection_search_config(
         policy: cfg.policy.clone(),
         improve_subsystems: cfg.improve_subsystems.clone(),
     })
+
+/// Render shared assumptions together with the actual confidence report for
+/// one completed result. Confidence and approximation remain evaluator-owned
+/// facts; this helper only makes them available at the common CLI boundary.
+fn render_session_result_assumptions(
+    assumptions: &SessionAssumptions,
+    evaluator: &gd_evaluator::build::Evaluator<'_>,
+    build: &gd_model::build_spec::Build,
+    main_skill: Option<&str>,
+    result: &gd_evaluator::build::BuildResult,
+) -> String {
+    let confidence = gd_evaluator::confidence::ConfidenceReport::new(
+        gd_evaluator::confidence::build_confidence_components(evaluator, build, main_skill, result),
+    );
+    let mut out = render_session_assumptions(assumptions);
+    out.push_str("confidence and approximation:\n");
+    out.push_str(&confidence.render());
+    out
 }
 
 /// Load the store (hashed for the provenance block) and build the typed
@@ -4385,15 +4403,32 @@ fn optimize(
             "warning: the spec carries no main skill; dps evaluates to 0 (patch \"main_skill\" into the spec or re-import with --main-skill)"
         );
     }
-    let mut evaluator = new_evaluator(&trees, &items, &vocab, &devotions);
-    evaluator.data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
-    evaluator.roll_mode = roll_mode;
-    // Attach the spec's reconstructed slot rolls before the build moves into
-    // the config (the evaluator must see them for every evaluation).
-    attach_imported_rolls(&mut evaluator, &build, &items, &vocab)?;
+    let context = SessionContext {
+        target,
+        ..SessionContext::default()
+    };
+    let fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
+    let mut runtime = EvaluationRuntime::from_model(
+        &trees,
+        &items,
+        &devotions,
+        &vocab,
+        fingerprint,
+        roll_mode,
+        &build,
+    )
+    .map_err(anyhow::Error::msg)?;
+    let (baseline_result, assumptions, evaluator) = {
+        let mut session = EvaluationSession::new(&mut runtime, build.clone(), context, None)
+            .map_err(anyhow::Error::msg)?;
+        let baseline_result = session.evaluate().map_err(anyhow::Error::msg)?;
+        let assumptions = session.assumptions();
+        let evaluator = session.runtime().fork_evaluator();
+        (baseline_result, assumptions, evaluator)
+    };
     let cfg = SearchConfig {
         classes: build.classes,
-        main_skill,
+        main_skill: main_skill.clone(),
         budget_evals: None,
         objective: Objective::Dps,
         baseline: gd_search::search::Baseline::default(),
@@ -4427,7 +4462,7 @@ fn optimize(
         frontier_cost_weights: None,
         frontier_baseline: None,
         diverse: None,
-        initial_build: Some(build),
+        initial_build: Some(build.clone()),
         preserve_initial_build: false,
         init_budget_seconds: None,
         locked_items: Vec::new(),
@@ -4436,19 +4471,24 @@ fn optimize(
         improve_subsystems: None,
     };
     let mut engine = SearchEngine::try_new(evaluator, cfg).map_err(anyhow::Error::msg)?;
+    print!(
+        "{}",
+        render_session_result_assumptions(
+            &assumptions,
+            &engine.ev,
+            &build,
+            main_skill.as_deref(),
+            &baseline_result,
+        )
+    );
     println!(
         "optimize {} (gear/skills/devotions/attributes fixed; addon layer searched) budget {}s",
         spec_path.display(),
         seconds
     );
     println!(
-        "roll mode: {} ({} slot rolls reconstructed)",
-        roll_mode.label(),
+        "slot rolls reconstructed: {}",
         engine.ev.imported_slot_rolls.len()
-    );
-    println!(
-        "target: resists {:?}, DA {}, armor {}, absorption {}",
-        target.resists, target.da, target.armor, target.absorption
     );
     println!(
         "constraints: {:?}, effective resists >= {:.0}",
@@ -4461,6 +4501,13 @@ fn optimize(
     let Some(report) = &outcome.optimize else {
         bail!("optimize mode produced no report");
     };
+    if (report.baseline_dps - baseline_result.dps_total()).abs() > 1e-3 {
+        bail!(
+            "session/optimize baseline disagreement: {} vs {}",
+            baseline_result.dps_total(),
+            report.baseline_dps
+        );
+    }
     let (_, final_build, result) = &outcome.builds[0];
     for (slot, path) in &report.unresolved_gear {
         eprintln!(
@@ -4482,7 +4529,8 @@ fn optimize(
     let cr = engine.constraint_report(&out);
     println!(
         "\n== before ==\ndps {:.0}  constraint violations {}  (spec as imported)",
-        report.baseline_dps, report.baseline_violations
+        baseline_result.dps_total(),
+        report.baseline_violations
     );
     println!(
         "== after ==\ndps {:.0}  ({:+.0} vs before)",
@@ -9549,15 +9597,58 @@ fn why_stat(game_dir: &std::path::Path, spec_path: &std::path::Path, stat: &str)
         items,
         devotions,
     } = load_model(game_dir)?;
-    let (build, _main_skill, _target, char_cfg) =
+    let (build, _main_skill, target, char_cfg) =
         parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions)?;
-    let mut ev = new_evaluator(&trees, &items, &vocab, &devotions);
-    ev.data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
-    let provenance = gd_evaluator::ledger::stat_provenance(&ev, &build, &char_cfg, stat);
-    print!(
-        "{}",
-        gd_evaluator::ledger::render_stat_provenance(&provenance)
+    let roll_mode = if spec
+        .get("rolls")
+        .and_then(|v| v.as_object())
+        .is_some_and(|rolls| !rolls.is_empty())
+    {
+        gd_model::rolls::RollMode::Imported
+    } else {
+        gd_model::rolls::RollMode::Nominal
+    };
+    let fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
+    let mut runtime = EvaluationRuntime::from_model(
+        &trees,
+        &items,
+        &devotions,
+        &vocab,
+        fingerprint,
+        roll_mode,
+        &build,
+    )
+    .map_err(anyhow::Error::msg)?;
+    let (baseline, assumptions, provenance) = {
+        let mut session = EvaluationSession::new(
+            &mut runtime,
+            build.clone(),
+            SessionContext {
+                target,
+                ..SessionContext::default()
+            },
+            None,
+        )
+        .map_err(anyhow::Error::msg)?;
+        let baseline = session.evaluate().map_err(anyhow::Error::msg)?;
+        let assumptions = session.assumptions();
+        let provenance = gd_evaluator::ledger::stat_provenance(
+            session.runtime().evaluator(),
+            &build,
+            &char_cfg,
+            stat,
+        );
+        (baseline, assumptions, provenance)
+    };
+    let mut output = render_session_result_assumptions(
+        &assumptions,
+        runtime.evaluator(),
+        &build,
+        _main_skill.as_deref(),
+        &baseline,
     );
+    output.push_str(&gd_evaluator::ledger::render_stat_provenance(&provenance));
+    print!("{}", output);
     Ok(())
 }
 
@@ -9668,12 +9759,15 @@ fn explain(
             "round-trip honesty: {} states verified against a full re-evaluation — all consistent",
             report.verified_states
         );
-        println!(
-            "session assumptions: target {:?} roll {} data fingerprint {} evaluator identity {}",
-            assumptions.target,
-            assumptions.roll_mode.label(),
-            assumptions.data_fingerprint,
-            assumptions.evaluator_semantic_identity
+        print!(
+            "{}",
+            render_session_result_assumptions(
+                &assumptions,
+                session.runtime().evaluator(),
+                session.current(),
+                main_skill.as_deref(),
+                &session_base,
+            )
         );
         if main_skill.is_none() {
             eprintln!(
@@ -12619,6 +12713,162 @@ mod tests {
         )
         .unwrap();
         assert_eq!(format!("{standalone:?}"), format!("{actual:?}"));
+    }
+
+    #[test]
+    fn optimize_session_baseline_matches_standalone_nominal_and_imported() {
+        for (spec, roll_mode) in [
+            (tiny_spec(), gd_model::rolls::RollMode::Nominal),
+            (tiny_rolled_spec(), gd_model::rolls::RollMode::Imported),
+        ] {
+            let mut standalone_model = tiny_loaded_model(false);
+            let (standalone_build, main_skill, target, char_cfg) = parse_build_spec(
+                &spec,
+                &standalone_model.store,
+                &mut standalone_model.vocab,
+                &mut standalone_model.trees,
+                &standalone_model.items,
+                &standalone_model.devotions,
+            )
+            .unwrap();
+            let standalone = {
+                let mut evaluator = new_evaluator(
+                    &standalone_model.trees,
+                    &standalone_model.items,
+                    &standalone_model.vocab,
+                    &standalone_model.devotions,
+                );
+                evaluator.roll_mode = roll_mode;
+                if roll_mode == gd_model::rolls::RollMode::Imported {
+                    attach_imported_rolls(
+                        &mut evaluator,
+                        &standalone_build,
+                        &standalone_model.items,
+                        &standalone_model.vocab,
+                    )
+                    .unwrap();
+                }
+                evaluator.evaluate_target(
+                    &standalone_build,
+                    main_skill.as_deref(),
+                    &target,
+                    &char_cfg,
+                )
+            };
+
+            let mut session_model = tiny_loaded_model(false);
+            let (build, session_main, session_target, _) = parse_build_spec(
+                &spec,
+                &session_model.store,
+                &mut session_model.vocab,
+                &mut session_model.trees,
+                &session_model.items,
+                &session_model.devotions,
+            )
+            .unwrap();
+            let actual = with_evaluation_session(
+                session_model,
+                build,
+                roll_mode,
+                SessionContext {
+                    target: session_target,
+                    ..SessionContext::default()
+                },
+                None,
+                |session| {
+                    assert_eq!(session.current().main_skill, session_main);
+                    session.evaluate().map_err(anyhow::Error::msg)
+                },
+            )
+            .unwrap();
+            assert_eq!(format!("{standalone:?}"), format!("{actual:?}"));
+        }
+    }
+
+    #[test]
+    fn why_stat_session_runtime_matches_standalone_provenance() {
+        for (spec, roll_mode) in [
+            (tiny_spec(), gd_model::rolls::RollMode::Nominal),
+            (tiny_rolled_spec(), gd_model::rolls::RollMode::Imported),
+        ] {
+            let mut standalone_model = tiny_loaded_model(false);
+            let (standalone_build, _, _target, char_cfg) = parse_build_spec(
+                &spec,
+                &standalone_model.store,
+                &mut standalone_model.vocab,
+                &mut standalone_model.trees,
+                &standalone_model.items,
+                &standalone_model.devotions,
+            )
+            .unwrap();
+            let standalone = {
+                let mut evaluator = new_evaluator(
+                    &standalone_model.trees,
+                    &standalone_model.items,
+                    &standalone_model.vocab,
+                    &standalone_model.devotions,
+                );
+                evaluator.roll_mode = roll_mode;
+                if roll_mode == gd_model::rolls::RollMode::Imported {
+                    attach_imported_rolls(
+                        &mut evaluator,
+                        &standalone_build,
+                        &standalone_model.items,
+                        &standalone_model.vocab,
+                    )
+                    .unwrap();
+                }
+                gd_evaluator::ledger::stat_provenance(
+                    &evaluator,
+                    &standalone_build,
+                    &char_cfg,
+                    "offensivePhysicalMin",
+                )
+            };
+
+            let mut session_model = tiny_loaded_model(false);
+            let (build, _, session_target, session_cfg) = parse_build_spec(
+                &spec,
+                &session_model.store,
+                &mut session_model.vocab,
+                &mut session_model.trees,
+                &session_model.items,
+                &session_model.devotions,
+            )
+            .unwrap();
+            let fingerprint =
+                gd_evaluator::hashes::hash_str(0, &session_model.store.provenance.fingerprint());
+            let mut runtime = EvaluationRuntime::from_model(
+                &session_model.trees,
+                &session_model.items,
+                &session_model.devotions,
+                &session_model.vocab,
+                fingerprint,
+                roll_mode,
+                &build,
+            )
+            .unwrap();
+            let mut session = EvaluationSession::new(
+                &mut runtime,
+                build.clone(),
+                SessionContext {
+                    target: session_target,
+                    ..SessionContext::default()
+                },
+                None,
+            )
+            .unwrap();
+            session.evaluate().unwrap();
+            let actual = gd_evaluator::ledger::stat_provenance(
+                session.runtime().evaluator(),
+                &build,
+                &session_cfg,
+                "offensivePhysicalMin",
+            );
+            assert_eq!(standalone.stat, actual.stat);
+            assert_eq!(standalone.total, actual.total);
+            assert_eq!(standalone.sources, actual.sources);
+        }
     }
 
     #[test]

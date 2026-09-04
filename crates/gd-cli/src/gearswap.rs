@@ -3123,9 +3123,29 @@ mod tests {
         .unwrap();
         let stash_raw = std::fs::read_to_string(&stash).unwrap();
         let pool = gd_search::item_pool::resolve_physical_pool(&stash_raw, &model.items).unwrap();
-        let candidate =
-            apply_physical(&baseline, Slot::Head, &pool.items[0], &model.items, true).unwrap();
+        let owned = &pool.items[0];
+        assert_eq!(
+            owned.source,
+            gd_model::inventory::InventorySource::Gdia {
+                db_sha256: "test".to_string(),
+                gdia_id: 0,
+            }
+        );
+        assert_eq!(report.stash.source_counts.get("Gdia"), Some(&1));
+        assert_eq!(report.stash.entries, 1);
+        assert_eq!(report.stash.resolved, 1);
+        assert_eq!(report.stash.included, 1);
+        let candidate = apply_physical(&baseline, Slot::Head, owned, &model.items, true).unwrap();
         assert!(!candidate.rolls.is_empty());
+        let expected_rolls =
+            gd_model::build_spec::imported_slot_rolls(&model.items, &model.vocab, &candidate)
+                .unwrap();
+        let head_seeds = candidate.rolls.get("Head").unwrap();
+        assert_eq!(head_seeds.item_seed, owned.item_seed);
+        assert_eq!(head_seeds.component_seed, owned.component_seed);
+        assert_eq!(head_seeds.augment_seed, owned.augment_seed);
+        assert_eq!(head_seeds.seed_rerolls, owned.seed_rerolls);
+        assert_eq!(head_seeds.affix_rerolls, owned.affix_rerolls);
         let rotation = gd_rotation::RotationConfig::for_profile(
             gd_model::execution::ExecutionProfile::preset("practical").unwrap(),
         );
@@ -3180,12 +3200,85 @@ mod tests {
         .into_iter()
         .next()
         .unwrap();
+        assert_eq!(
+            &*expected_runtime.evaluator().imported_slot_rolls,
+            &expected_rolls
+        );
         let dps = named.delta.metrics.dps;
         assert!((named.candidate.dps_total() - expected.dps_total()).abs() < 1e-4);
         assert!((head.baseline_dps - dps.current.unwrap()).abs() < 1e-4);
         assert!((alternative.dps_delta - dps.delta.unwrap()).abs() < 1e-4);
         assert_eq!(alternative.repair_tier, 0);
         assert!(!alternative.roll_uncertain);
+        assert_eq!(alternative.instance_id, owned.instance_id);
+        assert_eq!(alternative.item_seed, owned.item_seed);
+        assert_eq!(alternative.component_seed, owned.component_seed);
+        assert_eq!(alternative.augment_seed, owned.augment_seed);
+        assert_eq!(alternative.seed_rerolls, owned.seed_rerolls);
+        assert_eq!(alternative.affix_rerolls, owned.affix_rerolls);
+        assert_eq!(alternative.base, owned.base_record);
+        assert_eq!(alternative.prefix, owned.prefix_record);
+        assert_eq!(alternative.suffix, owned.suffix_record);
+        assert_eq!(alternative.component, owned.component_record);
+        assert_eq!(alternative.augment, owned.augment_record);
+        assert_eq!(alternative.relic_bonus, owned.relic_completion_bonus_record);
+        assert_eq!(alternative.ascended_affix, owned.ascended_affix_record);
+        assert_eq!(
+            alternative.ascended_affix_2h,
+            owned.ascended_affix_2h_record
+        );
+        assert_eq!(alternative.modifier, owned.modifier_record);
+        assert_eq!(alternative.transmute, owned.transmute_record);
+        let report_json = serde_json::to_value(&report).unwrap();
+        for key in [
+            "format",
+            "version",
+            "generated",
+            "execution_profile",
+            "stash",
+            "evaluations",
+            "repair_beam",
+            "pairs_capped",
+            "pairs_skipped_combinations",
+            "slots",
+            "best_pair",
+        ] {
+            assert!(report_json.get(key).is_some(), "missing report field {key}");
+        }
+        for key in [
+            "item",
+            "instance_id",
+            "base",
+            "prefix",
+            "suffix",
+            "component",
+            "augment",
+            "relic_bonus",
+            "ascended_affix",
+            "ascended_affix_2h",
+            "modifier",
+            "transmute",
+            "item_seed",
+            "component_seed",
+            "augment_seed",
+            "seed_rerolls",
+            "affix_rerolls",
+            "name",
+            "dps_delta",
+            "survival_delta",
+            "confidence_absolute",
+            "confidence_relative",
+            "roll_uncertain",
+            "repair_tier",
+            "secondary_changes",
+        ] {
+            assert!(
+                report_json["slots"][0]["alternatives"][0]
+                    .get(key)
+                    .is_some(),
+                "missing alternative field {key}"
+            );
+        }
         assert_eq!(report.format, "gdmm-gear-swap");
         let _ = std::fs::remove_file(&stash);
     }
