@@ -647,7 +647,6 @@ pub(crate) fn run_swap_with_repair_beam(
                         survival: point.value(gd_search::archive::Dimension::Survival),
                     },
                     outcome: tier0_outcome,
-                    point,
                     normalized: tier0_normalized,
                     repair_tier: 0,
                     secondary_changes: Vec::new(),
@@ -709,7 +708,6 @@ pub(crate) fn run_swap_with_repair_beam(
                     survival: point.value(gd_search::archive::Dimension::Survival),
                 },
                 outcome,
-                point,
                 normalized,
                 repair_tier: repaired.highest_tier,
                 secondary_changes: repaired.secondary_changes,
@@ -1167,7 +1165,6 @@ fn oracle_production_reachability(
 struct CandEval {
     scored: Scored,
     outcome: gd_search::search::EvalOutcome,
-    point: gd_search::archive::ArchivePoint,
     normalized: Build,
     repair_tier: u8,
     secondary_changes: Vec<String>,

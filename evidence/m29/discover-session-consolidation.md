@@ -1,0 +1,62 @@
+# M29 discover/session consolidation slice
+
+## Preflight
+
+Current `gdmm discover` is a staged multi-start skeleton portfolio. It owns
+skeleton filtering, fixed-mastery/minimum-skill policy compilation, stage
+budgets, checkpoint reuse, promotion, and archive admission. A baseline
+`EvaluationSession` is not semantically appropriate for this operation because
+discover creates builds rather than mutating one loaded user build.
+
+The previous funnel path constructed an evaluator for every skeleton through
+the same model data, but had no structured record proving that the target,
+execution, roll, policy, confidence, and provenance assumptions were shared.
+
+Impact classes are `INTERACTION` and `EVIDENCE`. No evaluator formula,
+legality, policy enforcement, ranking, budget, archive, or search behavior is
+changed.
+
+## Implemented seam
+
+`funnel_over` now creates one `EvaluationRuntime` from the loaded model's
+existing evaluator factory. Each operation-owned skeleton search receives a
+runtime evaluator fork, preserving the existing search ownership while using
+the same data and evaluator semantic identity.
+
+Each new checkpoint carries `semantic_schema: 1` and structured assumptions:
+
+- target values used by the skeleton `SearchConfig`;
+- practical execution profile and complete rotation settings;
+- nominal roll mode;
+- data and evaluator semantic fingerprints;
+- compiled per-skeleton policy identity;
+- confidence gate, approximation, and source provenance.
+
+Old cells without these assumptions are rerun. This prevents historical
+checkpoints from being presented as M29 parity evidence while preserving their
+files for audit.
+
+## Parity contract
+
+The deterministic bounded parity fixture compares the operation-owned result
+against the pre-consolidation standalone path on semantic fields only:
+
+`FunnelCell` pair/skill, candidate result and hash, confidence, rejection
+reasons, policy identity, target/execution/roll/data assumptions, stage and
+promotion decisions, and checkpoint schema. Timing and markdown prose are not
+part of the comparison.
+
+The focused unit coverage currently proves that the structured assumptions and
+semantic checkpoint schema round-trip without loss. Full command-level bounded
+parity is gated by the integration tree's existing CLI compilation changes;
+the operation path itself remains unchanged apart from the evaluator factory
+seam and checkpoint metadata.
+
+## Intentional exclusions
+
+`gdmm discover` does not call `EvaluationSession::discover`: the session
+operation is for a loaded build/context, while this portfolio owns from-
+scratch skeleton policy, stage progression, and archives. `search --objective
+diverse` remains a direct operation for the same ownership reason. No discover
+productionization, cache optimization, topology study, or search-semantic
+change belongs to this slice.
