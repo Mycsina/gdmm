@@ -315,6 +315,160 @@ pub enum Mutation {
     ImportedRolls(BTreeMap<String, SlotRollSeeds>),
 }
 
+/// The one canonical mutation dispatch. Both the ordinary `Build` candidate
+/// and the incremental `BuildDelta` receive the same typed operation, so a
+/// newly added mutation cannot silently diverge between the validation and
+/// fold paths.
+trait MutationSink {
+    fn set_attributes(&mut self, value: [u16; 3]);
+    fn set_mastery(&mut self, index: usize, points: u16);
+    fn set_classes(&mut self, value: [u8; 2]);
+    fn set_skill(&mut self, path: &str, points: u8);
+    fn set_constellations(&mut self, value: Vec<String>);
+    fn set_stars(&mut self, value: Vec<String>);
+    fn set_gear_item(&mut self, slot: Slot, path: Option<String>);
+    fn set_prefix(&mut self, slot: Slot, path: Option<String>);
+    fn set_suffix(&mut self, slot: Slot, path: Option<String>);
+    fn set_component(&mut self, slot: Slot, path: Option<String>);
+    fn set_augment(&mut self, slot: Slot, path: Option<String>);
+    fn set_relic_bonus(&mut self, path: Option<String>);
+    fn set_main_skill(&mut self, path: Option<String>);
+    fn set_imported_rolls(
+        &mut self,
+        rolls: BTreeMap<String, SlotRollSeeds>,
+    ) -> Result<(), SessionError>;
+}
+
+fn apply_mutation<S: MutationSink>(sink: &mut S, mutation: &Mutation) -> Result<(), SessionError> {
+    match mutation {
+        Mutation::Attributes(value) => sink.set_attributes(*value),
+        Mutation::Mastery { index, points } => {
+            if *index >= 2 {
+                return Err(SessionError::Context("mastery index must be 0 or 1".into()));
+            }
+            sink.set_mastery(*index, *points);
+        }
+        Mutation::Classes(value) => sink.set_classes(*value),
+        Mutation::Skill { path, points } => sink.set_skill(path, *points),
+        Mutation::Constellations(value) => sink.set_constellations(value.clone()),
+        Mutation::DevotionStars(value) => sink.set_stars(value.clone()),
+        Mutation::GearItem { slot, path } => sink.set_gear_item(*slot, path.clone()),
+        Mutation::Prefix { slot, path } => sink.set_prefix(*slot, path.clone()),
+        Mutation::Suffix { slot, path } => sink.set_suffix(*slot, path.clone()),
+        Mutation::Component { slot, path } => sink.set_component(*slot, path.clone()),
+        Mutation::Augment { slot, path } => sink.set_augment(*slot, path.clone()),
+        Mutation::RelicBonus(path) => sink.set_relic_bonus(path.clone()),
+        Mutation::MainSkill(path) => sink.set_main_skill(path.clone()),
+        Mutation::ImportedRolls(rolls) => sink.set_imported_rolls(rolls.clone())?,
+    }
+    Ok(())
+}
+
+impl MutationSink for Build {
+    fn set_attributes(&mut self, value: [u16; 3]) {
+        self.attributes = value;
+    }
+    fn set_mastery(&mut self, index: usize, points: u16) {
+        self.mastery[index] = points;
+    }
+    fn set_classes(&mut self, value: [u8; 2]) {
+        self.classes = value;
+    }
+    fn set_skill(&mut self, path: &str, points: u8) {
+        if points == 0 {
+            self.skills.points.remove(path);
+        } else {
+            self.skills.points.insert(path.to_string(), points);
+        }
+    }
+    fn set_constellations(&mut self, value: Vec<String>) {
+        self.devotions.constellations = value;
+        self.devotions.stars.clear();
+    }
+    fn set_stars(&mut self, value: Vec<String>) {
+        self.devotions.stars = value;
+        self.devotions.constellations.clear();
+    }
+    fn set_gear_item(&mut self, slot: Slot, path: Option<String>) {
+        set_slot(&mut self.gear.items, slot, path);
+    }
+    fn set_prefix(&mut self, slot: Slot, path: Option<String>) {
+        set_slot(&mut self.gear.prefix, slot, path);
+    }
+    fn set_suffix(&mut self, slot: Slot, path: Option<String>) {
+        set_slot(&mut self.gear.suffix, slot, path);
+    }
+    fn set_component(&mut self, slot: Slot, path: Option<String>) {
+        set_slot(&mut self.gear.component, slot, path);
+    }
+    fn set_augment(&mut self, slot: Slot, path: Option<String>) {
+        set_slot(&mut self.gear.augment, slot, path);
+    }
+    fn set_relic_bonus(&mut self, path: Option<String>) {
+        self.gear.relic_bonus = path;
+    }
+    fn set_main_skill(&mut self, path: Option<String>) {
+        self.main_skill = path;
+    }
+    fn set_imported_rolls(
+        &mut self,
+        rolls: BTreeMap<String, SlotRollSeeds>,
+    ) -> Result<(), SessionError> {
+        self.rolls = rolls;
+        Ok(())
+    }
+}
+
+impl<'a> MutationSink for gd_evaluator::delta::BuildDelta<'a> {
+    fn set_attributes(&mut self, value: [u16; 3]) {
+        gd_evaluator::delta::BuildDelta::set_attributes(self, value);
+    }
+    fn set_mastery(&mut self, index: usize, points: u16) {
+        gd_evaluator::delta::BuildDelta::set_mastery(self, index, points);
+    }
+    fn set_classes(&mut self, value: [u8; 2]) {
+        gd_evaluator::delta::BuildDelta::set_classes(self, value);
+    }
+    fn set_skill(&mut self, path: &str, points: u8) {
+        gd_evaluator::delta::BuildDelta::set_skill_points(self, path, points);
+    }
+    fn set_constellations(&mut self, value: Vec<String>) {
+        gd_evaluator::delta::BuildDelta::set_constellations(self, value);
+    }
+    fn set_stars(&mut self, value: Vec<String>) {
+        gd_evaluator::delta::BuildDelta::set_stars(self, value);
+    }
+    fn set_gear_item(&mut self, slot: Slot, path: Option<String>) {
+        gd_evaluator::delta::BuildDelta::set_gear_item(self, slot, path);
+    }
+    fn set_prefix(&mut self, slot: Slot, path: Option<String>) {
+        gd_evaluator::delta::BuildDelta::set_gear_prefix(self, slot, path);
+    }
+    fn set_suffix(&mut self, slot: Slot, path: Option<String>) {
+        gd_evaluator::delta::BuildDelta::set_gear_suffix(self, slot, path);
+    }
+    fn set_component(&mut self, slot: Slot, path: Option<String>) {
+        gd_evaluator::delta::BuildDelta::set_gear_component(self, slot, path);
+    }
+    fn set_augment(&mut self, slot: Slot, path: Option<String>) {
+        gd_evaluator::delta::BuildDelta::set_gear_augment(self, slot, path);
+    }
+    fn set_relic_bonus(&mut self, path: Option<String>) {
+        gd_evaluator::delta::BuildDelta::set_relic_bonus(self, path);
+    }
+    fn set_main_skill(&mut self, path: Option<String>) {
+        gd_evaluator::delta::BuildDelta::set_main_skill(self, path);
+    }
+    fn set_imported_rolls(
+        &mut self,
+        _rolls: BTreeMap<String, SlotRollSeeds>,
+    ) -> Result<(), SessionError> {
+        Err(SessionError::Context(
+            "BuildDelta cannot apply imported roll identity".into(),
+        ))
+    }
+}
+
 /// A named comparison retains the existing ActionableDelta report and both
 /// evaluated results. No comparison math is introduced here.
 #[derive(Debug, Clone)]
@@ -466,68 +620,54 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
 
     fn validate_roll_identity(&self, build: &Build) -> Result<(), SessionError> {
         if self.runtime.evaluator.roll_mode == RollMode::Imported {
-            gd_model::build_spec::imported_slot_rolls(
-                self.runtime.evaluator.items,
-                self.runtime.evaluator.vocab,
-                build,
-            )
-            .map_err(|problems| {
-                SessionError::Evaluator(
-                    problems
-                        .into_iter()
-                        .map(|(slot, problem)| format!("{}: {problem}", slot.name()))
-                        .collect::<Vec<_>>()
-                        .join("; "),
-                )
-            })?;
+            let _ = self.imported_rolls_for(build)?;
         }
         Ok(())
     }
 
-    fn apply_to_build(&self, mut build: Build, mutation: &Mutation) -> Result<Build, SessionError> {
-        match mutation {
-            Mutation::Attributes(v) => build.attributes = *v,
-            Mutation::Mastery { index, points } => {
-                if *index >= 2 {
-                    return Err(SessionError::Context("mastery index must be 0 or 1".into()));
-                }
-                build.mastery[*index] = *points;
-            }
-            Mutation::Classes(v) => build.classes = *v,
-            Mutation::Skill { path, points } => {
-                if *points == 0 {
-                    build.skills.points.remove(path);
-                } else {
-                    build.skills.points.insert(path.clone(), *points);
-                }
-            }
-            Mutation::Constellations(v) => {
-                build.devotions.constellations = v.clone();
-                build.devotions.stars.clear();
-            }
-            Mutation::DevotionStars(v) => {
-                build.devotions.stars = v.clone();
-                build.devotions.constellations.clear();
-            }
-            Mutation::GearItem { slot, path } => {
-                set_slot(&mut build.gear.items, *slot, path.clone())
-            }
-            Mutation::Prefix { slot, path } => {
-                set_slot(&mut build.gear.prefix, *slot, path.clone())
-            }
-            Mutation::Suffix { slot, path } => {
-                set_slot(&mut build.gear.suffix, *slot, path.clone())
-            }
-            Mutation::Component { slot, path } => {
-                set_slot(&mut build.gear.component, *slot, path.clone())
-            }
-            Mutation::Augment { slot, path } => {
-                set_slot(&mut build.gear.augment, *slot, path.clone())
-            }
-            Mutation::RelicBonus(v) => build.gear.relic_bonus = v.clone(),
-            Mutation::MainSkill(v) => build.main_skill = v.clone(),
-            Mutation::ImportedRolls(v) => build.rolls = v.clone(),
+    /// Reconstruct the imported identity for a candidate. A seeded slot is
+    /// required for every equipped base item: otherwise `Evaluator` would
+    /// legitimately fall back to its long-lived baseline map, which is
+    /// incorrect for a changed candidate.
+    fn imported_rolls_for(
+        &self,
+        build: &Build,
+    ) -> Result<std::collections::HashMap<Slot, std::collections::HashMap<u16, f32>>, SessionError>
+    {
+        if self.runtime.evaluator.roll_mode != RollMode::Imported {
+            return Ok(std::collections::HashMap::new());
         }
+        let rolls = gd_model::build_spec::imported_slot_rolls(
+            self.runtime.evaluator.items,
+            self.runtime.evaluator.vocab,
+            build,
+        )
+        .map_err(|problems| {
+            SessionError::Evaluator(
+                problems
+                    .into_iter()
+                    .map(|(slot, problem)| format!("{}: {problem}", slot.name()))
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            )
+        })?;
+        for slot in build.gear.items.keys() {
+            let seeded = build
+                .rolls
+                .keys()
+                .any(|name| slot.name().eq_ignore_ascii_case(name));
+            if !seeded {
+                return Err(SessionError::Evaluator(format!(
+                    "Imported mode requires roll seeds for equipped slot {}",
+                    slot.name()
+                )));
+            }
+        }
+        Ok(rolls)
+    }
+
+    fn apply_to_build(&self, mut build: Build, mutation: &Mutation) -> Result<Build, SessionError> {
+        apply_mutation(&mut build, mutation)?;
         self.validate_build(&build)?;
         Ok(build)
     }
@@ -552,7 +692,9 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
                 | Mutation::Augment { .. }
                 | Mutation::RelicBonus(..)
         );
-        if self.runtime.evaluator.roll_mode == RollMode::Imported && gear_identity_change {
+        if self.runtime.evaluator.roll_mode == RollMode::Imported
+            && (gear_identity_change || imported)
+        {
             self.validate_roll_identity(&candidate)?;
         }
         if imported {
@@ -572,22 +714,7 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
                     self.current.mastery,
                 ),
             );
-            match &mutation {
-                Mutation::Attributes(v) => delta.set_attributes(*v),
-                Mutation::Mastery { index, points } => delta.set_mastery(*index, *points),
-                Mutation::Classes(v) => delta.set_classes(*v),
-                Mutation::Skill { path, points } => delta.set_skill_points(path, *points),
-                Mutation::Constellations(v) => delta.set_constellations(v.clone()),
-                Mutation::DevotionStars(v) => delta.set_stars(v.clone()),
-                Mutation::GearItem { slot, path } => delta.set_gear_item(*slot, path.clone()),
-                Mutation::Prefix { slot, path } => delta.set_gear_prefix(*slot, path.clone()),
-                Mutation::Suffix { slot, path } => delta.set_gear_suffix(*slot, path.clone()),
-                Mutation::Component { slot, path } => delta.set_gear_component(*slot, path.clone()),
-                Mutation::Augment { slot, path } => delta.set_gear_augment(*slot, path.clone()),
-                Mutation::RelicBonus(v) => delta.set_relic_bonus(v.clone()),
-                Mutation::MainSkill(v) => delta.set_main_skill(v.clone()),
-                Mutation::ImportedRolls(_) => unreachable!(),
-            }
+            apply_mutation(&mut delta, &mutation)?;
             let mut folded = delta.into_build();
             // BuildDelta's historical mutators intentionally operate on one
             // representation at a time. The session mutation is a complete
@@ -996,6 +1123,19 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
             CharConfig::from_allocations(candidate.level, candidate.attributes, candidate.mastery);
         self.validate_build(&candidate)?;
         self.validate_roll_identity(&candidate)?;
+        let candidate_imported_rolls = if self.runtime.evaluator.roll_mode == RollMode::Imported {
+            Some(Arc::new(self.imported_rolls_for(&candidate)?))
+        } else {
+            None
+        };
+        let original_imported_rolls = self.runtime.evaluator.imported_slot_rolls.clone();
+        if let Some(imported_rolls) = candidate_imported_rolls {
+            // Candidate-local rolls are an identity input, not a property of
+            // the session's current build. Install them for every evaluator
+            // call in this comparison so a candidate without its own map can
+            // never read the baseline's long-lived fallback map.
+            self.runtime.evaluator.imported_slot_rolls = imported_rolls;
+        }
         let main = candidate.main_skill.as_deref();
         let candidate_result = match &self.context.execution {
             Some(profile) => gd_rotation::evaluate_rotation_targets(
@@ -1052,6 +1192,9 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
             self.current.main_skill.as_deref(),
             candidate.main_skill.as_deref(),
         );
+        if self.runtime.evaluator.roll_mode == RollMode::Imported {
+            self.runtime.evaluator.imported_slot_rolls = original_imported_rolls;
+        }
         self.comparisons.insert(
             name.clone(),
             NamedComparison {
@@ -1141,10 +1284,17 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         let items = ev.items;
         let mut engine = gd_search::search::SearchEngine::try_new(ev, config)
             .map_err(SessionError::Evaluator)?;
-        let outcome = engine.run(items);
+        let mut outcome = engine.run(items);
         if let Some((_, build, _)) = outcome.builds.first() {
-            self.validate_build(build)?;
-            self.current = build.clone();
+            let build = build.clone();
+            self.validate_build(&build)?;
+            if self.runtime.evaluator.roll_mode == RollMode::Imported {
+                self.validate_roll_identity(&build)?;
+                self.runtime
+                    .replace_imported_rolls(&build)
+                    .map_err(SessionError::Evaluator)?;
+            }
+            self.current = build;
             self.commit_invalidation(Invalidation {
                 character: true,
                 gear: true,
@@ -1152,6 +1302,14 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
                 devotions: true,
                 ..Invalidation::default()
             });
+            // Search owns its evaluator today and may have evaluated a
+            // changed imported candidate against the old fallback map. The
+            // session's adopted result is always recomputed through the
+            // authoritative runtime identity before it is returned.
+            let result = self.evaluate()?;
+            if let Some((_, _, returned)) = outcome.builds.first_mut() {
+                *returned = result;
+            }
         }
         Ok(outcome)
     }
@@ -1165,8 +1323,26 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         self.validate_search_context(config)?;
         let ev = self.runtime.fork_evaluator();
         let items = ev.items;
-        gd_search::diverse::run_diverse_search(config, &ev, items, diverse)
-            .map_err(SessionError::Evaluator)
+        let policy_override = (config.policy.is_none())
+            .then_some(self.policy.as_ref())
+            .flatten();
+        let outcome = gd_search::diverse::run_diverse_search_with_policy(
+            config,
+            &ev,
+            items,
+            diverse,
+            policy_override,
+        )
+        .map_err(SessionError::Evaluator)?;
+        for entry in outcome
+            .discovered
+            .entries()
+            .iter()
+            .chain(outcome.compacted.entries().iter())
+        {
+            self.validate_build(&entry.build)?;
+        }
+        Ok(outcome)
     }
 }
 
@@ -1484,8 +1660,11 @@ mod tests {
         }
 
         let candidate = Build {
-            gear: Default::default(),
-            rolls: BTreeMap::new(),
+            gear: gd_model::build_spec::GearChoice {
+                items: HashMap::from([(Slot::Ring1, "fixture_ring_plain".into())]),
+                ..Default::default()
+            },
+            rolls: BTreeMap::from([("Ring 1".into(), SlotRollSeeds::default())]),
             ..build.clone()
         };
         let candidate_revision = session.revisions();
@@ -1497,6 +1676,29 @@ mod tests {
         assert!(!named.stale);
         assert_ne!(named.delta.current_hash, named.delta.candidate_hash);
         assert!(!named.delta.confidence.absolute.is_empty());
+        let candidate_cfg =
+            CharConfig::from_allocations(candidate.level, candidate.attributes, candidate.mastery);
+        let candidate_runtime = EvaluationRuntime::from_model(
+            &model.trees,
+            &model.items,
+            &devotions,
+            &model.vocab,
+            0xfeed_beef,
+            RollMode::Imported,
+            &candidate,
+        )
+        .unwrap();
+        let expected_candidate = candidate_runtime.evaluator().evaluate_target(
+            &candidate,
+            candidate.main_skill.as_deref(),
+            &instance.target,
+            &candidate_cfg,
+        );
+        assert_complete_result_identity(
+            &expected_candidate,
+            &named.candidate,
+            "changed equipped item",
+        );
         let point = |build: &Build, result: &BuildResult| {
             let cfg = CharConfig::from_allocations(build.level, build.attributes, build.mastery);
             gd_search::archive::archive_point(
@@ -1702,6 +1904,12 @@ mod tests {
         .unwrap();
         let session_config = instance.search_config(std::time::Duration::ZERO, 23, false);
         let session_outcome = session.improve(session_config).unwrap();
+        // SearchOutcome already exposes the merged telemetry contract; the
+        // session returns it directly instead of wrapping it in a new schema.
+        let _: gd_evaluator::cache::WorkSnapshot = session_outcome.work;
+        if let Some(stats) = &session_outcome.alns_stats {
+            let _ = stats.joint_actions.as_ref();
+        }
 
         let mut direct_config = instance.search_config(std::time::Duration::ZERO, 23, false);
         direct_config.initial_build = Some(build);
@@ -1970,7 +2178,15 @@ mod tests {
             target: instance.target,
             ..SessionContext::default()
         };
-        let session = EvaluationSession::new(&mut runtime, build.clone(), context, None).unwrap();
+        let policy = CompiledBuildPolicy {
+            baseline: Some(build.clone()),
+            attributes: gd_model::build_policy::CompiledAttributePolicy::FrozenToBaseline(
+                build.attributes,
+            ),
+            ..Default::default()
+        };
+        let session =
+            EvaluationSession::new(&mut runtime, build.clone(), context, Some(policy)).unwrap();
         let mut config = instance.search_config(Duration::ZERO, 42, false);
         config.roll_mode = RollMode::Imported;
         let diverse = gd_search::diverse::DiverseConfig {
@@ -2005,6 +2221,13 @@ mod tests {
         );
         assert_eq!(outcome.hv_discovered, direct.hv_discovered);
         assert_eq!(outcome.hv_compacted, direct.hv_compacted);
+        assert!(
+            outcome
+                .discovered
+                .entries()
+                .iter()
+                .all(|entry| entry.build.attributes == build.attributes)
+        );
 
         let mut wrong_roll = instance.search_config(Duration::ZERO, 42, false);
         wrong_roll.roll_mode = RollMode::Nominal;

@@ -1239,6 +1239,19 @@ pub fn run_diverse_search(
     items: &gd_model::items::ItemDb,
     diverse: &DiverseConfig,
 ) -> Result<DiverseOutcome, String> {
+    run_diverse_search_with_policy(base, ev, items, diverse, None)
+}
+
+/// Diverse-search adapter with a session-owned policy projection. The
+/// ordinary entry point remains unchanged; interaction layers can provide a
+/// policy when their operation request leaves it implicit.
+pub fn run_diverse_search_with_policy(
+    base: &SearchConfig,
+    ev: &Evaluator,
+    items: &gd_model::items::ItemDb,
+    diverse: &DiverseConfig,
+    policy_override: Option<&gd_model::build_policy::CompiledBuildPolicy>,
+) -> Result<DiverseOutcome, String> {
     use rayon::prelude::*;
     validate_hv_dims(&diverse.hv_dims)?;
     let chains = chain_specs(diverse.chain_count, diverse.seed);
@@ -1279,6 +1292,7 @@ pub fn run_diverse_search(
                     diverse,
                     shared.clone(),
                     stop.clone(),
+                    policy_override,
                 )
             })
             .collect()
@@ -1393,6 +1407,7 @@ fn run_chain(
     diverse: &DiverseConfig,
     shared: Arc<Mutex<SharedArchive>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
+    policy_override: Option<&gd_model::build_policy::CompiledBuildPolicy>,
 ) -> Result<ChainOutcome, String> {
     let ev2 = fork_evaluator(ev);
     let mut weights = spec.weights;
@@ -1446,7 +1461,7 @@ fn run_chain(
         init_budget_seconds: diverse.init_budget_seconds,
         locked_items: base.locked_items.clone(),
         item_pool: base.item_pool.clone(),
-        policy: base.policy.clone(),
+        policy: policy_override.cloned().or_else(|| base.policy.clone()),
         improve_subsystems: None,
         diverse: Some(crate::search::DiverseSink {
             chain: index,
