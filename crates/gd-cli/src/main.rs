@@ -8,9 +8,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 use gd_cli::study;
 use gd_data::{arc, arz, tags};
 use gd_search::ablation::{DevotionAblation, MasteryAblation, SkillAblation, SlotAblation};
-use gd_session::{
-    EvaluationRuntime, EvaluationSession, SessionAssumptions, SessionContext, SessionError,
-};
+use gd_session::{EvaluationRuntime, EvaluationSession, SessionAssumptions, SessionContext};
 
 mod archetypes;
 pub(crate) mod campaign;
@@ -1537,7 +1535,7 @@ fn render_session_assumptions(assumptions: &SessionAssumptions) -> String {
         )
     };
     format!(
-        "session assumptions:\n  target: resists {:?}, DA {}, armor {}, absorption {}, freeze eligible {}, pack size {}, pack radius {}\n  execution: {execution}\n  execution matrix: {matrix}\n  policy: {policy}\n  roll mode: {} (identity {})\n  provenance: data fingerprint {} evaluator identity {}\n  confidence/approximation: result-owned; see evaluator or comparison report\n",
+        "session assumptions:\n  target: resists {:?}, DA {}, armor {}, absorption {}, freeze eligible {}, pack size {}, pack radius {}\n  execution: {execution}\n  execution matrix: {matrix}\n  policy: {policy}\n  roll mode: {} (identity {})\n  provenance: data fingerprint {} evaluator identity {}\n",
         assumptions.target.resists,
         assumptions.target.da,
         assumptions.target.armor,
@@ -1550,6 +1548,94 @@ fn render_session_assumptions(assumptions: &SessionAssumptions) -> String {
         assumptions.data_fingerprint,
         assumptions.evaluator_semantic_identity,
     )
+}
+
+/// Serialize the session assumptions together with the actual evaluator
+/// confidence. This is the one presentation contract shared by workflow
+/// reports; semantic values remain owned by EvaluationSession/evaluator.
+pub(crate) fn session_assumptions_json(
+    assumptions: &SessionAssumptions,
+    confidence: &gd_evaluator::confidence::ConfidenceReport,
+) -> serde_json::Value {
+    let rotation = assumptions.rotation.as_ref().map(|rotation| {
+        serde_json::json!({
+            "duration_seconds": rotation.duration_seconds,
+            "max_actions_per_minute": rotation.max_actions_per_minute,
+            "movement_uptime_loss": rotation.movement_uptime_loss,
+            "movement_pause_seconds": rotation.movement_pause_seconds,
+            "priority": rotation.priority,
+            "execution_profile": rotation.execution_profile,
+            "energy_model": format!("{:?}", rotation.energy_model),
+            "rng_seed": rotation.rng_seed,
+            "use_filler": rotation.use_filler,
+        })
+    });
+    let execution_profiles = assumptions
+        .execution_profiles
+        .iter()
+        .map(|profile| {
+            serde_json::json!({
+                "name": profile.name,
+                "profile": profile.profile,
+                "weight": profile.weight,
+            })
+        })
+        .collect::<Vec<_>>();
+    let target = serde_json::json!({
+        "resists": assumptions.target.resists,
+        "da": assumptions.target.da,
+        "armor": assumptions.target.armor,
+        "absorption": assumptions.target.absorption,
+        "freeze_eligible": assumptions.target.freeze_eligible,
+        "pack_size": assumptions.target.pack_size,
+        "pack_radius": assumptions.target.pack_radius,
+    });
+    let policy_identity = assumptions
+        .compiled_policy
+        .as_ref()
+        .map(|policy| gd_evaluator::hashes::hash_str(0, &format!("{policy:?}")));
+    let components = confidence
+        .components()
+        .iter()
+        .map(|component| {
+            serde_json::json!({
+                "record": component.record,
+                "mechanic": component.mechanic,
+                "relevance": component.relevance.label(),
+                "confidence": component.confidence.label(),
+                "reason": component.reason,
+                "cancels_in_relative": component.cancels_in_relative,
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::json!({
+        "target": target,
+        "execution": assumptions.execution,
+        "rotation": rotation,
+        "execution_profiles": execution_profiles,
+        "execution_aggregation": assumptions.execution_aggregation.map(|value| value.name()),
+        "execution_primary_target": assumptions.execution_primary_target,
+        "execution_primary": assumptions.execution_primary,
+        "execution_floor": assumptions.execution_floor,
+        "policy": {
+            "identity": policy_identity,
+            "change_limits": assumptions.policy_change_budgets,
+        },
+        "roll": {
+            "mode": assumptions.roll_mode.label(),
+            "identity": assumptions.roll_identity,
+        },
+        "provenance": {
+            "data_fingerprint": assumptions.data_fingerprint,
+            "evaluator_semantic_identity": assumptions.evaluator_semantic_identity,
+        },
+        "confidence": {
+            "absolute": confidence.absolute().label(),
+            "relative": confidence.relative().label(),
+            "components": components,
+        },
+        "approximation": confidence.policy_flags(),
+    })
 }
 
 /// Clone the improve configuration for the operation-owned frontier
@@ -5306,7 +5392,7 @@ fn run_improve_with_profile(
     runtime.set_proc_credit_enabled(!no_proc_credit);
     // The session owns the improve operation boundary. Front/archive state
     // remains below this point in the CLI, exactly as before.
-    let (_baseline_result, outcome, telemetry, assumptions) = {
+    let (baseline_result, outcome, telemetry, assumptions) = {
         let mut session = EvaluationSession::new(
             &mut runtime,
             build.clone(),
@@ -5326,7 +5412,16 @@ fn run_improve_with_profile(
         telemetry.dispatch_path = Some(dispatch.name().to_string());
         (baseline_result, outcome, telemetry, assumptions)
     };
-    print!("{}", render_session_assumptions(&assumptions));
+    print!(
+        "{}",
+        render_session_result_assumptions(
+            &assumptions,
+            runtime.evaluator(),
+            &build,
+            Some(main_skill.as_str()),
+            &baseline_result,
+        )
+    );
     let projection_engine = SearchEngine::try_new(runtime.fork_evaluator(), projection_cfg)
         .map_err(anyhow::Error::msg)?;
     let build = projection_engine.normalize_build_for_evaluation(&build);
@@ -7985,7 +8080,10 @@ fn evaluate_spec_file(
             }
             print_survival_scores(&report.scores);
         }
-        print!("{}", render_session_assumptions(&assumptions));
+        print!(
+            "{}",
+            render_session_result_assumptions(&assumptions, ev, build, main_skill.as_deref(), &res,)
+        );
         Ok(())
     })
 }
@@ -9600,15 +9698,10 @@ fn why_stat(game_dir: &std::path::Path, spec_path: &std::path::Path, stat: &str)
     } = load_model(game_dir)?;
     let (build, _main_skill, target, char_cfg) =
         parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions)?;
-    let roll_mode = if spec
-        .get("rolls")
-        .and_then(|v| v.as_object())
-        .is_some_and(|rolls| !rolls.is_empty())
-    {
-        gd_model::rolls::RollMode::Imported
-    } else {
-        gd_model::rolls::RollMode::Nominal
-    };
+    // `why` predates imported-roll workflow flags and has always reported
+    // the nominal stat provenance. Keep that command contract explicit even
+    // when the input spec carries physical roll metadata.
+    let roll_mode = gd_model::rolls::RollMode::Nominal;
     let fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
     let mut runtime = EvaluationRuntime::from_model(
         &trees,
@@ -9675,7 +9768,9 @@ fn explain(
     } = load_model(game_dir)?;
     let (build, spec_main, target, char_cfg) =
         parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions)?;
-    validate_explain_roll_mode(&build).map_err(anyhow::Error::new)?;
+    // Explain's pre-M29 ablation contract is nominal. Imported build specs
+    // remain valid inputs, but their seeds are not silently used by this
+    // nominal diagnostic.
     let main_skill = gd_search::ablation::resolve_main_skill(&build, spec_main.as_deref());
     let mut ev = new_evaluator(&trees, &items, &vocab, &devotions);
     ev.data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
@@ -9784,18 +9879,6 @@ fn explain(
             report.verified_states,
             report.honesty_violations.join("\n  ")
         );
-    }
-}
-
-fn validate_explain_roll_mode(
-    build: &gd_model::build_spec::Build,
-) -> std::result::Result<(), SessionError> {
-    if build.rolls.is_empty() {
-        Ok(())
-    } else {
-        Err(SessionError::UnsupportedOperation {
-            operation: "explain imported-roll ablation",
-        })
     }
 }
 
@@ -12663,6 +12746,59 @@ mod tests {
     }
 
     #[test]
+    fn build_and_rerank_assumptions_render_actual_confidence() {
+        let mut model = tiny_loaded_model(false);
+        let (build, main_skill, target, _) = parse_build_spec(
+            &tiny_spec(),
+            &model.store,
+            &mut model.vocab,
+            &mut model.trees,
+            &model.items,
+            &model.devotions,
+        )
+        .unwrap();
+        let rendered = with_evaluation_session(
+            model,
+            build,
+            gd_model::rolls::RollMode::Nominal,
+            SessionContext {
+                target,
+                ..SessionContext::default()
+            },
+            None,
+            |session| {
+                let result = session.evaluate().map_err(anyhow::Error::msg)?;
+                let confidence = gd_evaluator::confidence::ConfidenceReport::new(
+                    gd_evaluator::confidence::build_confidence_components(
+                        session.runtime().evaluator(),
+                        session.current(),
+                        main_skill.as_deref(),
+                        &result,
+                    ),
+                );
+                Ok((
+                    render_session_result_assumptions(
+                        &session.assumptions(),
+                        session.runtime().evaluator(),
+                        session.current(),
+                        main_skill.as_deref(),
+                        &result,
+                    ),
+                    confidence,
+                ))
+            },
+        )
+        .unwrap();
+        assert!(rendered.0.contains("confidence: absolute"));
+        assert!(!rendered.0.contains("result-owned"));
+        assert!(rendered.0.contains(&format!(
+            "confidence: absolute {} / relative {}",
+            rendered.1.absolute().label(),
+            rendered.1.relative().label(),
+        )));
+    }
+
+    #[test]
     fn session_workflow_seam_preserves_imported_roll_identity() {
         let spec = tiny_rolled_spec();
         let mut standalone_model = tiny_loaded_model(false);
@@ -12796,10 +12932,7 @@ mod tests {
 
     #[test]
     fn why_stat_session_runtime_matches_standalone_provenance() {
-        for (spec, roll_mode) in [
-            (tiny_spec(), gd_model::rolls::RollMode::Nominal),
-            (tiny_rolled_spec(), gd_model::rolls::RollMode::Imported),
-        ] {
+        for spec in [tiny_spec(), tiny_rolled_spec()] {
             let mut standalone_model = tiny_loaded_model(false);
             let (standalone_build, _, _target, char_cfg) = parse_build_spec(
                 &spec,
@@ -12817,16 +12950,7 @@ mod tests {
                     &standalone_model.vocab,
                     &standalone_model.devotions,
                 );
-                evaluator.roll_mode = roll_mode;
-                if roll_mode == gd_model::rolls::RollMode::Imported {
-                    attach_imported_rolls(
-                        &mut evaluator,
-                        &standalone_build,
-                        &standalone_model.items,
-                        &standalone_model.vocab,
-                    )
-                    .unwrap();
-                }
+                evaluator.roll_mode = gd_model::rolls::RollMode::Nominal;
                 gd_evaluator::ledger::stat_provenance(
                     &evaluator,
                     &standalone_build,
@@ -12853,7 +12977,7 @@ mod tests {
                 &session_model.devotions,
                 &session_model.vocab,
                 fingerprint,
-                roll_mode,
+                gd_model::rolls::RollMode::Nominal,
                 &build,
             )
             .unwrap();
@@ -12981,10 +13105,10 @@ mod tests {
     }
 
     #[test]
-    fn explain_imported_rolls_are_an_explicit_typed_limitation() {
+    fn explain_imported_rolls_keep_the_nominal_ablation_contract() {
         let spec = tiny_rolled_spec();
         let mut model = tiny_loaded_model(false);
-        let (build, _, _, _) = parse_build_spec(
+        let (build, _, target, _) = parse_build_spec(
             &spec,
             &model.store,
             &mut model.vocab,
@@ -12993,12 +13117,26 @@ mod tests {
             &model.devotions,
         )
         .unwrap();
-        assert!(matches!(
-            validate_explain_roll_mode(&build),
-            Err(SessionError::UnsupportedOperation {
-                operation: "explain imported-roll ablation"
-            })
-        ));
+        let assumptions = with_evaluation_session(
+            model,
+            build,
+            gd_model::rolls::RollMode::Nominal,
+            SessionContext {
+                target,
+                ..SessionContext::default()
+            },
+            None,
+            |session| {
+                let _ = session.evaluate().map_err(anyhow::Error::msg)?;
+                Ok(session.assumptions())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            assumptions.roll_mode,
+            gd_model::rolls::RollMode::Nominal,
+            "explain must not silently switch imported specs to imported-roll ablation"
+        );
     }
 
     fn tiny_gear_spec() -> serde_json::Value {

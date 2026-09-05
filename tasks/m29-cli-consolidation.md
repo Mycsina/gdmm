@@ -197,6 +197,9 @@ representing a loaded build workflow:
 - `respec` — devotion path construction diagnostic;
 - `tooltip` — isolated mechanic diagnostic without a user build session;
 - `front` — read-only rendering of an existing archive file;
+- `ledger`, `compare-capture`, `capture-rolls`, and related evidence
+  diagnostics — source attribution, capture reconciliation, and evidence
+  extraction rather than mutable build workflows;
 - `completions`, `guide` — help and documentation output;
 - `dev` and `study` subcommands — maintenance, corpus, benchmark, and
   evidence harnesses.

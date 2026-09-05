@@ -26,18 +26,18 @@ custom-rotation results with standalone evaluator results, and checks imported
 candidate-local rolls through a named comparison. No live or mutable game data
 is required for these checks.
 
-The explain path performs the same session baseline evaluation for static and
-complete custom rotation contexts, then compares it to the existing ablation
-baseline with `first_disagreement`. Its ablation candidate pools, honesty
-checks, and report remain operation-owned. Session assumptions, including the
-actual result confidence/approximation report, are rendered through the shared
-presentation helper.
+The explain path performs the same nominal session baseline evaluation for
+static and complete custom rotation contexts, then compares it to the existing
+ablation baseline with `first_disagreement`. Its ablation candidate pools,
+honesty checks, and report remain operation-owned. Session assumptions,
+including the actual result confidence/approximation report, are rendered
+through the shared presentation helper. Imported-roll specs remain accepted
+inputs, but explain explicitly reports the pre-M29 nominal ablation contract;
+it does not silently claim imported-roll ablation support.
 
-`explain` now rejects a spec containing imported roll seeds with the typed
-`SessionError::UnsupportedOperation` value `explain imported-roll ablation`.
-This is explicit because ablation candidate generation does not yet carry
-candidate-local roll identities through every removed-state transition. It
-never silently evaluates imported input as nominal.
+`why` likewise preserves its pre-M29 nominal provenance behavior even when a
+spec carries roll metadata. Its session assumptions name that nominal mode
+before the specialized ledger source query runs.
 
 ## Intentional exclusions
 
@@ -55,6 +55,10 @@ never silently evaluates imported input as nominal.
   their operations.
 - `respec` constructs devotion paths as a diagnostic operation and has no
   evaluated current build.
+- `ledger`, `compare-capture`, and related ledger/capture commands are pure
+  evidence diagnostics. They own source attribution, capture reconciliation,
+  and experiment output rather than a mutable user-build workflow, so they
+  remain outside `EvaluationSession`.
 - `front` renders a stored archive; `import-save`, `inventory-build`, resolve,
   map-tags, tooltip, dev, and study inspect data or run maintenance/evidence
   harnesses. None should instantiate a second user workflow session.

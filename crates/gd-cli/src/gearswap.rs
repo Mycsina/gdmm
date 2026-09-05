@@ -173,6 +173,10 @@ pub(crate) struct SwapReport {
     pairs_skipped_combinations: u64,
     slots: Vec<SlotReport>,
     best_pair: Option<PairReport>,
+    /// Structured session assumptions for the baseline and comparison
+    /// contract. Optional for backward-readable reports produced before M29.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_assumptions: Option<serde_json::Value>,
 }
 
 /// Run the gear-swap sweep over an already-loaded model. It shares improve's
@@ -342,6 +346,19 @@ pub(crate) fn run_swap_with_repair_beam(
         Some(policy.clone()),
     )
     .map_err(anyhow::Error::msg)?;
+    let session_assumptions = {
+        let baseline_result = session.evaluate().map_err(anyhow::Error::msg)?;
+        let assumptions = session.assumptions();
+        let confidence = gd_evaluator::confidence::ConfidenceReport::new(
+            gd_evaluator::confidence::build_confidence_components(
+                session.runtime().evaluator(),
+                session.current(),
+                Some(&main_skill),
+                &baseline_result,
+            ),
+        );
+        Some(super::session_assumptions_json(&assumptions, &confidence))
+    };
 
     let frontier_schema = super::frontier_schema_from_args(&[])?;
     let frontier_cost_weights = super::change_cost_weights_from_spec(raw, &[])?;
@@ -833,6 +850,7 @@ pub(crate) fn run_swap_with_repair_beam(
         pairs_skipped_combinations,
         slots: slot_reports,
         best_pair,
+        session_assumptions,
     })
 }
 
@@ -2672,6 +2690,15 @@ pub(crate) fn render_markdown(report: &SwapReport) -> String {
         "- source counts: {}",
         format_source_counts(&report.stash.source_counts)
     );
+    if let Some(assumptions) = &report.session_assumptions {
+        let _ = writeln!(out, "\n## session assumptions\n\n```json");
+        let _ = writeln!(
+            out,
+            "{}",
+            serde_json::to_string_pretty(assumptions).unwrap_or_else(|_| "{}".to_string())
+        );
+        let _ = writeln!(out, "```\n");
+    }
     let excluded = report
         .stash
         .excluded_by_policy
@@ -3242,9 +3269,34 @@ mod tests {
             "pairs_skipped_combinations",
             "slots",
             "best_pair",
+            "session_assumptions",
         ] {
             assert!(report_json.get(key).is_some(), "missing report field {key}");
         }
+        let assumptions = &report_json["session_assumptions"];
+        assert_eq!(assumptions["target"]["da"], 0.0);
+        assert_eq!(assumptions["target"]["armor"], 0.0);
+        assert_eq!(assumptions["target"]["absorption"], 0.0);
+        assert!(assumptions["execution"].is_null());
+        assert_eq!(
+            assumptions["execution_profiles"][0]["profile"]["duration_seconds"],
+            30.0
+        );
+        assert_eq!(
+            assumptions["execution_profiles"][0]["profile"]["max_apm"],
+            90.0
+        );
+        assert_eq!(assumptions["rotation"]["duration_seconds"], 30.0);
+        assert_eq!(assumptions["rotation"]["use_filler"], true);
+        assert!(assumptions["policy"]["identity"].is_number());
+        assert!(assumptions["policy"]["change_limits"].is_object());
+        assert_eq!(assumptions["roll"]["mode"], "imported");
+        assert!(assumptions["roll"]["identity"].is_number());
+        assert!(assumptions["provenance"]["data_fingerprint"].is_number());
+        assert!(assumptions["provenance"]["evaluator_semantic_identity"].is_number());
+        assert!(assumptions["confidence"]["absolute"].is_string());
+        assert!(assumptions["confidence"]["relative"].is_string());
+        assert!(assumptions["approximation"].is_array());
         for key in [
             "ownership_scope",
             "entries",
