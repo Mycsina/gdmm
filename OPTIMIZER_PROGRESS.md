@@ -1248,3 +1248,19 @@ legality, policy, ranking, search-coverage, or persisted-identity change is
 claimed. `IMPROVE-TOPOLOGY-001` remains `OPEN / RESOURCE-LIMITED`; discover
 remains `PORTFOLIO-SUFFICIENT`. Live-sheet capture and game-data fixture drift
 remain evidence blockers.
+
+## 2026-09-05 — M29 CLI consolidation around EvaluationSession
+
+M29 is complete. Build-workflow commands now share the session/runtime
+contracts for loading, evaluation, typed mutation, comparison, improve, and
+discover orchestration. The CLI keeps operation-owned frontiers, archives,
+ablation reports, and specialized imported-addon search where their semantics
+require it. Imported static evaluation and comparison remain supported, and
+imported-roll improve keeps its typed deferred/unsupported result.
+
+Semantic parity evidence is recorded in
+`evidence/m29/cli-session-consolidation.md`. No evaluator formula, legality,
+policy, ranking, search, cache, fixture, or persisted identity semantics
+changed. `IMPROVE-TOPOLOGY-001` remains `OPEN / RESOURCE-LIMITED`; discover
+remains `PORTFOLIO-SUFFICIENT`. Live-sheet capture and build-24825149 data
+drift remain separate evidence lanes.

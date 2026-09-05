@@ -41,13 +41,13 @@ Imported static evaluation and named comparisons remain supported. Imported-roll
 improve is a typed deferred operation until candidate-local roll identity can
 cross the search boundary. It must not fall back to nominal rolls.
 
-### Current milestone: M29 CLI consolidation
+### Current milestone: M29 CLI consolidation (complete)
 
-M29 is active. It makes workflow commands thin presets and views over the
-shared session and semantic operations. It consolidates loading, policy,
-target, execution, roll, comparison, and assumption reporting without
-changing evaluator or search semantics. See
-`tasks/m29-cli-consolidation.md` for the proof obligations.
+M29 is complete. Workflow commands now use thin presets and views over the
+shared session and semantic operations. Loading, policy, target, execution,
+roll, comparison, and assumption reporting use one shared contract without
+changing evaluator or search semantics. The parity evidence is in
+`evidence/m29/cli-session-consolidation.md`.
 
 The shared
 architecture is:
@@ -64,6 +64,10 @@ load once
 
 M28 accepts semantic identity first. It is complete and was not a performance
 project. M29 must not become a performance project.
+
+The next product milestone is discover productionization: use the accepted
+multi-start skeleton portfolio with local uniform LNS below each start.
+Productionization is separate from the completed M29 consolidation.
 
 The `optimize` command is intentionally specialized and remains outside the
 session improve operation because imported-addon search has different input

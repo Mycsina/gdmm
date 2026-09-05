@@ -123,13 +123,13 @@ Keep `IMPROVE-TOPOLOGY-001` open. It needs correct genuine A/B inputs and a
 sufficient realistic work budget. Revisit it when the session and cost profile
 stabilize, or when the owner wants stronger global-improve evidence.
 
-## M29 — CLI consolidation around the session (current)
+## M29 — CLI consolidation around the session (complete)
 
-M29 is the current milestone. Make workflow CLI commands thin presets and
-views over the shared session and semantic operations. Keep one evaluation,
-typed mutation, named comparison, constrained improve, and discover contract.
-Preserve visible target, execution, policy, roll, confidence, approximation,
-and provenance assumptions.
+M29 is complete. Workflow CLI commands are thin presets and views over the
+shared session and semantic operations. They keep one evaluation, typed
+mutation, named comparison, constrained improve, and discover contract.
+Target, execution, policy, roll, confidence, approximation, and provenance
+assumptions remain visible.
 
 Required proof covers static and rotation evaluation, target/execution profile
 configuration, nominal-roll improve, discover, named comparison, imported-roll
@@ -152,6 +152,12 @@ retains its ablation/report operation ownership; it reuses session assumptions
 for presentation but remains a pure diagnostic command rather than a workflow
 mutation.
 
+### Next product milestone — discover productionization
+
+Use the accepted multi-start skeleton portfolio with local uniform LNS below
+each start, then pool the results for comparison and archive admission. This
+is a productization lane, not part of M29.
+
 ## Later — improve topology evidence
 
 Revisit global improve topology only when both conditions hold:
@@ -171,7 +177,7 @@ from architectural preference.
 
 ### Discover productionization
 
-Keep this visible as a later product lane:
+Keep this as the next product lane:
 
 - multi-start skeleton portfolio;
 - local uniform LNS below each start;
