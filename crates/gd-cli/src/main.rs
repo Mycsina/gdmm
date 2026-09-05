@@ -5769,6 +5769,7 @@ fn apply_candidate_to_spec(
         return;
     };
     for key in [
+        "level",
         "classes",
         "mastery",
         "attributes",
@@ -14222,6 +14223,7 @@ mod tests {
             classes: [2, 5],
             mastery: [20, 20],
             attributes: [10, 20, 30],
+            level: 77,
             gear: gd_model::build_spec::GearChoice {
                 items: std::collections::HashMap::from([(
                     gd_model::items::Slot::Head,
@@ -14248,6 +14250,7 @@ mod tests {
         assert_eq!(output["target"]["name"], "celestial");
         assert_eq!(output["policy"]["skills"]["frozen_to_baseline"], true);
         assert_eq!(output["rolls"]["Head"]["valid"], true);
+        assert_eq!(output["level"], 77);
         assert_eq!(output["main_skill"], "skill/new");
     }
 
