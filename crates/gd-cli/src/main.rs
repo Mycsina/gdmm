@@ -12581,67 +12581,6 @@ mod tests {
     }
 
     #[test]
-    fn discover_runtime_factory_matches_direct_factory_on_bounded_fixture() {
-        let config = funnel::FunnelConfig {
-            game_dir: PathBuf::new(),
-            out_dir: std::env::temp_dir().join(format!("gdmm-m29-discover-{}", std::process::id())),
-            sweep_evals: 8,
-            survivor_evals: 8,
-            final_evals: 8,
-            top_survivors: 1,
-            top_finalists: 1,
-            // Keep this parity fixture work-bounded by evaluations, not by
-            // wall-clock scheduling. The identity test must not compare
-            // timeout races between two equivalent evaluator factories.
-            seconds: None,
-            limit: None,
-            allow_approximate: false,
-            telemetry: false,
-            preamble: None,
-        };
-        let skeleton = gd_model::skeleton::BuildSkeleton {
-            mastery_pair: [1, 2],
-            main_skill: "records/skills/test/main.dbr".to_string(),
-            skill_name: "Test".to_string(),
-            playstyle: gd_model::skeleton::Playstyle::Caster,
-            weapon_requirement: gd_model::skeleton::WeaponRequirement::Unknown,
-            notes: None,
-        };
-        let old_model = tiny_loaded_model(false);
-        let (old_cell, old_archive) = funnel::run_skeleton_search_direct_for_parity(
-            &config, &old_model, &skeleton, 8, 1000, "stage1",
-        )
-        .unwrap();
-        let new_model = tiny_loaded_model(false);
-        let (new_cell, new_archive) = funnel::run_skeleton_search_runtime_for_parity(
-            &config, &new_model, &skeleton, 8, 1000, "stage1",
-        )
-        .unwrap();
-        assert!(old_cell.evals_used > 0);
-        assert!(old_cell.candidate_hash.is_some());
-        assert!(old_cell.candidate_build.is_some());
-        assert!(old_cell.candidate_result.is_some());
-        // Evaluation accounting is operational evidence, not a semantic
-        // result. Equivalent factories may make different harmless amounts
-        // of setup/cache work while candidate and assumptions stay equal.
-        let mut old_semantic = old_cell.clone();
-        old_semantic.evals_used = new_cell.evals_used;
-        assert_eq!(old_semantic, new_cell);
-        assert_eq!(
-            old_archive
-                .iter()
-                .map(|entry| entry.hash)
-                .collect::<Vec<_>>(),
-            new_archive
-                .iter()
-                .map(|entry| entry.hash)
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(old_cell.archive_hashes, new_cell.archive_hashes);
-        let _ = std::fs::remove_dir_all(config.out_dir);
-    }
-
-    #[test]
     fn session_workflow_seam_preserves_static_and_rotation_results() {
         let spec = tiny_spec();
         let mut standalone_model = tiny_loaded_model(false);

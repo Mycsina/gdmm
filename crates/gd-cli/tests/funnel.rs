@@ -98,10 +98,9 @@ fn funnel_smoke_two_skeletons_live_data() {
     let _ = std::fs::remove_dir_all(&out);
 }
 
-/// Live smoke: `gdmm discover --style channel --no-pets` with
-/// tiny evaluation budgets composes generation, filters, and the funnel;
-/// the summary carries only channel-style rows and renders confidence
-/// labels.
+/// Live smoke: bare `gdmm discover --style channel --no-pets` with a bounded
+/// portfolio budget. The test compiles the production route without running
+/// live data in ordinary focused gates.
 #[test]
 fn discover_smoke_channel_live_data() {
     let Some(_game) = game_dir() else {
@@ -116,16 +115,14 @@ fn discover_smoke_channel_live_data() {
             "--style",
             "channel",
             "--no-pets",
-            "--sweep-evals",
-            "30000",
-            "--survivor-evals",
-            "30000",
-            "--final-evals",
-            "40000",
-            "--top-survivors",
+            "--evals",
             "2",
-            "--top-finalists",
-            "2",
+            "--allocator-diagnostic",
+            "20",
+            "--seconds",
+            "1",
+            "--portfolio-limit",
+            "1",
             "--out",
             out.to_str().unwrap(),
         ])
@@ -137,70 +134,26 @@ fn discover_smoke_channel_live_data() {
         String::from_utf8_lossy(&run.stderr)
     );
 
-    // The one plain-language match line on stdout, consistent with the
-    // written candidate list.
+    // The production route reports the selected portfolio and writes an
+    // operation-owned manifest, not the historical funnel outputs.
     let stdout = String::from_utf8_lossy(&run.stdout);
-    let line = stdout
-        .lines()
-        .find(|l| l.contains("matched") && l.contains("generated skeletons"))
-        .expect("match-count line on stdout");
-
-    let file: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(out.join("discovered-skeletons.json"))
-            .expect("matched skeleton list"),
+    assert!(stdout.lines().any(|line| {
+        line.contains("discover portfolio filters") && line.contains("style=channel")
+    }));
+    let manifest: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(out.join("portfolio/manifest.json")).expect("portfolio manifest"),
     )
     .unwrap();
-    let skeletons = file["skeletons"].as_array().expect("skeletons array");
-    assert!(!skeletons.is_empty(), "live channel skeletons exist");
-    for s in skeletons {
-        assert_eq!(s["playstyle"], serde_json::json!("channel"));
-    }
-    assert!(
-        line.contains(&format!("matched {} of ", skeletons.len())),
-        "match line {line:?} disagrees with the {n}-skeleton list",
-        n = skeletons.len()
+    assert_eq!(manifest["format"], "gdmm-m30-discover-portfolio-v1");
+    assert_eq!(
+        manifest["assumptions"]["reservation"]["redistribution"],
+        false
     );
     assert!(
-        line.contains("style=channel"),
-        "filter echo missing: {line:?}"
+        manifest["starts"]
+            .as_array()
+            .is_some_and(|starts| !starts.is_empty())
     );
-
-    // funnel.md records the filters, and every confidence label it renders
-    // is a known label (visibility is robust to whatever the data holds).
-    let md = std::fs::read_to_string(out.join("funnel.md")).unwrap();
-    assert!(md.contains("## Stage 4 finals"));
-    assert!(
-        md.contains(&format!("Matched {} of ", skeletons.len())),
-        "funnel.md preamble missing the match count"
-    );
-    const LABELS: [&str; 6] = [
-        "capture-validated",
-        "rule-validated",
-        "modeled",
-        "approximate",
-        "unsupported",
-        "",
-    ];
-    for label in stage4_confidence_cells(&md) {
-        assert!(
-            LABELS.contains(&label),
-            "unexpected confidence label {label:?}"
-        );
-    }
 
     let _ = std::fs::remove_dir_all(&out);
-}
-
-/// The last table cell of every Stage 4 finals row (the confidence).
-fn stage4_confidence_cells(md: &str) -> Vec<&str> {
-    let section = md
-        .split("## Stage 4 finals")
-        .nth(1)
-        .expect("stage 4 section");
-    let section = section.split("\n## ").next().unwrap();
-    section
-        .lines()
-        .filter(|l| l.starts_with('|') && !l.contains("---") && !l.contains("| pair |"))
-        .map(|l| l.rsplit('|').nth(1).unwrap_or("").trim())
-        .collect()
 }

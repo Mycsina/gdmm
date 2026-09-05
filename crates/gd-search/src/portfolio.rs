@@ -924,17 +924,23 @@ pub struct PooledArchive {
     pub provenance: Vec<ArchiveEntryProvenance>,
 }
 
-/// Replay branch archives in caller-provided stable order.  No alternate
-/// archive predicate is used; the returned statistics come directly from
-/// `Archive::replay_diagnosed`.
-pub fn replay_ordered_branches(
+/// Persistable branch projection used when an operation resumes from a local
+/// checkpoint. It keeps the same structural provenance as a live branch while
+/// avoiding a second search or evaluator path.
+#[derive(Debug, Clone)]
+pub struct ArchivedBranch {
+    pub provenance: BranchProvenance,
+    pub entries: Vec<ArchiveEntry>,
+}
+
+fn replay_archived_branches(
     config: ArchiveConfig,
-    branches: &[BranchResult],
+    branches: &[ArchivedBranch],
 ) -> Result<PooledArchive, ArchiveRejection> {
     let mut entries = Vec::new();
     let mut provenance = Vec::new();
     for branch in branches {
-        for (emission_index, entry) in branch.outcome.archive.iter().cloned().enumerate() {
+        for (emission_index, entry) in branch.entries.iter().cloned().enumerate() {
             provenance.push(ArchiveEntryProvenance {
                 branch: branch.provenance.clone(),
                 emission_index,
@@ -953,9 +959,38 @@ pub fn replay_ordered_branches(
     })
 }
 
+/// Replay persisted branch archives in the same ordered authoritative path as
+/// live branches.
+pub fn replay_ordered_archived_branches(
+    config: ArchiveConfig,
+    branches: &[ArchivedBranch],
+) -> Result<PooledArchive, ArchiveRejection> {
+    replay_archived_branches(config, branches)
+}
+
+/// Replay branch archives in caller-provided stable order.  No alternate
+/// archive predicate is used; the returned statistics come directly from
+/// `Archive::replay_diagnosed`.
+pub fn replay_ordered_branches(
+    config: ArchiveConfig,
+    branches: &[BranchResult],
+) -> Result<PooledArchive, ArchiveRejection> {
+    replay_archived_branches(
+        config,
+        &branches
+            .iter()
+            .map(|branch| ArchivedBranch {
+                provenance: branch.provenance.clone(),
+                entries: branch.outcome.archive.clone(),
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::archive::ArchivePoint;
     use crate::bench;
     use gd_model::devotions::DevotionRules;
     fn fake_start(variant: StartVariant, hash: u64) -> PortfolioStart {
@@ -1218,6 +1253,47 @@ mod tests {
     }
 
     #[test]
+    fn archived_replay_is_deterministic_for_exact_checkpoint_reuse() {
+        let branch = ArchivedBranch {
+            provenance: BranchProvenance {
+                start: fake_start(StartVariant::S1, 3).provenance,
+                local_seed: 41,
+            },
+            entries: vec![ArchiveEntry {
+                hash: 9,
+                build: Build::default(),
+                point: ArchivePoint::new([2.0; 8]),
+            }],
+        };
+        let first = replay_ordered_archived_branches(
+            ArchiveConfig::default(),
+            std::slice::from_ref(&branch),
+        )
+        .unwrap();
+        let second = replay_ordered_archived_branches(
+            ArchiveConfig::default(),
+            std::slice::from_ref(&branch),
+        )
+        .unwrap();
+        assert_eq!(first.stats, second.stats);
+        assert_eq!(
+            first
+                .archive
+                .entries()
+                .iter()
+                .map(|entry| entry.hash)
+                .collect::<Vec<_>>(),
+            second
+                .archive
+                .entries()
+                .iter()
+                .map(|entry| entry.hash)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(first.provenance, second.provenance);
+    }
+
+    #[test]
     fn replay_reports_duplicate_dominated_and_same_cell_categories() {
         let config = ArchiveConfig {
             epsilons: [10.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
@@ -1340,5 +1416,42 @@ mod tests {
         );
         assert!(matches!(failed, BranchOutcome::LocalFailed { .. }));
         assert_eq!(start.provenance.canonical_hash, 3);
+    }
+
+    #[test]
+    fn failed_branch_does_not_corrupt_successful_branch_replay() {
+        let start = fake_start(StartVariant::S0, 3);
+        let instance = bench::archive_front_instance();
+        let failed = run_uniform_lns_branch(
+            instance.evaluator(),
+            &instance.synthetic.as_ref().unwrap().items,
+            SearchConfig::default(),
+            &start,
+            UniformLnsBudget {
+                evaluator_requests: 1,
+                ..Default::default()
+            },
+        );
+        assert!(matches!(failed, BranchOutcome::LocalFailed { .. }));
+
+        let successful = ArchivedBranch {
+            provenance: BranchProvenance {
+                start: start.provenance,
+                local_seed: 17,
+            },
+            entries: vec![ArchiveEntry {
+                hash: 11,
+                build: Build::default(),
+                point: ArchivePoint::new([3.0; 8]),
+            }],
+        };
+        let pooled = replay_ordered_archived_branches(
+            ArchiveConfig::default(),
+            std::slice::from_ref(&successful),
+        )
+        .unwrap();
+        assert_eq!(pooled.stats.inserted, 1);
+        assert_eq!(pooled.archive.entries().len(), 1);
+        assert_eq!(pooled.provenance[0].branch.local_seed, 17);
     }
 }

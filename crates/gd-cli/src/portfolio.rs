@@ -21,10 +21,10 @@ use gd_model::skeleton::{BuildSkeleton, Playstyle};
 use gd_model::validation::BuildValidator;
 use gd_search::archive::{ArchiveConfig, ArchiveEntry, ArchivePoint, ArchiveReplayStats};
 use gd_search::portfolio::{
-    BranchOutcome, BranchResult, LocalBranchDiagnostic, LocalBranchStatus,
-    LocalOperationClassification, PortfolioStart, StartOutcome, StartRejection, StartVariant,
-    UniformLnsBudget, deduplicate_materialized_starts, materialize_starts, portfolio_seed,
-    run_uniform_lns_branch,
+    ArchivedBranch, BranchOutcome, BranchProvenance, BranchResult, LocalBranchDiagnostic,
+    LocalBranchStatus, LocalOperationClassification, PortfolioStart, StartOutcome, StartRejection,
+    StartVariant, UniformLnsBudget, deduplicate_materialized_starts, materialize_starts,
+    portfolio_seed, replay_ordered_archived_branches, run_uniform_lns_branch,
 };
 use gd_session::EvaluationRuntime;
 use serde::{Deserialize, Serialize};
@@ -34,6 +34,8 @@ use crate::{LoadedModel, evaluator_for, search_config_for_skeleton};
 
 pub(crate) const PORTFOLIO_FORMAT: &str = "gdmm-m30-discover-portfolio-v1";
 const PORTFOLIO_SCHEMA: u32 = 1;
+const CODE_IDENTITY: &str = "gdmm-cli-portfolio/v1";
+const SEARCH_IDENTITY: &str = "gd-search-uniform-joint-actions/v1";
 
 const COHORT: &[(&str, [u8; 2], &str, Playstyle)] = &[
     (
@@ -108,7 +110,6 @@ pub(crate) struct PortfolioOptions {
     pub allocator_diagnostic: u64,
     pub seconds: u64,
     pub portfolio_limit: Option<usize>,
-    pub local_seeds: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,6 +119,25 @@ struct StoredEntry {
     point: [f32; 8],
     result_hash: u64,
     identity: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredCandidateResult {
+    score: f32,
+    dps: f32,
+    sheet_dps: f32,
+    rate: f32,
+    clear: f32,
+    resists_ok: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredCandidate {
+    hash: u64,
+    candidate_hash: u64,
+    build: serde_json::Value,
+    result: StoredCandidateResult,
+    result_hash: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,7 +170,7 @@ struct LocalRecord {
     work: gd_evaluator::cache::WorkSnapshot,
     cache_hits: u64,
     archive_entries: Vec<StoredEntry>,
-    candidate_hashes: Vec<u64>,
+    candidates: Vec<StoredCandidate>,
     error: Option<String>,
 }
 
@@ -165,7 +185,7 @@ struct ArchiveRecord {
     entries: Vec<StoredEntry>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct StoredArchiveProvenance {
     skeleton_id: String,
     variant: String,
@@ -184,6 +204,11 @@ enum RecordError {
         actual: u64,
     },
     ResultHashMismatch {
+        path: String,
+        expected: u64,
+        actual: u64,
+    },
+    CandidateHashMismatch {
         path: String,
         expected: u64,
         actual: u64,
@@ -214,6 +239,14 @@ impl fmt::Display for RecordError {
             } => write!(
                 f,
                 "ResultHashMismatch: {path} expected {expected}, got {actual}"
+            ),
+            Self::CandidateHashMismatch {
+                path,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "CandidateHashMismatch: {path} expected {expected}, got {actual}"
             ),
             Self::ArchiveHashMismatch(path) => write!(f, "ArchiveHashMismatch: {path}"),
             Self::ArchiveReplayMismatch(detail) => {
@@ -322,12 +355,36 @@ fn assumptions(
     options: &PortfolioOptions,
     portfolio: u64,
     source_hash: &str,
+    selected_skeletons: usize,
 ) -> serde_json::Value {
     let data = gd_evaluator::hashes::hash_str(0, source_hash);
+    let requested_starts = selected_skeletons as u64 * StartVariant::ALL.len() as u64;
+    let local_runs = requested_starts * gd_search::portfolio::LOCAL_SEEDS.len() as u64;
+    let (reserved_evals, reserved_allocator) = reservation_totals(
+        selected_skeletons,
+        StartVariant::ALL.len(),
+        gd_search::portfolio::LOCAL_SEEDS.len(),
+        options.evals,
+        options.allocator_diagnostic,
+    );
     serde_json::json!({
+        "operation": {
+            "format": PORTFOLIO_FORMAT,
+            "schema": PORTFOLIO_SCHEMA,
+            "code_identity": CODE_IDENTITY,
+            "search_identity": SEARCH_IDENTITY,
+        },
+        "game": {
+            "installed_build": model.store.provenance.game_version,
+            "data_fingerprint": source_hash,
+        },
         "target": {"profile": "boss", "da": 3000.0, "armor": 4000.0, "absorption": 100.0},
-        "execution": "practical",
-        "policy": "fixed mastery pair + minimum main skill",
+        "execution": {"profile": "practical", "identity": "practical/v1"},
+        "policy": {
+            "kind": "fixed mastery pair + minimum main skill",
+            "effective_compiled_policy": "per-start policy_identity",
+            "change_limits": {"min_base_changes": 2, "max_base_changes": 4},
+        },
         "roll": {"mode": "nominal", "identity": 0},
         "confidence": "validated-or-modelled-first",
         "approximation": "no nominal fallback; confidence labels remain visible",
@@ -338,10 +395,29 @@ fn assumptions(
             "game_version": model.store.provenance.fingerprint(),
         },
         "portfolio_seed": portfolio,
-        "local_seeds": options.local_seeds,
+        "local_seeds": gd_search::portfolio::LOCAL_SEEDS,
         "evaluator_requests_per_local": options.evals,
         "allocator_diagnostic_ceiling_per_local": options.allocator_diagnostic,
         "wall_seconds_per_local": options.seconds,
+        "search": {
+            "action_set": "compatible-joint-actions",
+            "scheduler": "uniform",
+            "restarts": 1,
+            "iterations": 128,
+        },
+        "archive": {
+            "schema": "legacy-eight-dimension-v1",
+            "epsilons": ArchiveConfig::default().epsilons,
+        },
+        "reservation": {
+            "requested_skeletons": selected_skeletons,
+            "variants_per_skeleton": StartVariant::ALL.len(),
+            "requested_starts": requested_starts,
+            "local_runs": local_runs,
+            "evaluator_requests": reserved_evals,
+            "allocator_probes": reserved_allocator,
+            "redistribution": false,
+        },
     })
 }
 
@@ -410,6 +486,9 @@ fn local_identity(
         "restarts": budget.restarts,
         "iterations": budget.iterations,
         "archive_schema": "legacy-eight-dimension-v1",
+        "archive_epsilons": ArchiveConfig::default().epsilons,
+        "code_identity": CODE_IDENTITY,
+        "search_identity": SEARCH_IDENTITY,
     })
 }
 
@@ -449,6 +528,47 @@ fn result_identity(point: [f32; 8]) -> u64 {
     gd_evaluator::hashes::hash_str(0, &bytes)
 }
 
+fn candidate_result(
+    result: &gd_evaluator::build::BuildResult,
+    score: f32,
+) -> StoredCandidateResult {
+    StoredCandidateResult {
+        score,
+        dps: result.dps_total(),
+        sheet_dps: result.sheet_dps,
+        rate: result.rate,
+        clear: result.clear.score,
+        resists_ok: result.resists_ok,
+    }
+}
+
+fn candidate_result_identity(result: &StoredCandidateResult) -> u64 {
+    let bytes = serde_json::to_string(result).expect("candidate result is serializable");
+    gd_evaluator::hashes::hash_str(0, &format!("m30/candidate-result/v1/{bytes}"))
+}
+
+fn candidate_identity(build_hash: u64, result_hash: u64, build: &serde_json::Value) -> u64 {
+    let bytes = serde_json::to_string(build).expect("candidate build is serializable");
+    gd_evaluator::hashes::hash_str(
+        0,
+        &format!("m30/candidate/v1/{build_hash}/{result_hash}/{bytes}"),
+    )
+}
+
+fn reservation_totals(
+    selected_skeletons: usize,
+    variants: usize,
+    local_replicas: usize,
+    evaluator_requests: u64,
+    allocator_probes: u64,
+) -> (u64, u64) {
+    let local_runs = selected_skeletons as u64 * variants as u64 * local_replicas as u64;
+    (
+        local_runs.saturating_mul(evaluator_requests),
+        local_runs.saturating_mul(allocator_probes),
+    )
+}
+
 fn entry_identity(hash: u64, result_hash: u64, build: &serde_json::Value) -> u64 {
     gd_evaluator::hashes::hash_str(0, &format!("m30/archive/v1/{hash}/{result_hash}/{build}"))
 }
@@ -471,19 +591,7 @@ fn restore_entry(
     path: &Path,
     evaluator: &gd_evaluator::build::Evaluator<'_>,
 ) -> Result<ArchiveEntry> {
-    let result_hash = result_identity(stored.point);
-    if result_hash != stored.result_hash {
-        return Err(RecordError::ResultHashMismatch {
-            path: path.display().to_string(),
-            expected: stored.result_hash,
-            actual: result_hash,
-        }
-        .into());
-    }
-    let identity = entry_identity(stored.hash, result_hash, &stored.build);
-    if identity != stored.identity {
-        return Err(RecordError::ArchiveHashMismatch(path.display().to_string()).into());
-    }
+    validate_stored_entry_hashes(stored, path)?;
     let build = gd_search::archive::build_from_spec_json(&stored.build).ok_or_else(|| {
         RecordError::MalformedRecord(format!("{} archived build {}", path.display(), stored.hash))
     })?;
@@ -501,6 +609,23 @@ fn restore_entry(
         build,
         point: ArchivePoint::new(stored.point),
     })
+}
+
+fn validate_stored_entry_hashes(stored: &StoredEntry, path: &Path) -> Result<()> {
+    let result_hash = result_identity(stored.point);
+    if result_hash != stored.result_hash {
+        return Err(RecordError::ResultHashMismatch {
+            path: path.display().to_string(),
+            expected: stored.result_hash,
+            actual: result_hash,
+        }
+        .into());
+    }
+    let identity = entry_identity(stored.hash, result_hash, &stored.build);
+    if identity != stored.identity {
+        return Err(RecordError::ArchiveHashMismatch(path.display().to_string()).into());
+    }
+    Ok(())
 }
 
 fn branch_status(status: LocalBranchStatus) -> &'static str {
@@ -663,6 +788,53 @@ fn load_local(path: &Path, expected: &serde_json::Value) -> Result<Option<LocalR
     Ok(Some(record))
 }
 
+fn validate_candidates(
+    record: &LocalRecord,
+    path: &Path,
+    evaluator: &gd_evaluator::build::Evaluator<'_>,
+) -> Result<()> {
+    for candidate in &record.candidates {
+        let build = gd_search::archive::build_from_spec_json(&candidate.build)
+            .ok_or_else(|| RecordError::MalformedRecord(path.display().to_string()))?;
+        validate_candidate_hashes(candidate, path, evaluator.build_hash(&build))?;
+    }
+    Ok(())
+}
+
+fn validate_candidate_hashes(
+    candidate: &StoredCandidate,
+    path: &Path,
+    build_hash: u64,
+) -> Result<()> {
+    if build_hash != candidate.hash {
+        return Err(RecordError::BuildHashMismatch {
+            path: path.display().to_string(),
+            expected: candidate.hash,
+            actual: build_hash,
+        }
+        .into());
+    }
+    let actual_result = candidate_result_identity(&candidate.result);
+    if actual_result != candidate.result_hash {
+        return Err(RecordError::ResultHashMismatch {
+            path: path.display().to_string(),
+            expected: candidate.result_hash,
+            actual: actual_result,
+        }
+        .into());
+    }
+    let actual_candidate = candidate_identity(build_hash, actual_result, &candidate.build);
+    if actual_candidate != candidate.candidate_hash {
+        return Err(RecordError::CandidateHashMismatch {
+            path: path.display().to_string(),
+            expected: candidate.candidate_hash,
+            actual: actual_candidate,
+        }
+        .into());
+    }
+    Ok(())
+}
+
 fn local_record(
     branch: BranchResult,
     identity: serde_json::Value,
@@ -698,11 +870,23 @@ fn local_record(
         work: branch.outcome.work,
         cache_hits: branch.outcome.cache_hits,
         archive_entries: entries,
-        candidate_hashes: branch
+        candidates: branch
             .outcome
             .builds
             .iter()
-            .map(|(_, build, _)| evaluator.build_hash(build))
+            .map(|(score, build, result)| {
+                let build_json = gd_search::archive::build_spec_json(build, target);
+                let result = candidate_result(result, *score);
+                let result_hash = candidate_result_identity(&result);
+                let hash = evaluator.build_hash(build);
+                StoredCandidate {
+                    hash,
+                    candidate_hash: candidate_identity(hash, result_hash, &build_json),
+                    build: build_json,
+                    result_hash,
+                    result,
+                }
+            })
             .collect(),
         error: None,
     }
@@ -720,23 +904,6 @@ fn local_summary(record: &LocalRecord) -> LocalRecordSummary {
     }
 }
 
-fn archive_provenance(
-    record: &LocalRecord,
-    entries: &[StoredEntry],
-) -> Vec<StoredArchiveProvenance> {
-    entries
-        .iter()
-        .enumerate()
-        .map(|(emission_index, entry)| StoredArchiveProvenance {
-            skeleton_id: record.skeleton_id.clone(),
-            variant: record.variant.clone(),
-            local_seed: record.local_seed,
-            emission_index,
-            canonical_hash: entry.hash,
-        })
-        .collect()
-}
-
 pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
     let options = PortfolioOptions {
         out_dir: config.out_dir.clone(),
@@ -747,9 +914,8 @@ pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
         allocator_diagnostic: config.allocator_diagnostic,
         seconds: config.seconds,
         portfolio_limit: config.portfolio_limit,
-        local_seeds: gd_search::portfolio::LOCAL_SEEDS.to_vec(),
     };
-    if options.evals < 2 || options.seconds == 0 || options.local_seeds.is_empty() {
+    if options.evals < 2 || options.seconds == 0 {
         bail!("invalid portfolio budget or local seed configuration");
     }
     let all = gd_model::skeleton::generate_skeletons(&model.trees, &model.vocab);
@@ -772,7 +938,7 @@ pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
         .map(|(id, _)| (id.clone(), StartVariant::ALL.to_vec()))
         .collect::<Vec<_>>();
     let portfolio = portfolio_seed(&source_hash, &declarations);
-    let assumptions = assumptions(model, &options, portfolio, &source_hash);
+    let assumptions = assumptions(model, &options, portfolio, &source_hash, selected.len());
     let root = options.out_dir.join("portfolio");
     fs::create_dir_all(&root)?;
     write_atomic(&root.join("assumptions.json"), &assumptions)?;
@@ -852,10 +1018,9 @@ pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
         }
     }
     let target = start_target;
-    let mut stored_entries = Vec::new();
-    let mut stored_provenance = Vec::new();
-    for start in starts.starts {
-        for &local_seed in &options.local_seeds {
+    let mut replay_branches = Vec::new();
+    for &start in starts.starts.iter() {
+        for &local_seed in &gd_search::portfolio::LOCAL_SEEDS {
             let budget = UniformLnsBudget {
                 evaluator_requests: options.evals,
                 allocator_probes: options.allocator_diagnostic,
@@ -872,11 +1037,19 @@ pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
                 local_seed,
             );
             if let Some(record) = load_local(&path, &local_identity)? {
-                for entry in &record.archive_entries {
-                    restore_entry(entry, &path, runtime.evaluator())?;
-                }
-                stored_entries.extend(record.archive_entries.clone());
-                stored_provenance.extend(archive_provenance(&record, &record.archive_entries));
+                validate_candidates(&record, &path, runtime.evaluator())?;
+                let entries = record
+                    .archive_entries
+                    .iter()
+                    .map(|entry| restore_entry(entry, &path, runtime.evaluator()))
+                    .collect::<Result<Vec<_>>>()?;
+                replay_branches.push(ArchivedBranch {
+                    provenance: BranchProvenance {
+                        start: start.provenance.clone(),
+                        local_seed,
+                    },
+                    entries,
+                });
                 local_summaries.push(local_summary(&record));
                 continue;
             }
@@ -905,8 +1078,18 @@ pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
                 | BranchOutcome::LocalWallStopped(branch) => {
                     let record = local_record(branch, local_identity, &target, runtime.evaluator());
                     write_atomic(&path, &record)?;
-                    stored_entries.extend(record.archive_entries.clone());
-                    stored_provenance.extend(archive_provenance(&record, &record.archive_entries));
+                    let entries = record
+                        .archive_entries
+                        .iter()
+                        .map(|entry| restore_entry(entry, &path, runtime.evaluator()))
+                        .collect::<Result<Vec<_>>>()?;
+                    replay_branches.push(ArchivedBranch {
+                        provenance: BranchProvenance {
+                            start: start.provenance.clone(),
+                            local_seed,
+                        },
+                        entries,
+                    });
                     local_summaries.push(local_summary(&record));
                 }
                 BranchOutcome::LocalFailed {
@@ -929,7 +1112,7 @@ pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
                         work: Default::default(),
                         cache_hits: 0,
                         archive_entries: Vec::new(),
-                        candidate_hashes: Vec::new(),
+                        candidates: Vec::new(),
                         error: Some(format!("{error:?}; budget={budget:?}")),
                     };
                     write_atomic(&path, &record)?;
@@ -939,18 +1122,15 @@ pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
         }
     }
 
-    let mut restored = Vec::new();
-    for stored in &stored_entries {
-        restored.push(restore_entry(
-            stored,
-            &root.join("locals"),
-            runtime.evaluator(),
-        )?);
-    }
-    let mut archive = gd_search::archive::Archive::new(ArchiveConfig::default());
-    let replay = archive
-        .replay_diagnosed(restored)
+    let pooled = replay_ordered_archived_branches(ArchiveConfig::default(), &replay_branches)
         .map_err(|e| RecordError::ArchiveReplayMismatch(format!("{e:?}")))?;
+    let archive = pooled.archive;
+    let replay = pooled.stats;
+    let stored_entries = pooled
+        .entries
+        .iter()
+        .map(|entry| stored_entry(entry, &target))
+        .collect::<Vec<_>>();
     if archive
         .entries()
         .iter()
@@ -970,13 +1150,24 @@ pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
         .map(|entry| stored_entry(entry, &target))
         .collect::<Vec<_>>();
     let pooled_entries = stored_entries.clone();
+    let provenance = pooled
+        .provenance
+        .iter()
+        .map(|row| StoredArchiveProvenance {
+            skeleton_id: row.branch.start.skeleton_id.clone(),
+            variant: row.branch.start.variant.label().to_string(),
+            local_seed: row.branch.local_seed,
+            emission_index: row.emission_index,
+            canonical_hash: row.canonical_hash,
+        })
+        .collect::<Vec<_>>();
     let archive_record = ArchiveRecord {
         format: PORTFOLIO_FORMAT.to_string(),
         schema: PORTFOLIO_SCHEMA,
         identity: archive_identity.clone(),
         replay,
         pool: pooled_entries,
-        provenance: stored_provenance,
+        provenance,
         entries: archive_entries,
     };
     let archive_path = root.join("archive.json");
@@ -994,11 +1185,6 @@ pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
             RecordError::CheckpointIdentityMismatch(archive_path.display().to_string()).into(),
         );
     }
-    let readback_pool = readback
-        .pool
-        .iter()
-        .map(|entry| restore_entry(entry, &archive_path, runtime.evaluator()))
-        .collect::<Result<Vec<_>>>()?;
     if readback.provenance.len() != readback.pool.len()
         || readback
             .provenance
@@ -1008,11 +1194,46 @@ pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
     {
         return Err(RecordError::ArchiveHashMismatch(archive_path.display().to_string()).into());
     }
-    let mut replayed = gd_search::archive::Archive::new(ArchiveConfig::default());
-    let replayed_stats = replayed
-        .replay_diagnosed(readback_pool)
+    let mut readback_branches = Vec::<ArchivedBranch>::new();
+    for (stored, provenance) in readback.pool.iter().zip(&readback.provenance) {
+        let entry = restore_entry(stored, &archive_path, runtime.evaluator())?;
+        let Some(&start) = starts.starts.iter().find(|candidate| {
+            candidate.provenance.skeleton_id == provenance.skeleton_id
+                && candidate.provenance.variant.label() == provenance.variant
+        }) else {
+            return Err(RecordError::CheckpointIdentityMismatch(
+                archive_path.display().to_string(),
+            )
+            .into());
+        };
+        let branch_index = readback_branches.iter().position(|branch| {
+            branch.provenance.start.skeleton_id == provenance.skeleton_id
+                && branch.provenance.start.variant.label() == provenance.variant
+                && branch.provenance.local_seed == provenance.local_seed
+        });
+        let branch = if let Some(index) = branch_index {
+            &mut readback_branches[index]
+        } else {
+            readback_branches.push(ArchivedBranch {
+                provenance: BranchProvenance {
+                    start: start.provenance.clone(),
+                    local_seed: provenance.local_seed,
+                },
+                entries: Vec::new(),
+            });
+            readback_branches.last_mut().unwrap()
+        };
+        if provenance.emission_index != branch.entries.len() {
+            return Err(
+                RecordError::ArchiveHashMismatch(archive_path.display().to_string()).into(),
+            );
+        }
+        branch.entries.push(entry);
+    }
+    let replayed = replay_ordered_archived_branches(ArchiveConfig::default(), &readback_branches)
         .map_err(|e| RecordError::ArchiveReplayMismatch(format!("{e:?}")))?;
     let replayed_hashes = replayed
+        .archive
         .entries()
         .iter()
         .map(|entry| entry.hash)
@@ -1024,7 +1245,7 @@ pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
             restore_entry(entry, &archive_path, runtime.evaluator()).map(|entry| entry.hash)
         })
         .collect::<Result<Vec<_>>>()?;
-    if replayed_stats != readback.replay || replayed_hashes != serialized_final_hashes {
+    if replayed.stats != readback.replay || replayed_hashes != serialized_final_hashes {
         return Err(RecordError::ArchiveReplayMismatch(archive_path.display().to_string()).into());
     }
     let manifest = PortfolioManifest {
@@ -1054,6 +1275,11 @@ pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
     println!(
         "assumptions: target=boss execution=practical policy=fixed-mastery-pair+minimum-main-skill roll=nominal confidence=validated-or-modelled-first approximation=no-nominal-fallback data={} evaluator={}",
         source_hash, assumptions["provenance"]["evaluator_semantic_identity"]
+    );
+    println!(
+        "reservation: {} evaluator requests, {} allocator probes; redistribution=false",
+        assumptions["reservation"]["evaluator_requests"],
+        assumptions["reservation"]["allocator_probes"]
     );
     Ok(())
 }
@@ -1127,7 +1353,7 @@ mod tests {
             work: Default::default(),
             cache_hits: 0,
             archive_entries: Vec::new(),
-            candidate_hashes: Vec::new(),
+            candidates: Vec::new(),
             error: None,
         }
     }
@@ -1180,5 +1406,179 @@ mod tests {
         let first = result_identity([1.0; 8]);
         let second = result_identity([1.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn candidate_result_identity_detects_semantic_tampering() {
+        let result = StoredCandidateResult {
+            score: 10.0,
+            dps: 10.0,
+            sheet_dps: 9.0,
+            rate: 1.0,
+            clear: 0.0,
+            resists_ok: true,
+        };
+        let identity = candidate_result_identity(&result);
+        let mut changed = result;
+        changed.dps = 11.0;
+        assert_ne!(identity, candidate_result_identity(&changed));
+    }
+
+    #[test]
+    fn candidate_identity_detects_build_or_result_tampering() {
+        let build = serde_json::json!({"skill": "fixture"});
+        let identity = candidate_identity(17, 41, &build);
+        assert_ne!(identity, candidate_identity(18, 41, &build));
+        assert_ne!(identity, candidate_identity(17, 42, &build));
+        assert_ne!(
+            identity,
+            candidate_identity(17, 41, &serde_json::json!({"skill": "other"}))
+        );
+    }
+
+    fn candidate_fixture() -> StoredCandidate {
+        let build = serde_json::json!({"skill": "fixture"});
+        let result = StoredCandidateResult {
+            score: 10.0,
+            dps: 10.0,
+            sheet_dps: 9.0,
+            rate: 1.0,
+            clear: 0.0,
+            resists_ok: true,
+        };
+        let hash = 17;
+        let result_hash = candidate_result_identity(&result);
+        StoredCandidate {
+            hash,
+            candidate_hash: candidate_identity(hash, result_hash, &build),
+            build,
+            result,
+            result_hash,
+        }
+    }
+
+    #[test]
+    fn persisted_candidate_hashes_fail_closed_by_type() {
+        let path = Path::new("candidate.json");
+        let candidate = candidate_fixture();
+        assert!(validate_candidate_hashes(&candidate, path, candidate.hash).is_ok());
+
+        let mut build = candidate.clone();
+        build.hash = 18;
+        assert!(matches!(
+            validate_candidate_hashes(&build, path, candidate.hash)
+                .unwrap_err()
+                .downcast_ref(),
+            Some(RecordError::BuildHashMismatch { .. })
+        ));
+
+        let mut result = candidate.clone();
+        result.result.dps += 1.0;
+        assert!(matches!(
+            validate_candidate_hashes(&result, path, candidate.hash)
+                .unwrap_err()
+                .downcast_ref(),
+            Some(RecordError::ResultHashMismatch { .. })
+        ));
+
+        let mut composite = candidate.clone();
+        composite.candidate_hash ^= 1;
+        assert!(matches!(
+            validate_candidate_hashes(&composite, path, candidate.hash)
+                .unwrap_err()
+                .downcast_ref(),
+            Some(RecordError::CandidateHashMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn persisted_archive_hashes_fail_closed_by_type() {
+        let path = Path::new("archive.json");
+        let entry = stored_entry(
+            &ArchiveEntry {
+                hash: 17,
+                build: gd_model::build_spec::Build::default(),
+                point: ArchivePoint::new([1.0; 8]),
+            },
+            &target(),
+        );
+        assert!(validate_stored_entry_hashes(&entry, path).is_ok());
+
+        let mut result = entry.clone();
+        result.result_hash ^= 1;
+        assert!(matches!(
+            validate_stored_entry_hashes(&result, path)
+                .unwrap_err()
+                .downcast_ref(),
+            Some(RecordError::ResultHashMismatch { .. })
+        ));
+
+        let mut archive = entry;
+        archive.identity ^= 1;
+        assert!(matches!(
+            validate_stored_entry_hashes(&archive, path)
+                .unwrap_err()
+                .downcast_ref(),
+            Some(RecordError::ArchiveHashMismatch(_))
+        ));
+    }
+
+    #[test]
+    fn serialized_archive_provenance_round_trips_structurally() {
+        let provenance = StoredArchiveProvenance {
+            skeleton_id: "fixture".to_string(),
+            variant: "S1".to_string(),
+            local_seed: 41,
+            emission_index: 3,
+            canonical_hash: 17,
+        };
+        let encoded = serde_json::to_string(&provenance).unwrap();
+        assert_eq!(
+            serde_json::from_str::<StoredArchiveProvenance>(&encoded).unwrap(),
+            provenance
+        );
+    }
+
+    #[test]
+    fn exact_checkpoint_reuse_preserves_semantic_hashes_without_runner_work() {
+        let path = checkpoint_path("reuse");
+        let identity = serde_json::json!({"schema": PORTFOLIO_SCHEMA, "seed": 17});
+        let mut fresh = empty_local(identity.clone(), "LocalCompleted");
+        let candidate = candidate_fixture();
+        fresh.candidates = vec![candidate.clone()];
+        let mut runner_calls = 0;
+        let run_once = |runner_calls: &mut usize| {
+            *runner_calls += 1;
+            write_atomic(&path, &fresh).unwrap();
+            fresh.clone()
+        };
+        let first = load_local(&path, &identity)
+            .unwrap()
+            .unwrap_or_else(|| run_once(&mut runner_calls));
+        let reused = load_local(&path, &identity)
+            .unwrap()
+            .unwrap_or_else(|| run_once(&mut runner_calls));
+        assert_eq!(runner_calls, 1);
+        assert_eq!(
+            first
+                .candidates
+                .iter()
+                .map(|candidate| (candidate.candidate_hash, candidate.result_hash))
+                .collect::<Vec<_>>(),
+            reused
+                .candidates
+                .iter()
+                .map(|candidate| (candidate.candidate_hash, candidate.result_hash))
+                .collect::<Vec<_>>()
+        );
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn reservations_are_fixed_over_requested_portfolio_cells() {
+        assert_eq!(
+            reservation_totals(10, 3, 2, 2_000, 20_000),
+            (120_000, 1_200_000)
+        );
     }
 }
