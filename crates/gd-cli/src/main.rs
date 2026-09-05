@@ -1605,6 +1605,7 @@ fn projection_search_config(
         policy: cfg.policy.clone(),
         improve_subsystems: cfg.improve_subsystems.clone(),
     })
+}
 
 /// Render shared assumptions together with the actual confidence report for
 /// one completed result. Confidence and approximation remain evaluator-owned
