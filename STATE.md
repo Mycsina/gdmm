@@ -26,8 +26,9 @@ as `IMPROVE-TOPOLOGY-001` with status `OPEN / RESOURCE-LIMITED`.
 ### Discover
 
 Discover is `PORTFOLIO-SUFFICIENT` at the tested objective and archive level.
-The intended product route is a multi-start skeleton portfolio with local
-uniform LNS below it. Production discover routing is not changed by M27.
+The current product route is a multi-start skeleton portfolio with local
+uniform LNS below it. M30 bounded productionization and semantic parity are
+complete. The route does not claim global optimality or globally adequate LNS.
 
 ### EvaluationSession
 
@@ -74,6 +75,30 @@ session improve operation because imported-addon search has different input
 semantics. `explain` keeps ablation and report ownership as a pure diagnostic;
 it shares session assumptions only for consistent presentation.
 
+### Current milestone: M30 discover productionization (complete)
+
+The production `discover` command now routes through the fixed portfolio
+operation. The operation materializes skeleton starts, runs compatible uniform
+LNS for each accepted start, and pools results through the discover-owned
+archive. It records structural provenance and uses fail-closed checkpoint and
+archive identity checks.
+
+The full contract reserves 30 starts, 60 local runs, 120,000 evaluator
+requests, and 1,200,000 allocator diagnostic probes. The bounded retry used 9
+available skeletons, 27 starts, 54 local runs, 108,000 evaluator requests,
+and 1,080,000 diagnostic probes. It did not redistribute unused reservation.
+
+The retry recorded 27/27 feasible distinct starts, 54 local outcomes, 48
+unique candidates, 52 pooled entries, and 17 archive entries. Ordered replay
+inserted 25 entries, rejected 26 as dominated, and rejected 1 as a same-cell
+duplicate. See `evidence/m30/discover-portfolio-productionization.md`.
+
+The retry recorded six valid Bloody Pox starts with typed
+`LocalFinalizationConstraintInfeasible` outcomes and no finalists. The tenth
+skeleton remains separate live-data drift evidence. M30 does not repin data.
+This state records bounded acceptance. It does not claim a full workspace gate
+result.
+
 ## Evidence blockers
 
 - `IMPROVE-TOPOLOGY-001`: obtain correct genuine improve A/B inputs and a
@@ -83,8 +108,8 @@ it shares session assumptions only for consistent presentation.
 - Data drift: installed `steam-build-24825149` differs from the pinned
   `24512838` and `24619876` fixtures. Review the refresh before any repin.
 
-`IMPROVE-TOPOLOGY-001` is evidence debt, not an M29 blocker. Discover remains
-`PORTFOLIO-SUFFICIENT`; productionization is a separate lane. Live-sheet
+`IMPROVE-TOPOLOGY-001` is evidence debt, not an M30 blocker. Discover remains
+`PORTFOLIO-SUFFICIENT`; M30 bounded productionization is complete. Live-sheet
 capture and data drift remain separate evidence lanes.
 
 These blockers do not block unrelated session work.

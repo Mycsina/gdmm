@@ -3,6 +3,54 @@
 This file records current M23 changes to the feasible set, evaluation output,
 ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
 
+## 2026-09-05 — M30 bounded retry complete
+
+The earlier pending-final-gates disposition is superseded by the bounded retry
+at integration commit `f5ec3d932094e4e741f182462b5b19ec0681458c`.
+
+Installed build `24825149` provided 9 skeletons. The tenth skeleton was
+missing because of separate live-data drift. The retry produced 27/27 feasible
+distinct starts with all central gates passing. It ran 54 local replicas:
+27 completed and 27 evaluator-budget exhausted.
+
+The retry produced 48 unique candidates and 52 pooled entries. Ordered replay
+inserted 25 entries, rejected 26 as dominated, and rejected 1 as a same-cell
+duplicate. The final archive retained 17 entries.
+
+The fresh run took 131.88 seconds. Checkpoint reuse took 79.26 seconds and
+kept local mtimes and hashes unchanged. The retry reserved 108,000 evaluator
+requests and 1,080,000 allocator diagnostic probes with no redistribution.
+
+Six valid Bloody Pox starts received typed
+`LocalFinalizationConstraintInfeasible` outcomes and produced no finalists.
+These results prove bounded productionization and semantic parity. They do not
+prove global optimality or globally adequate LNS. No data repin occurred.
+
+## 2026-09-05 — M30 initial acceptance pending final gates (superseded)
+
+M30 production code is accepted at `c1f24b5` pending the bounded real-cohort
+rerun, checkpoint reuse run, and final project gates. `gdmm discover` now uses
+the fixed multi-start skeleton portfolio with compatible uniform LNS below
+each accepted start. Discover retains ownership of local results, checkpoint
+identity, Pareto output, and archive admission.
+
+The fixed contract reserves 30 starts, 60 local runs, 120,000 evaluator
+requests, and 1,200,000 allocator diagnostic probes. It uses portfolio,
+start, and local seed domains with local seeds `{17, 41}`. It does not
+redistribute unused reservation. The allocator value is diagnostic when the
+operation does not enforce it.
+
+Focused tests pass: 14 `gd-search` portfolio tests and 14 `gd-cli` portfolio
+tests. The installed-data smoke test failed closed with `BuildHashMismatch`;
+it is not accepted as a real-data result. The integration owner must resolve
+or classify this failure.
+
+M30 keeps Bloody Pox as narrow typed evidence debt:
+`LocalFinalizationConstraintInfeasible`. This status does not claim an absent
+structural family, unsupported mechanic, confidence failure, or data drift.
+M30 does not claim global optimality or globally adequate LNS. See
+`evidence/m30/discover-portfolio-productionization.md`.
+
 ## 2026-08-26 — M23 modsum: one additive expected-value percent pool
 
 The static DamageAttributeStore verdict supersedes the earlier staged

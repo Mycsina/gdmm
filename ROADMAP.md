@@ -31,8 +31,13 @@ Global basin adequacy remains open and resource-limited. It is evidence debt
 ### Discover
 
 M27 evidence is `PORTFOLIO-SUFFICIENT` at the tested objective and archive
-level. The intended product route is a multi-start skeleton portfolio with
-local uniform LNS below it. Production discover routing is not yet changed.
+level. M30 makes the multi-start skeleton portfolio with local uniform LNS the
+current production route. M30 bounded productionization and semantic parity
+are complete.
+
+`gdmm` is unreleased. The M30 portfolio route replaces the old staged
+discover route. Old staged flags, output paths, and checkpoints are
+incompatible historical artifacts. M30 adds no fallback or migration path.
 
 ## M27 — bounded search-topology studies
 
@@ -152,11 +157,17 @@ retains its ablation/report operation ownership; it reuses session assumptions
 for presentation but remains a pure diagnostic command rather than a workflow
 mutation.
 
-### Next product milestone — discover productionization
+## M30 — discover portfolio productionization (complete)
 
 Use the accepted multi-start skeleton portfolio with local uniform LNS below
 each start, then pool the results for comparison and archive admission. This
-is a productization lane, not part of M29.
+is the M30 productization lane. The bounded retry used 9 available skeletons,
+27 starts, and 54 local runs. See
+`evidence/m30/discover-portfolio-productionization.md`.
+
+The retry retained 17 archive entries after ordered replay. It proves bounded
+production routing and semantic parity. It does not prove global optimality or
+globally adequate LNS.
 
 ## Later — improve topology evidence
 

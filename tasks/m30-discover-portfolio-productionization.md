@@ -1,6 +1,6 @@
 # M30 — Discover portfolio productionization
 
-Status: PLANNED
+Status: COMPLETE
 
 ## Purpose
 
@@ -10,6 +10,13 @@ uniform LNS below each start. Pool the results with the existing archive rules.
 
 This task is productization. It is not a new search study or a performance
 milestone.
+
+Productionization is complete at integration commit
+`f5ec3d932094e4e741f182462b5b19ec0681458c` for the bounded retry cohort.
+The retry used 9 available skeletons, 27 feasible distinct starts, and 54
+local runs. It proved checkpoint reuse and ordered archive parity. The tenth
+skeleton remains separate live-data drift evidence. This task does not claim
+global optimality or globally adequate LNS.
 
 ## Accepted architecture
 
@@ -390,6 +397,12 @@ Known build-24825149 drift, mutable local-data failures, and live-sheet gaps
 remain evidence lanes. They do not justify fixture changes during M30.
 
 ## Handoff
+
+M30 completion disposition: `MERGE` for bounded productionization and semantic
+parity. The retry used 9 available skeletons, 27 starts, and 54 local runs.
+It retained 17 archive entries after ordered replay. The tenth skeleton is
+separate live-data drift evidence. M30 does not repin data or claim global
+optimality.
 
 Report:
 
