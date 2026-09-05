@@ -59,7 +59,7 @@ const COHORT: &[(&str, [u8; 2], &str, Playstyle)] = &[
     (
         "caster-arcanemissile",
         [5, 7],
-        "records/skills/playerclass05/arcanemissile1.dbr",
+        "records/skills/playerclass05/arcanemissile.dbr",
         Playstyle::Caster,
     ),
     (
