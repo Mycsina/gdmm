@@ -205,7 +205,9 @@ blocker for unrelated work.
 ### Data drift
 
 Review the installed `steam-build-24825149` data against the pinned fixtures.
-Preserve old fixture provenance. Repin only after review.
+Preserve old fixture provenance. Repin only after review. The review contract
+is `tasks/m31-installed-data-drift-reconciliation.md`; it is `DATA` and
+`EVIDENCE` only and does not change evaluator or search semantics.
 
 ## Not current work
 
