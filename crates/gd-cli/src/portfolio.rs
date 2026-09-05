@@ -1337,6 +1337,32 @@ mod tests {
         ))
     }
 
+    #[test]
+    fn cohort_selects_the_current_arcane_missile_record() {
+        let skeleton = BuildSkeleton {
+            mastery_pair: [5, 7],
+            main_skill: "records/skills/playerclass05/arcanemissile.dbr".to_string(),
+            skill_name: "Arcane Missile".to_string(),
+            playstyle: Playstyle::Caster,
+            weapon_requirement: gd_model::skeleton::WeaponRequirement::Unknown,
+            notes: None,
+        };
+        let selected = select_cohort(
+            &[skeleton],
+            Some(StyleFilter::Caster),
+            false,
+            Some([5, 7]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].0, "caster-arcanemissile");
+        assert_eq!(
+            selected[0].1.main_skill,
+            "records/skills/playerclass05/arcanemissile.dbr"
+        );
+    }
+
     fn empty_local(identity: serde_json::Value, status: &str) -> LocalRecord {
         LocalRecord {
             format: PORTFOLIO_FORMAT.to_string(),

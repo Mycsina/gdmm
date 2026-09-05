@@ -639,6 +639,7 @@ mod tests {
     fn parses_local_crossover_transfer_files_when_present_live_data() {
         let root = PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
             .join("Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/userdata/182501360/219990/remote/save");
+        let mut seen_any = false;
         for name in ["transfer.gst", "transfer.dst", "transfer.cst"] {
             let path = root.join(name);
             if !path.exists() {
@@ -648,10 +649,12 @@ mod tests {
                 );
                 continue;
             }
+            seen_any = true;
             let bytes = std::fs::read(path).unwrap();
             let stash = parse_transfer(&bytes).unwrap();
             assert!(matches!(stash.version, 5 | 11));
             assert!(!stash.tabs.is_empty(), "transfer stash has tabs");
         }
+        assert!(seen_any, "no local CrossOver transfer file found");
     }
 }
