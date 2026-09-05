@@ -4,20 +4,20 @@ Status: WAITING_FOR_EVIDENCE
 
 ## Why now
 
-The installed Grim Dawn data is Steam build `24825149`, but the repository's
-fixtures and strict live-data registry are pinned to older builds. M30 used
-the installed data for its bounded retry and recorded one missing skeleton as
-separate drift evidence. That observation is not a reviewed fixture refresh.
+The repository now uses the installed Grim Dawn Steam build `24825149` as its
+only operational data identity. The old registry pins, fixture sets, formats,
+and active tests were removed. M30 used the same installed data for its
+bounded retry; its old/current comparison remains a causal fact for the M31
+report, not an operational fixture.
 
 `gdmm` is unreleased. Obsolete fixture formats therefore need no compatibility
-path or migration. Their historical evidence must remain readable and
-unchanged.
+path or migration. No removed operational artifact may be restored.
 
 ## Decision/question
 
-Can the installed `24825149` data be reconciled with the pinned fixtures as a
-reviewed data refresh, and which failures are data drift, mutable-fixture
-drift, semantic-output drift, or still unknown?
+Does the latest-only `24825149` identity have a causal reconciliation for its
+remaining failures, and which are data drift, mutable-fixture drift,
+semantic-output drift, or still unknown?
 
 ## Impact classes
 
@@ -49,8 +49,8 @@ Read these before any capture or fixture decision:
   `evidence/m30/discover-portfolio-productionization.md`;
 - `evidence/m26d/data-drift-preflight.md` and
   `evidence/m26c/m26c-close-report.md`;
-- `fixtures/registry.json`, fixture manifests, and
-  `fixtures/repin-diff.md`;
+- `fixtures/registry.json`, current fixture manifests, and active test
+  inputs;
 - the `gd-data` census/registry path, `gd-model` import and transfer paths,
   and the focused live-data tests named by the drift preflight.
 
@@ -59,13 +59,11 @@ Read these before any capture or fixture decision:
 Expected M31 writes are limited to:
 
 - `evidence/m31/installed-data-drift-reconciliation.md`;
-- a prospective, isolated `24825149` registry/archetype/capture diff, if the
-  inputs are attributable and stable;
 - a current control-plane pointer if the accepted disposition changes.
 
-Do not rewrite `fixtures/`, old evidence, evaluator code, search code,
-study outputs, or historical provenance. A wider write set is a stop/replan
-event.
+Do not restore removed registry pins, fixture sets, formats, or active tests.
+Do not rewrite historical evidence, evaluator code, search code, or study
+outputs. A wider write set is a stop/replan event.
 
 ## Preflight facts
 
@@ -78,16 +76,17 @@ The current installed identity is:
 | loaded-data fingerprint | `689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a` |
 | source | CrossOver Steam install, `steam-manifest` |
 
-The repository pins are:
+Historical comparison identities, which are not current operational pins, are:
 
 | Steam build | Data fingerprint |
 |---|---|
 | `24512838` | `1e81a1e4ec18809dde00e90a06ba7b1852f9da34e60fac2b3615af60dfc4aaf1` |
 | `24619876` | `d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d` |
 
-Relative to the latest pin, the installed census differs by `+11/+0/+0/+149`
-records and `+27/+2/+4/+338` strings for root/gdx1/gdx2/gdx3. This is an
-observed data-identity difference, not permission to repin.
+The old/current census comparison differs by `+11/+0/+0/+149` records and
+`+27/+2/+4/+338` strings for root/gdx1/gdx2/gdx3. This is a historical causal
+fact for the report, not permission to reintroduce an old pin or to change the
+current identity without proof.
 
 The current failure inventory also contains mutable save/transfer inputs and
 inherited semantic-output or owner-evidence gaps. It does not prove that any
@@ -95,13 +94,13 @@ evaluator number changed because of build `24825149`.
 
 ## Inputs/evidence
 
-Preserve and cite:
+Record and cite:
 
 - the installed Steam manifest, executable hash, loaded-data fingerprint,
   ARZ/ARC hashes, and direct census;
-- all existing `24512838` and `24619876` registry, archetype, capture, save,
-  transfer, and report identities;
-- M26-C and M26-D failure inventories;
+- current `24825149` registry, archetype, capture, save, and transfer
+  identities;
+- M26-C and M26-D failure inventories as historical causal evidence only;
 - M30's installed-build bounded retry and its missing-skeleton observation;
 - fresh save, transfer, tooltip, and roll captures only when their build and
   fingerprint are recorded and the source input is stable;
@@ -113,11 +112,13 @@ Preserve and cite:
 Every changed fixture or failure must receive one disposition. Do not collapse
 these into an unqualified “data drift” label:
 
-- `DataIdentityDrift` — installed build/fingerprint is not a registered pin.
-- `ConfirmedDataDrift` — the same attributable input changes under a
-  prospective `24825149` identity, with parser/model cause isolated.
-- `HistoricalFixtureIdentityMismatch` — an old fixture is correctly rejected
-  because its recorded build/fingerprint differs; retain it unchanged.
+- `DataIdentityDrift` — an installed or historical comparison identity does
+  not match the identity recorded for that evidence.
+- `ConfirmedDataDrift` — the same attributable input changes between the
+  current `24825149` identity and a historical comparison, with parser/model
+  cause isolated.
+- `HistoricalFixtureIdentityMismatch` — a removed old artifact is correctly
+  rejected in historical evidence; it is not a current compatibility target.
 - `MutableFixtureDrift` — a save or transfer input changed, or its provenance
   is not stable enough to attribute the failure to game data.
 - `SemanticOutputDrift` — output wording or a modeled-support classification
@@ -127,24 +128,26 @@ these into an unqualified “data drift” label:
 - `UnresolvedCausalAttribution` — evidence is insufficient to choose among
   data, fixture, parser, model, and inherited-output causes; fail closed.
 
-`ConfirmedDataDrift` is the only disposition that can support a prospective
-248 fixture refresh. A refresh remains a separate owner decision and must not
-rewrite old evidence.
+`ConfirmedDataDrift` is the only disposition that can support a change to the
+current 248 identity or its active fixtures. It does not support restoring old
+pins, formats, or tests. Any change remains a separate owner decision.
 
 ## Scope
 
 1. Freeze the current installed identity and mutable-input hashes in an
    isolated evidence workspace.
-2. Generate a prospective `24825149` registry and archetype/capture diff.
-   Keep `24512838` and `24619876` fixtures and provenance unchanged.
+2. Audit active registry, fixture, format, and test paths. Remove any stale
+   pre-248 operational reference found by the audit; do not edit historical
+   reports merely because they state old/current facts.
 3. Obtain fresh attributable save, transfer, tooltip, and roll captures where
    the existing failure cannot distinguish data drift from mutable input
    drift.
-4. Re-run the identity, parser, import, transfer, and semantic smoke gates.
+4. Re-run the identity, parser, import, transfer, and semantic smoke gates
+   against the current 248 identity.
    Record each observation with one typed disposition and its causal basis.
 5. Report observations, derived results, decisions, and remaining unknowns in
-   the M31 evidence artifact. Mark any changed claim as superseding the old
-   claim without editing the old report.
+   the M31 evidence artifact. The report may state old/current causal facts,
+   but must not restore their operational artifacts.
 
 No step may alter evaluator/search semantics. No blind repin is allowed.
 
@@ -154,12 +157,12 @@ Attribute a failure to build `24825149` only when all of these hold:
 
 - the input save, transfer, capture, or record identity is stable and its
   source build/fingerprint is recorded;
-- the installed and pinned identities are measured from the same canonical
-  input or record;
+- the current and historical comparison identities are measured from the same
+  canonical input or record;
 - the changed record or field is isolated from parser, model, evaluator,
   owner-capture, and mutable-file causes;
-- the focused gate reproduces the difference and a control on the pinned
-  identity behaves as expected; and
+- the focused gate reproduces the current result and available historical
+  evidence supplies a stable control; and
 - the report states the causal chain and its limits.
 
 If any condition is missing, use `MutableFixtureDrift` or
@@ -168,25 +171,28 @@ an identity-gate failure alone.
 
 ## Acceptance
 
-- The report records the exact installed identity and all relevant pinned
-  identities.
+- The report records the exact current 248 identity and any historical
+  comparison identities it uses.
 - Every observed failure has a typed disposition and a causal-proof status.
-- Old fixture formats and historical reports remain unchanged and readable.
-- No fixture is repinned without a reviewed decision backed by
-  `ConfirmedDataDrift` evidence.
+- The active tree contains only the current 248 registry, fixture set, formats,
+  and tests; removed old operational artifacts are not restored.
+- No current identity or fixture is changed without a reviewed decision backed
+  by `ConfirmedDataDrift` evidence.
 - No evaluator, search, ranking, legality, policy, or confidence semantics
   change is made.
-- The report states whether a prospective 248 refresh is supported, rejected,
-  or waiting for owner evidence. “Unknown” is an accepted result.
+- The report states whether the current 248 identity is causally supported,
+  rejected, or waiting for owner evidence. “Unknown” is an accepted result.
 - Because `gdmm` is unreleased, obsolete fixture formats require no fallback
-  or migration path; the old artifacts remain historical evidence only.
+  or migration path; old/current facts may remain in evidence, but old
+  operational artifacts do not.
 
 ## Stop conditions
 
 Stop and return `WAITING_FOR_EVIDENCE` if:
 
 - any input changes during capture or cannot be tied to a build/fingerprint;
-- a prospective registry or fixture cannot preserve old provenance;
+- stale operational artifacts cannot be removed without an undeclared impact
+  class;
 - causal proof cannot separate data drift from mutable fixture, parser, model,
   semantic-output, or owner-evidence causes;
 - the work requires a blind repin, an evaluator/search change, a study-output
@@ -194,11 +200,10 @@ Stop and return `WAITING_FOR_EVIDENCE` if:
 - an owner capture is the only remaining discriminator;
 - a focused or full gate fails for a reason not covered by a typed disposition;
   or
-- a compatibility fallback or migration path is proposed for unreleased
-  historical formats.
+- a compatibility fallback or migration path is proposed for removed formats.
 
 A known identity mismatch is evidence to classify, not a reason to weaken a
-  strict gate.
+strict gate.
 
 ## Gates
 
@@ -206,11 +211,13 @@ Do not run live tests as part of task drafting. The M31 implementer should run
 focused gates first, serially and with exact counts:
 
 - installed `gd-cli dev census` and registry identity checks;
+- active-tree checks for stale pre-248 registry, fixture, format, and test
+  references;
 - `gd-data` identity/registry tests;
 - `gd-model` import, roll-validation, and transfer tests;
 - `gd-cli` capture/import protocol tests;
 - `gd-search` live-data confidence/search smoke tests; and
-- parser/semantic smoke tests for every prospective changed record.
+- parser/semantic smoke tests for every changed current record.
 
 At the integration boundary, run the accepted project gates:
 
@@ -243,9 +250,9 @@ The report must separate:
 - SHA
 - impact classes: `DATA`, `EVIDENCE`
 - invariants
-- exact installed and pinned identities
+- exact current and historical comparison identities
 - typed dispositions and causal proof
-- unchanged fixture provenance
+- latest-only 248 fixture and format identity
 - focused and full gate counts
 - evaluator/search semantic disposition: unchanged
 - limitations and remaining owner evidence

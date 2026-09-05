@@ -51,9 +51,10 @@ caps and used protocol-invalid old A/B inputs. Its provisional `LOCAL-ONLY`
 label is superseded. The raw matrix and correction reports remain unchanged
 under `evidence/m27/`.
 
-The separate data-drift report records installed build `24825149` and a
-different data fingerprint from the pinned fixtures. No fixture repin is part
-of M27 or M28.
+The separate data-drift report records the old/current identity comparison as
+historical causal evidence. The operational registry and fixtures now use
+latest-only build `24825149`; M27 and M28 do not restore removed pins or
+formats.
 
 ## M28 — EvaluationSession semantic foundation (complete)
 
@@ -204,10 +205,13 @@ blocker for unrelated work.
 
 ### Data drift
 
-Review the installed `steam-build-24825149` data against the pinned fixtures.
-Preserve old fixture provenance. Repin only after review. The review contract
-is `tasks/m31-installed-data-drift-reconciliation.md`; it is `DATA` and
-`EVIDENCE` only and does not change evaluator or search semantics.
+Reconcile the latest-only `steam-build-24825149` identity and its active
+fixtures, formats, and tests. Old pins and operational artifacts are removed;
+the M31 report may state old/current causal facts but must not restore them.
+No blind repin, compatibility path, evaluator change, or search change is
+allowed. The review contract is
+`tasks/m31-installed-data-drift-reconciliation.md`; it is `DATA` and
+`EVIDENCE` only.
 
 ## Not current work
 
