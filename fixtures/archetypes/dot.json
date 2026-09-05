@@ -58,7 +58,7 @@
   }
  },
  "expected_by_build": {
-  "steam-build-24619876": {
+  "steam-build-24825149": {
    "devouring-swarm": {
     "per_hit": 160.0,
     "rate": 1.579,
@@ -69,8 +69,8 @@
    }
   }
  },
- "pinned_build": "steam-build-24619876",
- "pinned_fingerprint": "d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d",
+ "pinned_build": "steam-build-24825149",
+ "pinned_fingerprint": "689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a",
  "reference": {
   "basis": "official combat guide: DoTs from different sources stack independently and always deal full damage. Two bleed sources: Devouring Swarm's own bleed and the Wendigo sword's item skill modifier (bleed 140/s over 1s), plus the swarm's direct vitality and life leech.",
   "awaiting_capture": "in-game DoT tick capture on a bleed-focused Shaman"

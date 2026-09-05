@@ -33,6 +33,18 @@ fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_gd-cli")
 }
 
+const CURRENT_GAME_VERSION: &str = "steam-build-24825149";
+const CURRENT_FINGERPRINT: &str =
+    "689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a";
+
+fn is_current_capture(path: &std::path::Path) -> bool {
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("capture manifest reads"))
+            .expect("capture manifest parses");
+    value["game_version"] == CURRENT_GAME_VERSION
+        && value["game_fingerprint"] == CURRENT_FINGERPRINT
+}
+
 fn run_status(args: &[&str]) -> (bool, String, String) {
     let out = Command::new(bin())
         .args(args)
@@ -64,13 +76,12 @@ fn compare_capture_renders_the_protocol_table_with_pending_game_values_live_data
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;
     };
-    let stdout = run(&[
-        "dev",
-        "compare-capture",
-        fixture("captures/sorcerer-lvl100/manifest.json")
-            .to_str()
-            .unwrap(),
-    ]);
+    let manifest = fixture("captures/sorcerer-lvl100/manifest.json");
+    if !is_current_capture(&manifest) {
+        eprintln!("SKIP: historical capture is pinned to a non-current game build");
+        return;
+    }
+    let stdout = run(&["dev", "compare-capture", manifest.to_str().unwrap()]);
     // The protocol's fixed rows render.
     for term in [
         "raw skill damage",
@@ -128,10 +139,15 @@ fn compare_capture_rejects_malformed_manifests_live_data() {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;
     };
-    let base: serde_json::Value = serde_json::from_str(
+    let mut base: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(fixture("captures/sorcerer-lvl100/manifest.json")).unwrap(),
     )
     .unwrap();
+    // The source capture is historical, but malformed-manifest checks are
+    // protocol tests and must reach their intended validation branch on the
+    // current installed identity.
+    base["game_version"] = serde_json::Value::from(CURRENT_GAME_VERSION);
+    base["game_fingerprint"] = serde_json::Value::from(CURRENT_FINGERPRINT);
 
     let full_manifest = |mut m: serde_json::Value| -> serde_json::Value {
         for (key, value) in base.as_object().unwrap() {
@@ -202,6 +218,26 @@ fn compare_capture_rejects_malformed_manifests_live_data() {
     }
 }
 
+/// Historical capture fixtures fail closed against the current installed
+/// identity. This remains the focused coverage for data-fingerprint mismatch;
+/// the historical capture is never accepted as a current live-data oracle.
+#[test]
+fn historical_capture_is_rejected_against_current_data_live_data() {
+    let Some(_game) = game_dir() else {
+        eprintln!("SKIP: Grim Dawn not found under CrossOver");
+        return;
+    };
+    let manifest = fixture("captures/sorcerer-lvl100/manifest.json");
+    assert!(!is_current_capture(&manifest));
+    let (ok, stdout, stderr) = run_status(&["dev", "compare-capture", manifest.to_str().unwrap()]);
+    assert!(!ok, "historical capture must fail closed");
+    let both = format!("{stdout}\n{stderr}");
+    assert!(
+        both.contains("does not match the loaded data fingerprint"),
+        "mismatch must be explicit: {both}"
+    );
+}
+
 /// The roll-observation fixture transcribes three REAL rolls from the v11
 /// Sorcerer's Amulet; capture-rolls attaches them to the corpus triples and
 /// reports the shortfall (3 < 100) without inference.
@@ -211,13 +247,12 @@ fn capture_rolls_ingests_observed_rolls_and_reports_insufficiency_live_data() {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;
     };
-    let stdout = run(&[
-        "dev",
-        "capture-rolls",
-        fixture("captures/sorcerer-lvl100/manifest-rolls.json")
-            .to_str()
-            .unwrap(),
-    ]);
+    let manifest = fixture("captures/sorcerer-lvl100/manifest-rolls.json");
+    if !is_current_capture(&manifest) {
+        eprintln!("SKIP: historical capture is pinned to a non-current game build");
+        return;
+    }
+    let stdout = run(&["dev", "capture-rolls", manifest.to_str().unwrap()]);
     // The three observations attached to real corpus triples.
     assert!(stdout.contains("observed rolls: 3"));
     for stat in [
@@ -240,10 +275,13 @@ fn capture_rolls_rejects_unmatched_observations_live_data() {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;
     };
-    let mut manifest: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(fixture("captures/sorcerer-lvl100/manifest-rolls.json")).unwrap(),
-    )
-    .unwrap();
+    let source_manifest = fixture("captures/sorcerer-lvl100/manifest-rolls.json");
+    if !is_current_capture(&source_manifest) {
+        eprintln!("SKIP: historical capture is pinned to a non-current game build");
+        return;
+    }
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&source_manifest).unwrap()).unwrap();
     // A stat that passes validation but matches no corpus triple (the real
     // Amulet has defensiveAether in [20, 24], not [1, 2]).
     manifest["rolls_observed"][2]["min"] = serde_json::Value::from(1.0);
