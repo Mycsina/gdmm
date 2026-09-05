@@ -2305,6 +2305,7 @@ pub fn build_spec_json(build: &Build, target: &TargetProfile) -> serde_json::Val
         gear.insert(slot.name().to_string(), serde_json::Value::Object(choice));
     }
     serde_json::json!({
+        "level": build.level,
         "classes": build.classes,
         "mastery": build.mastery,
         "attributes": build.attributes,
@@ -3582,7 +3583,7 @@ mod tests {
     /// back into the build the next stage seeds from.
     #[test]
     fn build_spec_json_round_trips_through_the_inverse() {
-        let mut build = Build {
+        let build = Build {
             rolls: Default::default(),
             level: 100,
             classes: [1, 2],
@@ -3612,7 +3613,12 @@ mod tests {
         let target = TargetProfile::default();
         let json = build_spec_json(&build, &target);
         let parsed = build_from_spec_json(&json).expect("round trip");
-        build.level = 0;
+        assert_eq!(parsed.level, build.level);
+        assert_eq!(
+            gd_evaluator::hashes::full_hash(&parsed),
+            gd_evaluator::hashes::full_hash(&build),
+            "spec round trip must preserve the canonical build hash"
+        );
         assert!(
             crate::search::builds_equal(&parsed, &build),
             "spec round trip must reproduce the build"

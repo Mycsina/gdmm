@@ -1437,7 +1437,12 @@ mod tests {
     }
 
     fn candidate_fixture() -> StoredCandidate {
-        let build = serde_json::json!({"skill": "fixture"});
+        let build = gd_model::build_spec::Build {
+            level: 37,
+            ..Default::default()
+        };
+        let hash = gd_evaluator::hashes::full_hash(&build);
+        let build = gd_search::archive::build_spec_json(&build, &target());
         let result = StoredCandidateResult {
             score: 10.0,
             dps: 10.0,
@@ -1446,7 +1451,6 @@ mod tests {
             clear: 0.0,
             resists_ok: true,
         };
-        let hash = 17;
         let result_hash = candidate_result_identity(&result);
         StoredCandidate {
             hash,
@@ -1555,6 +1559,14 @@ mod tests {
         let first = load_local(&path, &identity)
             .unwrap()
             .unwrap_or_else(|| run_once(&mut runner_calls));
+        let first_build = gd_search::archive::build_from_spec_json(&first.candidates[0].build)
+            .expect("checkpoint build spec");
+        validate_candidate_hashes(
+            &first.candidates[0],
+            &path,
+            gd_evaluator::hashes::full_hash(&first_build),
+        )
+        .expect("checkpoint build hash must survive reuse");
         let reused = load_local(&path, &identity)
             .unwrap()
             .unwrap_or_else(|| run_once(&mut runner_calls));
