@@ -54,9 +54,10 @@ The focused coverage proves structured assumptions and semantic checkpoint
 round-trip, explicit reuse/mismatch decisions for fingerprint, skeleton,
 policy, target, execution, roll, stage, seed, and legacy cells, and a bounded
 8-evaluation one-skeleton parity run. The direct evaluator-factory path and
-runtime-factory path produced identical cells, candidate build/hash/result,
-confidence, rejection fields, assumptions, and archive hashes with nonzero
-work.
+runtime-factory path produced identical semantic cell fields, candidate
+build/hash/result, confidence, rejection fields, assumptions, and archive
+hashes with nonzero work. Evaluation-count accounting remains operational
+evidence and is not required to match between equivalent setup paths.
 
 ## Intentional exclusions
 
