@@ -3246,6 +3246,42 @@ mod tests {
             assert!(report_json.get(key).is_some(), "missing report field {key}");
         }
         for key in [
+            "ownership_scope",
+            "entries",
+            "resolved",
+            "included",
+            "unresolved",
+            "source_counts",
+            "excluded_by_policy",
+            "skipped",
+            "unresolved_reasons",
+        ] {
+            assert!(
+                report_json["stash"].get(key).is_some(),
+                "missing stash field {key}"
+            );
+        }
+        for key in [
+            "slot",
+            "current",
+            "current_name",
+            "baseline_dps",
+            "baseline_survival",
+            "candidates_evaluated",
+            "tier0_evaluated",
+            "repair_evaluated",
+            "repair_skipped",
+            "rejected",
+            "rejection_buckets",
+            "upgrade_found",
+            "alternatives",
+        ] {
+            assert!(
+                report_json["slots"][0].get(key).is_some(),
+                "missing slot field {key}"
+            );
+        }
+        for key in [
             "item",
             "instance_id",
             "base",
