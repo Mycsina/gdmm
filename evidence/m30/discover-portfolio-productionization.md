@@ -4,8 +4,8 @@
 
 M30 is complete for bounded productionization and semantic parity.
 
-This report records the code state at integration commit
-`f5ec3d932094e4e741f182462b5b19ec0681458c`.
+This report records the reviewed implementation state at integration commit
+`8cdab60705c3f66d1cfaedfb9b93d9cca0992b7a`.
 
 The acceptance uses the bounded retry protocol below. It does not claim
 global optimality, globally adequate LNS, or a full project gate result.
@@ -151,19 +151,24 @@ report archive success.
 
 ## Focused evidence
 
-The following focused tests passed on the pre-retry implementation commit
-`c1f24b561d5f2cbecfeaa5304f58b0b92b6312fa`:
+The following focused tests pass on the reviewed integration state:
 
 | Command | Result |
 |---|---|
 | `cargo test -p gd-search portfolio --lib` | 14 passed, 0 failed |
 | `cargo test -p gd-cli --bin gd-cli portfolio` | 14 passed, 0 failed |
+| `cargo test -p gd-cli --bin gd-cli improve_without_only_matches_c1_front_save_and_archive_output -- --nocapture` | 1 passed, 0 failed |
 
 These tests cover seed domains, start gates, uniform LNS routing, allocator
 diagnostic handling, local classification, archive replay, structural
 provenance, checkpoint reuse, malformed records, and hash mismatch outcomes.
 
-This documentation update did not rerun cargo tests.
+The parity test's persistence digest changed from
+`0x757b779ca5bf176b` to `0xf47b44c08f948f4c`. Canonical saved output now
+preserves the defaulted `level: 100`; the tiny nominal fixture declares that
+level explicitly. Archive entry hashes and points remain unchanged. This is a
+`PERSISTENCE` identity disposition only: no evaluator numbers, ranking, or
+archive admission semantics changed.
 
 An earlier live smoke test on the pre-retry code failed closed with
 `BuildHashMismatch` after 49.97 seconds. The retry below supersedes that
@@ -238,8 +243,11 @@ not prove global optimality or globally adequate LNS.
 This documentation update does not rerun the full workspace gate. The
 bounded M30 acceptance is separate from a later full project gate.
 
-The installed build-24825149 data differs from pinned fixtures. Live-sheet
-capture is also incomplete. M30 does not repin data or infer owner evidence.
+The mutable CrossOver transfer fixture remains a separate failure: the current
+`transfer.gst` has 19 gdx2 entries while the fixture expects 17. Installed
+build-24825149 also differs from the pinned data identity and is a separate
+drift lane. Live-sheet capture is incomplete. M30 does not repin either the
+mutable fixture or build-24825149 data, and does not infer owner evidence.
 
 M30 does not claim global optimality or globally adequate LNS. Results are
 bounded, budgeted, seed-specific, and best-known within the recorded run.

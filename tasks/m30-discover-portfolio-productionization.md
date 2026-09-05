@@ -11,8 +11,8 @@ uniform LNS below each start. Pool the results with the existing archive rules.
 This task is productization. It is not a new search study or a performance
 milestone.
 
-Productionization is complete at integration commit
-`f5ec3d932094e4e741f182462b5b19ec0681458c` for the bounded retry cohort.
+Productionization is complete at reviewed integration commit
+`8cdab60705c3f66d1cfaedfb9b93d9cca0992b7a` for the bounded retry cohort.
 The retry used 9 available skeletons, 27 feasible distinct starts, and 54
 local runs. It proved checkpoint reuse and ordered archive parity. The tenth
 skeleton remains separate live-data drift evidence. This task does not claim
@@ -403,6 +403,18 @@ parity. The retry used 9 available skeletons, 27 starts, and 54 local runs.
 It retained 17 archive entries after ordered replay. The tenth skeleton is
 separate live-data drift evidence. M30 does not repin data or claim global
 optimality.
+
+The final persistence review changed only the parity digest from
+`0x757b779ca5bf176b` to `0xf47b44c08f948f4c`: canonical saved output now
+includes the defaulted `level: 100`, and the nominal fixture declares that
+level explicitly. Evaluator numbers, ranking, archive entry hashes, points,
+and archive admission are unchanged.
+
+Focused closeout gates passed: `gd-search` portfolio 14/14, `gd-cli`
+portfolio 14/14, the digest test 1/1, `cargo fmt --all -- --check`,
+workspace check, and `git diff --check`. The mutable CrossOver transfer
+fixture and installed build-24825149 drift remain separate known failures;
+neither was repinned.
 
 Report:
 

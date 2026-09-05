@@ -3,6 +3,25 @@
 This file records current M23 changes to the feasible set, evaluation output,
 ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
 
+## 2026-09-05 — M30 persistence identity closeout
+
+The bounded M30 retry remains accepted at 27 starts, 54 local runs, and 17
+retained archive entries. The reviewed integration state is
+`8cdab60705c3f66d1cfaedfb9b93d9cca0992b7a`; this closeout supersedes only the
+earlier code-state pointer, not the retry measurements.
+
+The CLI parity digest moved from `0x757b779ca5bf176b` to
+`0xf47b44c08f948f4c` because canonical saved output now preserves the
+defaulted `level: 100`. The nominal fixture now declares `level: 100`
+explicitly. Archive entry hashes and points are unchanged. This is a
+`PERSISTENCE` identity disposition; evaluator numbers, ranking, and archive
+admission semantics did not change.
+
+Closeout gates passed: `gd-search` portfolio 14/14, `gd-cli` portfolio 14/14,
+the digest test 1/1, formatting check, workspace check, and diff check. The
+mutable CrossOver transfer fixture failure and installed build-24825149 data
+drift remain separate evidence lanes. No fixture or data repin occurred.
+
 ## 2026-09-05 — M30 bounded retry complete
 
 The earlier pending-final-gates disposition is superseded by the bounded retry

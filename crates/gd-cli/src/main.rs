@@ -12570,6 +12570,7 @@ mod tests {
 
     fn tiny_spec() -> serde_json::Value {
         serde_json::json!({
+            "level": 100,
             "classes": [1, 2],
             "mastery": [0, 0],
             "attributes": [0, 0, 0],
@@ -13901,13 +13902,14 @@ mod tests {
         }))
         .unwrap();
         let digest = gd_evaluator::hashes::hash_str(0, &canonical);
-        // The nominal-session fixture intentionally updates the C3 fingerprint:
+        // The nominal-session fixture intentionally updates the persistence
+        // fingerprint:
         // saved and archived outputs now carry gdmm-front-v1 ids, kind
         // discriminators, improve.subsystems metadata, canonical change-cost
-        // keys, and a single improve.execution_profile location. The archive
-        // has a wall-clock "timing" block, which this test strips
-        // alongside "generated" so the fingerprint stays about build and
-        // delta semantics.
+        // keys, a single improve.execution_profile location, and the canonical
+        // saved build level. The archive has a wall-clock "timing" block,
+        // which this test strips alongside "generated" so the fingerprint
+        // stays about build and delta semantics.
         // The static-mode weapon-pool
         // grant reason text changed ("static evaluation has no timeline,
         // so there is no default-attack filler stream on this path") and
@@ -13915,7 +13917,7 @@ mod tests {
         // per-grant cadence notes. The exact nominal archive points and entry
         // hashes are asserted above; this fingerprint also covers the saved
         // and archived semantic payloads.
-        const NOMINAL_SESSION_REFERENCE_DIGEST: u64 = 0x757b_779c_a5bf_176b;
+        const NOMINAL_SESSION_REFERENCE_DIGEST: u64 = 0xf47b_44c0_8f94_8f4c;
         assert_eq!(digest, NOMINAL_SESSION_REFERENCE_DIGEST);
         let saved: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&save).unwrap()).unwrap();
