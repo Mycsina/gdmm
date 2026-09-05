@@ -1,6 +1,6 @@
 # M29 — CLI consolidation around EvaluationSession
 
-Status: ACTIVE
+Status: COMPLETE
 
 ## Why now
 
