@@ -305,6 +305,7 @@ dependencies = [
  "anyhow",
  "clap",
  "clap_complete",
+ "gd-constraints",
  "gd-data",
  "gd-evaluator",
  "gd-model",

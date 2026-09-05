@@ -16,6 +16,7 @@ pub(crate) mod discover;
 pub(crate) mod funnel;
 mod gearswap;
 mod inventory_build;
+pub(crate) mod portfolio;
 
 /// Evaluator over an already-loaded model, for harnesses that drive the
 /// search engine directly.
@@ -44,6 +45,36 @@ pub(crate) fn evaluator_for(model: &LoadedModel) -> Result<gd_evaluator::build::
     };
     ev.build_index();
     Ok(ev)
+}
+
+#[cfg(test)]
+mod m30_cli_portfolio_tests {
+    use super::*;
+
+    #[test]
+    fn discover_defaults_to_the_portfolio_route() {
+        let cli = Cli::try_parse_from(["gdmm", "discover"]).unwrap();
+        let Command::Discover {
+            evals,
+            allocator_diagnostic,
+            seconds,
+            out,
+            ..
+        } = cli.cmd
+        else {
+            panic!("expected discover command");
+        };
+        assert_eq!(evals, 2_000);
+        assert_eq!(allocator_diagnostic, 20_000);
+        assert_eq!(seconds, 60);
+        assert_eq!(out, PathBuf::from("evidence/m30/discovery"));
+    }
+
+    #[test]
+    fn discover_rejects_removed_staged_flags() {
+        assert!(Cli::try_parse_from(["gdmm", "discover", "--sweep-evals", "8"]).is_err());
+        assert!(Cli::try_parse_from(["gdmm", "discover", "--top-survivors", "1"]).is_err());
+    }
 }
 
 /// Search configuration for one discovery skeleton: fixed mastery pair
@@ -765,11 +796,9 @@ enum Command {
         #[arg(long, default_value_t = 80.0)]
         min_resist: f32,
     },
-    /// Discover new builds over every generated skeleton:
-    /// generate the plausible build shapes from the loaded skill data,
-    /// filter them, and run the staged discovery funnel on what matched.
-    /// Damage-type and button-limit filters arrive after discovery
-    /// results carry those metrics.
+    /// Discover new builds from the bounded production portfolio:
+    /// materialize canonical feasible starts, run independent uniform-LNS
+    /// branches, and pool their ordinary archive entries.
     Discover {
         /// Filter by engine playstyle: attacker, caster, channel, or pet.
         #[arg(long)]
@@ -781,34 +810,21 @@ enum Command {
         /// e.g. 1,7.
         #[arg(long, value_delimiter = ',')]
         class_pair: Vec<u8>,
-        /// Stage 1 budget per skeleton, in evaluations.
-        #[arg(long, default_value = "50000")]
-        sweep_evals: u64,
-        /// Stage 3 budget per survivor, in evaluations.
-        #[arg(long, default_value = "250000")]
-        survivor_evals: u64,
-        /// Stage 4 budget per finalist, in evaluations.
-        #[arg(long, default_value = "1000000")]
-        final_evals: u64,
-        /// Survivors promoted out of stage 1.
-        #[arg(long, default_value = "12")]
-        top_survivors: usize,
-        /// Finalists promoted out of stage 3.
-        #[arg(long, default_value = "6")]
-        top_finalists: usize,
-        /// Optional wall-clock cap per cell, on top of the eval budget.
+        /// Evaluator-request budget per local branch.
+        #[arg(long, default_value = "2000")]
+        evals: u64,
+        /// Allocator diagnostic ceiling per local branch.
+        #[arg(long, default_value = "20000")]
+        allocator_diagnostic: u64,
+        /// Wall-clock safety budget per local branch.
+        #[arg(long, default_value = "60")]
+        seconds: u64,
+        /// Restrict the number of canonical portfolio skeletons.
         #[arg(long)]
-        seconds: Option<u64>,
-        /// Output directory (matched skeletons, cells, funnel.md).
-        #[arg(long, default_value = "evidence/m23/discovery")]
+        portfolio_limit: Option<usize>,
+        /// Output directory for portfolio checkpoints and reports.
+        #[arg(long, default_value = "evidence/m30/discovery")]
         out: PathBuf,
-        /// Lift the confidence gate: unsupported-confidence candidates
-        /// rank by DPS instead of last. Labels stay visible either way.
-        #[arg(long)]
-        allow_approximate: bool,
-        /// Collect detailed initializer and search diagnostics per cell.
-        #[arg(long)]
-        telemetry: bool,
     },
     /// Render a front file (`search --front` or `improve --front`) as a table or
     /// CSV over a dimension subset. Reads the file only — no game data
@@ -3102,32 +3118,23 @@ fn main() -> Result<()> {
             style,
             no_pets,
             class_pair,
-            sweep_evals,
-            survivor_evals,
-            final_evals,
-            top_survivors,
-            top_finalists,
+            evals,
+            allocator_diagnostic,
             seconds,
+            portfolio_limit,
             out,
-            allow_approximate,
-            telemetry,
         } => {
             let config = discover::DiscoverConfig {
-                game_dir,
                 out_dir: out,
                 style,
                 no_pets,
                 class_pair: discover::parse_class_pair(&class_pair)?,
-                sweep_evals,
-                survivor_evals,
-                final_evals,
-                top_survivors,
-                top_finalists,
+                evals,
+                allocator_diagnostic,
                 seconds,
-                allow_approximate,
-                telemetry,
+                portfolio_limit,
             };
-            discover::run(&config)?;
+            discover::run(&config, &game_dir)?;
         }
         Command::Front {
             path,
