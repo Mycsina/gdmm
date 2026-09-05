@@ -1896,7 +1896,7 @@ mod tests {
     /// (seed -> state -> table -> byte-at-position equivalence on the same
     /// file, per block).
     #[test]
-    fn decryption_stream_matches_on_real_bottle_saves() {
+    fn decryption_stream_matches_on_real_bottle_saves_live_data() {
         let Some(home) = std::env::var_os("HOME") else {
             eprintln!("SKIP: no HOME");
             return;

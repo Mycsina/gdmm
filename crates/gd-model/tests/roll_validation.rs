@@ -56,15 +56,6 @@ fn saves() -> Vec<(String, gd_model::save::SaveCharacter, PathBuf)> {
     out
 }
 
-fn str_field<'a>(rec: &'a gd_data::record::Record, name: &str) -> Option<&'a str> {
-    rec.fields.iter().find(|f| f.name == name).and_then(|f| {
-        f.values.iter().find_map(|v| match v {
-            FieldValue::Str(s) => Some(s.as_str()),
-            _ => None,
-        })
-    })
-}
-
 fn float_last(rec: &gd_data::record::Record, name: &str) -> f32 {
     rec.fields
         .iter()
@@ -78,46 +69,6 @@ fn as_float(v: &FieldValue) -> Option<f32> {
         FieldValue::Float(x) => Some(*x),
         FieldValue::UInt(u) => Some(*u as f32),
         FieldValue::Str(_) => None,
-    }
-}
-
-fn display_name(store: &Store, rec: &gd_data::record::Record) -> String {
-    str_field(rec, "itemNameTag")
-        .or_else(|| str_field(rec, "affixNameTag"))
-        .and_then(|t| store.display_name(t).map(|s| s.to_string()))
-        .or_else(|| str_field(rec, "FileDescription").map(|s| s.to_string()))
-        .unwrap_or_else(|| {
-            rec.path
-                .rsplit('/')
-                .next()
-                .unwrap_or(&rec.path)
-                .trim_end_matches(".dbr")
-                .to_string()
-        })
-}
-
-fn dump_item(store: &Store, slot: &str, item: &gd_model::save::SaveItem) {
-    println!(
-        "{slot:9} used={} seed={} comp={} augm={}",
-        if item.base_name.is_empty() { "-" } else { "y" },
-        item.seed,
-        item.component_seed,
-        item.augment_seed
-    );
-    if !item.base_name.is_empty() {
-        let base = store.get(&item.base_name);
-        let base_name = base.map(|r| display_name(store, r)).unwrap_or_default();
-        println!("         base   {} ({})", base_name, item.base_name);
-    }
-    if !item.prefix_name.is_empty() {
-        let p = store.get(&item.prefix_name);
-        let p_name = p.map(|r| display_name(store, r)).unwrap_or_default();
-        println!("         prefix {} ({})", p_name, item.prefix_name);
-    }
-    if !item.suffix_name.is_empty() {
-        let s = store.get(&item.suffix_name);
-        let s_name = s.map(|r| display_name(store, r)).unwrap_or_default();
-        println!("         suffix {} ({})", s_name, item.suffix_name);
     }
 }
 
@@ -194,98 +145,6 @@ fn roll_item(
     }
 }
 
-/// Dump every equipped item of every character save: slot, record paths,
-/// display names, and the three roll seeds.
-#[test]
-fn dump_equipped_items_with_seeds_live_data() {
-    let store = store();
-    for (name, character, path) in saves() {
-        println!("===== {name} ({} {path:?}) =====", character.file_version);
-        for (slot, entry) in SAVE_SLOT_ORDER.iter().zip(character.equipment.iter()) {
-            if !entry.used || entry.item.base_name.is_empty() {
-                continue;
-            }
-            dump_item(&store, slot, &entry.item);
-        }
-        for (index, entry) in character.weapons1.iter().enumerate() {
-            if !entry.used || entry.item.base_name.is_empty() {
-                continue;
-            }
-            dump_item(
-                &store,
-                if index == 0 { "Main Hand" } else { "Off Hand" },
-                &entry.item,
-            );
-        }
-        for (index, entry) in character.weapons2.iter().enumerate() {
-            if !entry.used || entry.item.base_name.is_empty() {
-                continue;
-            }
-            dump_item(
-                &store,
-                if index == 0 { "Alt Main" } else { "Alt Off" },
-                &entry.item,
-            );
-        }
-    }
-}
-
-fn print_record(store: &Store, path: &str) {
-    let rec = match store.get(path) {
-        Some(r) => r,
-        None => {
-            println!("  (missing {path})");
-            return;
-        }
-    };
-    println!("  record {path} (type {})", rec.type_name);
-    for f in &rec.fields {
-        let vals: Vec<String> = f
-            .values
-            .iter()
-            .map(|v| match v {
-                FieldValue::Str(s) => format!("\"{s}\""),
-                FieldValue::Float(x) => format!("{x}"),
-                FieldValue::UInt(u) => format!("{u}"),
-            })
-            .collect();
-        println!("    {} = [{}]", f.name, vals.join(", "));
-    }
-}
-
-/// The OCR-captured target items on `_bate em mim`: (base path, slot).
-const TARGET_ITEMS: &[(&str, &str)] = &[
-    ("records/items/gearhead/c211_head.dbr", "Head"),
-    ("records/items/geartorso/d107_torso.dbr", "Chest"),
-    ("records/items/upgraded/gearlegs/d012_legs.dbr", "Legs"),
-    ("records/items/gearfeet/d110_feet.dbr", "Feet"),
-    ("records/items/gearhands/d110_hands.dbr", "Hands"),
-    (
-        "records/items/gearaccessories/rings/a006_ring03.dbr",
-        "Ring 1",
-    ),
-    (
-        "records/items/gearaccessories/rings/d115_ring.dbr",
-        "Ring 2",
-    ),
-    (
-        "records/items/upgraded/gearshoulders/d019_shoulder.dbr",
-        "Shoulders",
-    ),
-    (
-        "records/items/gearaccessories/medals/b004d_medal.dbr",
-        "Medal",
-    ),
-    (
-        "records/items/upgraded/gearweapons/guns1h/d009_gun1h.dbr",
-        "Main Hand",
-    ),
-    (
-        "records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr",
-        "Off Hand",
-    ),
-];
-
 fn target_item<'a>(
     character: &'a gd_model::save::SaveCharacter,
     base_path: &str,
@@ -305,43 +164,6 @@ fn target_item<'a>(
     }
     assert_eq!(found.len(), 1, "exactly one {base_path}");
     found[0]
-}
-
-/// Full record dump + engine roll of the eleven OCR-captured items on
-/// `_bate em mim`, plus the amulet oracle (sanity check).
-#[test]
-fn dump_target_records_and_engine_rolls_live_data() {
-    let store = store();
-    let (name, character, path) = saves()
-        .into_iter()
-        .find(|(n, _, _)| n == "_bate em mim")
-        .expect("bate em mim save present");
-    println!("===== {name} {path:?} =====");
-    let mut targets: Vec<(&str, &str)> = TARGET_ITEMS.to_vec();
-    targets.push((
-        "records/items/gearaccessories/necklaces/a08_necklace02.dbr",
-        "Amulet",
-    ));
-    for (base_path, slot) in targets {
-        let item = target_item(&character, base_path);
-        println!("--- {slot} seed={} ---", item.seed);
-        if !item.prefix_name.is_empty() {
-            print_record(&store, &item.prefix_name);
-        }
-        if !item.suffix_name.is_empty() {
-            print_record(&store, &item.suffix_name);
-        }
-        print_record(&store, base_path);
-        match roll_item(&store, item) {
-            Ok(values) => {
-                println!("  engine roll:");
-                for (field, value) in &values {
-                    println!("    {field} = {value}");
-                }
-            }
-            Err(fields) => println!("  engine: UNMODELED {fields:?}"),
-        }
-    }
 }
 
 /// One OCR-verified tooltip line of a captured item: the game's displayed
@@ -1275,7 +1097,12 @@ const OBSERVED_ITEMS: &[(&str, &str)] = &[
 /// "+31% to All Damage" uses `attributeScalePercent` (31 = 24 x 1.3), so
 /// `offensiveTotalDamageModifier` is scaled with the other item attributes.
 #[test]
+#[ignore = "requires stable owner capture; run with GDMM_REAL_TEST=1 and --ignored"]
 fn seed_engine_reproduces_ocr_tooltips_live_data() {
+    if std::env::var("GDMM_REAL_TEST").as_deref() != Ok("1") {
+        eprintln!("SKIP: set GDMM_REAL_TEST=1 to run OCR tooltip validation");
+        return;
+    }
     let store = store();
     let (_, character, _) = saves()
         .into_iter()

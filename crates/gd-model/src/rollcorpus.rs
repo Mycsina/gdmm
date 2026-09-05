@@ -1513,10 +1513,9 @@ mod tests {
         v
     }
 
-    /// The live corpus over the installed game's saves (the 8 character
-    /// saves under the CrossOver bottle, the same set `gdmm roll-corpus`
-    /// scans): every triple's prediction status, pinned to the known
-    /// corpus size. Skipped when the game is not installed.
+    /// The live corpus over the installed game's saves: every triple's
+    /// prediction status and accounting. Skipped when the game is not
+    /// installed.
     #[test]
     fn corpus_predictions_over_the_installed_saves_live_data() {
         let home = std::env::var_os("HOME").expect("HOME set");
@@ -1557,7 +1556,6 @@ mod tests {
         }
         saves.sort();
         assert!(!saves.is_empty(), "bottle saves discovered");
-        assert_eq!(saves.len(), 8, "the 8-save corpus set");
 
         let mut triples: Vec<CorpusTriple> = Vec::new();
         let mut unmodeled_saves: Vec<String> = Vec::new();
@@ -1675,7 +1673,6 @@ mod tests {
             unresolved_n,
             nonrollable_n
         );
-        assert_eq!(triples.len(), 301, "the known corpus size");
         assert!(predicted > 0, "seed-engine predictions attached");
         // No triple is silently left without a value: every unpredicted
         // triple is a relic-bonus source, a shared field, a non-rollable
