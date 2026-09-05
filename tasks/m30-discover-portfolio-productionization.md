@@ -42,6 +42,18 @@ STOP
 
 Do not add a controller or a second search policy.
 
+## Product status and compatibility
+
+`gdmm` is unreleased. The portfolio operation is the current discover
+product. Bare `gdmm discover` is replaced by the portfolio operation.
+
+Remove or ignore old staged discover flags, output paths, and checkpoint
+records. Treat them as incompatible historical artifacts. Do not add a
+legacy fallback or a compatibility migration path.
+
+`gdmm dev funnel` can remain as a diagnostic command when it has current
+independent value. It is not a compatibility path for the old discover flow.
+
 ## Deterministic initial contract
 
 The first production portfolio is fixed at 10 skeletons and 3 variants per
@@ -111,11 +123,11 @@ Resume at start and local-replica granularity. A completed local run can be
 reused only when its full identity matches. An incomplete run starts again
 from its accepted start. Do not resume inside an LNS action.
 
-Existing discover flags, defaults, output paths, and checkpoint paths remain
-valid in M30. Existing output and checkpoint records remain readable through
-the legacy compatibility path. M30 introduces no flag or path deprecation.
-New identity and outcome fields are additive. Malformed records and records
-with any candidate, build, result, or archive hash mismatch fail closed.
+The portfolio operation defines the current flags, output paths, and
+checkpoint paths. Old staged flags, output records, and checkpoint records
+are incompatible historical artifacts. Ignore them and rerun the affected
+unit. Malformed records and records with any candidate, build, result, or
+archive hash mismatch fail closed.
 
 ## Impact classes
 
@@ -205,10 +217,9 @@ raw work categories. Do not combine them into a performance score.
 Pool local results through the existing transactional archive and Pareto
 rules. Keep front and archive ownership in the discover operation.
 
-Make checkpoint schema and semantic identity explicit. Keep legacy funnel
-checkpoints readable. Migrate a legacy record only when all required identity
-fields map without inference. Otherwise return `CheckpointIdentityMismatch`
-and rerun the affected start or replica.
+Make checkpoint schema and semantic identity explicit. Do not read or migrate
+old funnel checkpoints. Treat them as incompatible historical artifacts and
+rerun the affected start or replica.
 
 Use this identity set for every start, local run, candidate, and checkpoint:
 
@@ -230,7 +241,7 @@ Apply this fail-closed mismatch matrix:
 | Mismatch | Action |
 |---|---|
 | Exact full identity match | Reuse the completed unit. |
-| Legacy checkpoint with a lossless identity mapping | Migrate, validate, and reuse. |
+| Historical staged checkpoint or record | Ignore it as an incompatible artifact and rerun. |
 | Data, evaluator, policy, target, execution, roll, confidence, or approximation mismatch | Return `CheckpointIdentityMismatch`; rerun. |
 | Skeleton, variant, source hash, start hash, or any seed mismatch | Rerun that start or local replica. |
 | Action set, budget, scheduler, archive schema, or archive configuration mismatch | Do not reuse the affected result; rerun or replay. |
