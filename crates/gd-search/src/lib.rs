@@ -10,4 +10,5 @@ pub mod durable_io;
 pub mod item_pool;
 pub mod journal;
 pub mod oracle;
+pub mod portfolio;
 pub mod search;
