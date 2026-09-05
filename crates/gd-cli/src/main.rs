@@ -13569,6 +13569,7 @@ mod tests {
         let save = dir.join("saved.json");
         let archive = dir.join("front.json");
         let mut raw = tiny_spec();
+        raw["level"] = serde_json::json!(100);
         raw["source"] = serde_json::json!({"owner": "test", "revision": 3});
         let baseline = gd_search::archive::build_from_spec_json(&raw).unwrap();
         run_improve(
