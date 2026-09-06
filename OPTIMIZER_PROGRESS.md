@@ -3,6 +3,41 @@
 This file records current M23 changes to the feasible set, evaluation output,
 ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
 
+## 2026-09-06 — M31 installed-data drift reconciliation complete
+
+M31 closed the installed-data drift review as `DATA` and `EVIDENCE` work.
+The active identity is Steam build `24825149`, fingerprint
+`689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a`, with
+the reviewed executable, ARZ, and ARC hashes in
+`evidence/m31/data-drift-reconciliation.md`.
+
+The old ten failures were typed as identity drift, historical fixture identity
+mismatch, or mutable fixture drift. The latest-only tree now contains the 248
+registry and archetype rows. Obsolete capture corpora, old registry pins, and
+old operational paths remain removed. Archive hash metadata is report-only.
+
+The Arcane Missile omission was a stale expected path in the M30 cohort. The
+production path now uses `records/skills/playerclass05/arcanemissile.dbr`.
+Current selection and all 3/3 Panetti start gates pass. This change does not
+alter parser, model, evaluator, ranking, legality, policy, confidence, or
+search semantics.
+
+M30 evidence is `PARTIALLY APPLICABLE`: its nine-family archive is valid for
+the same 248 identity, while Panetti was not pooled. M31 did not rewrite that
+archive or claim a retroactive Panetti result.
+
+Focused gates passed: registry 6/6, archetype 1/1, current capture 3/3,
+store-cache 1/1, mutable 3/3, and the current Panetti focus. The fast gate
+passed 1167/1167 with 67 skipped. The full gate passed 1228/1228 with 6
+skipped. Eight documentation suites passed with zero tests. Normal clippy
+passed with existing warnings. Strict clippy retains only the old
+`type_complexity` warning.
+
+No evaluator number is attributable to build 248. Owner tooltip and roll
+captures remain absent. The next product milestone is narrow Bloody Pox
+finalization-path correctness. Keep live-sheet capture and improve-topology
+work separate.
+
 ## 2026-09-05 — M30 persistence identity closeout
 
 The bounded M30 retry remains accepted at 27 starts, 54 local runs, and 17

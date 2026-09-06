@@ -1,6 +1,6 @@
 # M31 — Installed-data drift reconciliation
 
-Status: WAITING_FOR_EVIDENCE
+Status: COMPLETE
 
 ## Why now
 

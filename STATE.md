@@ -95,9 +95,29 @@ duplicate. See `evidence/m30/discover-portfolio-productionization.md`.
 
 The retry recorded six valid Bloody Pox starts with typed
 `LocalFinalizationConstraintInfeasible` outcomes and no finalists. The tenth
-skeleton remains separate live-data drift evidence. M30 does not repin data.
-This state records bounded acceptance. It does not claim a full workspace gate
-result.
+skeleton omission is now explained by M31 as a stale Arcane Missile expected
+path. M30 remains a bounded historical result. It does not claim a full
+workspace gate result.
+
+### Current milestone: M31 installed-data drift reconciliation (complete)
+
+M31 is complete. The installed identity is Steam build `24825149` with data
+fingerprint `689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a`.
+The active registry and archetype fixtures use this identity. Old capture
+corpora, registry pins, and incompatible operational paths are removed.
+
+The ten pre-refresh failures were typed as `DataIdentityDrift`,
+`HistoricalFixtureIdentityMismatch`, or `MutableFixtureDrift`. No parser,
+model, evaluator, ranking, legality, policy, confidence, or search semantic
+regression was found. No evaluator number was attributable to build 248.
+
+The Arcane Missile omission was a stale expected path in the M30 cohort. The
+path now matches `records/skills/playerclass05/arcanemissile.dbr`. Current
+selection includes the row, and its 3/3 start gates pass.
+
+M30 evidence is `PARTIALLY APPLICABLE`: its nine-family archive is valid for
+the same 248 identity, while Panetti was not pooled. M31 does not rewrite the
+old archive. Archive hashes remain report-only metadata.
 
 ## Evidence blockers
 
@@ -105,14 +125,17 @@ result.
   sufficient realistic work budget.
 - Current live sheet capture: obtain the exact three-state capture for sheet
   reconciliation.
-- Data drift: installed `steam-build-24825149` differs from the pinned
-  `24512838` and `24619876` fixtures. Review the refresh before any repin.
+- Owner tooltip and roll captures remain absent. Do not infer owner evidence
+  from installed data or synthetic capture output.
 
 `IMPROVE-TOPOLOGY-001` is evidence debt, not an M30 blocker. Discover remains
 `PORTFOLIO-SUFFICIENT`; M30 bounded productionization is complete. Live-sheet
-capture and data drift remain separate evidence lanes.
+capture remains a separate evidence lane.
 
-These blockers do not block unrelated session work.
+These evidence gaps do not block unrelated session work.
+
+The next product milestone is narrow Bloody Pox finalization-path correctness.
+Keep live-sheet capture and improve-topology work separate from that milestone.
 
 ## M27 evidence disposition
 

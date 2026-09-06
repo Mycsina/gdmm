@@ -203,15 +203,16 @@ cleanup or the M28 semantic foundation.
 Obtain the current three-state live sheet capture. Owner evidence is not a
 blocker for unrelated work.
 
-### Data drift
+### Data drift (complete)
 
-Reconcile the latest-only `steam-build-24825149` identity and its active
-fixtures, formats, and tests. Old pins and operational artifacts are removed;
-the M31 report may state old/current causal facts but must not restore them.
-No blind repin, compatibility path, evaluator change, or search change is
-allowed. The review contract is
-`tasks/m31-installed-data-drift-reconciliation.md`; it is `DATA` and
-`EVIDENCE` only.
+M31 reconciled the latest-only `steam-build-24825149` identity and its active
+fixtures, formats, and tests. Old pins and operational artifacts are removed.
+The report states old/current facts without restoring old operational paths.
+No evaluator, search, ranking, legality, policy, confidence, or persistence
+semantics changed. Archive hashes remain report-only metadata.
+
+M31 found no `ConfirmedDataDrift`. Mutable save and transfer inputs remain
+explicitly mutable. Owner tooltip and roll captures remain absent.
 
 ## Not current work
 
@@ -224,6 +225,12 @@ allowed. The review contract is
 - full survival encounter simulation;
 - save writing;
 - UI work before the session foundation.
+
+## Next product milestone
+
+Narrow Bloody Pox finalization-path correctness. M31 data drift evidence did
+not cause the Bloody Pox result. Keep live-sheet capture and improve-topology
+work as separate evidence lanes.
 
 ## Evidence and history
 
