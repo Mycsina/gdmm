@@ -27,28 +27,4 @@ path = "resist_census.rs"
 name = "validate-builds"
 path = "validate_builds.rs"
 
-[[bin]]
-name = "layer1-acceptance"
-path = "layer1_acceptance.rs"
-
-[[bin]]
-name = "discover-portfolio-starts"
-path = "discover_portfolio_starts.rs"
-
-[[bin]]
-name = "m27-prepare-starts"
-path = "m27_prepare_starts.rs"
-
-[[bin]]
-name = "family-c-repair"
-path = "family_c_repair.rs"
-
-[[bin]]
-name = "m27-improve-start-sensitivity"
-path = "m27_improve_start_sensitivity.rs"
-
-[[bin]]
-name = "trust-closure"
-path = "trust_closure.rs"
-
 [workspace]

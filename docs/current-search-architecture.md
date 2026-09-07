@@ -449,8 +449,7 @@ shield, the Black Legion captain's focus, joke weapons), and 414
 so neither a path prefix nor a pure reference rule works; the boundary is
 namespace plus loot-bearing reference. It is a direct-reference scan, not a
 recursive loot-table resolution (the installed data contains no item
-reachable only through a reference chain). Full evidence:
-`evidence/m23/p0e-item-eligibility.md`.
+reachable only through a reference chain). The focused tests below enforce this boundary.
 
 ### What it does NOT do
 

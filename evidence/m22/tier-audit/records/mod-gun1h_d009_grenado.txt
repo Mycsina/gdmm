@@ -1,7 +1,0 @@
-== records/skills/itemskillsgdx1/skillmodifiers/upgradedgdx1/gun1h_d009_grenado.dbr ==
-  templateName = ["database/templates/skill_modifier.tpl"]
-  Class = ["Skill_Modifier"]
-  characterBaseAttackSpeedTag = ["CharacterAttackSpeedAverage"]
-  explosionRadius = [0.8]
-  offensiveLightningMin = [240]
-  skillMaxLevel = [1]

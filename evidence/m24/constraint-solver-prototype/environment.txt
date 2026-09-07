@@ -1,6 +1,0 @@
-highspy=1.15.1
-HiGHS=1.15.1
-license=MIT (highspy LICENSE.txt; bundled extern notices include BSD-3-Clause/other third-party licenses)
-python=3.9 (uv ephemeral environment)
-data_fingerprint=d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d
-game_version=steam-build-24619876

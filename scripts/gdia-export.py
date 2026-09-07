@@ -5,7 +5,7 @@ Usage: gdia-export.py <userdata.db> <out.json>
 
 Reads the GDIA SQLite database (WAL mode) strictly read-only via the
 Python sqlite3 driver (the macOS /usr/bin/sqlite3 CLI cannot open this
-file; see evidence/m22/gdia-format.md §6). One output entry is emitted per
+file). One output entry is emitted per
 physical PlayerItem row. Rows whose base record is unresolved in IA's own ARZ
 index (DatabaseItem_v2) remain in an explicit unresolved list. Read-only
 SQLite mode includes a live WAL when present; output records main/WAL hashes

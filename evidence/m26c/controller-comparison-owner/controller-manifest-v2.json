@@ -1,9 +1,0 @@
-{
-  "cases": {
-    "owner-grenado": {
-      "id": "owner-grenado",
-      "spec": "/private/tmp/gdmm-alns-compat-owner.json",
-      "expected_build_hash": 8949771906268911992
-    }
-  }
-}

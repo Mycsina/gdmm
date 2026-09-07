@@ -1,6 +1,0 @@
-# Discovery funnel (generic candidate, second run)
-Stage 1 swept 32 skeletons.
-32 cells produced nothing feasible; top reasons: no-restart-final; budget of 1000 evals expired before any search restart completed; candidates were constraint-infeasible.
-Stage 3 survivors: 8 cells, all dps 0.
-Stage 4 finals: 4 cells, all dps 0.
-Aggregate stage-1 checkpoint result: 32 cells, 0 productive, 0 initializer first-feasible, 8,010 evals used.

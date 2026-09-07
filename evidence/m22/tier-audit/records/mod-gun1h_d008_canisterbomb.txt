@@ -1,8 +1,0 @@
-== records/skills/itemskillsgdx1/skillmodifiers/upgradedgdx1/gun1h_d008_canisterbomb.dbr ==
-  templateName = ["database/templates/skill_modifier.tpl"]
-  Class = ["Skill_Modifier"]
-  characterBaseAttackSpeedTag = ["CharacterAttackSpeedAverage"]
-  offensiveLightningMin = [80]
-  offensiveSlowLightningDurationMin = [5]
-  offensiveSlowLightningMin = [180]
-  skillMaxLevel = [1]

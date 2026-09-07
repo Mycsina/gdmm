@@ -67,7 +67,7 @@ mod m30_cli_portfolio_tests {
         assert_eq!(evals, 2_000);
         assert_eq!(allocator_diagnostic, 20_000);
         assert_eq!(seconds, 60);
-        assert_eq!(out, PathBuf::from("evidence/m30/discovery"));
+        assert_eq!(out, PathBuf::from("target/gdmm/discovery"));
     }
 
     #[test]
@@ -823,7 +823,7 @@ enum Command {
         #[arg(long)]
         portfolio_limit: Option<usize>,
         /// Output directory for portfolio checkpoints and reports.
-        #[arg(long, default_value = "evidence/m30/discovery")]
+        #[arg(long, default_value = "target/gdmm/discovery")]
         out: PathBuf,
     },
     /// Render a front file (`search --front` or `improve --front`) as a table or
@@ -909,7 +909,7 @@ enum DevCommand {
         #[arg(long, default_value = "60")]
         seconds: u64,
         /// Output directory for checkpoints and the markdown summary.
-        #[arg(long, default_value = "evidence/m23/wave6")]
+        #[arg(long, default_value = "target/gdmm/campaign")]
         out: PathBuf,
         /// Comma-separated build filter (default: all). Names: grenado,
         /// wps-dar, channeler-aar, pet, dot, retaliation-rata, shapeshift.
@@ -950,7 +950,7 @@ enum DevCommand {
         #[arg(long)]
         seconds: Option<u64>,
         /// Output directory (cells, specs, fronts, funnel.md).
-        #[arg(long, default_value = "evidence/m23/wave7")]
+        #[arg(long, default_value = "target/gdmm/funnel")]
         out: PathBuf,
         /// Comma-separated skeleton filter by index (default: all).
         #[arg(long, value_delimiter = ',')]

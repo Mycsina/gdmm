@@ -13,8 +13,7 @@ adds opt-in search telemetry and preserves normal search behavior when telemetry
 is disabled. M24-B is blocked. The generic bounded-initializer candidates
 produced no feasible incumbent in the fixed 32-cell cohort or the three-seed,
 30-second Grenado run, so their initializer settings, defaults, and ordering
-changes were not retained. Evidence is in `evidence/m24/stage-a.md` and
-`evidence/m24/stage-b.md`.
+changes were not retained. The M24 intervention remains blocked; the current decision is recorded in STATE.md.
 
 The current decision is STOP: do not start another M24 intervention or
 milestone until a new evidence-backed proposal defines an acceptance path for
@@ -100,14 +99,11 @@ This limits sheet-parity claims, but it does not block this architecture review.
 
 Key acceptance records support the code matrix:
 
-- [mechanics matrix](../../docs/mechanics-matrix.md) and [field audit](../m23/mech-fields.md).
-- [damage fidelity](../m23/a2-dps-fidelity.md) and [confidence wiring](../m23/a3-confidence-wiring.md).
-- [save and transfer parsing](../m23/transfer-stash-parser.md).
-- [delta and cache evidence](../m23/p1p2-hashing-snapshots.md).
-- [discovery acceptance](../m23/wave7-discovery.md).
-- [owned gear validation](../m23/post-gear-validation-report.md).
-- [execution profiles](../m23/wave4-execution-profiles.md).
-- [survival evidence](../m23/survivalcorr.md).
+- the mechanics matrix and field audit in the current `docs/` architecture records.
+- damage fidelity, confidence wiring, save/transfer parsing, delta/cache behavior,
+  owned gear validation, execution profiles, and survival evidence are represented
+  by the current fixtures and focused tests.
+- the current bounded discovery acceptance is recorded in STATE.md and ROADMAP.md.
 
 ### Product interpretation
 

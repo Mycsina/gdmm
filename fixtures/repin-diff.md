@@ -83,7 +83,7 @@ linked record, or grant) with uptime below 1. The locked fixture set
 (archetype rows, bench optima, acceptance sheet, C3 digests) allocates
 none: fast profile 908/908 green with every pinned row identical —
 nothing to re-pin. Before/after evidence on real data lives in
-evidence/m23/mech-buffup.md §3 (Ascension carrier: static 973 -> 622 DPS
+historical M23 mechanics audit §3 (Ascension carrier: static 973 -> 622 DPS
 at uptime 0.417; full-uptime control byte-identical; rotation 986 ->
 630). EVALUATOR_SEMANTIC_VERSION bump remains pending for the wave.
 
@@ -103,7 +103,7 @@ and the load-flaky addon_search pair). Improve-derived search rankings may
 shift BY DESIGN for builds with modeled damage procs — discovery-only:
 the improve command's printed rows come from the fold path and did not
 move. Toggle `improve --no-proc-credit` restores pre-change scores
-bit-for-bit. Evidence: evidence/m23/scoreproc-credit.md.
+bit-for-bit. Evidence: historical M23 score-path audit.
 ## 2026-08-25 — M23 mech-secondary (family #12): no pin moved
 
 Secondary attack riders + pet-modifier folds change evaluator output only
@@ -131,7 +131,7 @@ acceptance fixture exactly Reckless Tempest tier2_13e (+250% lightning
   cancelling (the +251 lightning Tempest over-fold vs the missing
   stage); with both fixed the per-type sheet pools reconcile to +/-1 and
   the remaining gap is the unmasked flat-composition audit
-  (evidence/m23/poolbonus.md). Never fitted.
+  (historical M23 pool-bonus audit). Never fitted.
 - gd-cli main.rs shared-term anchor test: band REVERTED to 0.8..=1.2
   (the WIP had widened it to 1.35 to fit its double-counted 201,714);
   measured ratio 143,950 / 121,646.5 = 1.183 stays inside.
@@ -196,7 +196,7 @@ fast profile 899/899 green with every fixture row identical — nothing to
 re-pin. A devotion-proc-heavy demo spec (Tempest + Ulzaad + Behemoth
 carrier) moved by design: static DPS 4920 -> 4990, rotation DPS
 7138 -> 7251; ledger residual stays 0.000000
-(evidence/m23/mech-fold.md §3). EVALUATOR_SEMANTIC_VERSION bump remains
+(historical M23 mechanics audit §3). EVALUATOR_SEMANTIC_VERSION bump remains
 pending for the wave (orchestrator applies at merge).
 
 ## 2026-08-25 — m23/mech-fix RE corrections: no pin moved
@@ -259,7 +259,7 @@ pet_dps/dps: 1317.400 -> 1450.520 (+10.1%). Cause: pet crit now rolls
 the shared OA-vs-DA table (OA 152 from the linear bio equation; innate
 +33% crit damage at level 16 gives x1.10103; 1317.42 x 1.10103 =
 1450.52). All other archetype rows verified unchanged. Evidence:
-mech-pets final report, pet-300 campaign deltas, OPTIMIZER_PROGRESS
+mech-pets final report, pet-300 campaign deltas, historical optimizer log
 2026-08-25 entry.
 
 ## 2026-08-25 — wave bump v4→v5: mechanics wave close (families 1,2,4,8,11,12 + #5)

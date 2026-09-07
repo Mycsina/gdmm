@@ -341,7 +341,7 @@
   "temporary_buffs": "Screenshot values are treated as the stable build state represented by the Grim Tools link; short-duration combat procs are not assumed active unless encoded as permanent/toggled skills.",
   "capture_state": "2026-08-03 fresh capture, in town, Vindictive Flame 0 charges; GI overlay: grenado per-hit 173641-196478, weapon attack DPS 27284, APS 2.33",
   "grenado_effective_level": "12 hard + 14 gear = 26 (game tooltip 'Current Level: 12 + 14'); model level 26 is correct",
-  "damage_bonus_sources": "captured 2026-08-03; with the imported rolls (M20, attached 2026-08-15 from fixtures/import/sorcerer_v11_fixture.gdc) the sheet pools reconcile to the game capture on every type except lightning: game = model pct + global +-1 for fire/cold/aether/vitality/acid/chaos; lightning 2607 (game) vs 2858 (model) = the Tempest star tier2_13e (+250, the KB's 'Ultos star pool'), which the game's sheet excludes — mechanism open (evidence/m23/a2-dps-fidelity.md, capture request 2)"
+  "damage_bonus_sources": "captured 2026-08-03; with the imported rolls (M20, attached 2026-08-15 from fixtures/import/sorcerer_v11_fixture.gdc) the sheet pools reconcile to the game capture on every type except lightning: game = model pct + global +-1 for fire/cold/aether/vitality/acid/chaos; lightning 2607 (game) vs 2858 (model) = the Tempest star tier2_13e (+250, the KB's 'Ultos star pool'), which the game's sheet excludes — mechanism open (owner capture request 2; mechanism open)"
  },
  "rolls": {
   "Amulet": {

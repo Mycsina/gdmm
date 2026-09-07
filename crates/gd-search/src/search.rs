@@ -19019,7 +19019,7 @@ mod tests {
                 .parent()
                 .and_then(|p| p.parent())
                 .expect("workspace root");
-            root.join("evidence/m22/optimize-mode-owner-spec.json")
+            root.join("fixtures/optimizer/optimize-mode-owner-spec.json")
         };
         let spec: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&spec_path).expect("owner spec exists"))
@@ -19530,7 +19530,7 @@ mod tests {
         }
         assert_eq!(records.len(), 24);
         let evidence_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../evidence/m26/alns-controller-adequacy/broad-matrix");
+            .join("../../target/gdmm/tests/m26-alns-broad-matrix");
         std::fs::create_dir_all(&evidence_dir).expect("create broad matrix evidence directory");
         std::fs::write(
             evidence_dir.join("results.json"),

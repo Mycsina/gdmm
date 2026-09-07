@@ -16,23 +16,13 @@ this investigation. The modifier record was dumped to
 
 ## Discovery state
 
-The historical discovery record lists these Onslaught finalists as
-`unsupported`:
-
-- `evidence/m23/discovery/funnel.md`
-- `evidence/m23/wave7-discovery.md`
-
-That record states that the finalists had unsupported item-granted procs.
-It does not show that Onslaught itself caused the unsupported result. The
-historical cause is therefore broader unsupported grant coverage, not a
-proven Onslaught confidence component.
-
-The current discovery record lists Onslaught results as `approximate`:
-
-- `evidence/m23/discovery-v5/funnel.md`
-
-The current final list contains Onslaught for mastery pairs `[5, 10]` and
-`[2, 10]`. The survivor list also contains `[6, 10]` and `[1, 10]`.
+Historical staged discovery records classified several Onslaught finalists
+as unsupported because of broader unsupported item-granted proc coverage; they
+did not establish Onslaught as the cause. The bounded portfolio study classified
+its retained Onslaught results as approximate for mastery pairs `[5, 10]` and
+`[2, 10]`, with additional survivors `[6, 10]` and `[1, 10]`. The current
+control-plane docs retain this limitation without depending on disposable study
+paths.
 
 ## Exact data findings
 
