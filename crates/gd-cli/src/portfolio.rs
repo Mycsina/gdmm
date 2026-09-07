@@ -13,7 +13,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use gd_constraints::SolveLimits;
+use gd_evaluator::build::{BuildResult, Evaluator};
+use gd_evaluator::confidence::ConfidenceReport;
 use gd_evaluator::quality::BuildConstraints;
+use gd_model::charsheet::CharConfig;
 use gd_model::damage::TargetProfile;
 use gd_model::devotions::DevotionRules;
 use gd_model::execution::ExecutionProfile;
@@ -33,7 +36,7 @@ use crate::discover::{DiscoverConfig, StyleFilter};
 use crate::{LoadedModel, evaluator_for, search_config_for_skeleton};
 
 pub(crate) const PORTFOLIO_FORMAT: &str = "gdmm-m30-discover-portfolio-v1";
-const PORTFOLIO_SCHEMA: u32 = 1;
+const PORTFOLIO_SCHEMA: u32 = 2;
 const CODE_IDENTITY: &str = "gdmm-cli-portfolio/v1";
 const SEARCH_IDENTITY: &str = "gd-search-uniform-joint-actions/v1";
 
@@ -118,7 +121,25 @@ struct StoredEntry {
     build: serde_json::Value,
     point: [f32; 8],
     result_hash: u64,
+    confidence: StoredConfidence,
     identity: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct StoredConfidenceComponent {
+    record: String,
+    mechanic: String,
+    relevance: String,
+    confidence: String,
+    reason: String,
+    cancels_in_relative: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct StoredConfidence {
+    absolute: String,
+    relative: String,
+    components: Vec<StoredConfidenceComponent>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -164,6 +185,7 @@ struct LocalRecord {
     status: String,
     classifications: Vec<String>,
     diagnostics: Vec<String>,
+    confidence_rejections: Vec<String>,
     evals: u64,
     elapsed_ms: u128,
     first_feasible_ms: Option<u128>,
@@ -214,6 +236,7 @@ enum RecordError {
         actual: u64,
     },
     ArchiveHashMismatch(String),
+    ConfidenceMismatch(String),
     ArchiveReplayMismatch(String),
 }
 
@@ -249,6 +272,7 @@ impl fmt::Display for RecordError {
                 "CandidateHashMismatch: {path} expected {expected}, got {actual}"
             ),
             Self::ArchiveHashMismatch(path) => write!(f, "ArchiveHashMismatch: {path}"),
+            Self::ConfidenceMismatch(path) => write!(f, "ConfidenceMismatch: {path}"),
             Self::ArchiveReplayMismatch(detail) => {
                 write!(f, "ArchiveReplayMismatch: {detail}")
             }
@@ -285,6 +309,7 @@ struct LocalRecordSummary {
     status: String,
     classifications: Vec<String>,
     diagnostics: Vec<String>,
+    confidence_rejections: Vec<String>,
     evals: u64,
 }
 
@@ -301,6 +326,56 @@ fn target() -> TargetProfile {
         absorption: 100.0,
         ..TargetProfile::default()
     }
+}
+
+fn execution_profile() -> ExecutionProfile {
+    ExecutionProfile::preset("practical").expect("built-in practical execution profile")
+}
+
+fn confidence_record(report: &ConfidenceReport) -> StoredConfidence {
+    StoredConfidence {
+        absolute: report.absolute().label().to_string(),
+        relative: report.relative().label().to_string(),
+        components: report
+            .components()
+            .iter()
+            .map(|component| StoredConfidenceComponent {
+                record: component.record.clone(),
+                mechanic: component.mechanic.clone(),
+                relevance: component.relevance.label().to_string(),
+                confidence: component.confidence.label().to_string(),
+                reason: component.reason.clone(),
+                cancels_in_relative: component.cancels_in_relative,
+            })
+            .collect(),
+    }
+}
+
+fn confidence_for(
+    evaluator: &Evaluator<'_>,
+    build: &gd_model::build_spec::Build,
+    main_skill: Option<&str>,
+    target: &TargetProfile,
+    execution: &ExecutionProfile,
+) -> (ConfidenceReport, StoredConfidence) {
+    let config = CharConfig::from_allocations(build.level, build.attributes, build.mastery);
+    let rotation = gd_rotation::RotationConfig::for_profile(execution.clone());
+    let result: BuildResult = gd_rotation::evaluate_rotation_targets(
+        evaluator,
+        build,
+        main_skill,
+        &[*target],
+        &config,
+        &rotation,
+    )
+    .into_iter()
+    .next()
+    .expect("one target produces one rotation result");
+    let report = ConfidenceReport::new(gd_evaluator::confidence::build_confidence_components(
+        evaluator, build, main_skill, &result,
+    ));
+    let stored = confidence_record(&report);
+    (report, stored)
 }
 
 fn style_matches(style: Option<StyleFilter>, no_pets: bool, skeleton: &BuildSkeleton) -> bool {
@@ -378,7 +453,16 @@ fn assumptions(
             "installed_build": model.store.provenance.game_version,
             "data_fingerprint": source_hash,
         },
-        "target": {"profile": "boss", "da": 3000.0, "armor": 4000.0, "absorption": 100.0},
+        "target": {
+            "profile": "configured",
+            "resists": vec![0.0; gd_model::damage::N_TYPES],
+            "da": 3000.0,
+            "armor": 4000.0,
+            "absorption": 100.0,
+            "freeze_eligible": false,
+            "pack_size": 1.0,
+            "pack_radius": 6.0
+        },
         "execution": {"profile": "practical", "identity": "practical/v1"},
         "policy": {
             "kind": "fixed mastery pair + minimum main skill",
@@ -386,8 +470,8 @@ fn assumptions(
             "change_limits": {"min_base_changes": 2, "max_base_changes": 4},
         },
         "roll": {"mode": "nominal", "identity": 0},
-        "confidence": "validated-or-modelled-first",
-        "approximation": "no nominal fallback; confidence labels remain visible",
+        "confidence": "unsupported-blocks-trusted-archive; approximate-visible",
+        "approximation": "no nominal fallback; full confidence reports are persisted",
         "provenance": {
             "data_fingerprint": source_hash,
             "data_identity": data,
@@ -569,20 +653,65 @@ fn reservation_totals(
     )
 }
 
-fn entry_identity(hash: u64, result_hash: u64, build: &serde_json::Value) -> u64 {
-    gd_evaluator::hashes::hash_str(0, &format!("m30/archive/v1/{hash}/{result_hash}/{build}"))
+fn confidence_identity(confidence: &StoredConfidence) -> u64 {
+    let encoded = serde_json::to_string(confidence).expect("confidence is serializable");
+    gd_evaluator::hashes::hash_str(0, &format!("m30/confidence/v1/{encoded}"))
 }
 
-fn stored_entry(entry: &ArchiveEntry, target: &TargetProfile) -> StoredEntry {
+fn entry_identity(
+    hash: u64,
+    result_hash: u64,
+    build: &serde_json::Value,
+    confidence: &StoredConfidence,
+) -> u64 {
+    gd_evaluator::hashes::hash_str(
+        0,
+        &format!(
+            "m30/archive/v2/{hash}/{result_hash}/{}/{build}",
+            confidence_identity(confidence)
+        ),
+    )
+}
+
+fn stored_entry(
+    entry: &ArchiveEntry,
+    target: &TargetProfile,
+    evaluator: &Evaluator<'_>,
+    main_skill: Option<&str>,
+    execution: &ExecutionProfile,
+) -> (StoredEntry, bool) {
     let build = gd_search::archive::build_spec_json(&entry.build, target);
     let point = entry.point.values;
     let result_hash = result_identity(point);
-    StoredEntry {
+    let (report, confidence) =
+        confidence_for(evaluator, &entry.build, main_skill, target, execution);
+    let trusted = !report.absolute().is_blocking();
+    let stored = StoredEntry {
         hash: entry.hash,
-        identity: entry_identity(entry.hash, result_hash, &build),
+        identity: entry_identity(entry.hash, result_hash, &build, &confidence),
         build,
         point,
         result_hash,
+        confidence,
+    };
+    (stored, trusted)
+}
+
+fn trusted_stored_entry(
+    entry: &ArchiveEntry,
+    target: &TargetProfile,
+    evaluator: &Evaluator<'_>,
+    main_skill: Option<&str>,
+    execution: &ExecutionProfile,
+) -> Result<StoredEntry> {
+    let (stored, trusted) = stored_entry(entry, target, evaluator, main_skill, execution);
+    if trusted {
+        Ok(stored)
+    } else {
+        bail!(
+            "unsupported confidence reached pooled archive admission for {}",
+            entry.hash
+        )
     }
 }
 
@@ -621,11 +750,62 @@ fn validate_stored_entry_hashes(stored: &StoredEntry, path: &Path) -> Result<()>
         }
         .into());
     }
-    let identity = entry_identity(stored.hash, result_hash, &stored.build);
+    let identity = entry_identity(stored.hash, result_hash, &stored.build, &stored.confidence);
     if identity != stored.identity {
         return Err(RecordError::ArchiveHashMismatch(path.display().to_string()).into());
     }
     Ok(())
+}
+
+fn stored_entry_is_trusted(stored: &StoredEntry) -> bool {
+    matches!(
+        stored.confidence.absolute.as_str(),
+        "capture-validated" | "rule-validated" | "modeled" | "approximate"
+    )
+}
+
+fn validate_stored_confidence(
+    stored: &StoredEntry,
+    build: &gd_model::build_spec::Build,
+    path: &Path,
+    evaluator: &Evaluator<'_>,
+    main_skill: Option<&str>,
+    target: &TargetProfile,
+    execution: &ExecutionProfile,
+) -> Result<()> {
+    let (_, expected) = confidence_for(evaluator, build, main_skill, target, execution);
+    if expected != stored.confidence {
+        return Err(RecordError::ConfidenceMismatch(path.display().to_string()).into());
+    }
+    Ok(())
+}
+
+fn restore_local_entries(
+    record: &LocalRecord,
+    path: &Path,
+    evaluator: &Evaluator<'_>,
+    main_skill: Option<&str>,
+    target: &TargetProfile,
+    execution: &ExecutionProfile,
+) -> Result<Vec<ArchiveEntry>> {
+    record
+        .archive_entries
+        .iter()
+        .map(|stored| {
+            let entry = restore_entry(stored, path, evaluator)?;
+            validate_stored_confidence(
+                stored,
+                &entry.build,
+                path,
+                evaluator,
+                main_skill,
+                target,
+                execution,
+            )?;
+            Ok(stored_entry_is_trusted(stored).then_some(entry))
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(|entries| entries.into_iter().flatten().collect())
 }
 
 fn branch_status(status: LocalBranchStatus) -> &'static str {
@@ -840,13 +1020,47 @@ fn local_record(
     identity: serde_json::Value,
     target: &TargetProfile,
     evaluator: &gd_evaluator::build::Evaluator<'_>,
+    execution: &ExecutionProfile,
 ) -> LocalRecord {
-    let entries = branch
+    let main_skill = Some(branch.provenance.start.main_skill.as_str());
+    let (entries, confidence_rejections): (Vec<_>, Vec<_>) = branch
         .outcome
         .archive
         .iter()
-        .map(|entry| stored_entry(entry, target))
-        .collect();
+        .map(|entry| {
+            let (stored, trusted) = stored_entry(entry, target, evaluator, main_skill, execution);
+            if trusted {
+                (stored, None)
+            } else {
+                let absolute = stored.confidence.absolute.clone();
+                let reasons = stored
+                    .confidence
+                    .components
+                    .iter()
+                    .filter(|component| component.confidence == "unsupported")
+                    .map(|component| format!("{}: {}", component.mechanic, component.reason))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                (
+                    stored,
+                    Some(format!(
+                        "{}: unsupported confidence ({absolute}): {reasons}",
+                        entry.hash,
+                    )),
+                )
+            }
+        })
+        .fold(
+            (Vec::new(), Vec::new()),
+            |(mut entries, mut rejected), (entry, reason)| {
+                if let Some(reason) = reason {
+                    rejected.push(reason);
+                } else {
+                    entries.push(entry);
+                }
+                (entries, rejected)
+            },
+        );
     LocalRecord {
         format: PORTFOLIO_FORMAT.to_string(),
         identity,
@@ -859,6 +1073,7 @@ fn local_record(
             .iter()
             .map(|v| classification_name(*v).to_string())
             .collect(),
+        confidence_rejections,
         diagnostics: branch
             .diagnostics
             .iter()
@@ -900,6 +1115,7 @@ fn local_summary(record: &LocalRecord) -> LocalRecordSummary {
         status: record.status.clone(),
         classifications: record.classifications.clone(),
         diagnostics: record.diagnostics.clone(),
+        confidence_rejections: record.confidence_rejections.clone(),
         evals: record.evals,
     }
 }
@@ -1018,6 +1234,7 @@ pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
         }
     }
     let target = start_target;
+    let execution = execution_profile();
     let mut replay_branches = Vec::new();
     for &start in starts.starts.iter() {
         for &local_seed in &gd_search::portfolio::LOCAL_SEEDS {
@@ -1038,11 +1255,14 @@ pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
             );
             if let Some(record) = load_local(&path, &local_identity)? {
                 validate_candidates(&record, &path, runtime.evaluator())?;
-                let entries = record
-                    .archive_entries
-                    .iter()
-                    .map(|entry| restore_entry(entry, &path, runtime.evaluator()))
-                    .collect::<Result<Vec<_>>>()?;
+                let entries = restore_local_entries(
+                    &record,
+                    &path,
+                    runtime.evaluator(),
+                    Some(start.provenance.main_skill.as_str()),
+                    &target,
+                    &execution,
+                )?;
                 replay_branches.push(ArchivedBranch {
                     provenance: BranchProvenance {
                         start: start.provenance.clone(),
@@ -1053,9 +1273,7 @@ pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
                 local_summaries.push(local_summary(&record));
                 continue;
             }
-            let profile = ExecutionProfile::preset("practical")
-                .ok_or_else(|| anyhow::anyhow!("missing practical execution profile"))?;
-            let rotation = gd_rotation::RotationConfig::for_profile(profile);
+            let rotation = gd_rotation::RotationConfig::for_profile(execution.clone());
             let base = search_config_for_skeleton(
                 model,
                 start.build.classes,
@@ -1076,13 +1294,22 @@ pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
                 BranchOutcome::LocalCompleted(branch)
                 | BranchOutcome::LocalEvaluatorBudgetExhausted(branch)
                 | BranchOutcome::LocalWallStopped(branch) => {
-                    let record = local_record(branch, local_identity, &target, runtime.evaluator());
+                    let record = local_record(
+                        branch,
+                        local_identity,
+                        &target,
+                        runtime.evaluator(),
+                        &execution,
+                    );
+                    let entries = restore_local_entries(
+                        &record,
+                        &path,
+                        runtime.evaluator(),
+                        Some(start.provenance.main_skill.as_str()),
+                        &target,
+                        &execution,
+                    )?;
                     write_atomic(&path, &record)?;
-                    let entries = record
-                        .archive_entries
-                        .iter()
-                        .map(|entry| restore_entry(entry, &path, runtime.evaluator()))
-                        .collect::<Result<Vec<_>>>()?;
                     replay_branches.push(ArchivedBranch {
                         provenance: BranchProvenance {
                             start: start.provenance.clone(),
@@ -1106,6 +1333,7 @@ pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
                         status: "LocalFailed".to_string(),
                         classifications: Vec::new(),
                         diagnostics: Vec::new(),
+                        confidence_rejections: Vec::new(),
                         evals: 0,
                         elapsed_ms: 0,
                         first_feasible_ms: None,
@@ -1129,8 +1357,16 @@ pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
     let stored_entries = pooled
         .entries
         .iter()
-        .map(|entry| stored_entry(entry, &target))
-        .collect::<Vec<_>>();
+        .map(|entry| {
+            trusted_stored_entry(
+                entry,
+                &target,
+                runtime.evaluator(),
+                entry.build.main_skill.as_deref(),
+                &execution,
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
     if archive
         .entries()
         .iter()
@@ -1147,8 +1383,16 @@ pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
     let archive_entries = archive
         .entries()
         .iter()
-        .map(|entry| stored_entry(entry, &target))
-        .collect::<Vec<_>>();
+        .map(|entry| {
+            trusted_stored_entry(
+                entry,
+                &target,
+                runtime.evaluator(),
+                entry.build.main_skill.as_deref(),
+                &execution,
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
     let pooled_entries = stored_entries.clone();
     let provenance = pooled
         .provenance
@@ -1196,7 +1440,6 @@ pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
     }
     let mut readback_branches = Vec::<ArchivedBranch>::new();
     for (stored, provenance) in readback.pool.iter().zip(&readback.provenance) {
-        let entry = restore_entry(stored, &archive_path, runtime.evaluator())?;
         let Some(&start) = starts.starts.iter().find(|candidate| {
             candidate.provenance.skeleton_id == provenance.skeleton_id
                 && candidate.provenance.variant.label() == provenance.variant
@@ -1206,6 +1449,16 @@ pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
             )
             .into());
         };
+        let entry = restore_entry(stored, &archive_path, runtime.evaluator())?;
+        validate_stored_confidence(
+            stored,
+            &entry.build,
+            &archive_path,
+            runtime.evaluator(),
+            Some(start.provenance.main_skill.as_str()),
+            &target,
+            &execution,
+        )?;
         let branch_index = readback_branches.iter().position(|branch| {
             branch.provenance.start.skeleton_id == provenance.skeleton_id
                 && branch.provenance.start.variant.label() == provenance.variant
@@ -1241,8 +1494,18 @@ pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
     let serialized_final_hashes = readback
         .entries
         .iter()
-        .map(|entry| {
-            restore_entry(entry, &archive_path, runtime.evaluator()).map(|entry| entry.hash)
+        .map(|stored| {
+            let entry = restore_entry(stored, &archive_path, runtime.evaluator())?;
+            validate_stored_confidence(
+                stored,
+                &entry.build,
+                &archive_path,
+                runtime.evaluator(),
+                entry.build.main_skill.as_deref(),
+                &target,
+                &execution,
+            )?;
+            Ok(entry.hash)
         })
         .collect::<Result<Vec<_>>>()?;
     if replayed.stats != readback.replay || replayed_hashes != serialized_final_hashes {
@@ -1273,7 +1536,7 @@ pub(crate) fn run(config: &DiscoverConfig, model: &LoadedModel) -> Result<()> {
         manifest.archive.entries.len()
     );
     println!(
-        "assumptions: target=boss execution=practical policy=fixed-mastery-pair+minimum-main-skill roll=nominal confidence=validated-or-modelled-first approximation=no-nominal-fallback data={} evaluator={}",
+        "assumptions: target=configured(da=3000,armor=4000,absorption=100) execution=practical policy=fixed-mastery-pair+minimum-main-skill roll=nominal confidence=unsupported-blocks-trusted-archive approximation=no-nominal-fallback data={} evaluator={}",
         source_hash, assumptions["provenance"]["evaluator_semantic_identity"]
     );
     println!(
@@ -1302,16 +1565,17 @@ fn write_report(
             start.skeleton_id, start.variant, start.status, start.canonical_hash
         ));
     }
-    text.push_str("\n## Local runs\n\n| skeleton | variant | seed | status | classifications | diagnostics | evals |\n|---|---|---:|---|---|---|---:|\n");
+    text.push_str("\n## Local runs\n\n| skeleton | variant | seed | status | classifications | diagnostics | confidence rejections | evals |\n|---|---|---:|---|---|---|---|---:|\n");
     for local in &manifest.locals {
         text.push_str(&format!(
-            "| {} | {} | {} | {} | {:?} | {:?} | {} |\n",
+            "| {} | {} | {} | {} | {:?} | {:?} | {:?} | {} |\n",
             local.skeleton_id,
             local.variant,
             local.local_seed,
             local.status,
             local.classifications,
             local.diagnostics,
+            local.confidence_rejections,
             local.evals
         ));
     }
@@ -1373,6 +1637,7 @@ mod tests {
             status: status.to_string(),
             classifications: Vec::new(),
             diagnostics: Vec::new(),
+            confidence_rejections: Vec::new(),
             evals: 0,
             elapsed_ms: 0,
             first_feasible_ms: None,
@@ -1524,14 +1789,21 @@ mod tests {
     #[test]
     fn persisted_archive_hashes_fail_closed_by_type() {
         let path = Path::new("archive.json");
-        let entry = stored_entry(
-            &ArchiveEntry {
-                hash: 17,
-                build: gd_model::build_spec::Build::default(),
-                point: ArchivePoint::new([1.0; 8]),
-            },
-            &target(),
-        );
+        let build =
+            gd_search::archive::build_spec_json(&gd_model::build_spec::Build::default(), &target());
+        let confidence = StoredConfidence {
+            absolute: "modeled".to_string(),
+            relative: "modeled".to_string(),
+            components: Vec::new(),
+        };
+        let entry = StoredEntry {
+            hash: 17,
+            identity: entry_identity(17, result_identity([1.0; 8]), &build, &confidence),
+            build,
+            point: [1.0; 8],
+            result_hash: result_identity([1.0; 8]),
+            confidence,
+        };
         assert!(validate_stored_entry_hashes(&entry, path).is_ok());
 
         let mut result = entry.clone();
@@ -1551,6 +1823,120 @@ mod tests {
                 .downcast_ref(),
             Some(RecordError::ArchiveHashMismatch(_))
         ));
+    }
+
+    #[test]
+    fn restored_entry_rejects_recomputed_identity_with_changed_confidence() {
+        let mut vocab = gd_model::vocab::StatVocab::new();
+        let store = gd_model::store::Store {
+            records: std::collections::HashMap::new(),
+            tags: std::collections::HashMap::new(),
+            anim_durations: std::collections::HashMap::new(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let skill = gd_model::skills::parse_skill(
+            &gd_data::record::Record {
+                path: "records/skills/test/main.dbr".to_string(),
+                type_name: "Skill_AttackSpell".to_string(),
+                fields: Vec::new(),
+            },
+            &store,
+            &mut vocab,
+        );
+        let model = LoadedModel {
+            store,
+            vocab,
+            trees: vec![
+                gd_model::skills::ClassTree {
+                    id: 0,
+                    name: "Tiny One".to_string(),
+                    mastery: skill.clone(),
+                    skills: vec![skill.clone()],
+                },
+                gd_model::skills::ClassTree {
+                    id: 1,
+                    name: "Tiny Two".to_string(),
+                    mastery: skill,
+                    skills: Vec::new(),
+                },
+            ],
+            items: gd_model::items::ItemDb::default(),
+            devotions: gd_model::devotions::DevotionDb {
+                constellations: std::collections::HashMap::new(),
+                names: std::collections::HashMap::new(),
+                star_stats: std::collections::HashMap::new(),
+                affinity: std::collections::HashMap::new(),
+                procs: std::collections::HashMap::new(),
+            },
+        };
+        let evaluator = evaluator_for(&model).unwrap();
+        let build = gd_model::build_spec::Build::default();
+        let point = [0.0; 8];
+        let target = target();
+        let execution = execution_profile();
+        let (_, confidence) = confidence_for(&evaluator, &build, None, &target, &execution);
+        let build_json = gd_search::archive::build_spec_json(&build, &target);
+        let hash = evaluator.build_hash(&build);
+        let result_hash = result_identity(point);
+        let mut stored = StoredEntry {
+            hash,
+            build: build_json.clone(),
+            point,
+            result_hash,
+            identity: entry_identity(hash, result_hash, &build_json, &confidence),
+            confidence: confidence.clone(),
+        };
+        let path = Path::new("archive.json");
+
+        let restored = restore_entry(&stored, path, &evaluator).unwrap();
+        assert_eq!(restored.hash, hash);
+        validate_stored_confidence(
+            &stored,
+            &restored.build,
+            path,
+            &evaluator,
+            None,
+            &target,
+            &execution,
+        )
+        .unwrap();
+
+        stored.confidence.absolute = "modeled".to_string();
+        stored.identity = entry_identity(hash, result_hash, &build_json, &stored.confidence);
+        restore_entry(&stored, path, &evaluator).unwrap();
+        let error = validate_stored_confidence(
+            &stored, &build, path, &evaluator, None, &target, &execution,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("ConfidenceMismatch"));
+    }
+
+    #[test]
+    fn unsupported_confidence_is_not_trusted_for_archive_admission() {
+        let mut entry = StoredConfidence {
+            absolute: "modeled".to_string(),
+            relative: "modeled".to_string(),
+            components: Vec::new(),
+        };
+        assert!(stored_entry_is_trusted(&StoredEntry {
+            hash: 1,
+            build: serde_json::Value::Null,
+            point: [0.0; 8],
+            result_hash: 0,
+            confidence: entry.clone(),
+            identity: 0,
+        }));
+        entry.absolute = "unsupported".to_string();
+        assert!(!stored_entry_is_trusted(&StoredEntry {
+            hash: 1,
+            build: serde_json::Value::Null,
+            point: [0.0; 8],
+            result_hash: 0,
+            confidence: entry,
+            identity: 0,
+        }));
     }
 
     #[test]

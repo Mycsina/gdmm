@@ -47,4 +47,8 @@ path = "family_c_repair.rs"
 name = "m27-improve-start-sensitivity"
 path = "m27_improve_start_sensitivity.rs"
 
+[[bin]]
+name = "trust-closure"
+path = "trust_closure.rs"
+
 [workspace]
