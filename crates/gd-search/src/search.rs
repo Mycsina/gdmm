@@ -19173,8 +19173,12 @@ mod tests {
             .find(|g| g.record.contains("item_lightningchain_01"))
             .expect("stormcage chain lightning is reported");
         assert!(
-            !matches!(&chain.status, gd_model::procs::GrantStatus::Unsupported(_)),
-            "the when-hit proc is scheduled by the binder now: {:?}",
+            matches!(
+                &chain.status,
+                gd_model::procs::GrantStatus::Approximate(reason)
+                    if reason.contains("rate assumption")
+            ) || matches!(&chain.status, gd_model::procs::GrantStatus::Evaluated),
+            "the when-hit proc is scheduled by the binder with an explicit status: {:?}",
             chain.status
         );
         let sphere = reports
