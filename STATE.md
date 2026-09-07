@@ -62,7 +62,14 @@ that historical target.
 
 This M32 change affects `CONFIDENCE`, `PERSISTENCE`, and `EVIDENCE` only. It does
 not change evaluator formulas, numeric ranking, legality, policy, search
-strategy, archive dominance, or evaluator semantic identity.
+strategy, or archive dominance.
+
+Separately, the target absorption contract was corrected from fractional
+literals to percentage points for named target presets and survival scenarios.
+That is an `EVALUATION` change: `EVALUATOR_SEMANTIC_VERSION` is now `v10`, and
+identical evaluations using those named presets can produce different numbers.
+The M32 diagnostic records the historical M27 target's literal `0.7` without
+normalizing it.
 
 ## Installed data identity
 

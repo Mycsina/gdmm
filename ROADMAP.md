@@ -51,9 +51,17 @@ approximate and none unsupported. The historical M27 `boss` target is retained
 as source context only; its literal absorption `0.7` is not normalized, so this
 is not an exact replay of the historical target.
 
-M32 changes confidence, persistence, and evidence handling only. It does not
-change evaluator formulas, numeric ranking, legality, policy, search strategy,
-archive dominance, or evaluator semantic identity.
+M32 changes confidence, persistence, and evidence handling only. Its semantic
+disposition is `CONFIDENCE`, `PERSISTENCE`, and `EVIDENCE`; it does not change
+evaluator formulas, numeric ranking, legality, policy, search strategy, or
+archive dominance.
+
+Separately, the target absorption contract was corrected from fractional
+literals to percentage points for named target presets and survival scenarios.
+That is an `EVALUATION` change: `EVALUATOR_SEMANTIC_VERSION` is now `v10`, and
+identical evaluations using those named presets can produce different numbers.
+The M32 diagnostic records the historical M27 target's literal `0.7` without
+normalizing it.
 
 ## Current data identity
 
