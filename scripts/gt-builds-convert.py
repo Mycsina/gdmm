@@ -177,7 +177,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--itemdb", required=True, help="path to the fetched itemdb.js")
     ap.add_argument("--calc", required=True, help="path to the fetched calc.js")
-    ap.add_argument("--raw-dir", default="evidence/gt-raw", help="buildInfo JSONs")
+    ap.add_argument("--raw-dir", default="target/gdmm/gt-raw", help="buildInfo JSONs")
     ap.add_argument("--out-dir", default="fixtures/gt-builds", help="spec output")
     ap.add_argument("--gdmm", default="target/release/gd-cli", help="gdmm binary")
     args = ap.parse_args()

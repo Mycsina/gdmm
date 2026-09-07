@@ -43,7 +43,7 @@ fn init_build_seeds_alns_restart_zero_and_saves_a_valid_spec_live_data() {
         return;
     };
     let spec = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../evidence/grenado-showcase/specs/tanky-dps.json");
+        .join("../../fixtures/gt-builds/tanky-dps.json");
     assert!(spec.is_file(), "checked-in showcase spec present");
     let tmp = std::env::temp_dir().join(format!("gdmm-warmstart-{}.json", std::process::id()));
     let out = run(&[
