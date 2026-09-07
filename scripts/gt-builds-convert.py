@@ -173,6 +173,10 @@ def run_map_tags(gdmm, tags, queries=None):
     return data
 
 
+def run_final_map(gdmm, tag_requests, queries):
+    return run_map_tags(gdmm, sorted(tag_requests), queries=queries or None)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--itemdb", required=True, help="path to the fetched itemdb.js")
@@ -217,6 +221,14 @@ def main():
             else:
                 info["skill_tags"][sk_id] = m["name"]
                 tag_requests.add(m["name"])
+        mouse1 = (data["quickbar"].get("mouse1") or {}).get("left") or {}
+        if mouse1.get("isSkill") and mouse1.get("skillName") != "sk1350":
+            sk_id = mouse1.get("skillName")
+            m = db_mastery.get(sk_id)
+            tag = m["name"] if m else (maps["eSkills"].get(sk_id) or {}).get(
+                "skillDisplayName")
+            if tag:
+                tag_requests.add(tag)
         for gt_slot, slot_data in data["equipment"].items():
             if not slot_data or gt_slot not in GT_SLOT_TO_SPEC:
                 continue
@@ -359,10 +371,9 @@ def main():
                 queries.append({"fields": mod_fields})
             tagless_queries[(name, gt_slot, kind)] = (affix_q, mod_qs)
 
-    # Round 4: run the stats queries for the tagless affixes.
-    if queries:
-        candidate_map.update(run_map_tags(args.gdmm, sorted(tag_requests),
-                                          queries=queries))
+    # Final pass: include records queued after the previous tag walk, notably
+    # the class-tree records needed to validate allocated skills.
+    candidate_map.update(run_final_map(args.gdmm, tag_requests, queries))
 
     for tag, cands in sorted(candidate_map.items()):
         if len(cands) > 1:
@@ -508,7 +519,11 @@ def build_spec(name, build, info, maps, candidate_map, tagless_queries=None):
                      if c["path"] == mh), None)
     oh_class = next((c["class"] for cands in candidate_map.values() for c in cands
                      if c["path"] == oh), None)
-    if mh and oh and mh_class in one_hand and oh_class in one_hand:
+    if mh and oh and mh_class and mh_class.endswith("2h"):
+        report.append("Off Hand dropped: GrimTools clears weapon2 when weapon1 "
+                      "is two-handed")
+        del gear["Off Hand"]
+    elif mh and oh and mh_class in one_hand and oh_class in one_hand:
         report.append("Off Hand dropped: dual-wielding two one-hand weapons "
                       "requires a set-tier dual-wield grant that this build "
                       "has no set for (gdmm validator TwoHandWithOffhand)")
@@ -589,18 +604,21 @@ def build_spec(name, build, info, maps, candidate_map, tagless_queries=None):
             report.append("relic bonus skipped: relic item unresolved")
 
     main_skill = None
+    tree_skills = collect_tree_skills(candidate_map, classes)
     mouse1 = (data["quickbar"].get("mouse1") or {}).get("left") or {}
     if mouse1.get("isSkill") and mouse1.get("skillName"):
         sk_id = mouse1["skillName"]
         if sk_id == "sk1350":
             cand = pick_default_attack(candidate_map.get(DEFAULT_ATTACK_TAG, []))
+            if cand:
+                main_skill = cand["path"]
         else:
             m = maps["dbMasteryData"].get(sk_id)
             tag = m["name"] if m else (maps["eSkills"].get(sk_id) or {}).get("skillDisplayName")
-            cand = pick_default_attack(candidate_map.get(tag, [])) if tag else None
-        if cand:
-            main_skill = cand["path"]
-        else:
+            main_skill = (pick_skill(candidate_map.get(tag, []), report,
+                                     f"main skill {sk_id}", candidate_map,
+                                     tree_skills) if tag else None)
+        if not main_skill:
             report.append(f"main skill {sk_id}: no Skill_WeaponPool_Default candidate")
     else:
         report.append("quickbar mouse1: no skill bound")
@@ -669,7 +687,8 @@ def is_ultimate_variant(path):
 def buff_base_path(path):
     """The toggle/buff wrapper records carry the display tag; the tree
     skill is the record that buffs them (X_buff.dbr -> X.dbr)."""
-    for suffix in ("_buff_debuff.dbr", "_debuff.dbr", "_buff.dbr"):
+    for suffix in ("_buff_debuff.dbr", "_debuff.dbr", "_buff.dbr",
+                   "debuff.dbr", "buff.dbr"):
         if path.endswith(suffix):
             return path[: -len(suffix)] + ".dbr"
     return None
