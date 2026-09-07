@@ -287,7 +287,7 @@ impl Scenario {
                     resists: physical_heavy(15.0),
                     da: 1_200.0,
                     armor: 800.0,
-                    absorption: 0.5,
+                    absorption: 50.0,
                     freeze_eligible: true,
                     ..TargetProfile::default()
                 },
@@ -334,7 +334,7 @@ impl Scenario {
                     resists: physical_heavy(10.0),
                     da: 1_400.0,
                     armor: 1_000.0,
-                    absorption: 0.6,
+                    absorption: 60.0,
                     freeze_eligible: true,
                     ..TargetProfile::default()
                 },
@@ -380,7 +380,7 @@ impl Scenario {
                     resists: physical_heavy(25.0),
                     da: 2_400.0,
                     armor: 3_000.0,
-                    absorption: 0.8,
+                    absorption: 80.0,
                     freeze_eligible: false,
                     ..TargetProfile::default()
                 },
@@ -428,7 +428,7 @@ impl Scenario {
                     resists: physical_heavy(30.0),
                     da: 2_600.0,
                     armor: 2_000.0,
-                    absorption: 0.7,
+                    absorption: 70.0,
                     freeze_eligible: false,
                     ..TargetProfile::default()
                 },
@@ -478,7 +478,7 @@ impl Scenario {
                     resists: physical_heavy(35.0),
                     da: 2_800.0,
                     armor: 2_500.0,
-                    absorption: 0.7,
+                    absorption: 70.0,
                     freeze_eligible: false,
                     ..TargetProfile::default()
                 },
@@ -531,7 +531,7 @@ impl Scenario {
                     resists: [60.0; N_TYPES],
                     da: 3_000.0,
                     armor: 4_000.0,
-                    absorption: 1.0,
+                    absorption: 100.0,
                     freeze_eligible: false,
                     ..TargetProfile::default()
                 },
@@ -2446,6 +2446,29 @@ mod tests {
         );
         assert!(Scenario::parse_list("bogus").is_err());
         assert!(Scenario::parse_list("").is_err());
+    }
+
+    #[test]
+    fn scenario_outgoing_presets_use_percent_absorption_for_physical_mitigation() {
+        let expected = [
+            ("trash-aoe", 50.0),
+            ("fast-small-hits", 60.0),
+            ("large-burst", 80.0),
+            ("spell-burst", 70.0),
+            ("sustained-boss", 70.0),
+            ("celestial", 100.0),
+        ];
+        for (name, absorption) in expected {
+            assert_eq!(
+                Scenario::preset(name).unwrap().outgoing.absorption,
+                absorption
+            );
+        }
+
+        let target = Scenario::preset("celestial").unwrap().outgoing;
+        let factor =
+            damage::armor_factor_post_resist(target.armor, target.absorption / 100.0, 1_000.0);
+        assert!((factor - 0.0).abs() < 1e-6);
     }
 
     /// The acceptance fixture: a build's TTW-with-healing tracks its
