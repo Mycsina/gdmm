@@ -93,6 +93,11 @@ that row and its 3/3 start gates pass.
 - Obtain the exact three-state live-sheet capture for sheet reconciliation.
 - Owner tooltip and roll captures remain absent. Do not infer owner evidence
   from installed data or synthetic capture output.
+- Onslaught and related item-granted trigger coverage remain approximate or
+  unsupported in the live owner acceptance surface. The bounded portfolio
+  retained Onslaught rows as approximate for mastery pairs `[5, 10]` and
+  `[2, 10]`, with survivors `[6, 10]` and `[1, 10]`; this does not establish
+  Onslaught itself as the cause of any unsupported result.
 - The next product milestone is narrow Bloody Pox finalization-path correctness.
   Keep live-sheet and improve-topology evidence separate from it.
 
