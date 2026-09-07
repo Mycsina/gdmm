@@ -12,7 +12,7 @@
   "execution_profile": "practical",
   "archive_schema": "legacy-eight-dimension-v1",
   "policy_identity": "per-start; see starts[].policy_identity",
-  "skeleton_source": "evidence/m23/discovery-v5/discovered-skeletons.json",
+  "skeleton_source": "fixtures/discovery/discovered-skeletons.json",
   "cohort": [
     [
       "attacker-cadence",
