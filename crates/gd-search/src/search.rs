@@ -19024,45 +19024,38 @@ mod tests {
         let spec: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&spec_path).expect("owner spec exists"))
                 .expect("owner spec parses");
-        let mut build = gd_model::build_spec::Build {
-            level: 100,
-            classes: [2, 5],
-            main_skill: Some("records/skills/playerclass02/grenado1.dbr".to_string()),
-            ..Default::default()
-        };
-        for (slot, slot_name) in [
-            (gd_model::items::Slot::Amulet, "Amulet"),
-            (gd_model::items::Slot::Chest, "Chest"),
-            (gd_model::items::Slot::Feet, "Feet"),
-            (gd_model::items::Slot::Hands, "Hands"),
-            (gd_model::items::Slot::Head, "Head"),
-            (gd_model::items::Slot::Legs, "Legs"),
-            (gd_model::items::Slot::MainHand, "Main Hand"),
-            (gd_model::items::Slot::Medal, "Medal"),
-            (gd_model::items::Slot::OffHand, "Off Hand"),
-            (gd_model::items::Slot::Relic, "Relic"),
-            (gd_model::items::Slot::Ring1, "Ring 1"),
-            (gd_model::items::Slot::Ring2, "Ring 2"),
-            (gd_model::items::Slot::Shoulders, "Shoulders"),
-            (gd_model::items::Slot::Waist, "Waist"),
-        ] {
-            let Some(entry) = spec["gear"][slot_name].as_object() else {
-                continue;
-            };
-            if let Some(item) = entry.get("item").and_then(|v| v.as_str()) {
-                build.gear.items.insert(slot, item.to_string());
-            }
-            if let Some(prefix) = entry.get("prefix").and_then(|v| v.as_str()) {
-                build.gear.prefix.insert(slot, prefix.to_string());
-            }
-            if let Some(suffix) = entry.get("suffix").and_then(|v| v.as_str()) {
-                build.gear.suffix.insert(slot, suffix.to_string());
-            }
-            if let Some(augment) = entry.get("augment").and_then(|v| v.as_str()) {
-                build.gear.augment.insert(slot, augment.to_string());
-            }
-            if let Some(component) = entry.get("component").and_then(|v| v.as_str()) {
-                build.gear.component.insert(slot, component.to_string());
+        // Use the same complete build-spec inverse as the archive warm-start
+        // path.  The owner fixture predates the optional `devotions` field,
+        // so supply its empty default before parsing it; all actual selected
+        // devotion stars remain in `devotion_stars`.
+        let mut spec = spec;
+        spec.as_object_mut()
+            .expect("owner spec object")
+            .entry("devotions")
+            .or_insert_with(|| serde_json::json!([]));
+        let mut build = crate::archive::build_from_spec_json(&spec)
+            .expect("owner spec contains a complete build");
+        if let Some(rolls) = spec.get("rolls").and_then(serde_json::Value::as_object) {
+            for (slot, value) in rolls {
+                let Some(value) = value.as_object() else {
+                    continue;
+                };
+                let seed = |name: &str| {
+                    value
+                        .get(name)
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or_default() as u32
+                };
+                build.rolls.insert(
+                    slot.clone(),
+                    gd_model::build_spec::SlotRollSeeds {
+                        item_seed: seed("item_seed"),
+                        component_seed: seed("component_seed"),
+                        augment_seed: seed("augment_seed"),
+                        seed_rerolls: seed("seed_rerolls"),
+                        affix_rerolls: seed("affix_rerolls"),
+                    },
+                );
             }
         }
         let mut ev = Evaluator {
@@ -19135,20 +19128,33 @@ mod tests {
                 }
             }
         }
-        // In rotation mode, modeled auto-cast procs are
-        // evaluated (the binder schedules them); every remaining
-        // unsupported grant keeps an explicit reason.
-        let mut outcomes = gd_evaluator::procstream::ProcStreamOutcomes::none();
-        outcomes.insert(
-            "records/skills/itemskills/relics/relic_pyroclasm.dbr",
-            1234.5,
-            None,
+        // Run the production rotation binder so grant reports consume the
+        // same stream-derived outcomes as a session evaluation. This is
+        // especially important for defensive grants: their documented
+        // encounter-rate assumption is attached by the binder itself.
+        let cfg = CharConfig::from_allocations(build.level, build.attributes, build.mastery);
+        let target = TargetProfile::default();
+        let rotation = gd_rotation::RotationConfig::for_profile(
+            gd_model::execution::ExecutionProfile::preset("practical")
+                .expect("practical execution preset"),
         );
-        outcomes.insert(
-            "records/skills/itemskills/item_lightningsphere.dbr",
-            6143.1,
-            None,
-        );
+        let result = gd_rotation::evaluate_rotation_targets(
+            &ev,
+            &build,
+            build.main_skill.as_deref(),
+            &[target],
+            &cfg,
+            &rotation,
+        )
+        .into_iter()
+        .next()
+        .expect("rotation result");
+        let bindings = result
+            .rotation
+            .as_ref()
+            .and_then(|report| report.procs.first())
+            .expect("rotation proc bindings");
+        let outcomes = gd_rotation::proc_outcomes_from_bindings(bindings);
         let reports = ev.grant_reports(&build, true, &outcomes);
         let crossfire = reports
             .iter()
