@@ -770,6 +770,228 @@ pub struct BranchResult {
     pub budget: UniformLnsBudget,
 }
 
+/// Schema marker for the compact, evidence-only projection of one branch.
+/// The projection deliberately keeps the proposal domains separate: the
+/// joint-action counters are sampled from the compatible action controller,
+/// while `all_search_unique_proposals` is the search-wide proposal stream.
+pub const BRANCH_TELEMETRY_PROJECTION_SCHEMA: &str = "gdmm/branch-telemetry/v1";
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BranchTelemetryProjection {
+    pub schema: String,
+    /// Search-wide unique canonical proposals, including initializer and
+    /// non-joint search proposals when broad telemetry was enabled.
+    pub all_search_unique_proposals: u64,
+    /// Globally unique canonical proposals emitted by joint actions. This is
+    /// not a per-action sum and is distinct from incumbent movement below.
+    pub joint_action_unique_proposals: u64,
+    /// Joint-action proposals whose canonical hash differs from the
+    /// incumbent hash at the action boundary.
+    pub joint_action_incumbent_distinct_proposals: u64,
+    pub joint_action_duplicate_proposals: u64,
+    /// Number of action selections recorded by the controller.
+    pub action_selections: u64,
+    /// Number of action observations with a normal completed candidate path.
+    /// This is observed work, not the size of the compatible action domain.
+    pub completed_actions: u64,
+    pub censored_actions: u64,
+    /// Selected actions for which no attempt observation was emitted before
+    /// the branch stopped.
+    pub unfinished_actions: u64,
+    pub applicability: Vec<ActionApplicabilityProjection>,
+    pub actions: Vec<ActionWorkProjection>,
+    pub attempts: Vec<ActionAttemptProjection>,
+    /// Existing search-defined front events. A caller with a baseline can
+    /// compute the actual objective delta; this projection invents no
+    /// improvement threshold.
+    pub front_improvement_events: Vec<FrontImprovementProjection>,
+    /// Final local-archive hashes with an existing first-retained timestamp.
+    /// This is intentionally local; pooled retention is decided by replay.
+    pub local_archive_found_at: BTreeMap<u64, Duration>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ActionApplicabilityProjection {
+    pub action_id: u16,
+    pub destroy: String,
+    pub repair: String,
+    /// These are applicability samples observed while constructing action
+    /// pools, not exhaustive counts over the legal action domain.
+    pub considered: u64,
+    pub applicable: u64,
+    pub inapplicable: BTreeMap<String, u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ActionWorkProjection {
+    pub action_id: u16,
+    pub destroy: String,
+    pub repair: String,
+    pub selected: u64,
+    pub attempts: u64,
+    pub failed_repairs: u64,
+    pub no_ops: u64,
+    pub successful_repairs: u64,
+    /// This aggregate is globally unique across the joint-action controller.
+    pub globally_unique_proposals: u64,
+    pub duplicate_proposals: u64,
+    pub accepted: u64,
+    pub improvements: u64,
+    pub new_best: u64,
+    pub evaluator_requests: u64,
+    pub allocator_probes: u64,
+    pub work_units: u64,
+    pub wall_time: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ActionAttemptProjection {
+    pub action_id: u16,
+    pub outcome: crate::alns::ActionAttemptOutcome,
+    pub censor_reason: Option<crate::alns::ActionAttemptCensorReason>,
+    pub before_hash: u64,
+    pub after_hash: Option<u64>,
+    pub accepted: bool,
+    pub improving: bool,
+    pub distinct_candidate: bool,
+    /// Per-action local archive acceptance. It is not pooled retention.
+    pub local_archive_accepted: u64,
+    pub wall_time: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FrontImprovementProjection {
+    pub evaluation: u64,
+    pub elapsed: Duration,
+    pub hash: Option<u64>,
+}
+
+/// Project branch telemetry without re-evaluating builds or recomputing
+/// canonical hashes. Hashes are copied from SearchEngine and Archive, which
+/// use the same canonical identity helper at their respective boundaries.
+pub fn project_branch_telemetry(branch: &BranchResult) -> BranchTelemetryProjection {
+    let mut applicability = Vec::new();
+    let mut actions = Vec::new();
+    let mut attempts = Vec::new();
+    let mut action_selections = 0;
+    let mut joint_action_unique_proposals = 0;
+    let mut joint_action_duplicate_proposals = 0;
+
+    if let Some(stats) = branch.outcome.alns_stats.as_ref() {
+        if let Some(joint) = stats.joint_actions.as_ref() {
+            for row in joint.actions.values() {
+                let (destroy, repair) = row.action.name();
+                let inapplicable = row
+                    .inapplicable
+                    .iter()
+                    .map(|(reason, count)| (format!("{reason:?}"), *count))
+                    .collect();
+                applicability.push(ActionApplicabilityProjection {
+                    action_id: row.action.stable_id(),
+                    destroy: destroy.to_string(),
+                    repair: repair.to_string(),
+                    considered: row.considered,
+                    applicable: row.applicable,
+                    inapplicable,
+                });
+                action_selections += row.selected;
+                joint_action_unique_proposals += row.distinct_candidates;
+                joint_action_duplicate_proposals += row.duplicate_proposals;
+                actions.push(ActionWorkProjection {
+                    action_id: row.action.stable_id(),
+                    destroy: destroy.to_string(),
+                    repair: repair.to_string(),
+                    selected: row.selected,
+                    attempts: row.attempts,
+                    failed_repairs: row.failed_repairs,
+                    no_ops: row.no_ops,
+                    successful_repairs: row.successful_repairs,
+                    globally_unique_proposals: row.distinct_candidates,
+                    duplicate_proposals: row.duplicate_proposals,
+                    accepted: row.accepted,
+                    improvements: row.improvements,
+                    new_best: row.new_best,
+                    evaluator_requests: row.evaluator_requests,
+                    allocator_probes: row.allocator_probes,
+                    work_units: row.work_units,
+                    wall_time: row.wall_time,
+                });
+            }
+            if let Some(observations) = joint.attempt_observations.as_ref() {
+                attempts.extend(
+                    observations
+                        .iter()
+                        .map(|observation| ActionAttemptProjection {
+                            action_id: observation.action_id,
+                            outcome: observation.outcome,
+                            censor_reason: observation.censor_reason,
+                            before_hash: observation.before_hash,
+                            after_hash: observation.after_hash,
+                            accepted: observation.accepted,
+                            improving: observation.improving,
+                            distinct_candidate: observation.distinct_candidate,
+                            local_archive_accepted: observation.stages.archive.accepted,
+                            wall_time: observation.wall_time,
+                        }),
+                );
+            }
+        }
+    }
+
+    let censored_actions = attempts
+        .iter()
+        .filter(|attempt| attempt.censor_reason.is_some())
+        .count() as u64;
+    let completed_actions = (attempts.len() as u64).saturating_sub(censored_actions);
+    let unfinished_actions = action_selections.saturating_sub(attempts.len() as u64);
+    let local_archive_found_at = branch
+        .outcome
+        .archive
+        .iter()
+        .filter_map(|entry| {
+            branch
+                .outcome
+                .found_at
+                .get(&entry.hash)
+                .copied()
+                .map(|found_at| (entry.hash, found_at))
+        })
+        .collect();
+
+    BranchTelemetryProjection {
+        schema: BRANCH_TELEMETRY_PROJECTION_SCHEMA.to_string(),
+        all_search_unique_proposals: branch.telemetry.unique_proposal_hashes,
+        joint_action_unique_proposals,
+        joint_action_incumbent_distinct_proposals: attempts
+            .iter()
+            .filter(|attempt| {
+                attempt
+                    .after_hash
+                    .is_some_and(|after| after != attempt.before_hash)
+            })
+            .count() as u64,
+        joint_action_duplicate_proposals,
+        action_selections,
+        completed_actions,
+        censored_actions,
+        unfinished_actions,
+        applicability,
+        actions,
+        attempts,
+        front_improvement_events: branch
+            .telemetry
+            .front_improvements
+            .iter()
+            .map(|event| FrontImprovementProjection {
+                evaluation: event.evaluation,
+                elapsed: event.elapsed,
+                hash: event.hash,
+            })
+            .collect(),
+        local_archive_found_at,
+    }
+}
+
 /// Typed operation errors for a local branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocalBranchError {
@@ -871,6 +1093,11 @@ pub fn run_uniform_lns_branch<'a>(
             };
         }
     };
+    // Reporting is observer-only. These streams expose sampled action work
+    // and search-wide proposal identity without changing the existing
+    // evaluator budget or stop classification below.
+    engine.enable_telemetry();
+    engine.enable_action_observations();
     let outcome = engine.run(items);
     let telemetry = engine.telemetry_snapshot();
     // PortfolioStart is admitted only after all authoritative start gates.
@@ -1250,6 +1477,39 @@ mod tests {
                 .map(|entry| entry.hash)
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn telemetry_projection_is_observer_only_and_keeps_canonical_identity() {
+        fn run(inst: &bench::Instance, telemetry: bool) -> (Vec<(u32, u64)>, Vec<u64>, u64) {
+            let items = &inst.synthetic.as_ref().expect("synthetic instance").items;
+            let mut config = inst.search_config(Duration::from_secs(10), 73, false);
+            // A request budget, rather than a wall deadline, makes the
+            // identity comparison independent of instrumentation overhead.
+            config.budget_evals = Some(8);
+            let mut engine = SearchEngine::new(inst.evaluator(), config);
+            if telemetry {
+                engine.enable_telemetry();
+                engine.enable_action_observations();
+            }
+            let outcome = rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build()
+                .expect("search pool")
+                .install(|| engine.run(items));
+            let builds = outcome
+                .builds
+                .iter()
+                .map(|(rank, build, _)| (rank.to_bits(), engine.ev.build_hash(build)))
+                .collect();
+            let archive = outcome.archive.iter().map(|entry| entry.hash).collect();
+            (builds, archive, outcome.evals)
+        }
+
+        let instance = bench::archive_front_instance();
+        let without = run(&instance, false);
+        let with = run(&instance, true);
+        assert_eq!(without, with);
     }
 
     #[test]
