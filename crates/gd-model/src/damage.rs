@@ -139,7 +139,7 @@ impl TargetProfile {
                 resists: t(30.0),
                 da: 2_200.0,
                 armor: 1_500.0,
-                absorption: 0.7,
+                absorption: 70.0,
                 freeze_eligible: false,
                 ..Self::default()
             },
@@ -149,7 +149,7 @@ impl TargetProfile {
                 resists: t(30.0),
                 da: 3_500.0,
                 armor: 1_800.0,
-                absorption: 0.7,
+                absorption: 70.0,
                 freeze_eligible: false,
                 ..Self::default()
             },
@@ -160,7 +160,7 @@ impl TargetProfile {
                 resists: physical_heavy(20.0),
                 da: 2_000.0,
                 armor: 6_000.0,
-                absorption: 0.85,
+                absorption: 85.0,
                 freeze_eligible: false,
                 ..Self::default()
             },
@@ -170,7 +170,7 @@ impl TargetProfile {
                 resists: t(70.0),
                 da: 2_200.0,
                 armor: 1_500.0,
-                absorption: 0.7,
+                absorption: 70.0,
                 freeze_eligible: false,
                 ..Self::default()
             },
@@ -181,7 +181,7 @@ impl TargetProfile {
                 resists: t(25.0),
                 da: 2_200.0,
                 armor: 1_500.0,
-                absorption: 0.7,
+                absorption: 70.0,
                 freeze_eligible: false,
                 ..Self::default()
             },
@@ -191,7 +191,7 @@ impl TargetProfile {
                 resists: t(60.0),
                 da: 3_000.0,
                 armor: 4_000.0,
-                absorption: 1.0,
+                absorption: 100.0,
                 freeze_eligible: false,
                 ..Self::default()
             },
@@ -201,7 +201,7 @@ impl TargetProfile {
                 resists: physical_heavy(15.0),
                 da: 1_200.0,
                 armor: 800.0,
-                absorption: 0.5,
+                absorption: 50.0,
                 freeze_eligible: true,
                 pack_size: 8.0,
                 pack_radius: 6.0,
@@ -212,7 +212,7 @@ impl TargetProfile {
                 resists: t(35.0),
                 da: 2_600.0,
                 armor: 2_500.0,
-                absorption: 0.7,
+                absorption: 70.0,
                 freeze_eligible: false,
                 pack_size: 12.0,
                 pack_radius: 8.0,
@@ -481,6 +481,36 @@ mod tests {
         assert_eq!(t.absorption, 0.0);
         let d = TargetProfile::default();
         assert_eq!(d, TargetProfile::from_resists(&[0.0; N_TYPES]));
+    }
+
+    #[test]
+    fn named_target_presets_use_percent_absorption() {
+        let expected = [
+            ("boss", 70.0),
+            ("high-da-boss", 70.0),
+            ("high-armor-physical", 85.0),
+            ("high-resist", 70.0),
+            ("freeze-immune", 70.0),
+            ("celestial", 100.0),
+            ("trash-pack", 50.0),
+            ("sr-boss-room", 70.0),
+        ];
+        for (name, absorption) in expected {
+            assert_eq!(TargetProfile::preset(name).unwrap().absorption, absorption);
+        }
+
+        let preset = TargetProfile::preset("boss").unwrap();
+        let explicit = TargetProfile {
+            armor: preset.armor,
+            absorption: 70.0,
+            ..TargetProfile::default()
+        };
+        let preset_factor =
+            armor_factor_post_resist(preset.armor, preset.absorption / 100.0, 1_000.0);
+        let explicit_factor =
+            armor_factor_post_resist(explicit.armor, explicit.absorption / 100.0, 1_000.0);
+        assert!((preset_factor - 0.3).abs() < 1e-6);
+        assert_eq!(preset_factor, explicit_factor);
     }
 
     #[test]

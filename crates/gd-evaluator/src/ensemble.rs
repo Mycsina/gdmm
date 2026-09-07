@@ -562,7 +562,7 @@ mod tests {
         for name in TargetProfile::PRESETS {
             let p = TargetProfile::preset(name).unwrap_or_else(|| panic!("preset {name}"));
             assert!(p.da >= 0.0 && p.armor >= 0.0);
-            assert!((0.0..=1.0).contains(&p.absorption));
+            assert!((0.0..=100.0).contains(&p.absorption));
         }
         // Only the pack profiles are clear-relevant.
         assert!(
