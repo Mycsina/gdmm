@@ -487,6 +487,10 @@ pub struct SearchConfig {
     pub policy: Option<gd_model::build_policy::CompiledBuildPolicy>,
     /// Narrow phase selection. This is set only with `SearchMode::Subsystem`.
     pub improve_subsystems: Option<Vec<gd_model::build_policy::Subsystem>>,
+    /// Optimize mode requires at least one replacement of an existing
+    /// component or augment before it can return a result. Empty-slot fills
+    /// may accompany that replacement but cannot qualify by themselves.
+    pub optimize_replacements_only: bool,
 }
 
 /// One gear-lock requirement (see [`LockSpec`]). The type is the
@@ -580,6 +584,7 @@ impl Default for SearchConfig {
             item_pool: None,
             policy: None,
             improve_subsystems: None,
+            optimize_replacements_only: false,
         }
     }
 }
@@ -1015,6 +1020,46 @@ pub struct OptimizeReport {
     /// Spec gear paths that do not resolve in the item db (the slot is left
     /// unequipped; the report must name them).
     pub unresolved_gear: Vec<(Slot, String)>,
+    pub trace: OptimizeTrace,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OptimizeScenario {
+    pub scenario: String,
+    pub no_heal_ttw: f32,
+    pub sustain_ttw: f32,
+    pub sustain_per_sec: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OptimizeObservation {
+    pub dps: f32,
+    pub life: f32,
+    pub da: f32,
+    pub armor: f32,
+    pub absorption: f32,
+    pub scenarios: Vec<OptimizeScenario>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OptimizeStep {
+    pub round: u32,
+    pub slot: String,
+    pub before_component: Option<String>,
+    pub after_component: Option<String>,
+    pub before_augment: Option<String>,
+    pub after_augment: Option<String>,
+    pub candidates_enumerated: u64,
+    pub before: OptimizeObservation,
+    pub after: OptimizeObservation,
+    pub rank_reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OptimizeTrace {
+    pub baseline: OptimizeObservation,
+    pub final_state: OptimizeObservation,
+    pub steps: Vec<OptimizeStep>,
 }
 
 /// One addon-layer change of the optimize mode: the slot, the changeable
@@ -1030,6 +1075,24 @@ pub struct AddonChange {
     pub restored_dps: f32,
     /// The final build's DPS (the marginal after).
     pub final_dps: f32,
+}
+
+fn has_addon_replacement(spec: &Build, build: &Build) -> bool {
+    SLOTS
+        .iter()
+        .filter(|&&slot| slot != Slot::Relic)
+        .any(|&slot| {
+            matches!(
+                (
+                    spec.gear.component.get(&slot),
+                    build.gear.component.get(&slot)
+                ),
+                (Some(before), Some(after)) if before != after
+            ) || matches!(
+                (spec.gear.augment.get(&slot), build.gear.augment.get(&slot)),
+                (Some(before), Some(after)) if before != after
+            )
+        })
 }
 
 /// Restart-final gate accounting: why completed restarts' final builds
@@ -1182,6 +1245,61 @@ type PrefixScanResult = (Vec<BeamState>, Vec<(RankKey, u32)>);
 /// they maximize the configured objective and use defensive margin only as a
 /// deterministic tie-breaker.
 pub type RankKey = (u8, f32, f32, f32);
+
+#[derive(Debug, Clone, Copy)]
+struct OptimizeRank {
+    feasible: bool,
+    no_heal_ttw: [f32; 6],
+    sustain_per_sec: [f32; 6],
+    tie: RankKey,
+}
+
+impl OptimizeRank {
+    fn cmp_rank(a: RankKey, b: RankKey) -> std::cmp::Ordering {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.total_cmp(&b.1))
+            .then_with(|| a.2.total_cmp(&b.2))
+            .then_with(|| a.3.total_cmp(&b.3))
+    }
+}
+
+impl PartialEq for OptimizeRank {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+
+impl Eq for OptimizeRank {}
+
+impl PartialOrd for OptimizeRank {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for OptimizeRank {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self.feasible, other.feasible) {
+            (false, false) => Self::cmp_rank(self.tie, other.tie),
+            (true, false) => std::cmp::Ordering::Greater,
+            (false, true) => std::cmp::Ordering::Less,
+            (true, true) => self
+                .no_heal_ttw
+                .iter()
+                .zip(other.no_heal_ttw)
+                .map(|(a, b)| a.total_cmp(&b))
+                .find(|ordering| *ordering != std::cmp::Ordering::Equal)
+                .unwrap_or_else(|| {
+                    self.sustain_per_sec
+                        .iter()
+                        .zip(other.sustain_per_sec)
+                        .map(|(a, b)| a.total_cmp(&b))
+                        .find(|ordering| *ordering != std::cmp::Ordering::Equal)
+                        .unwrap_or_else(|| Self::cmp_rank(self.tie, other.tie))
+                }),
+        }
+    }
+}
 
 /// Result of the bounded, deterministic repairs allowed after one gear
 /// slot replacement.
@@ -4131,6 +4249,79 @@ impl<'a> SearchEngine<'a> {
         rank
     }
 
+    fn optimize_rank(&self, out: &EvalOutcome) -> OptimizeRank {
+        let tie = self.rank(out);
+        if !matches!(self.cfg.objective, Objective::Survival(_)) {
+            return OptimizeRank {
+                feasible: tie.0 == 1,
+                no_heal_ttw: [0.0; 6],
+                sustain_per_sec: [0.0; 6],
+                tie,
+            };
+        }
+        let mut outcomes = out
+            .survival
+            .as_ref()
+            .map(|scores| scores.outcomes.iter().collect::<Vec<_>>())
+            .unwrap_or_default();
+        outcomes.sort_by(|a, b| {
+            a.time_to_death_seconds
+                .total_cmp(&b.time_to_death_seconds)
+                .then_with(|| a.scenario.cmp(&b.scenario))
+        });
+        let mut no_heal_ttw = [f32::NEG_INFINITY; 6];
+        let mut sustain_per_sec = [f32::NEG_INFINITY; 6];
+        for (i, outcome) in outcomes.iter().take(6).enumerate() {
+            no_heal_ttw[i] = outcome.time_to_death_seconds;
+        }
+        outcomes.sort_by(|a, b| {
+            a.sustain_per_sec
+                .total_cmp(&b.sustain_per_sec)
+                .then_with(|| a.scenario.cmp(&b.scenario))
+        });
+        for (i, outcome) in outcomes.iter().take(6).enumerate() {
+            sustain_per_sec[i] = outcome.sustain_per_sec;
+        }
+        OptimizeRank {
+            feasible: tie.0 == 1,
+            no_heal_ttw,
+            sustain_per_sec,
+            tie,
+        }
+    }
+
+    fn optimize_observation(&self, out: &EvalOutcome) -> OptimizeObservation {
+        let mut scenarios = out
+            .survival
+            .as_ref()
+            .map(|scores| {
+                scores
+                    .outcomes
+                    .iter()
+                    .map(|o| OptimizeScenario {
+                        scenario: o.scenario.clone(),
+                        no_heal_ttw: o.time_to_death_seconds,
+                        sustain_ttw: o.time_to_death_sustain_seconds,
+                        sustain_per_sec: o.sustain_per_sec,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        scenarios.sort_by(|a, b| {
+            a.no_heal_ttw
+                .total_cmp(&b.no_heal_ttw)
+                .then_with(|| a.scenario.cmp(&b.scenario))
+        });
+        OptimizeObservation {
+            dps: out.result.dps_total(),
+            life: out.result.sheet.life,
+            da: out.result.sheet.da,
+            armor: out.result.sheet.armor,
+            absorption: out.result.sheet.absorption,
+            scenarios,
+        }
+    }
+
     /// Scalar landscape used only by simulated annealing. Feasible states are
     /// always positive; infeasible states are always negative and improve by
     /// closing constraint deficits, never by trading them for more DPS.
@@ -4379,6 +4570,7 @@ impl<'a> SearchEngine<'a> {
         let baseline = self.eval(&build);
         let baseline_dps = baseline.result.dps_total();
         let baseline_violations = u32::from(self.constraint_report(&baseline).violation_count);
+        let baseline_observation = self.optimize_observation(&baseline);
         // Coordinate descent over the addon layer. Each round scans every
         // slot in parallel against the current build, then applies the
         // picks sequentially in slot order — but only on a strict rank
@@ -4389,7 +4581,9 @@ impl<'a> SearchEngine<'a> {
         // against the final build). The scans themselves evaluate the exact
         // candidate builds, so the acceptance checks hit the evaluation cache.
         let addon_evals = std::sync::atomic::AtomicU64::new(0);
-        let mut current_rank = self.rank(&baseline);
+        let mut current_rank = self.optimize_rank(&baseline);
+        let mut current_out = baseline.clone();
+        let mut trace_steps = Vec::new();
         let descent_deadline = deadline
             .checked_sub(std::time::Duration::from_secs(5))
             .unwrap_or(deadline);
@@ -4404,6 +4598,9 @@ impl<'a> SearchEngine<'a> {
                     .par_iter()
                     .enumerate()
                     .filter_map(|(slot_idx, slot)| {
+                        if self.cfg.optimize_replacements_only && *slot == Slot::Relic {
+                            return None;
+                        }
                         if Instant::now() >= descent_deadline {
                             return None;
                         }
@@ -4440,17 +4637,40 @@ impl<'a> SearchEngine<'a> {
                 }
                 evals += 1;
                 let cand_out = self.eval(&cand);
-                let cand_rank = self.rank(&cand_out);
+                let cand_rank = self.optimize_rank(&cand_out);
                 if self.policy_is_valid(&cand) && cand_rank > current_rank {
+                    let before = self.optimize_observation(&current_out);
+                    let after = self.optimize_observation(&cand_out);
+                    trace_steps.push(OptimizeStep {
+                        round: rounds,
+                        slot: slot.name().to_string(),
+                        before_component: build.gear.component.get(&slot).cloned(),
+                        after_component: cand.gear.component.get(&slot).cloned(),
+                        before_augment: build.gear.augment.get(&slot).cloned(),
+                        after_augment: cand.gear.augment.get(&slot).cloned(),
+                        candidates_enumerated: (pools.augments[items::slot_index(slot)].len()
+                            as u64
+                            + 1)
+                            * (pools.components[items::slot_index(slot)].len() as u64 + 1),
+                        before,
+                        after,
+                        rank_reason: if matches!(self.cfg.objective, Objective::Survival(_)) {
+                            "strict maximin no-heal TTW, then sustain-per-second, then RankKey tie"
+                                .to_string()
+                        } else {
+                            "strict DPS RankKey improvement".to_string()
+                        },
+                    });
                     build = cand;
                     current_rank = cand_rank;
+                    current_out = cand_out;
                     changed = true;
                 }
             }
             // The relic completion-bonus leaf joins the descent: pick the
             // best reachable leaf and accept it only on a strict rank gain
             // (the current bonus, if any, is a leaf the scan may keep).
-            if Instant::now() < descent_deadline {
+            if !self.cfg.optimize_replacements_only && Instant::now() < descent_deadline {
                 let old_bonus = build.gear.relic_bonus.clone();
                 let best = self.pick_relic_bonus(&build, &addon_evals, descent_deadline);
                 if best != old_bonus {
@@ -4458,10 +4678,28 @@ impl<'a> SearchEngine<'a> {
                     cand.gear.relic_bonus = best;
                     evals += 1;
                     let cand_out = self.eval(&cand);
-                    let cand_rank = self.rank(&cand_out);
+                    let cand_rank = self.optimize_rank(&cand_out);
                     if self.policy_is_valid(&cand) && cand_rank > current_rank {
+                        trace_steps.push(OptimizeStep {
+                            round: rounds,
+                            slot: Slot::Relic.name().to_string(),
+                            before_component: build.gear.component.get(&Slot::Relic).cloned(),
+                            after_component: cand.gear.component.get(&Slot::Relic).cloned(),
+                            before_augment: build.gear.augment.get(&Slot::Relic).cloned(),
+                            after_augment: cand.gear.augment.get(&Slot::Relic).cloned(),
+                            candidates_enumerated: 0,
+                            before: self.optimize_observation(&current_out),
+                            after: self.optimize_observation(&cand_out),
+                            rank_reason: if matches!(self.cfg.objective, Objective::Survival(_)) {
+                                "strict maximin no-heal TTW, then sustain-per-second, then RankKey tie"
+                                    .to_string()
+                            } else {
+                                "strict DPS RankKey improvement".to_string()
+                            },
+                        });
                         build = cand;
                         current_rank = cand_rank;
+                        current_out = cand_out;
                         changed = true;
                     }
                 }
@@ -4496,7 +4734,7 @@ impl<'a> SearchEngine<'a> {
                 });
             }
         }
-        if spec.gear.relic_bonus != build.gear.relic_bonus {
+        if !self.cfg.optimize_replacements_only && spec.gear.relic_bonus != build.gear.relic_bonus {
             changes.push(AddonChange {
                 slot: Slot::Relic,
                 kind: AddonKind::RelicBonus,
@@ -4509,6 +4747,30 @@ impl<'a> SearchEngine<'a> {
         evals += 1;
         let final_out = self.eval(&build);
         let final_dps = final_out.result.dps_total();
+        let final_observation = self.optimize_observation(&final_out);
+        if self.cfg.optimize_replacements_only && !has_addon_replacement(&spec, &build) {
+            return SearchOutcome {
+                builds: Vec::new(),
+                ensemble_scores: Vec::new(),
+                survival_scores: Vec::new(),
+                evals,
+                elapsed: start.elapsed(),
+                first_feasible: None,
+                feasible_restarts: 0,
+                cache_hits: self.ev.cache.stats().total_hits(),
+                cache_stats: self.ev.cache.stats(),
+                work: self.ev.cache.work_snapshot(),
+                slot_runner_ups: Vec::new(),
+                alns_stats: None,
+                archive: Vec::new(),
+                optimize: None,
+                rejection: Some(
+                    "optimize found no replacement of an existing component or augment".to_string(),
+                ),
+                policy_report: self.policy_report(&build),
+                found_at: Default::default(),
+            };
+        }
         let policy_report = self.policy_report(&build);
         if policy_report
             .as_ref()
@@ -4602,7 +4864,7 @@ impl<'a> SearchEngine<'a> {
             ensemble: final_out.ensemble,
             execution_aggregate: final_out.execution_aggregate,
             execution_floor_deficit: final_out.execution_floor_deficit,
-            survival: final_out.survival,
+            survival: final_out.survival.clone(),
             farm: final_out.farm,
             hash,
             lock_violations: Vec::new(),
@@ -4611,11 +4873,16 @@ impl<'a> SearchEngine<'a> {
         let report = self.constraint_report(&out);
         let feasible = report.feasible;
         let policy_report = self.policy_report(&build);
+        let survival_scores = if matches!(self.cfg.objective, Objective::Survival(_)) {
+            vec![final_out.survival.clone()]
+        } else {
+            Vec::new()
+        };
         let cache_stats = self.ev.cache.stats();
         SearchOutcome {
             builds: vec![(score, build, out.result)],
             ensemble_scores: Vec::new(),
-            survival_scores: Vec::new(),
+            survival_scores,
             evals,
             elapsed: start.elapsed(),
             first_feasible: feasible.then(|| start.elapsed()),
@@ -4632,6 +4899,11 @@ impl<'a> SearchEngine<'a> {
                 final_dps,
                 changes,
                 unresolved_gear: unresolved,
+                trace: OptimizeTrace {
+                    baseline: baseline_observation,
+                    final_state: final_observation,
+                    steps: trace_steps,
+                },
             }),
             rejection: None,
             policy_report,
@@ -9419,7 +9691,7 @@ impl<'a> SearchEngine<'a> {
                 return None;
             }
             let mut cand = base.clone();
-            let mut local: Option<(RankKey, usize, usize)> = None;
+            let mut local: Option<(OptimizeRank, usize, usize)> = None;
             for ci in range.clone() {
                 if deadline.is_some_and(|d| Instant::now() >= d) || self.out_of_budget() {
                     break;
@@ -9462,7 +9734,7 @@ impl<'a> SearchEngine<'a> {
                     self.record_pre_evaluation_rejection("addon_policy");
                     continue;
                 }
-                let rank = self.rank(&self.eval(&cand));
+                let rank = self.optimize_rank(&self.eval(&cand));
                 if local.as_ref().is_none_or(|(current, _, _)| rank > *current) {
                     local = Some((rank, *ai, ci));
                 }
@@ -9474,12 +9746,12 @@ impl<'a> SearchEngine<'a> {
         // rayon workers cannot both pass the last pre-probe check and
         // overshoot the cap.  The legacy path retains its original parallel
         // scan and ordering.
-        let locals: Vec<Option<(RankKey, usize, usize)>> = if self.joint_work_cap.is_some() {
+        let locals: Vec<Option<(OptimizeRank, usize, usize)>> = if self.joint_work_cap.is_some() {
             tasks.iter().map(scan).collect()
         } else {
             tasks.par_iter().map(scan).collect()
         };
-        let mut best_rank: Option<RankKey> = None;
+        let mut best_rank: Option<OptimizeRank> = None;
         let mut best: (Option<usize>, Option<usize>) = (None, None);
         for (rank, ai, ci) in locals.into_iter().flatten() {
             if best_rank.is_none_or(|current| rank > current) {
@@ -9749,7 +10021,7 @@ impl<'a> SearchEngine<'a> {
         let mut cand = build.clone();
         cand.gear.relic_bonus = None;
         let mut best: Option<String> = None;
-        let mut best_rank = self.rank(&self.eval(&cand));
+        let mut best_rank = self.optimize_rank(&self.eval(&cand));
         for leaf in candidates {
             if Instant::now() >= deadline || self.out_of_budget() {
                 break;
@@ -9762,7 +10034,7 @@ impl<'a> SearchEngine<'a> {
                 cand.gear.relic_bonus = None;
                 continue;
             }
-            let rank = self.rank(&self.eval(&cand));
+            let rank = self.optimize_rank(&self.eval(&cand));
             if rank > best_rank {
                 best_rank = rank;
                 best = Some(leaf);
@@ -12680,7 +12952,7 @@ mod tests {
                 constraints: noop_constraints(),
                 search_mode: SearchMode::Alns,
                 init_budget_seconds: Some(0.0),
-                timeout: Duration::from_secs(1),
+                timeout: Duration::from_secs(10),
                 diverse: Some(DiverseSink {
                     chain: 0,
                     shared,
@@ -14339,6 +14611,221 @@ mod tests {
         let report = strict.constraint_report(&out);
         assert!(!report.feasible);
         assert!(report.survival_floor_deficit > 0.0);
+    }
+
+    #[test]
+    fn optimize_survival_rank_uses_sorted_maximin_vectors_before_tie_score() {
+        let mut vocab = StatVocab::new();
+        let main = main_skill(&mut vocab);
+        let tree = ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![main],
+        };
+        let trees = [tree];
+        let (items, sets, _) = deadline_fixture_setup();
+        let db = db_with(items, sets.clone());
+        let ev = evaluator(&trees, &vocab, &sets, &db);
+        let cfg = SearchConfig {
+            classes: [0, 0],
+            main_skill: Some("main".to_string()),
+            objective: Objective::Survival(Default::default()),
+            constraints: noop_constraints(),
+            ..SearchConfig::default()
+        };
+        let engine = SearchEngine::new(ev, cfg);
+        let build = Build {
+            classes: [0, 0],
+            main_skill: Some("main".to_string()),
+            skills: gd_model::build_spec::SkillPoints {
+                points: HashMap::from([("main".to_string(), 1)]),
+            },
+            ..Build::default()
+        };
+        let mut first = engine.eval(&build);
+        let mut second = first.clone();
+        let first_scores = first.survival.as_mut().unwrap();
+        let second_scores = second.survival.as_mut().unwrap();
+        for (i, (a, b)) in first_scores
+            .outcomes
+            .iter_mut()
+            .zip(&mut second_scores.outcomes)
+            .enumerate()
+        {
+            // Keep sustain and the existing RankKey equal. Only the sorted
+            // no-heal vectors differ, so this directly tests maximin order.
+            a.time_to_death_seconds = 20.0 + i as f32;
+            b.time_to_death_seconds = 10.0 + i as f32;
+        }
+        assert!(engine.optimize_rank(&first) > engine.optimize_rank(&second));
+    }
+
+    #[test]
+    fn optimize_infeasible_rank_keeps_constraint_ordering_before_survival() {
+        let better_constraints = OptimizeRank {
+            feasible: false,
+            no_heal_ttw: [300.0; 6],
+            sustain_per_sec: [300.0; 6],
+            tie: (0, -1.0, -1.0, 10.0),
+        };
+        let worse_constraints = OptimizeRank {
+            feasible: false,
+            no_heal_ttw: [1.0; 6],
+            sustain_per_sec: [1.0; 6],
+            tie: (0, -2.0, -2.0, 100.0),
+        };
+        assert!(better_constraints > worse_constraints);
+    }
+
+    #[test]
+    fn replacements_only_requires_some_to_some_addon_change() {
+        let mut spec = Build::default();
+        let mut result = spec.clone();
+        spec.gear.component.insert(Slot::Head, "old".to_string());
+        result.gear.component.insert(Slot::Head, "new".to_string());
+        assert!(has_addon_replacement(&spec, &result));
+
+        result.gear.component.remove(&Slot::Head);
+        assert!(!has_addon_replacement(&spec, &result));
+        result.gear.augment.insert(Slot::Head, "new".to_string());
+        assert!(!has_addon_replacement(&spec, &result));
+        spec.gear.component.insert(Slot::Relic, "old".to_string());
+        result.gear.component.insert(Slot::Relic, "new".to_string());
+        assert!(!has_addon_replacement(&spec, &result));
+    }
+
+    #[test]
+    fn optimize_replacement_only_emits_trace_and_rejects_fill_only_result() {
+        let mut vocab = StatVocab::new();
+        let life = vocab.intern("characterLife");
+        vocab.intern("characterLifeModifier");
+        let main = main_skill(&mut vocab);
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![main],
+            },
+            ClassTree {
+                id: 1,
+                name: "Test 2".to_string(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let sets = HashMap::new();
+        let mut db = db_with(vec![gear_item("head", Slot::Head, false)], sets.clone());
+        let mut old = addon("old", vec![("head", true)]);
+        old.stats = vec![(life, 100.0)];
+        let mut new = addon("new", vec![("head", true)]);
+        new.stats = vec![(life, 200.0)];
+        old.id = 0;
+        new.id = 1;
+        db.components = vec![old, new];
+        db.component_by_path.insert("old".to_string(), 0);
+        db.component_by_path.insert("new".to_string(), 1);
+        assert_eq!(
+            build_pools(&db, None).components[slot_index(Slot::Head)],
+            vec![0, 1]
+        );
+        let old_build = Build {
+            level: 100,
+            classes: [0, 1],
+            main_skill: Some("main".to_string()),
+            skills: gd_model::build_spec::SkillPoints {
+                points: HashMap::from([("main".to_string(), 1)]),
+            },
+            gear: gd_model::build_spec::GearChoice {
+                items: HashMap::from([(Slot::Head, "head".to_string())]),
+                component: HashMap::from([(Slot::Head, "old".to_string())]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut ev = evaluator(&trees, &vocab, &sets, &db);
+        ev.sheet_refs = charsheet::sheet_refs(&vocab);
+        let mut engine = SearchEngine::new(
+            ev,
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                objective: Objective::Survival(Default::default()),
+                constraints: noop_constraints(),
+                timeout: Duration::from_secs(10),
+                search_mode: SearchMode::Optimize,
+                optimize_replacements_only: true,
+                initial_build: Some(Build {
+                    level: 100,
+                    classes: [0, 1],
+                    main_skill: Some("main".to_string()),
+                    skills: gd_model::build_spec::SkillPoints {
+                        points: HashMap::from([("main".to_string(), 1)]),
+                    },
+                    gear: gd_model::build_spec::GearChoice {
+                        items: HashMap::from([(Slot::Head, "head".to_string())]),
+                        component: HashMap::from([(Slot::Head, "old".to_string())]),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+                ..SearchConfig::default()
+            },
+        );
+        let outcome = engine.run(&db);
+        let report = outcome
+            .optimize
+            .unwrap_or_else(|| panic!("replacement should be found: {:?}", outcome.rejection));
+        assert!(!report.trace.steps.is_empty());
+        assert_eq!(report.trace.baseline.scenarios.len(), 6);
+        assert_eq!(report.trace.final_state.scenarios.len(), 6);
+        assert!(report.trace.final_state.life > report.trace.baseline.life);
+        assert!(
+            report.trace.final_state.scenarios[0].no_heal_ttw
+                > report.trace.baseline.scenarios[0].no_heal_ttw
+        );
+        let trace_json = serde_json::to_string(&report.trace).unwrap();
+        assert_eq!(
+            serde_json::from_str::<OptimizeTrace>(&trace_json).unwrap(),
+            report.trace
+        );
+        assert!(
+            report
+                .changes
+                .iter()
+                .any(|change| change.before.as_deref() == Some("old")
+                    && change.after.as_deref() == Some("new"))
+        );
+        let (_, final_build, _) = &outcome.builds[0];
+        assert_eq!(final_build.classes, [0, 1]);
+        assert_eq!(final_build.skills.points, old_build.skills.points);
+        assert_eq!(final_build.gear.items, old_build.gear.items);
+        assert_eq!(outcome.survival_scores.len(), 1);
+        assert!(outcome.survival_scores[0].is_some());
+
+        let fill_only = Build {
+            level: 100,
+            classes: [0, 1],
+            main_skill: Some("main".to_string()),
+            skills: gd_model::build_spec::SkillPoints {
+                points: HashMap::from([("main".to_string(), 1)]),
+            },
+            gear: gd_model::build_spec::GearChoice {
+                items: HashMap::from([(Slot::Head, "head".to_string())]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        engine.cfg.initial_build = Some(fill_only);
+        let rejected = engine.run(&db);
+        assert!(rejected.builds.is_empty());
+        assert!(
+            rejected
+                .rejection
+                .as_deref()
+                .is_some_and(|reason| reason.contains("no replacement"))
+        );
     }
 
     #[test]

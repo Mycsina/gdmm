@@ -192,6 +192,7 @@ impl Instance {
             item_pool: None,
             policy: None,
             improve_subsystems: None,
+            optimize_replacements_only: false,
         }
     }
 

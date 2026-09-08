@@ -129,6 +129,7 @@ pub(crate) fn search_config_for_skeleton(
         locked_items: Vec::new(),
         item_pool: None,
         improve_subsystems: None,
+        optimize_replacements_only: false,
         diverse: None,
         frontier_baseline: None,
         frontier_cost_weights: None,
@@ -795,6 +796,15 @@ enum Command {
         /// Minimum effective value for each non-physical primary resistance.
         #[arg(long, default_value_t = 80.0)]
         min_resist: f32,
+        /// Optimize by DPS (default) or the six-scenario survival objective.
+        #[arg(long, default_value = "dps")]
+        objective: String,
+        /// Require at least one existing component or augment to be replaced.
+        #[arg(long)]
+        replacements_only: bool,
+        /// Write the accepted-move optimization trace as JSON.
+        #[arg(long)]
+        trace: Option<PathBuf>,
     },
     /// Discover new builds from the bounded production portfolio:
     /// materialize canonical feasible starts, run independent uniform-LNS
@@ -1706,6 +1716,7 @@ fn projection_search_config(
         item_pool: cfg.item_pool.clone(),
         policy: cfg.policy.clone(),
         improve_subsystems: cfg.improve_subsystems.clone(),
+        optimize_replacements_only: cfg.optimize_replacements_only,
     })
 }
 
@@ -3101,6 +3112,9 @@ fn main() -> Result<()> {
             enemy_absorption,
             enemy_resists,
             min_resist,
+            objective,
+            replacements_only,
+            trace,
         } => optimize(
             &game_dir,
             &spec,
@@ -3113,6 +3127,9 @@ fn main() -> Result<()> {
             enemy_absorption,
             enemy_resists.as_deref(),
             min_resist,
+            &objective,
+            replacements_only,
+            trace.as_deref(),
         )?,
         Command::Discover {
             style,
@@ -4425,6 +4442,9 @@ fn optimize(
     enemy_absorption: f32,
     enemy_resists: Option<&str>,
     min_resist: f32,
+    objective_name: &str,
+    replacements_only: bool,
+    trace_path: Option<&std::path::Path>,
 ) -> Result<()> {
     use gd_search::search::{AddonKind, Objective, SearchConfig, SearchEngine};
 
@@ -4476,6 +4496,14 @@ fn optimize(
         "ascendant" => gd_evaluator::quality::Difficulty::Ascendant,
         _ => bail!("difficulty must be normal, elite, ultimate, or ascendant"),
     };
+    let objective = match objective_name.to_ascii_lowercase().as_str() {
+        "dps" => Objective::Dps,
+        "survival" => Objective::Survival(gd_survival::SurvivalConfig {
+            difficulty,
+            ..gd_survival::SurvivalConfig::default()
+        }),
+        _ => bail!("--objective must be dps or survival (got {objective_name:?})"),
+    };
     let mut constraints = gd_evaluator::quality::BuildConstraints::ascendant();
     constraints.difficulty = difficulty;
     constraints.min_resists = [0.0; gd_model::damage::N_TYPES];
@@ -4520,11 +4548,35 @@ fn optimize(
         let evaluator = session.runtime().fork_evaluator();
         (baseline_result, assumptions, evaluator)
     };
+    // Survival's tie-break DPS is evaluated against the scenario ensemble's
+    // outgoing target, so derive the same baseline used by SearchEngine.
+    let objective_baseline_dps = if objective_name.eq_ignore_ascii_case("survival") {
+        let char_cfg = gd_model::charsheet::CharConfig::from_allocations(
+            build.level,
+            build.attributes,
+            build.mastery,
+        );
+        let survival_cfg = gd_survival::SurvivalConfig {
+            difficulty,
+            ..gd_survival::SurvivalConfig::default()
+        };
+        gd_survival::survival_primary_result(
+            &evaluator,
+            &build,
+            main_skill.as_deref(),
+            &char_cfg,
+            &survival_cfg,
+            None,
+        )
+        .dps_total()
+    } else {
+        baseline_result.dps_total()
+    };
     let cfg = SearchConfig {
         classes: build.classes,
         main_skill: main_skill.clone(),
         budget_evals: None,
-        objective: Objective::Dps,
+        objective,
         baseline: gd_search::search::Baseline::default(),
         constraints,
         level: 100,
@@ -4563,6 +4615,7 @@ fn optimize(
         item_pool: None,
         policy: None,
         improve_subsystems: None,
+        optimize_replacements_only: replacements_only,
     };
     let mut engine = SearchEngine::try_new(evaluator, cfg).map_err(anyhow::Error::msg)?;
     print!(
@@ -4595,10 +4648,10 @@ fn optimize(
     let Some(report) = &outcome.optimize else {
         bail!("optimize mode produced no report");
     };
-    if (report.baseline_dps - baseline_result.dps_total()).abs() > 1e-3 {
+    if (report.baseline_dps - objective_baseline_dps).abs() > 1e-3 {
         bail!(
             "session/optimize baseline disagreement: {} vs {}",
-            baseline_result.dps_total(),
+            objective_baseline_dps,
             report.baseline_dps
         );
     }
@@ -4623,8 +4676,7 @@ fn optimize(
     let cr = engine.constraint_report(&out);
     println!(
         "\n== before ==\ndps {:.0}  constraint violations {}  (spec as imported)",
-        baseline_result.dps_total(),
-        report.baseline_violations
+        report.baseline_dps, report.baseline_violations
     );
     println!(
         "== after ==\ndps {:.0}  ({:+.0} vs before)",
@@ -4723,6 +4775,10 @@ fn optimize(
         std::fs::write(path, serde_json::to_string_pretty(&out_spec)?)?;
         println!("saved optimized spec to {}", path.display());
         println!("verify: gdmm build {}", path.display());
+    }
+    if let Some(path) = trace_path {
+        std::fs::write(path, serde_json::to_string_pretty(&report.trace)?)?;
+        println!("saved optimize trace to {}", path.display());
     }
     Ok(())
 }
@@ -5369,6 +5425,7 @@ fn run_improve_with_profile(
         item_pool: None,
         policy: Some(policy.clone()),
         improve_subsystems: selected.as_ref().map(|set| set.iter().copied().collect()),
+        optimize_replacements_only: false,
     };
     cfg.validate_frontier().map_err(anyhow::Error::msg)?;
     // Keep the exact SearchEngine projection path for front points. The
@@ -6329,6 +6386,7 @@ fn search(
         item_pool,
         policy: (!locked_items.is_empty()).then_some(policy),
         improve_subsystems: None,
+        optimize_replacements_only: false,
     };
     let mut evaluator = gd_evaluator::build::Evaluator {
         trees: &trees,
@@ -14430,6 +14488,9 @@ mod tests {
             enemy_absorption,
             enemy_resists,
             min_resist,
+            objective,
+            replacements_only,
+            trace,
         } = cli.cmd
         else {
             panic!("expected optimize command");
@@ -14444,6 +14505,9 @@ mod tests {
         assert_eq!(enemy_absorption, 100.0);
         assert_eq!(enemy_resists, None);
         assert_eq!(min_resist, 80.0);
+        assert_eq!(objective, "dps");
+        assert!(!replacements_only);
+        assert_eq!(trace, None);
 
         let cli = Cli::try_parse_from([
             "gdmm",
@@ -14459,6 +14523,11 @@ mod tests {
             "60,60,60,60,60,60,60,60,60,60",
             "--min-resist",
             "75",
+            "--objective",
+            "survival",
+            "--replacements-only",
+            "--trace",
+            "/tmp/trace.json",
         ])
         .unwrap();
         let Command::Optimize {
@@ -14467,6 +14536,9 @@ mod tests {
             roll_mode,
             enemy_resists,
             min_resist,
+            objective,
+            replacements_only,
+            trace,
             ..
         } = cli.cmd
         else {
@@ -14480,6 +14552,9 @@ mod tests {
             Some("60,60,60,60,60,60,60,60,60,60")
         );
         assert_eq!(min_resist, 75.0);
+        assert_eq!(objective, "survival");
+        assert!(replacements_only);
+        assert_eq!(trace, Some(PathBuf::from("/tmp/trace.json")));
     }
 
     /// Real-data test (skipped when the game is not installed): optimize the
@@ -14529,6 +14604,9 @@ mod tests {
             100.0,
             Some("60,60,60,60,60,60,60,60,60,60"),
             80.0,
+            "dps",
+            false,
+            None,
         )
         .unwrap();
 

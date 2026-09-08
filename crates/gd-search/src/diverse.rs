@@ -1491,6 +1491,7 @@ fn run_chain(
         item_pool: base.item_pool.clone(),
         policy: policy_override.cloned().or_else(|| base.policy.clone()),
         improve_subsystems: None,
+        optimize_replacements_only: base.optimize_replacements_only,
         diverse: Some(crate::search::DiverseSink {
             chain: index,
             shared: shared.clone(),

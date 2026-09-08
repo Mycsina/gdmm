@@ -651,6 +651,7 @@ fn build_search_config(
         item_pool: None,
         policy: None,
         improve_subsystems: None,
+        optimize_replacements_only: false,
     })
 }
 
