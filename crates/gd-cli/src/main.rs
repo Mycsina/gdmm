@@ -4656,6 +4656,7 @@ fn optimize(
         );
     }
     let (_, final_build, result) = &outcome.builds[0];
+    let final_survival = outcome.survival_scores.first().cloned().flatten();
     for (slot, path) in &report.unresolved_gear {
         eprintln!(
             "warning: spec gear {path:?} in slot {} does not resolve in the item db — left unequipped",
@@ -4668,7 +4669,7 @@ fn optimize(
         ensemble: None,
         execution_aggregate: None,
         execution_floor_deficit: None,
-        survival: None,
+        survival: final_survival,
         farm: None,
         hash: None,
         lock_violations: Vec::new(),

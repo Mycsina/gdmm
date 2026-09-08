@@ -1049,7 +1049,8 @@ pub struct OptimizeStep {
     pub after_component: Option<String>,
     pub before_augment: Option<String>,
     pub after_augment: Option<String>,
-    pub candidates_enumerated: u64,
+    /// Cartesian candidate upper bound before applicability/deadline pruning.
+    pub candidates_possible: u64,
     pub before: OptimizeObservation,
     pub after: OptimizeObservation,
     pub rank_reason: String,
@@ -4648,8 +4649,7 @@ impl<'a> SearchEngine<'a> {
                         after_component: cand.gear.component.get(&slot).cloned(),
                         before_augment: build.gear.augment.get(&slot).cloned(),
                         after_augment: cand.gear.augment.get(&slot).cloned(),
-                        candidates_enumerated: (pools.augments[items::slot_index(slot)].len()
-                            as u64
+                        candidates_possible: (pools.augments[items::slot_index(slot)].len() as u64
                             + 1)
                             * (pools.components[items::slot_index(slot)].len() as u64 + 1),
                         before,
@@ -4687,7 +4687,7 @@ impl<'a> SearchEngine<'a> {
                             after_component: cand.gear.component.get(&Slot::Relic).cloned(),
                             before_augment: build.gear.augment.get(&Slot::Relic).cloned(),
                             after_augment: cand.gear.augment.get(&Slot::Relic).cloned(),
-                            candidates_enumerated: 0,
+                            candidates_possible: 0,
                             before: self.optimize_observation(&current_out),
                             after: self.optimize_observation(&cand_out),
                             rank_reason: if matches!(self.cfg.objective, Objective::Survival(_)) {
@@ -14701,17 +14701,21 @@ mod tests {
         let life = vocab.intern("characterLife");
         vocab.intern("characterLifeModifier");
         let main = main_skill(&mut vocab);
+        let mut mastery_a = empty_skill();
+        mastery_a.max_level = 50;
+        let mut mastery_b = empty_skill();
+        mastery_b.max_level = 50;
         let trees = [
             ClassTree {
                 id: 0,
                 name: "Test".to_string(),
-                mastery: empty_skill(),
+                mastery: mastery_a,
                 skills: vec![main],
             },
             ClassTree {
                 id: 1,
                 name: "Test 2".to_string(),
-                mastery: empty_skill(),
+                mastery: mastery_b,
                 skills: Vec::new(),
             },
         ];
@@ -14730,22 +14734,42 @@ mod tests {
             build_pools(&db, None).components[slot_index(Slot::Head)],
             vec![0, 1]
         );
-        let old_build = Build {
+        let mut ev = evaluator(&trees, &vocab, &sets, &db);
+        ev.constellations = Box::leak(Box::new(HashMap::from([(
+            "devotion".to_string(),
+            vec!["star".to_string()],
+        )])));
+        ev.sheet_refs = charsheet::sheet_refs(&vocab);
+        let initial = Build {
             level: 100,
             classes: [0, 1],
-            main_skill: Some("main".to_string()),
+            mastery: [10, 20],
+            attributes: [50, 40, 19],
             skills: gd_model::build_spec::SkillPoints {
                 points: HashMap::from([("main".to_string(), 1)]),
+            },
+            devotions: gd_model::build_spec::DevotionSet {
+                stars: vec!["star".to_string()],
+                points_spent: 1,
+                ..Default::default()
             },
             gear: gd_model::build_spec::GearChoice {
                 items: HashMap::from([(Slot::Head, "head".to_string())]),
                 component: HashMap::from([(Slot::Head, "old".to_string())]),
                 ..Default::default()
             },
-            ..Default::default()
+            main_skill: Some("main".to_string()),
+            rolls: std::collections::BTreeMap::from([(
+                "Head".to_string(),
+                gd_model::build_spec::SlotRollSeeds {
+                    item_seed: 1,
+                    component_seed: 2,
+                    augment_seed: 3,
+                    seed_rerolls: 4,
+                    affix_rerolls: 5,
+                },
+            )]),
         };
-        let mut ev = evaluator(&trees, &vocab, &sets, &db);
-        ev.sheet_refs = charsheet::sheet_refs(&vocab);
         let mut engine = SearchEngine::new(
             ev,
             SearchConfig {
@@ -14756,20 +14780,7 @@ mod tests {
                 timeout: Duration::from_secs(10),
                 search_mode: SearchMode::Optimize,
                 optimize_replacements_only: true,
-                initial_build: Some(Build {
-                    level: 100,
-                    classes: [0, 1],
-                    main_skill: Some("main".to_string()),
-                    skills: gd_model::build_spec::SkillPoints {
-                        points: HashMap::from([("main".to_string(), 1)]),
-                    },
-                    gear: gd_model::build_spec::GearChoice {
-                        items: HashMap::from([(Slot::Head, "head".to_string())]),
-                        component: HashMap::from([(Slot::Head, "old".to_string())]),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
+                initial_build: Some(initial.clone()),
                 ..SearchConfig::default()
             },
         );
@@ -14799,10 +14810,40 @@ mod tests {
         );
         let (_, final_build, _) = &outcome.builds[0];
         assert_eq!(final_build.classes, [0, 1]);
-        assert_eq!(final_build.skills.points, old_build.skills.points);
-        assert_eq!(final_build.gear.items, old_build.gear.items);
+        assert_eq!(final_build.level, initial.level);
+        assert_eq!(final_build.classes, initial.classes);
+        assert_eq!(final_build.mastery, initial.mastery);
+        assert_eq!(final_build.attributes, initial.attributes);
+        assert_eq!(final_build.skills, initial.skills);
+        assert_eq!(final_build.devotions, initial.devotions);
+        assert_eq!(final_build.gear.items, initial.gear.items);
+        assert_eq!(final_build.gear.prefix, initial.gear.prefix);
+        assert_eq!(final_build.gear.suffix, initial.gear.suffix);
+        assert_eq!(final_build.gear.augment, initial.gear.augment);
+        assert_eq!(final_build.gear.relic_bonus, initial.gear.relic_bonus);
+        assert_eq!(final_build.rolls, initial.rolls);
+        assert_eq!(final_build.main_skill, initial.main_skill);
         assert_eq!(outcome.survival_scores.len(), 1);
         assert!(outcome.survival_scores[0].is_some());
+        let (_, _, final_result) = &outcome.builds[0];
+        let final_eval = EvalOutcome {
+            result: final_result.clone(),
+            static_dps: None,
+            ensemble: None,
+            execution_aggregate: None,
+            execution_floor_deficit: None,
+            survival: outcome.survival_scores[0].clone(),
+            farm: None,
+            hash: None,
+            lock_violations: Vec::new(),
+        };
+        assert_eq!(
+            engine.constraint_report(&final_eval).survival_floor_deficit,
+            0.0
+        );
+        let mut floor_eval = final_eval.clone();
+        floor_eval.survival.as_mut().unwrap().floor_deficit = 1.0;
+        assert!(!engine.constraint_report(&floor_eval).feasible);
 
         let fill_only = Build {
             level: 100,
