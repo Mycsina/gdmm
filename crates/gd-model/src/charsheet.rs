@@ -579,6 +579,27 @@ mod tests {
     }
 
     #[test]
+    fn life_regen_modifier_amplifies_flat_regen_at_base_physique() {
+        let mut vocab = StatVocab::new();
+        for name in [
+            "characterStrength",
+            "characterLifeRegen",
+            "characterLifeRegenModifier",
+        ] {
+            vocab.intern(name);
+        }
+        let mut base = vec![0.0; vocab.len()];
+        base[vocab.get("characterStrength").unwrap() as usize] = BASE_ATTRIBUTE;
+        base[vocab.get("characterLifeRegen").unwrap() as usize] = 100.0;
+        base[vocab.get("characterLifeRegenModifier").unwrap() as usize] = 50.0;
+
+        let sheet = compute_sheet(&base, &vocab);
+
+        assert_eq!(sheet.physique, BASE_ATTRIBUTE);
+        assert_eq!(sheet.life_regen, 150.0);
+    }
+
+    #[test]
     fn per_type_crowd_control_fields_fold_into_the_sheet() {
         // The six per-type CC-resist fields
         // fold additively like `defensiveCrowdControl` and stay zero when

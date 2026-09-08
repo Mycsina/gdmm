@@ -7842,6 +7842,84 @@ mod tests {
     }
 
     #[test]
+    fn on_hit_regen_toggle_folds_and_lowlife_proc_stays_inactive() {
+        let mut vocab = StatVocab::new();
+        let regen = vocab.intern("characterLifeRegen");
+        let regen_mod = vocab.intern("characterLifeRegenModifier");
+        let make_skill = |path: &str, type_name: &str, stats: Vec<SparseStat>| Skill {
+            path: path.to_string(),
+            type_name: type_name.to_string(),
+            name: path.to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 1,
+            ultimate: 1,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![stats],
+            pet_debuff: None,
+            exclusive: false,
+            rr_freezebound: false,
+            cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
+            charge_level: 0,
+            pet_spawn: None,
+            granted_attack: None,
+            sub_skill: None,
+            name_tag: None,
+            clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
+            is_charge_skill: false,
+        };
+        let toggle_path = "skills/on_hit_regen.dbr";
+        let lowlife_path = "skills/lowlife_regen.dbr";
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test A".to_string(),
+                mastery: empty_skill(),
+                skills: vec![make_skill(
+                    toggle_path,
+                    "Skill_OnHitAttackRadius",
+                    vec![(regen, 100.0), (regen_mod, 50.0)],
+                )],
+            },
+            ClassTree {
+                id: 1,
+                name: "Test B".to_string(),
+                mastery: empty_skill(),
+                skills: vec![make_skill(
+                    lowlife_path,
+                    "Skill_PassiveOnLifeBuffSelf",
+                    vec![(regen, 100.0), (regen_mod, 50.0)],
+                )],
+            },
+        ];
+        let items = empty_items();
+        let sets = HashMap::new();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build {
+            classes: [0, 1],
+            ..Build::default()
+        };
+        build.skills.points.insert(toggle_path.to_string(), 1);
+        build.skills.points.insert(lowlife_path.to_string(), 1);
+
+        let mut base = vec![0.0; vocab.len()];
+        assert_eq!(ev.fold_skills(&mut base, &mut [], &build), 2);
+        assert_eq!(base[regen as usize], 100.0);
+        assert_eq!(base[regen_mod as usize], 50.0);
+        let sheet = charsheet::compute_sheet(&base, &vocab);
+        assert_eq!(sheet.life_regen, 150.0);
+    }
+
+    #[test]
     fn only_the_highest_level_exclusive_contributes_stats() {
         let mut vocab = StatVocab::new();
         let life = vocab.intern("characterLife");
