@@ -24,10 +24,11 @@ every flag.
 
 ## Optimize your current build
 
-The fastest way to improve your existing character. gdmm imports your save
-and then re-picks the small changeable layer (components, augments, relic
-completion bonus) while keeping your gear, skills, devotions, and
-attributes exactly as they are.
+The fastest way to improve your existing character. `gdmm` imports your build
+and searches only its addon layer: components and augments, plus the relic
+completion bonus in the default mode. The imported level-100 build's classes,
+mastery, attributes, skills, devotions, gear, roll seeds, and main skill stay
+fixed.
 
 First, import the save. Find your `player.gdc` under
 `.../Grim Dawn/Save/main/_<character>/player.gdc` (on Windows:
@@ -53,6 +54,30 @@ change it to, and the predicted DPS delta. Apply each change in-game:
 components at the blacksmith, augments at the faction quartermasters, the
 relic completion bonus at the inventor. Then check the whole sheet with
 `gdmm build build-optimized.json`.
+
+Use `--objective survival` to rank the addon candidates by the six-scenario
+survival objective. Feasible candidates are compared by the worst scenario's
+uncapped no-heal time-to-wall, then its worst sustain-per-second value, then
+the normal DPS/`RankKey` tie-break. The shared survival aggregate remains
+capped at the 300-second model horizon so generic reports and floors stay
+bounded; the optimize ordering uses the raw scenario times so candidates
+that differ above 300 seconds are still ordered. For example:
+
+    gdmm optimize build.json --objective survival --trace survival-trace.json --save build-survival.json
+
+`--replacements-only` excludes relic completion bonuses and requires at least
+one existing component or augment to change from one `Some` value to a
+different `Some` value. Empty-slot fills may accompany that replacement, but
+cannot qualify by themselves. The command rejects the run when no such
+replacement is found.
+
+`--trace` writes JSON with the baseline and final observations plus every
+accepted step. Each scenario observation includes no-heal time-to-wall,
+sustain time-to-wall, and sustain per second, along with DPS, life, defensive
+ability, armor, and absorption. Each step records the slot, addon changes,
+before/after observations, round, rank reason, and `candidates_possible`.
+That field is the Cartesian candidate upper bound before applicability and
+deadline pruning; it is not a count of evaluated candidates.
 
 Roll mode is automatic: an imported spec carries your real roll seeds, and
 `optimize` evaluates under `imported` (your actual rolls) unless you pass

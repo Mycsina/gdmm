@@ -115,6 +115,37 @@ The configuration of one search run. It lives at
   field across optimizer mutation, acceptance, archive, and result paths.
   B3 stores the immutable structural baseline and optional change budgets in
   this compiled policy.
+- `optimize_replacements_only: bool` — in Optimize mode, require at least
+  one existing component or augment to change from one `Some` value to a
+  different `Some` value. Empty-slot fills may accompany that replacement;
+  they cannot qualify by themselves. This mode also excludes the relic
+  completion-bonus leaf.
+
+### Optimize mode
+
+`SearchMode::Optimize` is the fixed-spec addon search used by the `optimize`
+CLI command. The imported level-100 spec supplies the fixed classes, mastery,
+attributes, skills, devotions, gear, roll seeds, and main skill. The search
+changes only per-slot components and augments, plus the relic completion
+bonus in its default mode. It does not spend points, re-equip gear, or alter
+the imported build domains.
+
+The Optimize CLI accepts `--objective dps` (the default) and
+`--objective survival`. DPS uses the normal feasible `RankKey`. Survival first
+requires feasibility, then compares the six worst scenario values by
+uncapped no-heal time-to-wall (maximin), then worst sustain per second, then
+the normal DPS/`RankKey` tie-break. The shared `SurvivalScores.aggregate`
+remains capped at the 300-second model horizon so generic reports and floors
+stay bounded; OptimizeRank compares the raw scenario values so survival
+differences above that horizon remain visible.
+
+Optimize can write an `OptimizeTrace` JSON report with `--trace`. It contains
+baseline and final observations, plus each accepted step's round, slot,
+component/augment before and after values, before/after observations, and rank
+reason. Observations include DPS, life, defensive ability, armor, absorption,
+and each scenario's no-heal time-to-wall, sustain time-to-wall, and sustain
+per second. `candidates_possible` is the Cartesian candidate upper bound
+before applicability and deadline pruning; it is not an evaluation count.
 
 ### What it does NOT do
 
@@ -272,7 +303,8 @@ legalization, and the gear-lock force-equip before it enters the loop
 constraints. The seed applies to restart 0 only.
 
 In `Optimize` mode the same field carries the spec build, and the whole
-search is fixed around it (`crates/gd-search/src/search.rs`).
+search is fixed around its imported domains; only the addon layer is searched
+(`crates/gd-search/src/search.rs`).
 
 The study runner uses the same mechanism for warm-start lineages. Each
 budget step injects the previous step's best build and caps the init at
