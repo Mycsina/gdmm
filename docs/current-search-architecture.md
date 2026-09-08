@@ -132,12 +132,13 @@ the imported build domains.
 
 The Optimize CLI accepts `--objective dps` (the default) and
 `--objective survival`. DPS uses the normal feasible `RankKey`. Survival first
-requires feasibility, then compares the six worst scenario values by
-uncapped no-heal time-to-wall (maximin), then worst sustain per second, then
-the normal DPS/`RankKey` tie-break. The shared `SurvivalScores.aggregate`
-remains capped at the 300-second model horizon so generic reports and floors
-stay bounded; OptimizeRank compares the raw scenario values so survival
-differences above that horizon remain visible.
+requires feasibility, then compares the six no-heal time-to-wall values
+exposed by the evaluator. Each value is capped at the 300-second model
+horizon, so maximin remains informative while one or more scenarios are below
+the cap. OptimizeRank then compares the worst sustain-per-second vector,
+followed by the normal DPS/`RankKey` tie-break. The shared
+`SurvivalScores.aggregate` uses the same horizon cap so generic reports and
+floors stay bounded.
 
 Optimize can write an `OptimizeTrace` JSON report with `--trace`. It contains
 baseline and final observations, plus each accepted step's round, slot,

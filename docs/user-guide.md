@@ -56,12 +56,11 @@ relic completion bonus at the inventor. Then check the whole sheet with
 `gdmm build build-optimized.json`.
 
 Use `--objective survival` to rank the addon candidates by the six-scenario
-survival objective. Feasible candidates are compared by the worst scenario's
-uncapped no-heal time-to-wall, then its worst sustain-per-second value, then
-the normal DPS/`RankKey` tie-break. The shared survival aggregate remains
-capped at the 300-second model horizon so generic reports and floors stay
-bounded; the optimize ordering uses the raw scenario times so candidates
-that differ above 300 seconds are still ordered. For example:
+survival objective. Feasible candidates are compared by the six no-heal
+time-to-wall values exposed by the evaluator. Each value is capped at the
+300-second model horizon, so maximin remains informative while one or more
+scenarios are below the cap. The worst sustain-per-second vector is compared
+next, followed by the normal DPS/`RankKey` tie-break. For example:
 
     gdmm optimize build.json --objective survival --trace survival-trace.json --save build-survival.json
 
