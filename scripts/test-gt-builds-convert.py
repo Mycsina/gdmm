@@ -2,7 +2,9 @@
 """Regression checks for GrimTools build conversion."""
 
 import importlib.util
+import tempfile
 import unittest
+from pathlib import Path
 
 
 spec = importlib.util.spec_from_file_location(
@@ -13,6 +15,56 @@ spec.loader.exec_module(convert)
 
 
 class ConverterTest(unittest.TestCase):
+    def test_unsupported_source_fields_fail_closed(self):
+        build = {
+            "data": {
+                "skills": [{"name": "sk-devotion", "level": 1}],
+                "equipment": {
+                    "waist": {"ascendedAffix": "aa-waist"},
+                    "weapon1": {"ascendedAffix": "aa-weapon"},
+                },
+            }
+        }
+        maps = {
+            "dbMasteryData": {},
+            "eSkills": {
+                "sk-devotion": {"skillDisplayName": "tagDevotion_A08"},
+            },
+        }
+        features = convert.source_unsupported_features(build, maps)
+        self.assertEqual(features[0]["feature"], "devotion_allocations")
+        self.assertEqual(features[0]["count"], 1)
+        self.assertEqual(features[1]["feature"], "ascended_affix_modifiers")
+        self.assertEqual(features[1]["count"], 2)
+        with self.assertRaisesRegex(
+            convert.UnsupportedConversionError,
+            r"unsupported source fields.*devotion allocations \(1 stars.*"
+            r"ascendedAffix modifiers \(2 equipment entries\)",
+        ):
+            convert.validate_source_supported("synthetic", build, maps)
+
+    def test_rejection_report_does_not_create_a_spec(self):
+        build = {
+            "data": {
+                "skills": [{"name": "sk-devotion", "level": 1}],
+                "equipment": {},
+            }
+        }
+        maps = {
+            "dbMasteryData": {},
+            "eSkills": {
+                "sk-devotion": {"skillDisplayName": "tagDevotion_A08"},
+            },
+        }
+        error = convert.UnsupportedConversionError("synthetic rejected")
+        with tempfile.TemporaryDirectory() as directory:
+            status = Path(directory) / "conversion-rejected.json"
+            convert.write_rejection_report(
+                status, {"synthetic": build}, maps, error
+            )
+            self.assertTrue(status.exists())
+            self.assertFalse((Path(directory) / "synthetic.json").exists())
+
     def test_final_map_and_two_hand_active_skill(self):
         self.assertEqual(
             convert.buff_base_path(

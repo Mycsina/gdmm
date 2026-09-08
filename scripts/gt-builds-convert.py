@@ -92,6 +92,121 @@ GT_SLOT_TO_SPEC = {
 
 DEFAULT_ATTACK_TAG = "tagSkillDefaultAttackName01"
 
+
+class UnsupportedConversionError(Exception):
+    """The source contains fields the emitted build spec cannot represent."""
+
+
+def source_unsupported_features(build, maps):
+    """Return populated GrimTools fields that this importer cannot preserve.
+
+    This check runs before tag mapping and spec emission.  A source field that
+    is ignored here would make the resulting build look valid while changing
+    its meaning, so conversion must stop instead.
+    """
+    data = build["data"]
+    e_skills = maps.get("eSkills", {})
+    db_mastery = maps.get("dbMasteryData", {})
+    auto_cast_targets = {
+        skill.get("autoCastSkill")
+        for skill in data.get("skills", [])
+        if skill.get("autoCastSkill")
+    }
+
+    devotion_skills = []
+    current_constellation = None
+    for skill in data.get("skills", []):
+        skill_id = skill.get("name")
+        entry = e_skills.get(skill_id, {})
+        display_name = entry.get("skillDisplayName", "")
+        if "Devotion" in display_name:
+            current_constellation = display_name
+        is_devotion = "Devotion" in display_name or (
+            skill_id in auto_cast_targets and current_constellation is not None
+        )
+        if skill_id not in db_mastery and is_devotion:
+            devotion_skills.append({
+                "id": skill_id,
+                "level": skill.get("level"),
+                "constellation": current_constellation or display_name,
+            })
+
+    features = []
+    if devotion_skills:
+        by_constellation = {}
+        for skill in devotion_skills:
+            by_constellation.setdefault(skill["constellation"], []).append(
+                skill["id"]
+            )
+        features.append({
+            "feature": "devotion_allocations",
+            "count": len(devotion_skills),
+            "skills": devotion_skills,
+            "constellations": {
+                name: ids for name, ids in sorted(by_constellation.items())
+            },
+        })
+
+    ascended = []
+    for slot, slot_data in data.get("equipment", {}).items():
+        if not isinstance(slot_data, dict):
+            continue
+        affix = slot_data.get("ascendedAffix")
+        if affix:
+            ascended.append({"slot": slot, "id": affix})
+    if ascended:
+        features.append({
+            "feature": "ascended_affix_modifiers",
+            "count": len(ascended),
+            "entries": ascended,
+        })
+
+    return features
+
+
+def validate_source_supported(name, build, maps):
+    """Raise with a precise field list before an unsupported spec is emitted."""
+    features = source_unsupported_features(build, maps)
+    if not features:
+        return
+    details = []
+    for feature in features:
+        if feature["feature"] == "devotion_allocations":
+            details.append(
+                f"devotion allocations ({feature['count']} stars; "
+                f"{', '.join(feature['constellations'])})"
+            )
+        elif feature["feature"] == "ascended_affix_modifiers":
+            details.append(
+                f"ascendedAffix modifiers ({feature['count']} equipment entries)"
+            )
+    raise UnsupportedConversionError(
+        f"{name}: unsupported source fields cannot be represented faithfully: "
+        + "; ".join(details)
+    )
+
+
+def rejection_report(builds, maps, error):
+    """Build a stable, reviewable report for a rejected conversion."""
+    return {
+        "status": "rejected",
+        "reason": str(error),
+        "builds": {
+            name: {
+                "unsupported": source_unsupported_features(build, maps),
+            }
+            for name, build in sorted(builds.items())
+            if source_unsupported_features(build, maps)
+        },
+    }
+
+
+def write_rejection_report(path, builds, maps, error):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(rejection_report(builds, maps, error), f, indent=1)
+        f.write("\n")
+
 GT_SKIP_NUMERIC = {
     "k", "i", "h", "p", "o", "f", "l", "n", "a", "c", "d", "b", "m", "MI",
     "maxAffixes", "mods", "cls", "itemSkillName", "itemSkillLevelEq",
@@ -183,6 +298,8 @@ def main():
     ap.add_argument("--calc", required=True, help="path to the fetched calc.js")
     ap.add_argument("--raw-dir", default="target/gdmm/gt-raw", help="buildInfo JSONs")
     ap.add_argument("--out-dir", default="fixtures/gt-builds", help="spec output")
+    ap.add_argument("--status-out", default=None,
+                    help="rejection report path (defaults beside --out-dir)")
     ap.add_argument("--gdmm", default="target/release/gd-cli", help="gdmm binary")
     args = ap.parse_args()
 
@@ -200,6 +317,18 @@ def main():
         sys.exit(f"no buildInfo JSONs under {args.raw_dir}")
     builds = {n: json.load(open(os.path.join(args.raw_dir, f"{n}.json"), encoding="utf-8"))
               for n in names}
+
+    # Validate the source before any mapping or output.  Existing output files
+    # are intentionally left untouched when a source cannot be represented.
+    try:
+        for name, build in builds.items():
+            validate_source_supported(name, build, maps)
+    except UnsupportedConversionError as error:
+        status_out = args.status_out or os.path.join(
+            os.path.dirname(args.out_dir) or ".", "conversion-rejected.json"
+        )
+        write_rejection_report(status_out, builds, maps, error)
+        sys.exit(str(error))
 
     tag_requests = {DEFAULT_ATTACK_TAG}
     missing_gt_ids = []
@@ -389,50 +518,22 @@ def main():
             json.dump(spec, f, indent=1)
             f.write("\n")
         print(f"== {name} -> {out_path}")
-        drop_inapplicable_affixes(args.gdmm, out_path, spec, report)
+        validate_emitted_spec(args.gdmm, out_path, report)
         for line in report:
             print("  " + line)
         print()
 
 
-def drop_inapplicable_affixes(gdmm, out_path, spec, report):
-    """gdmm build refuses affixes that cannot roll on their base item (the
-    item's LootRandomizerTable families do not reach them, e.g. affixes on
-    set pieces). Drop exactly those affix entries and report them."""
-    for _ in range(5):
-        run = subprocess.run([gdmm, "build", str(out_path)],
-                             capture_output=True, text=True)
-        if run.returncode == 0:
-            return
-        inapplicable = [line for line in run.stderr.splitlines()
-                        if "AffixInapplicable" in line]
-        if not inapplicable:
-            report.append("gdmm build failed after affix drops:")
-            for line in run.stderr.splitlines():
-                if line.startswith("Error") or line.startswith("  [Error]"):
-                    report.append("  " + line.strip())
-            return
-        dropped = False
-        for line in inapplicable:
-            m = re.search(r"AffixInapplicable: (\w+) .* in (.+): no "
-                          r"LootRandomizerTable family", line)
-            if not m:
-                continue
-            kind, slot = m.group(1), m.group(2)
-            entry = spec.get("gear", {}).get(slot)
-            if entry and kind in entry:
-                report.append(f"{slot} {kind}: dropped — the affix cannot roll "
-                              f"on this base item (set piece or fixed item)")
-                del entry[kind]
-                dropped = True
-        if not dropped:
-            report.append("AffixInapplicable lines did not name a slot: "
-                          f"{inapplicable}")
-            return
-        with open(out_path, "w", encoding="utf-8") as f:
-            json.dump(spec, f, indent=1)
-            f.write("\n")
-    report.append("gdmm build still refused after repeated affix drops")
+def validate_emitted_spec(gdmm, out_path, report):
+    """Check the emitted spec without changing or dropping source fields."""
+    run = subprocess.run([gdmm, "build", str(out_path)],
+                         capture_output=True, text=True)
+    if run.returncode == 0:
+        return
+    report.append("gdmm build rejected the emitted spec; source fields were kept:")
+    for line in run.stderr.splitlines():
+        if line.startswith("Error") or line.startswith("  [Error]"):
+            report.append("  " + line.strip())
 
 
 def build_spec(name, build, info, maps, candidate_map, tagless_queries=None):
