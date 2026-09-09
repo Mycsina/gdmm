@@ -1052,7 +1052,8 @@ pub struct OptimizeStep {
     pub after_component: Option<String>,
     pub before_augment: Option<String>,
     pub after_augment: Option<String>,
-    /// Cartesian candidate upper bound before applicability/deadline pruning.
+    /// Addon Cartesian candidate upper bound before applicability/deadline
+    /// pruning. Non-addon phase steps currently emit zero here.
     pub candidates_possible: u64,
     pub before: OptimizeObservation,
     pub after: OptimizeObservation,

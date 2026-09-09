@@ -756,21 +756,20 @@ enum Command {
         /// Guide topic: optimize, stash, search, names, or results.
         topic: Option<String>,
     },
-    /// Optimize the changeable addon layer of an existing build spec —
-    /// components, augments, and the relic completion bonus. Gear, skills,
-    /// devotions, and attributes stay exactly as the spec defines them (the
-    /// user's build); the search space is the addon layer only, so a minute
-    /// of budget is far more than enough. The constraint report is unchanged:
-    /// feasibility (resists etc.) gates every candidate, so the build stays
-    /// legal.
+    /// Optimize selected domains of an existing build spec. Scope 1 searches
+    /// components and augments; scope 2 adds attributes; scope 3 adds only
+    /// Ring1/Ring2/Medal gear; scope 4 adds devotions with all gear fixed.
+    /// Skills, mastery, rotation, and the relic completion bonus stay fixed;
+    /// feasibility gates every candidate, so the build stays legal.
     Optimize {
         /// Path to a JSON build spec (e.g. `import-save --output`).
         spec: PathBuf,
         /// Wall-clock budget in seconds (default 60).
         #[arg(long, default_value = "60")]
         seconds: u64,
-        /// Write the optimized spec to this path: the input spec with the
-        /// addon changes applied — skills, gear, and roll seeds preserved.
+        /// Write the complete accepted candidate to this path: in-scope
+        /// changes are applied, out-of-scope domains stay fixed, and imported
+        /// roll seeds are normalized when a gear record changes.
         #[arg(long)]
         save: Option<PathBuf>,
         /// Stat roll mode: nominal, min, max, conservative-<percent>, or
@@ -4800,13 +4799,19 @@ fn optimize(
         outcome.elapsed.as_secs_f64(),
         outcome.evals
     );
+    let gear_scope = if scope == 3 {
+        "Ring1/Ring2/Medal bases and affixes mutable; other gear bases/affixes frozen"
+    } else {
+        "all gear bases/affixes frozen from the spec"
+    };
     println!(
-        "build_viable: {}  constraint_violations: {}  skills {}  devotions {}  gear slots {} (frozen from the spec)",
+        "build_viable: {}  constraint_violations: {}  skills {}  devotions {}  gear slots {} ({})",
         cr.feasible,
         cr.violation_count,
         final_build.skills.points.len(),
         final_build.devotions.constellations.len() + final_build.devotions.stars.len(),
         final_build.gear.items.len(),
+        gear_scope,
     );
     let effective: Vec<String> = gd_model::charsheet::CONSTRAINT_RESISTS
         .iter()
@@ -4820,9 +4825,9 @@ fn optimize(
         .collect();
     println!("effective_resists: {}", effective.join(", "));
     if report.changes.is_empty() {
-        println!("== changes ==\nnone: the spec's addons are already optimal");
+        println!("== addon/relic changes ==\nnone: no addon or relic-bonus changes were accepted");
     } else {
-        println!("== changes ==");
+        println!("== addon/relic changes ==");
         for change in &report.changes {
             let before = change
                 .before

@@ -58,16 +58,23 @@ domain.
 
 The ten `--enemy-resists` values are in fixed order: Physical, Pierce,
 Fire, Cold, Lightning, Aether, Chaos, Vitality, Poison, Bleeding. The run
-ends with a `== changes ==` list, one line per slot:
+prints an `== addon/relic changes ==` list for component, augment, and relic
+completion-bonus changes:
 
     Chest       component   Hallowed Ground -> Dread Skull  (dps +2341)
     Head        augment     Survivor's Ingenuity -> Osyr's Temper  (dps +1011)
 
-Each line: the slot, the addon kind, what the build has now, what to
-change it to, and the predicted DPS delta. Apply each change in-game:
+Each line gives the slot, addon kind, current and proposed values, and the
+predicted DPS delta. Apply each listed change in-game:
 components at the blacksmith and augments at the faction quartermasters. Then
 check the whole sheet with
 `gdmm build build-optimized.json`.
+
+Scope 2 attribute changes, scope 3 gear changes, and scope 4 devotion changes
+are recorded as accepted domain steps in `--trace` with before/after
+observations. The saved spec contains the complete accepted candidate. The
+addon/relic list can therefore report no changes when a scoped non-addon phase
+made the accepted improvement.
 
 Use `--objective survival` to rank the addon candidates by the six-scenario
 survival objective. Feasible candidates are compared by the six no-heal
@@ -87,10 +94,11 @@ replacement is found.
 `--trace` writes JSON with the baseline and final observations plus every
 accepted step. Each scenario observation includes no-heal time-to-wall,
 sustain time-to-wall, and sustain per second, along with DPS, life, defensive
-ability, armor, and absorption. Each step records the slot, addon changes,
-before/after observations, round, rank reason, and `candidates_possible`.
-That field is the Cartesian candidate upper bound before applicability and
-deadline pruning; it is not a count of evaluated candidates.
+ability, armor, and absorption. Each step records the domain, round,
+before/after observations, rank reason, and addon details when applicable.
+For addon steps, `candidates_possible` is the Cartesian candidate upper bound
+before applicability and deadline pruning; it is not a count of evaluated
+candidates. Non-addon phase steps currently emit `0` for this field.
 
 Roll mode is automatic: an imported spec carries your real roll seeds, and
 `optimize` evaluates under `imported` (your actual rolls) unless you pass

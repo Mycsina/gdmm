@@ -151,12 +151,13 @@ followed by the normal DPS/`RankKey` tie-break. The shared
 floors stay bounded.
 
 Optimize can write an `OptimizeTrace` JSON report with `--trace`. It contains
-baseline and final observations, plus each accepted step's round, slot,
-component/augment before and after values, before/after observations, and rank
-reason. Observations include DPS, life, defensive ability, armor, absorption,
-and each scenario's no-heal time-to-wall, sustain time-to-wall, and sustain
-per second. `candidates_possible` is the Cartesian candidate upper bound
+baseline and final observations, plus each accepted step's domain, round,
+before/after observations, rank reason, and addon details when applicable.
+Observations include DPS, life, defensive ability, armor, absorption, and each
+scenario's no-heal time-to-wall, sustain time-to-wall, and sustain per second.
+For addon steps, `candidates_possible` is the Cartesian candidate upper bound
 before applicability and deadline pruning; it is not an evaluation count.
+Non-addon phase steps currently emit `0` for this field.
 
 `normalize_build_for_evaluation` keeps an imported roll seed only when the
 slot's base item, prefix, and suffix still match the original imported build.
