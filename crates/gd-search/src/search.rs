@@ -10995,6 +10995,11 @@ impl<'a> SearchEngine<'a> {
         let cfg = self.char_config(build);
         let mut base = vec![0.0; self.ev.vocab.len()];
         charsheet::fold_character(&mut base, self.ev.vocab, &cfg);
+        // Active set tiers are part of the equipped character's requirement
+        // state. A set bonus can grant the strength/dexterity/intelligence
+        // needed by another equipped item, so fold it before checking every
+        // item requirement, using the evaluator's canonical set semantics.
+        self.ev.fold_sets(&mut base, &mut [], build);
         self.ev.fold_skills(&mut base, &mut [], build);
         self.ev.fold_devotions(&mut base, &mut [], build);
         build.gear.items.values().all(|path| {
@@ -11346,10 +11351,21 @@ fn build_affix_pools(
         let families = items::table_affix_families(table.rsplit('/').next().unwrap_or(table));
         for leaf in &items.relic_bonus_tables[table] {
             if let Some(&id) = prefix_index.get(leaf.as_str()) {
+                // Ascended leaves are replayed from the imported save, but
+                // they are not ordinary loot-randomizer choices. Keeping
+                // them out here prevents a normal search from inventing an
+                // ascended affix while leaving the database and import
+                // diagnostics unchanged.
+                if items::affix_ascended_tier(items, leaf).is_some() {
+                    continue;
+                }
                 for family in &families {
                     prefix_pools[family.index()].push(id);
                 }
             } else if let Some(&id) = suffix_index.get(leaf.as_str()) {
+                if items::affix_ascended_tier(items, leaf).is_some() {
+                    continue;
+                }
                 for family in &families {
                     suffix_pools[family.index()].push(id);
                 }
@@ -14092,6 +14108,48 @@ mod tests {
     }
 
     #[test]
+    fn build_affix_pools_excludes_ascended_leaves() {
+        let mut db = empty_db();
+        db.prefixes = vec![
+            gear_item("prefix/ordinary", Slot::Amulet, false),
+            gear_item("prefix/ascended", Slot::Amulet, false),
+        ];
+        db.suffixes = vec![
+            gear_item("suffix/ordinary", Slot::Amulet, false),
+            gear_item("suffix/ascended", Slot::Amulet, false),
+        ];
+        db.relic_bonus_tables.insert(
+            "prefix_accessory".to_string(),
+            vec!["prefix/ordinary".to_string(), "suffix/ordinary".to_string()],
+        );
+        db.relic_bonus_tables.insert(
+            "prefix_accessory_ascended".to_string(),
+            vec!["prefix/ascended".to_string(), "suffix/ascended".to_string()],
+        );
+        db.ascended_tables.insert(
+            "prefix_accessory_ascended".to_string(),
+            gd_model::items::AscendedTier::Common,
+        );
+
+        let (prefixes, suffixes) = build_affix_pools(&db);
+        assert_eq!(
+            prefixes[gd_model::items::AffixFamily::Jewelry.index()],
+            vec![0],
+            "ordinary prefix remains searchable"
+        );
+        assert_eq!(
+            suffixes[gd_model::items::AffixFamily::Jewelry.index()],
+            vec![0],
+            "ordinary suffix remains searchable"
+        );
+        assert_eq!(
+            items::affix_ascended_tier(&db, "prefix/ascended"),
+            Some(gd_model::items::AscendedTier::Common),
+            "the DB diagnostic still identifies the imported ascended leaf"
+        );
+    }
+
+    #[test]
     fn fold_set_tiers_replaces_lower_tier_when_count_rises() {
         let mut vocab = StatVocab::new();
         let life = vocab.intern("characterLife");
@@ -14158,6 +14216,70 @@ mod tests {
         let counts = HashMap::new();
         fold_set_tiers(&mut base, &counts, &sets);
         assert_eq!(base[life as usize], 0.0, "no equipped set, no tier folded");
+    }
+
+    #[test]
+    fn gear_requirements_include_active_set_tier_stats() {
+        let mut vocab = StatVocab::new();
+        let strength = vocab.intern("characterStrength");
+        let mut member = gear_item("set/member", Slot::Ring1, false);
+        member.set = Some("set_a".to_string());
+        let mut gated = gear_item("set/gated", Slot::Ring2, false);
+        gated.set = Some("set_a".to_string());
+        gated.reqs[1] = 100;
+        let sets = HashMap::from([(
+            "set_a".to_string(),
+            SetRecord {
+                path: "set_a".to_string(),
+                name: "Set A".to_string(),
+                members: vec![member.path.clone(), gated.path.clone()],
+                stats: vec![vec![], vec![(strength, 100.0)]],
+                conversions: vec![],
+                skill_bonuses: vec![vec![]; 2],
+                mastery_bonuses: vec![vec![]; 2],
+                skill_modifiers: vec![vec![]; 2],
+                granted_skills: vec![vec![]; 2],
+                dual_wield_melee: vec![false; 2],
+                dual_wield_ranged: vec![false; 2],
+            },
+        )]);
+        let member_path = member.path.clone();
+        let gated_path = gated.path.clone();
+        let db = db_with(vec![member, gated], sets.clone());
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "A".to_string(),
+                mastery: empty_skill(),
+                skills: vec![],
+            },
+            ClassTree {
+                id: 1,
+                name: "B".to_string(),
+                mastery: empty_skill(),
+                skills: vec![],
+            },
+        ];
+        let mut ev = evaluator(&trees, &vocab, &sets, &db);
+        ev.item_sets
+            .insert(member_path.clone(), vec!["set_a".to_string()]);
+        ev.item_sets
+            .insert(gated_path.clone(), vec!["set_a".to_string()]);
+        let engine = SearchEngine::new(ev, SearchConfig::default());
+
+        let mut build = Build::default();
+        build.classes = [0, 1];
+        build.gear.items.insert(Slot::Ring1, member_path);
+        build.gear.items.insert(Slot::Ring2, gated_path);
+        assert!(
+            engine.gear_requirements_met(&build),
+            "the 2-piece set tier grants the strength needed by Ring2"
+        );
+        build.gear.items.remove(&Slot::Ring1);
+        assert!(
+            !engine.gear_requirements_met(&build),
+            "without the active set tier the gated item is illegal"
+        );
     }
 
     #[test]
