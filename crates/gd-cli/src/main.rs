@@ -4825,9 +4825,9 @@ fn optimize(
         .collect();
     println!("effective_resists: {}", effective.join(", "));
     if report.changes.is_empty() {
-        println!("== addon/relic changes ==\nnone: no addon or relic-bonus changes were accepted");
+        println!("== addon changes ==\nnone: no addon changes were accepted");
     } else {
-        println!("== addon/relic changes ==");
+        println!("== addon changes ==");
         for change in &report.changes {
             let before = change
                 .before

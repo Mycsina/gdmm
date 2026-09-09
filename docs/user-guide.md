@@ -58,8 +58,7 @@ domain.
 
 The ten `--enemy-resists` values are in fixed order: Physical, Pierce,
 Fire, Cold, Lightning, Aether, Chaos, Vitality, Poison, Bleeding. The run
-prints an `== addon/relic changes ==` list for component, augment, and relic
-completion-bonus changes:
+prints an `== addon changes ==` list for component and augment changes:
 
     Chest       component   Hallowed Ground -> Dread Skull  (dps +2341)
     Head        augment     Survivor's Ingenuity -> Osyr's Temper  (dps +1011)
@@ -73,7 +72,7 @@ check the whole sheet with
 Scope 2 attribute changes, scope 3 gear changes, and scope 4 devotion changes
 are recorded as accepted domain steps in `--trace` with before/after
 observations. The saved spec contains the complete accepted candidate. The
-addon/relic list can therefore report no changes when a scoped non-addon phase
+addon list can therefore report no changes when a scoped non-addon phase
 made the accepted improvement.
 
 Use `--objective survival` to rank the addon candidates by the six-scenario
