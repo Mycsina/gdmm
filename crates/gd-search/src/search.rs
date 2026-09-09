@@ -1043,6 +1043,9 @@ pub struct OptimizeObservation {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OptimizeStep {
+    /// Mutable domain that produced this accepted move.
+    #[serde(default = "default_optimize_domain")]
+    pub domain: String,
     pub round: u32,
     pub slot: String,
     pub before_component: Option<String>,
@@ -1054,6 +1057,10 @@ pub struct OptimizeStep {
     pub before: OptimizeObservation,
     pub after: OptimizeObservation,
     pub rank_reason: String,
+}
+
+fn default_optimize_domain() -> String {
+    "addons".to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -4589,6 +4596,74 @@ impl<'a> SearchEngine<'a> {
             .checked_sub(std::time::Duration::from_secs(5))
             .unwrap_or(deadline);
         let mut rounds = 0u32;
+        // Scoped optimize phases are strict coordinate moves: each existing
+        // exact/local solver may propose a candidate, but only the shared
+        // OptimizeRank can admit it. This keeps the survival ordering identical
+        // across all four experiment scopes.
+        let selected = self.cfg.improve_subsystems.clone().unwrap_or_default();
+        if !selected.is_empty() {
+            for _ in 0..8 {
+                let mut phase_changed = false;
+                for (domain, phase) in [("attributes", 0u8), ("gear", 1u8), ("devotions", 2u8)] {
+                    let wanted = match domain {
+                        "attributes" => gd_model::build_policy::Subsystem::Attributes,
+                        "gear" => gd_model::build_policy::Subsystem::Gear,
+                        "devotions" => gd_model::build_policy::Subsystem::Devotions,
+                        _ => unreachable!(),
+                    };
+                    if !selected.contains(&wanted) {
+                        continue;
+                    }
+                    if Instant::now() >= descent_deadline || self.out_of_budget() {
+                        break;
+                    }
+                    let before_build = build.clone();
+                    let before_out = current_out.clone();
+                    let before_rank = current_rank;
+                    match phase {
+                        0 => self.attributes_exact(&mut build, &mut evals, descent_deadline),
+                        1 => {
+                            let components = build.gear.component.clone();
+                            let augments = build.gear.augment.clone();
+                            self.gear_beam(&mut build, &pools, &mut evals, descent_deadline);
+                            self.pick_affixes(&mut build, &mut evals, descent_deadline);
+                            // Gear moves must not discard the always-free addon
+                            // domains; the subsequent addon phase owns them.
+                            build.gear.component = components;
+                            build.gear.augment = augments;
+                        }
+                        2 => self.devotions_beam(&mut build, &mut evals, descent_deadline),
+                        _ => unreachable!(),
+                    }
+                    let candidate_out = self.eval(&build);
+                    let candidate_rank = self.optimize_rank(&candidate_out);
+                    if self.policy_is_valid(&build) && candidate_rank > before_rank {
+                        trace_steps.push(OptimizeStep {
+                            domain: domain.to_string(),
+                            round: rounds,
+                            slot: domain.to_string(),
+                            before_component: None,
+                            after_component: None,
+                            before_augment: None,
+                            after_augment: None,
+                            candidates_possible: 0,
+                            before: self.optimize_observation(&before_out),
+                            after: self.optimize_observation(&candidate_out),
+                            rank_reason: "strict OptimizeRank improvement".to_string(),
+                        });
+                        current_rank = candidate_rank;
+                        current_out = candidate_out;
+                        phase_changed = true;
+                    } else {
+                        build = before_build;
+                    }
+                }
+                rounds += 1;
+                if !phase_changed {
+                    break;
+                }
+            }
+        }
         loop {
             if Instant::now() >= descent_deadline || self.out_of_budget() {
                 break;
@@ -4643,6 +4718,7 @@ impl<'a> SearchEngine<'a> {
                     let before = self.optimize_observation(&current_out);
                     let after = self.optimize_observation(&cand_out);
                     trace_steps.push(OptimizeStep {
+                        domain: "addons".to_string(),
                         round: rounds,
                         slot: slot.name().to_string(),
                         before_component: build.gear.component.get(&slot).cloned(),
@@ -4681,6 +4757,7 @@ impl<'a> SearchEngine<'a> {
                     let cand_rank = self.optimize_rank(&cand_out);
                     if self.policy_is_valid(&cand) && cand_rank > current_rank {
                         trace_steps.push(OptimizeStep {
+                            domain: "addons".to_string(),
                             round: rounds,
                             slot: Slot::Relic.name().to_string(),
                             before_component: build.gear.component.get(&Slot::Relic).cloned(),
@@ -4946,7 +5023,10 @@ impl<'a> SearchEngine<'a> {
     /// can climb. The optimize mode still re-decides the addon layer, so
     /// the addon scans keep their own narrower guard.
     fn slot_gear_fixed(&self, build: &Build, slot: Slot) -> bool {
-        if self.cfg.search_mode == SearchMode::Optimize && build.gear.items.contains_key(&slot) {
+        if self.cfg.search_mode == SearchMode::Optimize
+            && self.effective_policy().is_none()
+            && build.gear.items.contains_key(&slot)
+        {
             return true;
         }
         self.effective_policy().is_some_and(|policy| {
@@ -10148,6 +10228,10 @@ impl<'a> SearchEngine<'a> {
     fn devotions_beam(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
         self.legacy_telemetry_update(|telemetry| telemetry.devotions_phase_calls += 1);
         self.seed_policy(build);
+        if !build.devotions.stars.is_empty() {
+            self.devotion_stars_local(build, evals, deadline);
+            return;
+        }
         if let Some(policy) = self.effective_policy()
             && (policy.devotions.frozen_layout.is_some()
                 || (!policy.devotions.required.is_empty()
@@ -10162,6 +10246,42 @@ impl<'a> SearchEngine<'a> {
         self.growing_devotion_beam(build, evals, deadline);
         self.layout_devotion_search(build, evals, deadline);
         self.seed_policy(build);
+    }
+
+    /// Local exact-star moves for imported/manual devotion layouts. Constellation
+    /// search cannot consume this representation without creating an invalid
+    /// mixed layout, so candidates are built and admitted through the same
+    /// validator/policy/evaluator boundary as every other optimize move.
+    fn devotion_stars_local(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
+        let original = build.clone();
+        let mut best = build.clone();
+        let mut best_rank = self.optimize_rank(&self.eval(build));
+        let mut stars = self.ev.star_stats.keys().cloned().collect::<Vec<_>>();
+        stars.sort();
+        let validator = BuildValidator::new(self.ev.trees, self.ev.items, self.devotion_rules);
+        for star in stars {
+            if Instant::now() >= deadline || self.out_of_budget() {
+                break;
+            }
+            let mut cand = original.clone();
+            if let Some(pos) = cand.devotions.stars.iter().position(|s| s == &star) {
+                cand.devotions.stars.remove(pos);
+            } else {
+                cand.devotions.stars.push(star);
+                cand.devotions.stars.sort();
+            }
+            cand.devotions.points_spent = 0;
+            if !validator.is_valid(&cand) || !self.policy_is_valid(&cand) {
+                continue;
+            }
+            *evals += 1;
+            let rank = self.optimize_rank(&self.eval(&cand));
+            if rank > best_rank {
+                best_rank = rank;
+                best = cand;
+            }
+        }
+        *build = best;
     }
 
     /// Beam search over devotion constellations (affinity + point budget).

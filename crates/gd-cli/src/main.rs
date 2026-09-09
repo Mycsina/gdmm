@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -799,6 +799,10 @@ enum Command {
         /// Optimize by DPS (default) or the six-scenario survival objective.
         #[arg(long, default_value = "dps")]
         objective: String,
+        /// Cumulative mutable scope: 1 addons, 2 adds attributes, 3 adds
+        /// Ring1/Ring2/Medal gear, 4 adds imported/manual devotions.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=4))]
+        scope: u8,
         /// Require at least one existing component or augment to be replaced.
         #[arg(long)]
         replacements_only: bool,
@@ -3113,6 +3117,7 @@ fn main() -> Result<()> {
             enemy_resists,
             min_resist,
             objective,
+            scope,
             replacements_only,
             trace,
         } => optimize(
@@ -3128,6 +3133,7 @@ fn main() -> Result<()> {
             enemy_resists.as_deref(),
             min_resist,
             &objective,
+            scope,
             replacements_only,
             trace.as_deref(),
         )?,
@@ -4443,6 +4449,7 @@ fn optimize(
     enemy_resists: Option<&str>,
     min_resist: f32,
     objective_name: &str,
+    scope: u8,
     replacements_only: bool,
     trace_path: Option<&std::path::Path>,
 ) -> Result<()> {
@@ -4520,6 +4527,52 @@ fn optimize(
     let (build, spec_main, _spec_target, _char_cfg) =
         parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions)?;
     let main_skill = build.main_skill.clone().or(spec_main);
+    if !(1..=4).contains(&scope) {
+        bail!("--scope must be 1, 2, 3, or 4");
+    }
+    use gd_model::build_policy::{
+        PolicyCompile, SlotBaseState, SlotGearPolicy, Subsystem, compile, subsystem_preset,
+    };
+    let mut phase_selected = BTreeSet::from([Subsystem::Components, Subsystem::Augments]);
+    if scope >= 2 {
+        phase_selected.insert(Subsystem::Attributes);
+    }
+    if scope >= 3 {
+        phase_selected.insert(Subsystem::Gear);
+    }
+    if scope >= 4 {
+        phase_selected.insert(Subsystem::Devotions);
+    }
+    // Gear scope 3 is intentionally limited to the two rings and medal. Start
+    // from the frozen preset, then free those canonical slots only.
+    let mut policy_selected = phase_selected.clone();
+    policy_selected.remove(&Subsystem::Gear);
+    let mut user_policy = subsystem_preset(&policy_selected, &build);
+    if scope >= 3 {
+        for slot in [
+            gd_model::items::Slot::Ring1,
+            gd_model::items::Slot::Ring2,
+            gd_model::items::Slot::Medal,
+        ] {
+            user_policy.gear.slots.insert(
+                slot.name().to_string(),
+                SlotGearPolicy {
+                    base: SlotBaseState::Free,
+                    required: None,
+                },
+            );
+        }
+    }
+    let policy = compile(
+        &user_policy,
+        &PolicyCompile {
+            baseline: Some(&build),
+            trees: &trees,
+            items: &items,
+            devotions: &devotions,
+        },
+    )
+    .map_err(|error| anyhow::anyhow!("invalid optimize scope policy: {error}"))?;
     if main_skill.is_none() {
         eprintln!(
             "warning: the spec carries no main skill; dps evaluates to 0 (patch \"main_skill\" into the spec or re-import with --main-skill)"
@@ -4609,12 +4662,12 @@ fn optimize(
         frontier_baseline: None,
         diverse: None,
         initial_build: Some(build.clone()),
-        preserve_initial_build: false,
+        preserve_initial_build: roll_mode == gd_model::rolls::RollMode::Imported,
         init_budget_seconds: None,
         locked_items: Vec::new(),
         item_pool: None,
-        policy: None,
-        improve_subsystems: None,
+        policy: Some(policy),
+        improve_subsystems: Some(phase_selected.into_iter().collect()),
         optimize_replacements_only: replacements_only,
     };
     let mut engine = SearchEngine::try_new(evaluator, cfg).map_err(anyhow::Error::msg)?;
@@ -4629,8 +4682,16 @@ fn optimize(
         )
     );
     println!(
-        "optimize {} (gear/skills/devotions/attributes fixed; addon layer searched) budget {}s",
+        "optimize {} (scope {}: addons{}{}{}; skills/mastery/rotation fixed) budget {}s",
         spec_path.display(),
+        scope,
+        if scope >= 2 { "+attributes" } else { "" },
+        if scope >= 3 {
+            "+ring1/ring2/medal-gear"
+        } else {
+            ""
+        },
+        if scope >= 4 { "+devotions" } else { "" },
         seconds
     );
     println!(
@@ -14490,6 +14551,7 @@ mod tests {
             enemy_resists,
             min_resist,
             objective,
+            scope,
             replacements_only,
             trace,
         } = cli.cmd
@@ -14507,6 +14569,7 @@ mod tests {
         assert_eq!(enemy_resists, None);
         assert_eq!(min_resist, 80.0);
         assert_eq!(objective, "dps");
+        assert_eq!(scope, 1);
         assert!(!replacements_only);
         assert_eq!(trace, None);
 
@@ -14526,6 +14589,8 @@ mod tests {
             "75",
             "--objective",
             "survival",
+            "--scope",
+            "4",
             "--replacements-only",
             "--trace",
             "/tmp/trace.json",
@@ -14538,6 +14603,7 @@ mod tests {
             enemy_resists,
             min_resist,
             objective,
+            scope,
             replacements_only,
             trace,
             ..
@@ -14554,6 +14620,7 @@ mod tests {
         );
         assert_eq!(min_resist, 75.0);
         assert_eq!(objective, "survival");
+        assert_eq!(scope, 4);
         assert!(replacements_only);
         assert_eq!(trace, Some(PathBuf::from("/tmp/trace.json")));
     }
@@ -14606,6 +14673,7 @@ mod tests {
             Some("60,60,60,60,60,60,60,60,60,60"),
             80.0,
             "dps",
+            1,
             false,
             None,
         )
