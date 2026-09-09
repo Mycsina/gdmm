@@ -10138,7 +10138,9 @@ impl<'a> SearchEngine<'a> {
         let mut cand = build.clone();
         cand.gear.prefix.remove(&slot);
         cand.gear.suffix.remove(&slot);
+        let optimize_ranking = self.cfg.search_mode == SearchMode::Optimize;
         let mut best_rank: Option<RankKey> = None;
+        let mut best_optimize_rank: Option<OptimizeRank> = None;
         let mut best: (Option<u32>, Option<u32>) = (None, None);
         for (prefix, suffix) in affix_pairs(&prefix_pool, &suffix_pool) {
             if Instant::now() >= deadline || self.out_of_budget() {
@@ -10156,10 +10158,19 @@ impl<'a> SearchEngine<'a> {
             }
             evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.ev.cache.record_allocator_probe();
-            let rank = self.rank(&self.eval(&cand));
-            if best_rank.is_none_or(|current| rank > current) {
-                best_rank = Some(rank);
-                best = (prefix, suffix);
+            let result = self.eval(&cand);
+            if optimize_ranking {
+                let rank = self.optimize_rank(&result);
+                if best_optimize_rank.is_none_or(|current| rank > current) {
+                    best_optimize_rank = Some(rank);
+                    best = (prefix, suffix);
+                }
+            } else {
+                let rank = self.rank(&result);
+                if best_rank.is_none_or(|current| rank > current) {
+                    best_rank = Some(rank);
+                    best = (prefix, suffix);
+                }
             }
             cand.gear.prefix.remove(&slot);
             cand.gear.suffix.remove(&slot);
