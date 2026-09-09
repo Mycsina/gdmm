@@ -4533,6 +4533,11 @@ fn optimize(
     use gd_model::build_policy::{
         PolicyCompile, SlotBaseState, SlotGearPolicy, Subsystem, compile, subsystem_preset,
     };
+    let policy_trees: Vec<_> = trees
+        .iter()
+        .filter(|tree| tree.id == build.classes[0] || tree.id == build.classes[1])
+        .cloned()
+        .collect();
     let mut phase_selected = BTreeSet::from([Subsystem::Components, Subsystem::Augments]);
     if scope >= 2 {
         phase_selected.insert(Subsystem::Attributes);
@@ -4567,7 +4572,7 @@ fn optimize(
         &user_policy,
         &PolicyCompile {
             baseline: Some(&build),
-            trees: &trees,
+            trees: &policy_trees,
             items: &items,
             devotions: &devotions,
         },
