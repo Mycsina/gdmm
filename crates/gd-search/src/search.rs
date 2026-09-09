@@ -15743,7 +15743,7 @@ mod tests {
     }
 
     #[test]
-    fn affix_scan_respects_ascended_affix_tier_eligibility() {
+    fn affix_scan_excludes_ascended_affixes() {
         let mut vocab = StatVocab::new();
         let trees = [
             ClassTree {
@@ -15766,7 +15766,9 @@ mod tests {
             it
         };
         // A Magical head and a Rare (monster infrequent) head; the ascended
-        // armor tables feed both tiers plus a regular offense table.
+        // armor tables feed both tiers plus a regular offense table. The
+        // search must leave both Ascended leaves out because Build cannot
+        // represent the save's separate Ascended bonus field.
         let mut magical_head = gear_item("magic-head", Slot::Head, false);
         magical_head.classification = Classification::Magical;
         let mut rare_head = gear_item("mi-head", Slot::Head, false);
@@ -15810,9 +15812,8 @@ mod tests {
         };
         let mut engine = SearchEngine::new(ev, cfg);
 
-        // The Magical item may only take the tier-2 ascended prefix (the
-        // tier-1 mastery affix is worth 10x the ordinary armor prefix but is
-        // illegal on it).
+        // The Magical item must use the ordinary prefix even though the
+        // tier-2 Ascended prefix is otherwise eligible for this base item.
         let mut build = Build {
             classes: [0, 1],
             main_skill: Some("main".to_string()),
@@ -15830,12 +15831,12 @@ mod tests {
         );
         assert_eq!(
             build.gear.prefix.get(&Slot::Head).map(String::as_str),
-            Some(asc_t2),
-            "the tier-2 ascended prefix is the best legal affix on a magical item"
+            Some("records/items/lootaffixes/prefix/arm_pref.dbr"),
+            "ordinary search must not invent a separate ascended bonus"
         );
 
-        // The Rare (monster infrequent) item may only take the tier-1
-        // ascended prefix; the stronger tier-2 one is illegal on it.
+        // The Rare item must also use the ordinary prefix, despite the
+        // tier-1 Ascended prefix being eligible for this base item.
         let mut build = Build {
             classes: [0, 1],
             main_skill: Some("main".to_string()),
@@ -15850,8 +15851,8 @@ mod tests {
         );
         assert_eq!(
             build.gear.prefix.get(&Slot::Head).map(String::as_str),
-            Some(asc_t1),
-            "the tier-1 ascended prefix is the best legal affix on a rare item"
+            Some("records/items/lootaffixes/prefix/arm_pref.dbr"),
+            "ordinary search must not invent a separate ascended bonus"
         );
     }
 
