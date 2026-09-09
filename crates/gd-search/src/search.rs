@@ -3388,6 +3388,22 @@ impl<'a> SearchEngine<'a> {
             .cfg
             .preserve_initial_build
             .then(|| self.normalize_imported_rolls(build));
+        // An empty candidate-local roll set is authoritative.  Keep the
+        // legacy evaluator fallback available for callers that construct a
+        // bare Build, but prevent it from leaking the baseline's imported
+        // values into a changed candidate.  The marker is evaluation-only
+        // and never reaches reports or saved specs.
+        let normalized = normalized.map(|mut candidate| {
+            if candidate.rolls.is_empty()
+                && self.cfg.roll_mode == gd_model::rolls::RollMode::Imported
+                && !self.ev.imported_slot_rolls.is_empty()
+            {
+                candidate
+                    .rolls
+                    .insert("__gdmm_nominal_candidate__".to_string(), Default::default());
+            }
+            candidate
+        });
         let build = normalized.as_ref().unwrap_or(build);
         if self.cfg.preserve_initial_build {
             self.legacy_telemetry_update(|telemetry| {
@@ -4621,12 +4637,18 @@ impl<'a> SearchEngine<'a> {
                     let before_out = current_out.clone();
                     let before_rank = current_rank;
                     match phase {
-                        0 => self.attributes_exact(&mut build, &mut evals, descent_deadline),
+                        0 => {
+                            self.attributes_optimize_exact(&mut build, &mut evals, descent_deadline)
+                        }
                         1 => {
                             let components = build.gear.component.clone();
                             let augments = build.gear.augment.clone();
-                            self.gear_beam(&mut build, &pools, &mut evals, descent_deadline);
-                            self.pick_affixes(&mut build, &mut evals, descent_deadline);
+                            self.optimize_gear_local(
+                                &mut build,
+                                &pools,
+                                &mut evals,
+                                descent_deadline,
+                            );
                             // Gear moves must not discard the always-free addon
                             // domains; the subsequent addon phase owns them.
                             build.gear.component = components;
@@ -4821,6 +4843,10 @@ impl<'a> SearchEngine<'a> {
                 final_dps: f32::NAN,
             });
         }
+        // The returned build is also an application artifact. Remove stale
+        // imported seeds before the final evaluation so callers cannot save a
+        // candidate whose gear and roll records disagree.
+        build = self.normalize_imported_rolls(&build);
         evals += 1;
         let final_out = self.eval(&build);
         let final_dps = final_out.result.dps_total();
@@ -9041,6 +9067,103 @@ impl<'a> SearchEngine<'a> {
         self.gear_beam_with_addon_stage(build, pools, evals, deadline, None);
     }
 
+    /// Scope-3 gear search.  Evaluate each permitted base against the complete
+    /// incumbent build, then let the affix pass choose the best legal pair.
+    /// The ordinary beam intentionally scores partial prefixes and is useful
+    /// for unconstrained search, but that is the wrong proposal boundary for
+    /// a replacement-only scoped run: requirements and survival rank must see
+    /// every frozen slot and addon.
+    fn optimize_gear_local(
+        &mut self,
+        build: &mut Build,
+        pools: &Pools,
+        evals: &mut u64,
+        deadline: Instant,
+    ) {
+        let validator = BuildValidator::new(self.ev.trees, self.ev.items, self.devotion_rules);
+        for slot in [Slot::Ring1, Slot::Ring2, Slot::Medal] {
+            if Instant::now() >= deadline || self.out_of_budget() {
+                break;
+            }
+            let original = build.clone();
+            let mut best = original.clone();
+            let mut best_rank = self.optimize_rank(&self.eval(&best));
+            let pool = pools.items[items::slot_index(slot)].clone();
+            for item_id in pool {
+                if Instant::now() >= deadline || self.out_of_budget() {
+                    break;
+                }
+                let Some(item) = self.ev.items.items.get(item_id as usize) else {
+                    continue;
+                };
+                let mut candidate = original.clone();
+                candidate.gear.items.insert(slot, item.path.clone());
+                candidate.gear.prefix.remove(&slot);
+                candidate.gear.suffix.remove(&slot);
+                if !loadout_legal(self.ev.items, &candidate.gear.items)
+                    || !self.gear_requirements_met(&candidate)
+                    || !validator.is_valid(&candidate)
+                    || !self.policy_is_valid(&candidate)
+                {
+                    self.record_pre_evaluation_rejection("optimize_gear_local_illegal");
+                    continue;
+                }
+                *evals += 1;
+                let rank = self.optimize_rank(&self.eval(&candidate));
+                if rank > best_rank {
+                    best_rank = rank;
+                    best = candidate;
+                }
+            }
+            *build = best;
+        }
+        // Affixes are evaluated after the base choice and against the same
+        // complete build.  `pick_affix_best` uses OptimizeRank for every
+        // proposal, including the empty pair incumbent.
+        self.pick_affixes(build, evals, deadline);
+    }
+
+    /// Exhaustive attribute proposals for scoped optimize.  The allocator is
+    /// also used by the ordinary search, but its aggregate score is not the
+    /// strict survival ordering required at this boundary.
+    fn attributes_optimize_exact(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
+        let total = self
+            .cfg
+            .attribute_budget
+            .unwrap_or_else(|| charsheet::attribute_points_total(self.cfg.level));
+        let original = build.clone();
+        let validator = BuildValidator::new(self.ev.trees, self.ev.items, self.devotion_rules);
+        let mut best = original.clone();
+        let mut best_rank = self.optimize_rank(&self.eval(&best));
+        for physique in 0..=total {
+            for cunning in 0..=total - physique {
+                if Instant::now() >= deadline || self.out_of_budget() {
+                    *build = best;
+                    return;
+                }
+                let mut candidate = original.clone();
+                candidate.attributes = [
+                    physique as u16,
+                    cunning as u16,
+                    (total - physique - cunning) as u16,
+                ];
+                if !validator.is_valid(&candidate)
+                    || !self.gear_requirements_met(&candidate)
+                    || !self.policy_is_valid(&candidate)
+                {
+                    continue;
+                }
+                *evals += 1;
+                let rank = self.optimize_rank(&self.eval(&candidate));
+                if rank > best_rank {
+                    best_rank = rank;
+                    best = candidate;
+                }
+            }
+        }
+        *build = best;
+    }
+
     fn gear_beam_with_addon_stage(
         &mut self,
         build: &mut Build,
@@ -10385,12 +10508,12 @@ impl<'a> SearchEngine<'a> {
                 break;
             }
             self.record_initializer_pool("devotions.growing.candidates", next.len());
-            let mut scored: Vec<(RankKey, (Build, [f32; 5], u32))> = Vec::new();
+            let mut scored: Vec<(OptimizeRank, (Build, [f32; 5], u32))> = Vec::new();
             for entry in next {
                 if Instant::now() >= deadline || self.out_of_budget() {
                     break;
                 }
-                let rank = self.rank(&self.eval(&entry.0));
+                let rank = self.optimize_rank(&self.eval(&entry.0));
                 scored.push((rank, entry));
             }
             scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
@@ -10468,7 +10591,7 @@ impl<'a> SearchEngine<'a> {
         };
         first_seen(&seed_layout);
         *evals += 1;
-        let mut best_rank = self.rank(&self.eval(&seed_state.build));
+        let mut best_rank = self.optimize_rank(&self.eval(&seed_state.build));
         let mut best = seed_state.build.clone();
         let mut beam = vec![seed_state];
         let mut stall = 0u32;
@@ -10607,13 +10730,13 @@ impl<'a> SearchEngine<'a> {
                 devotion_candidate_count.saturating_sub(kept.len()),
             );
             self.record_initializer_pool("devotions.layout.after_dominance", kept.len());
-            let mut ranked: Vec<(RankKey, DevotionState)> = Vec::with_capacity(kept.len());
+            let mut ranked: Vec<(OptimizeRank, DevotionState)> = Vec::with_capacity(kept.len());
             for state in kept {
                 if Instant::now() >= deadline || self.out_of_budget() {
                     break;
                 }
                 *evals += 1;
-                let r = self.rank(&self.eval(&state.build));
+                let r = self.optimize_rank(&self.eval(&state.build));
                 ranked.push((r, state));
             }
             let mut improved = false;

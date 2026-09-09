@@ -4716,7 +4716,11 @@ fn optimize(
             report.baseline_dps
         );
     }
-    let (_, final_build, result) = &outcome.builds[0];
+    let (_, final_build_raw, result) = &outcome.builds[0];
+    // Search evaluation normalizes imported seeds per candidate. Apply the
+    // same normalization to the returned build before reporting or saving so
+    // changed gear cannot carry stale slot seeds into the next run.
+    let final_build = engine.normalize_build_for_evaluation(final_build_raw);
     let final_survival = outcome.survival_scores.first().cloned().flatten();
     for (slot, path) in &report.unresolved_gear {
         eprintln!(
@@ -4805,34 +4809,39 @@ fn optimize(
     }
     if let Some(path) = save {
         let mut out_spec = spec;
-        if let Some(gear_obj) = out_spec.get_mut("gear").and_then(|g| g.as_object_mut()) {
-            for change in &report.changes {
-                let key = change.slot.name().to_string();
-                let field = match change.kind {
-                    AddonKind::Component => "component",
-                    AddonKind::Augment => "augment",
-                    AddonKind::RelicBonus => "relic_bonus",
-                };
-                let entry = gear_obj
-                    .entry(key)
-                    .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
-                match entry.as_object_mut() {
-                    Some(map) => match &change.after {
-                        Some(after) => {
-                            map.insert(field.to_string(), serde_json::Value::from(after.clone()));
-                        }
-                        None => {
-                            map.remove(field);
-                        }
-                    },
-                    None => {
-                        bail!(
-                            "cannot save: gear slot {} is not an object",
-                            change.slot.name()
-                        )
-                    }
-                }
+        let generated = gd_search::archive::build_spec_json(&final_build, &target);
+        let Some(generated_obj) = generated.as_object() else {
+            bail!("cannot save: optimized candidate did not produce a build spec")
+        };
+        let Some(out_obj) = out_spec.as_object_mut() else {
+            bail!("cannot save: input spec is not an object")
+        };
+        // Replace the complete build payload. This keeps attrs, skills,
+        // devotions, every gear base/affix/addon, and relic bonus in sync with
+        // the accepted candidate instead of patching only addon deltas.
+        for key in [
+            "level",
+            "classes",
+            "mastery",
+            "attributes",
+            "skills",
+            "devotions",
+            "devotion_stars",
+            "devotion_points_spent",
+            "gear",
+            "main_skill",
+        ] {
+            if let Some(value) = generated_obj.get(key) {
+                out_obj.insert(key.to_string(), value.clone());
             }
+        }
+        if final_build.rolls.is_empty() {
+            out_obj.remove("rolls");
+        } else {
+            out_obj.insert(
+                "rolls".to_string(),
+                serde_json::to_value(&final_build.rolls).expect("roll seeds serialize"),
+            );
         }
         std::fs::write(path, serde_json::to_string_pretty(&out_spec)?)?;
         println!("saved optimized spec to {}", path.display());
