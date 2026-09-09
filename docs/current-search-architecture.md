@@ -123,12 +123,22 @@ The configuration of one search run. It lives at
 
 ### Optimize mode
 
-`SearchMode::Optimize` is the fixed-spec addon search used by the `optimize`
-CLI command. The imported level-100 spec supplies the fixed classes, mastery,
-attributes, skills, devotions, gear, roll seeds, and main skill. The search
-changes only per-slot components and augments, plus the relic completion
-bonus in its default mode. It does not spend points, re-equip gear, or alter
-the imported build domains.
+`SearchMode::Optimize` is the fixed-spec scoped search used by the `optimize`
+CLI command. The imported level-100 spec supplies the classes, mastery,
+attributes, skills, devotions, gear, roll seeds, and main skill. Components
+and augments are always mutable. The relic completion bonus stays fixed in
+every CLI scope because the Relic slot is not part of the scoped gear domain.
+The CLI scopes select the additional domains exactly:
+
+- scope 1: components and augments;
+- scope 2: scope 1 plus attributes;
+- scope 3: scope 2 plus gear only in `Ring1`, `Ring2`, and `Medal`;
+- scope 4: scope 2 plus devotions, with every gear base and affix frozen.
+
+Skills, mastery, and rotation remain fixed in every scope. Scope 3 uses a
+bounded coordinate-local gear scan: it evaluates complete candidates for the
+two rings and medal, then scans their reachable affix pairs. Other gear slots
+are not searched. Scope 4 does not include the scope 3 gear domain.
 
 The Optimize CLI accepts `--objective dps` (the default) and
 `--objective survival`. DPS uses the normal feasible `RankKey`. Survival first
@@ -148,13 +158,32 @@ and each scenario's no-heal time-to-wall, sustain time-to-wall, and sustain
 per second. `candidates_possible` is the Cartesian candidate upper bound
 before applicability and deadline pruning; it is not an evaluation count.
 
+`normalize_build_for_evaluation` keeps an imported roll seed only when the
+slot's base item, prefix, and suffix still match the original imported build.
+Changing one of those records removes that slot's seed before evaluation, so
+the changed slot uses nominal values. Addon-only changes preserve its seed.
+The normalized build is also the basis for the optimize report and saved spec.
+
+The save importer can expose a separate `ascended` affix field, but `Build`
+does not model that field. The build-spec parser rejects an unsupported
+`ascended` gear key, and `build_affix_pools` excludes Ascended leaves from
+ordinary loot-randomizer choices. Optimize therefore fails closed on a
+separate imported Ascended bonus and never invents one during search.
+
+OptimizeRank orders the evaluator's six deterministic no-heal scenarios and
+the sustain-per-second vector before the normal `RankKey` tie-break. It is a
+search ordering over model outputs, not a global-optimality or live-game
+calibration claim. Unsupported and approximate evaluator mechanisms remain
+confidence debt and must stay visible in the surrounding report paths.
+
 ### What it does NOT do
 
 The policy type has per-skill and per-slot states. B2 enforces them across the
 search. B3 also enforces eight baseline-relative change budgets. The distance
 is always candidate versus the original structural baseline. It never uses an
-incumbent or an operation count. Execution profiles belong to a later M23
-wave.
+incumbent or an operation count. Optimize does not claim exhaustive global
+gear search or complete survival encounter simulation. Execution profiles
+belong to a later M23 wave.
 
 ### M23 B3 change budgets
 
@@ -303,9 +332,10 @@ legalization, and the gear-lock force-equip before it enters the loop
 (`crates/gd-search/src/search.rs`). Injection cannot bypass the chain's
 constraints. The seed applies to restart 0 only.
 
-In `Optimize` mode the same field carries the spec build, and the whole
-search is fixed around its imported domains; only the addon layer is searched
-(`crates/gd-search/src/search.rs`).
+In `Optimize` mode the same field carries the spec build. The search applies
+the CLI's compiled scope policy: components and augments are always searched,
+scope 2 adds attributes, scope 3 adds only Ring1/Ring2/Medal gear, and scope 4
+adds devotions while keeping all gear fixed (`crates/gd-search/src/search.rs`).
 
 The study runner uses the same mechanism for warm-start lineages. Each
 budget step injects the previous step's best build and caps the init at

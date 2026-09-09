@@ -35,7 +35,10 @@ The EvaluationSession owns one loaded runtime, baseline/current builds,
 BuildPolicy, target/execution context, typed revisions and invalidation,
 caches, named comparisons, and delegated improve/discover operations. Workflow
 CLI commands are views and presets over those shared semantics. `optimize`
-remains a specialized imported-addon operation; `explain` remains a diagnostic.
+is a specialized imported-build operation with four explicit scopes: addons;
+addons plus attributes; addons plus attributes plus Ring1/Ring2/Medal gear; or
+addons plus attributes plus devotions with all gear fixed. Scope 1 is the
+default. `explain` remains a diagnostic.
 Imported static evaluation and named comparisons are supported. Imported-roll
 improve remains a typed unsupported/deferred operation until candidate-local
 roll identity crosses the search boundary; it must not fall back to nominal

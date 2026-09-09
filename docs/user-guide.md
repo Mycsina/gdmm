@@ -25,10 +25,9 @@ every flag.
 ## Optimize your current build
 
 The fastest way to improve your existing character. `gdmm` imports your build
-and searches only its addon layer: components and augments, plus the relic
-completion bonus in the default mode. The imported level-100 build's classes,
-mastery, attributes, skills, devotions, gear, roll seeds, and main skill stay
-fixed.
+and searches its addon layer by default: components and augments. The
+imported level-100 build's classes, mastery, attributes, skills, devotions,
+gear, roll seeds, and main skill stay fixed in the default scope.
 
 First, import the save. Find your `player.gdc` under
 `.../Grim Dawn/Save/main/_<character>/player.gdc` (on Windows:
@@ -42,6 +41,21 @@ monster with 3000 DA, 4000 armor, 100% absorption, 60% everything):
 
     gdmm optimize build.json --enemy-da 3000 --enemy-armor 4000 --enemy-absorption 100 --enemy-resists 60,60,60,60,60,60,60,60,60,60 --save build-optimized.json
 
+Use `--scope` to select the mutable domains. Skills, mastery, and rotation
+remain fixed in every scope:
+
+* `--scope 1` (default): components and augments.
+* `--scope 2`: scope 1 plus attributes.
+* `--scope 3`: scope 2 plus gear only in `Ring 1`, `Ring 2`, and `Medal`.
+* `--scope 4`: scope 2 plus devotions; every gear base and affix stays fixed.
+
+The relic completion bonus stays fixed in every scope because the Relic slot
+is not part of the scoped gear domain.
+
+Scope 3 performs a bounded coordinate-local scan of the two rings and medal.
+It does not search other gear slots. Scope 4 does not include the scope 3 gear
+domain.
+
 The ten `--enemy-resists` values are in fixed order: Physical, Pierce,
 Fire, Cold, Lightning, Aether, Chaos, Vitality, Poison, Bleeding. The run
 ends with a `== changes ==` list, one line per slot:
@@ -51,8 +65,8 @@ ends with a `== changes ==` list, one line per slot:
 
 Each line: the slot, the addon kind, what the build has now, what to
 change it to, and the predicted DPS delta. Apply each change in-game:
-components at the blacksmith, augments at the faction quartermasters, the
-relic completion bonus at the inventor. Then check the whole sheet with
+components at the blacksmith and augments at the faction quartermasters. Then
+check the whole sheet with
 `gdmm build build-optimized.json`.
 
 Use `--objective survival` to rank the addon candidates by the six-scenario
@@ -81,7 +95,22 @@ deadline pruning; it is not a count of evaluated candidates.
 Roll mode is automatic: an imported spec carries your real roll seeds, and
 `optimize` evaluates under `imported` (your actual rolls) unless you pass
 `--roll-mode`. Pass `--roll-mode nominal` to compare on listed values
-instead.
+instead. Imported seeds remain only for slots whose base item, prefix, and
+suffix are unchanged from the imported build. If one of those records changes,
+the slot seed is removed before evaluation and that slot uses nominal values;
+addon-only changes keep the slot seed. The saved spec contains this normalized
+roll set.
+
+The save format has a separate `ascended` affix field. This build model does
+not support that field: an imported spec that contains it is rejected as an
+unsupported gear field, and normal search pools exclude Ascended leaves. This
+fails closed instead of silently dropping or inventing the separate bonus.
+
+Optimize results are model predictions and bounded searches. A strict
+`OptimizeRank` improvement is not proof of global optimality or live-game
+calibration. Unsupported or approximate evaluator mechanisms remain visible in
+the confidence output; the survival objective uses six deterministic no-heal
+scenarios rather than a complete encounter simulation.
 
 ## Search with your stash
 

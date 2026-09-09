@@ -28,10 +28,12 @@ level. It is bounded production evidence, not a global-optimality claim.
 EvaluationSession provides one loaded runtime, baseline/current builds, policy,
 target and execution context, typed mutation/invalidation, caches, named
 comparisons, and delegated improve/discover operations. Workflow commands
-compose this contract. `optimize` remains specialized for imported-addon
-search; `explain` remains a pure diagnostic. Imported-roll improve stays typed
-unsupported/deferred until candidate-local roll identity is preserved through
-search.
+compose this contract. `optimize` is specialized for imported-build search
+with four explicit scopes: addons; addons plus attributes; addons plus
+attributes plus Ring1/Ring2/Medal gear; or addons plus attributes plus
+devotions with all gear fixed. Scope 1 is the default. `explain` remains a
+pure diagnostic. Imported-roll improve stays typed unsupported/deferred until
+candidate-local roll identity is preserved through search.
 
 ## Confidence admission
 
