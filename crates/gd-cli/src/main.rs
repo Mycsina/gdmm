@@ -799,8 +799,8 @@ enum Command {
         /// Optimize by DPS (default) or the six-scenario survival objective.
         #[arg(long, default_value = "dps")]
         objective: String,
-        /// Cumulative mutable scope: 1 addons, 2 adds attributes, 3 adds
-        /// Ring1/Ring2/Medal gear, 4 adds imported/manual devotions.
+        /// Mutable scope: 1 addons; 2 adds attributes; 3 adds only
+        /// Ring1/Ring2/Medal gear; 4 adds devotions with all gear fixed.
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=4))]
         scope: u8,
         /// Require at least one existing component or augment to be replaced.
@@ -4432,9 +4432,86 @@ fn render_report(report: &gd_search::bench::BenchReport) -> String {
     out
 }
 
-/// `optimize`: fix the spec's build (gear, skills, devotions,
-/// attributes) and search only the addon layer. The spec's roll seeds are
-/// honored under the imported roll mode; the report names the mode it used.
+/// Return the exact optimize domains for one of the four user-facing scopes.
+/// Scope 4 deliberately selects devotions instead of the scope-3 gear domain.
+fn optimize_scope_subsystems(scope: u8) -> BTreeSet<gd_model::build_policy::Subsystem> {
+    use gd_model::build_policy::Subsystem;
+
+    match scope {
+        1 => BTreeSet::from([Subsystem::Components, Subsystem::Augments]),
+        2 => BTreeSet::from([
+            Subsystem::Components,
+            Subsystem::Augments,
+            Subsystem::Attributes,
+        ]),
+        3 => BTreeSet::from([
+            Subsystem::Components,
+            Subsystem::Augments,
+            Subsystem::Attributes,
+            Subsystem::Gear,
+        ]),
+        4 => BTreeSet::from([
+            Subsystem::Components,
+            Subsystem::Augments,
+            Subsystem::Attributes,
+            Subsystem::Devotions,
+        ]),
+        _ => unreachable!("optimize scope is validated before domain selection"),
+    }
+}
+
+/// Scope 3's gear domain is limited to the two rings and medal. Every other
+/// scope keeps every gear base and affix frozen to the input build.
+fn optimize_scope_free_gear_slots(scope: u8) -> BTreeSet<gd_model::items::Slot> {
+    if scope == 3 {
+        BTreeSet::from([
+            gd_model::items::Slot::Ring1,
+            gd_model::items::Slot::Ring2,
+            gd_model::items::Slot::Medal,
+        ])
+    } else {
+        BTreeSet::new()
+    }
+}
+
+fn optimize_scope_user_policy(
+    scope: u8,
+    baseline: &gd_model::build_spec::Build,
+) -> gd_model::build_policy::UserPolicy {
+    use gd_model::build_policy::{SlotBaseState, SlotGearPolicy, Subsystem, subsystem_preset};
+
+    // subsystem_preset treats a selected Gear domain as all gear being free.
+    // Scope 3 is the only scope that selects Gear, so remove it while building
+    // the frozen preset and then free its explicitly bounded slots below.
+    let mut selected = optimize_scope_subsystems(scope);
+    selected.remove(&Subsystem::Gear);
+    let mut policy = subsystem_preset(&selected, baseline);
+    for slot in optimize_scope_free_gear_slots(scope) {
+        policy.gear.slots.insert(
+            slot.name().to_string(),
+            SlotGearPolicy {
+                base: SlotBaseState::Free,
+                required: None,
+            },
+        );
+    }
+    policy
+}
+
+fn optimize_scope_label(scope: u8) -> &'static str {
+    match scope {
+        1 => "addons",
+        2 => "addons+attributes",
+        3 => "addons+attributes+ring1/ring2/medal-gear",
+        4 => "addons+attributes+devotions",
+        _ => unreachable!("optimize scope is validated before labeling"),
+    }
+}
+
+/// `optimize`: fix the spec's build except for the domains selected by
+/// `--scope`; skills, mastery, and rotation remain fixed. The spec's roll
+/// seeds are honored under the imported roll mode; the report names the mode
+/// it used.
 #[allow(clippy::too_many_arguments)]
 fn optimize(
     game_dir: &std::path::Path,
@@ -4530,44 +4607,14 @@ fn optimize(
     if !(1..=4).contains(&scope) {
         bail!("--scope must be 1, 2, 3, or 4");
     }
-    use gd_model::build_policy::{
-        PolicyCompile, SlotBaseState, SlotGearPolicy, Subsystem, compile, subsystem_preset,
-    };
+    use gd_model::build_policy::{PolicyCompile, compile};
     let policy_trees: Vec<_> = trees
         .iter()
         .filter(|tree| tree.id == build.classes[0] || tree.id == build.classes[1])
         .cloned()
         .collect();
-    let mut phase_selected = BTreeSet::from([Subsystem::Components, Subsystem::Augments]);
-    if scope >= 2 {
-        phase_selected.insert(Subsystem::Attributes);
-    }
-    if scope >= 3 {
-        phase_selected.insert(Subsystem::Gear);
-    }
-    if scope >= 4 {
-        phase_selected.insert(Subsystem::Devotions);
-    }
-    // Gear scope 3 is intentionally limited to the two rings and medal. Start
-    // from the frozen preset, then free those canonical slots only.
-    let mut policy_selected = phase_selected.clone();
-    policy_selected.remove(&Subsystem::Gear);
-    let mut user_policy = subsystem_preset(&policy_selected, &build);
-    if scope >= 3 {
-        for slot in [
-            gd_model::items::Slot::Ring1,
-            gd_model::items::Slot::Ring2,
-            gd_model::items::Slot::Medal,
-        ] {
-            user_policy.gear.slots.insert(
-                slot.name().to_string(),
-                SlotGearPolicy {
-                    base: SlotBaseState::Free,
-                    required: None,
-                },
-            );
-        }
-    }
+    let phase_selected = optimize_scope_subsystems(scope);
+    let user_policy = optimize_scope_user_policy(scope, &build);
     let policy = compile(
         &user_policy,
         &PolicyCompile {
@@ -4687,16 +4734,10 @@ fn optimize(
         )
     );
     println!(
-        "optimize {} (scope {}: addons{}{}{}; skills/mastery/rotation fixed) budget {}s",
+        "optimize {} (scope {}: {}; skills/mastery/rotation fixed) budget {}s",
         spec_path.display(),
         scope,
-        if scope >= 2 { "+attributes" } else { "" },
-        if scope >= 3 {
-            "+ring1/ring2/medal-gear"
-        } else {
-            ""
-        },
-        if scope >= 4 { "+devotions" } else { "" },
+        optimize_scope_label(scope),
         seconds
     );
     println!(
@@ -14639,12 +14680,110 @@ mod tests {
         assert_eq!(trace, Some(PathBuf::from("/tmp/trace.json")));
     }
 
-    /// Real-data test (skipped when the game is not installed): optimize the
-    /// imported save under the showcase target. The gear paths must not
-    /// change (the addon layer is the only searchable dimension), the report
-    /// must exist, and the saved spec must parse as a build spec.
     #[test]
-    fn optimize_owner_spec_freezes_gear_and_saves_a_parsing_spec_live_data() {
+    fn optimize_scopes_have_exact_domains_and_labels() {
+        use gd_model::build_policy::Subsystem;
+        use gd_model::items::Slot;
+
+        let addon_domains = BTreeSet::from([Subsystem::Components, Subsystem::Augments]);
+        let ring_medal = BTreeSet::from([Slot::Ring1, Slot::Ring2, Slot::Medal]);
+        let cases = [
+            (1, addon_domains.clone(), BTreeSet::new(), "addons"),
+            (
+                2,
+                BTreeSet::from([
+                    Subsystem::Components,
+                    Subsystem::Augments,
+                    Subsystem::Attributes,
+                ]),
+                BTreeSet::new(),
+                "addons+attributes",
+            ),
+            (
+                3,
+                BTreeSet::from([
+                    Subsystem::Components,
+                    Subsystem::Augments,
+                    Subsystem::Attributes,
+                    Subsystem::Gear,
+                ]),
+                ring_medal.clone(),
+                "addons+attributes+ring1/ring2/medal-gear",
+            ),
+            (
+                4,
+                BTreeSet::from([
+                    Subsystem::Components,
+                    Subsystem::Augments,
+                    Subsystem::Attributes,
+                    Subsystem::Devotions,
+                ]),
+                BTreeSet::new(),
+                "addons+attributes+devotions",
+            ),
+        ];
+        for (scope, domains, free_slots, label) in cases {
+            assert_eq!(optimize_scope_subsystems(scope), domains, "scope {scope}");
+            assert_eq!(
+                optimize_scope_free_gear_slots(scope),
+                free_slots,
+                "scope {scope} free gear"
+            );
+            assert_eq!(optimize_scope_label(scope), label, "scope {scope} label");
+        }
+        assert!(optimize_scope_subsystems(4).contains(&Subsystem::Devotions));
+        assert!(!optimize_scope_subsystems(4).contains(&Subsystem::Gear));
+    }
+
+    #[test]
+    fn optimize_scope_policy_freezes_or_frees_only_declared_domains() {
+        use gd_model::build_policy::{AttributePolicy, SlotBaseState};
+        use gd_model::items::{SLOTS, Slot};
+
+        let baseline = gd_model::build_spec::Build::default();
+        let free_gear = BTreeSet::from([Slot::Ring1, Slot::Ring2, Slot::Medal]);
+        for scope in 1..=4 {
+            let policy = optimize_scope_user_policy(scope, &baseline);
+            assert!(
+                policy.components.frozen.is_empty(),
+                "scope {scope} components"
+            );
+            assert!(policy.augments.frozen.is_empty(), "scope {scope} augments");
+            assert_eq!(
+                policy.attributes,
+                if scope == 1 {
+                    AttributePolicy::FrozenToBaseline
+                } else {
+                    AttributePolicy::Free
+                },
+                "scope {scope} attributes"
+            );
+            assert_eq!(
+                policy.devotions.frozen_to_baseline,
+                scope != 4,
+                "scope {scope} devotions"
+            );
+            for slot in SLOTS {
+                let expected = if scope == 3 && free_gear.contains(&slot) {
+                    SlotBaseState::Free
+                } else {
+                    SlotBaseState::BaseAndAffixesFrozen
+                };
+                assert_eq!(
+                    policy.gear.slots.get(slot.name()).map(|slot| slot.base),
+                    Some(expected),
+                    "scope {scope} gear {}",
+                    slot.name()
+                );
+            }
+        }
+    }
+
+    /// Real-data test (skipped when the game is not installed): optimize the
+    /// imported save in scope 4. Devotions and addons are searchable, but all
+    /// gear bases and affixes must remain unchanged in the saved spec.
+    #[test]
+    fn optimize_scope4_freezes_gear_and_saves_a_parsing_spec_live_data() {
         let Some(game_dir) = default_game_dir() else {
             return;
         };
@@ -14687,7 +14826,7 @@ mod tests {
             Some("60,60,60,60,60,60,60,60,60,60"),
             80.0,
             "dps",
-            1,
+            4,
             false,
             None,
         )
@@ -14700,20 +14839,18 @@ mod tests {
             .and_then(|g| g.as_object())
             .expect("saved spec carries gear");
         for (slot, choice) in &before_gear {
-            let before_item = choice
-                .as_object()
-                .and_then(|c| c.get("item"))
-                .cloned()
-                .or_else(|| Some(choice.clone()).filter(|v| v.is_string()));
-            let after_item = after_gear.get(slot).and_then(|c| {
-                c.as_object()
-                    .and_then(|m| m.get("item").cloned())
-                    .or_else(|| c.as_str().map(serde_json::Value::from))
-            });
-            assert_eq!(
-                before_item, after_item,
-                "gear path of slot {slot} must not change in optimize mode"
-            );
+            let after_choice = after_gear
+                .get(slot)
+                .and_then(serde_json::Value::as_object)
+                .unwrap_or_else(|| panic!("saved spec lost gear slot {slot}"));
+            let before_choice = choice.as_object().unwrap();
+            for key in ["item", "prefix", "suffix"] {
+                assert_eq!(
+                    before_choice.get(key),
+                    after_choice.get(key),
+                    "gear {key} of slot {slot} must not change in scope 4"
+                );
+            }
         }
         // The saved spec still parses as a build spec (the full spec parser
         // — `load_init_build` only accepts `search --save` shapes, which
