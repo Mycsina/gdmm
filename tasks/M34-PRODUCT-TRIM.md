@@ -2,7 +2,7 @@
 
 ## Status
 
-REVIEWED — safe deletion pass; commit is ready for integration review.
+COMPLETE — safe deletion pass integrated and published on `main`.
 
 ## Preflight
 
@@ -43,3 +43,11 @@ REVIEWED — safe deletion pass; commit is ready for integration review.
   --workspace`; `cargo test -p gd-cli --lib` (61 passed); `cargo test -p gd-cli
   --bin gd-cli --no-run`; focused CLI binary tests (2 passed); and
   `git diff --check`.
+
+## Handoff
+
+- Impact classes: INTERACTION, EVIDENCE, SEARCH_PERF (build surface only).
+- Production semantics and evaluator identity are unchanged.
+- The isolated branch is integrated into `main`; the published remote matches
+  the integrated tree.
+- Recommendation: MERGE completed; no further M34 work remains.

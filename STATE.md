@@ -80,6 +80,12 @@ passives now retain chance-gated ADCTH source pairing. These `EVALUATION` and
 No current Steam Cloud save has equipped Ascended, so raw owner live-save E2E
 is unavailable and no live calibration is claimed.
 
+M34 completed the safe product trim. The obsolete v1 full-database pool,
+unreferenced prototype package, helper binaries, and helper script were removed
+after reachability checks; the fuzz corpus was already test-only. This removed
+10,602 lines without changing production semantics, evaluator identity, or
+evidence history. The trim task records the completed gates and handoff.
+
 The prior target absorption correction remains part of the semantic history:
 named target presets and survival scenarios use percentage points. The M32
 diagnostic records the historical M27 target's literal `0.7` without
