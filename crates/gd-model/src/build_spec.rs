@@ -31,6 +31,9 @@ pub struct GearChoice {
     /// prefix/suffix affix paths per slot
     pub prefix: HashMap<Slot, String>,
     pub suffix: HashMap<Slot, String>,
+    /// GDX3 Ascended bonus record per slot. This is a separate item layer,
+    /// not a prefix or suffix, and does not consume the item roll stream.
+    pub ascended: HashMap<Slot, String>,
     /// augment path per slot
     pub augment: HashMap<Slot, String>,
     /// component path per slot

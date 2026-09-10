@@ -96,12 +96,46 @@ impl SourceBonus {
     }
 }
 
+fn resolve_affix_source(ev: &Evaluator<'_>, path: &str) -> Option<SourceBonus> {
+    let (pool, idx) = if ev.items.affix_by_path.is_empty() {
+        ev.items
+            .prefixes
+            .iter()
+            .position(|item| item.path == path)
+            .map(|idx| (Pool::Prefix, idx as u32))
+            .or_else(|| {
+                ev.items
+                    .suffixes
+                    .iter()
+                    .position(|item| item.path == path)
+                    .map(|idx| (Pool::Suffix, idx as u32))
+            })?
+    } else {
+        let &(pool, idx) = ev.items.affix_by_path.get(path)?;
+        (
+            if pool == 0 {
+                Pool::Prefix
+            } else {
+                Pool::Suffix
+            },
+            idx,
+        )
+    };
+    let affix = ev.find_affix(path)?;
+    Some(SourceBonus {
+        pool,
+        idx,
+        mastery: MasteryByClass::build(ev, affix.mastery_bonuses.iter().map(|(p, l)| (p, l))),
+    })
+}
+
 /// One slot's resolved sources in evaluation order: base item, prefix,
 /// suffix, augment, component.
 #[derive(Clone)]
 struct SlotSources {
     item: Option<SourceBonus>,
     affixes: [Option<SourceBonus>; 2],
+    ascended: Option<SourceBonus>,
     augment: Option<SourceBonus>,
     component: Option<SourceBonus>,
 }
@@ -130,6 +164,7 @@ struct GearSourcesKey {
     items: Vec<Option<String>>,
     prefix: Vec<Option<String>>,
     suffix: Vec<Option<String>>,
+    ascended: Vec<Option<String>>,
     augment: Vec<Option<String>>,
     component: Vec<Option<String>>,
     relic_bonus: Option<String>,
@@ -151,6 +186,7 @@ impl GearSourcesKey {
             items: slots_vec(&build.gear.items),
             prefix: slots_vec(&build.gear.prefix),
             suffix: slots_vec(&build.gear.suffix),
+            ascended: slots_vec(&build.gear.ascended),
             augment: slots_vec(&build.gear.augment),
             component: slots_vec(&build.gear.component),
             relic_bonus: build.gear.relic_bonus.clone(),
@@ -163,6 +199,7 @@ impl GearSourcesKey {
             build.gear.items.get(slot).hash(&mut hasher);
             build.gear.prefix.get(slot).hash(&mut hasher);
             build.gear.suffix.get(slot).hash(&mut hasher);
+            build.gear.ascended.get(slot).hash(&mut hasher);
             build.gear.augment.get(slot).hash(&mut hasher);
             build.gear.component.get(slot).hash(&mut hasher);
         }
@@ -191,6 +228,7 @@ impl GearSourcesKey {
         same(&self.items, &build.gear.items)
             && same(&self.prefix, &build.gear.prefix)
             && same(&self.suffix, &build.gear.suffix)
+            && same(&self.ascended, &build.gear.ascended)
             && same(&self.augment, &build.gear.augment)
             && same(&self.component, &build.gear.component)
             && self.relic_bonus == build.gear.relic_bonus
@@ -206,6 +244,7 @@ impl GearBonusSources {
             let mut entry = SlotSources {
                 item: None,
                 affixes: [None, None],
+                ascended: None,
                 augment: None,
                 component: None,
             };
@@ -237,45 +276,11 @@ impl GearBonusSources {
                             break;
                         }
                         if let Some(affix_path) = affix_map.get(slot) {
-                            // Mirror find_affix: indexed when available,
-                            // linear scan over the pools otherwise.
-                            let resolved = if ev.items.affix_by_path.is_empty() {
-                                ev.items
-                                    .prefixes
-                                    .iter()
-                                    .position(|a| a.path == *affix_path)
-                                    .map(|idx| (Pool::Prefix, idx as u32))
-                                    .or_else(|| {
-                                        ev.items
-                                            .suffixes
-                                            .iter()
-                                            .position(|a| a.path == *affix_path)
-                                            .map(|idx| (Pool::Suffix, idx as u32))
-                                    })
-                            } else {
-                                ev.items.affix_by_path.get(affix_path.as_str()).map(
-                                    |&(pool, idx)| {
-                                        if pool == 0 {
-                                            (Pool::Prefix, idx)
-                                        } else {
-                                            (Pool::Suffix, idx)
-                                        }
-                                    },
-                                )
-                            };
-                            if let Some((pool, idx)) = resolved
-                                && let Some(affix) = ev.find_affix(affix_path)
-                            {
-                                entry.affixes[ai] = Some(SourceBonus {
-                                    pool,
-                                    idx,
-                                    mastery: MasteryByClass::build(
-                                        ev,
-                                        affix.mastery_bonuses.iter().map(|(p, l)| (p, l)),
-                                    ),
-                                });
-                            }
+                            entry.affixes[ai] = resolve_affix_source(ev, affix_path);
                         }
+                    }
+                    if let Some(path) = build.gear.ascended.get(slot) {
+                        entry.ascended = resolve_affix_source(ev, path);
                     }
                 }
                 if let Some(augment_path) = build.gear.augment.get(slot) {
@@ -392,6 +397,9 @@ impl GearBonusSources {
                 bonus = bonus.saturating_add(self.source_bonus(ev, src, tree_ctx, skill_path));
             }
             for src in slot.affixes.iter().flatten() {
+                bonus = bonus.saturating_add(self.source_bonus(ev, src, tree_ctx, skill_path));
+            }
+            if let Some(src) = &slot.ascended {
                 bonus = bonus.saturating_add(self.source_bonus(ev, src, tree_ctx, skill_path));
             }
             if let Some(src) = &slot.augment {

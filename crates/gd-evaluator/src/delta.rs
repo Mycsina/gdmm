@@ -317,6 +317,11 @@ impl<'a> BuildDelta<'a> {
         self.dirty.gear = true;
     }
 
+    pub fn set_gear_ascended(&mut self, slot: Slot, path: Option<String>) {
+        Self::set_map_entry(&mut self.build.gear.ascended, slot, path);
+        self.dirty.gear = true;
+    }
+
     pub fn set_gear_augment(&mut self, slot: Slot, path: Option<String>) {
         Self::set_map_entry(&mut self.build.gear.augment, slot, path);
         self.dirty.gear = true;
@@ -704,6 +709,12 @@ impl<'a> BuildDelta<'a> {
                     add_pairs(&mut map, &affix.skill_bonuses);
                     add_pairs(&mut map, &affix.mastery_bonuses);
                 }
+            }
+            if let Some(path) = build.gear.ascended.get(slot)
+                && let Some(affix) = ev.items.prefixes.iter().find(|item| item.path == *path)
+            {
+                add_pairs(&mut map, &affix.skill_bonuses);
+                add_pairs(&mut map, &affix.mastery_bonuses);
             }
             if let Some(path) = build.gear.augment.get(slot)
                 && let Some(augment) = ev.items.augments.iter().find(|a| a.path == *path)

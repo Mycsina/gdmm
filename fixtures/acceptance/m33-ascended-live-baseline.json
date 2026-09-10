@@ -1,0 +1,21 @@
+{
+  "level": 100,
+  "classes": [2, 5],
+  "mastery": [50, 50],
+  "attributes": [109, 0, 0],
+  "skills": {
+    "records/skills/playerclass02/grenado1.dbr": 16
+  },
+  "devotions": [],
+  "gear": {
+    "Head": {
+      "item": "records/items/upgraded/gearhead/d013_head.dbr"
+    }
+  },
+  "main_skill": "records/skills/playerclass02/grenado1.dbr",
+  "weapon_swap": "single",
+  "enemy_resists": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+  "enemy_da": 0.0,
+  "enemy_armor": 0.0,
+  "enemy_absorption": 0.0
+}

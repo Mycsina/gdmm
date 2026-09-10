@@ -150,11 +150,12 @@ pub enum ViolationCode {
     /// `LootRandomizerTable` whose family matches the item's slot/type
     /// reaches this affix leaf.
     AffixInapplicable,
-    /// An Ascended affix is attached to a base item it cannot roll on. The
+    /// An Ascended bonus is missing, placed in prefix/suffix, or attached to
+    /// a base item it cannot roll on. The
     /// ascending tables encode the tier: mastery affixes from the
-    /// "Rare / Epic / Legendary" tables roll only on rare items (incl.
-    /// monster infrequents), the "Common" tables only on common/magical
-    /// items, and the shared offense/defense tables on anything.
+    /// "Rare / Epic / Legendary" tables roll on that item group, the
+    /// "Common" tables only on common/magical items, and the shared
+    /// offense/defense tables on either group.
     AscendedAffixInapplicable,
     /// A selected relic completion bonus is not a parsed completion leaf.
     UnknownRelicBonus,
@@ -772,6 +773,7 @@ impl<'a> BuildValidator<'a> {
         for (label, map) in [
             ("prefix", &build.gear.prefix),
             ("suffix", &build.gear.suffix),
+            ("ascended", &build.gear.ascended),
             ("augment", &build.gear.augment),
             ("component", &build.gear.component),
         ] {
@@ -894,47 +896,74 @@ impl<'a> BuildValidator<'a> {
         )]
     }
 
-    /// Ascended affixes may only sit on base items their ascending table
-    /// tier allows: "Rare / Epic / Legendary" tables on rare items (incl.
-    /// monster infrequents), "Common" tables on common/magical items, and
-    /// the undescribed offense/defense tables on anything. Ascended affixes
-    /// are a Fangs of Asterkarn / Ascendant-mode mechanic; the optimizer's
-    /// default difficulty is Ascendant, which is the only context in which
-    /// they can be acquired.
+    /// Ascended bonuses are a dedicated third-affix layer. Their ascending
+    /// table determines the eligible item family and slot.
     fn check_ascended_affixes(&self, out: &mut Vec<BuildViolation>, build: &Build) {
         for (label, selections) in [
             ("prefix", &build.gear.prefix),
             ("suffix", &build.gear.suffix),
         ] {
             for (slot, path) in selections {
-                if path.is_empty() {
-                    continue;
-                }
-                let Some(base) = build
-                    .gear
-                    .items
-                    .get(slot)
-                    .and_then(|base_path| self.items.by_path.get(base_path))
-                    .and_then(|&id| self.items.items.get(id as usize))
-                else {
-                    continue; // UnknownItem / AddonOnEmptySlot fire elsewhere.
-                };
-                if !items::ascended_affix_allowed_on(self.items, path, base) {
-                    let tier = items::affix_ascended_tier(self.items, path);
+                if items::affix_ascended_tier(self.items, path).is_some() {
                     out.push(violation(
                         Severity::Error,
                         ViolationCode::AscendedAffixInapplicable,
                         format!(
-                            "{label} {path} is an Ascended affix whose ascending tables \
-                             restrict it to {} items, but it is attached to {} ({:?}); \
-                             Ascended affixes are a Fangs of Asterkarn / Ascendant-mode \
-                             mechanic",
-                            tier.map(|t| t.label()).unwrap_or("?"),
-                            base.name,
-                            base.classification,
+                            "Ascended bonus {path} is stored as {label} in {}; use the \
+                             dedicated ascended field",
+                            slot.name(),
                         ),
                     ));
                 }
+            }
+        }
+        for (slot, path) in &build.gear.ascended {
+            if path.is_empty() {
+                continue;
+            }
+            let tier = items::affix_ascended_tier(self.items, path);
+            let affix = self.items.prefixes.iter().find(|item| item.path == *path);
+            if tier.is_none() || affix.is_none() {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::AscendedAffixInapplicable,
+                    format!("unknown Ascended bonus record {path:?}"),
+                ));
+                continue;
+            }
+            let Some(base) = build
+                .gear
+                .items
+                .get(slot)
+                .and_then(|base_path| self.items.by_path.get(base_path))
+                .and_then(|&id| self.items.items.get(id as usize))
+            else {
+                continue; // UnknownItem / AddonOnEmptySlot fire elsewhere.
+            };
+            if !items::ascended_affix_allowed_on(self.items, path, base) {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::AscendedAffixInapplicable,
+                    format!(
+                        "Ascended bonus {path} from the {} pool cannot roll on {} ({:?}) in {}",
+                        tier.expect("checked above").label(),
+                        base.name,
+                        base.classification,
+                        slot.name(),
+                    ),
+                ));
+            }
+            if affix.expect("checked above").reqs[0] > build.level {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::AffixLevelRequirement,
+                    format!(
+                        "Ascended bonus {} requires level {}, but the build is level {}",
+                        path,
+                        affix.expect("checked above").reqs[0],
+                        build.level
+                    ),
+                ));
             }
         }
     }
@@ -1957,10 +1986,18 @@ mod tests {
             .insert(t2.to_string(), vec![asc_t2.to_string()]);
         db.ascended_tables.insert(
             t1.to_string(),
-            crate::items::AscendedTier::RareEpicLegendary,
+            crate::items::AscendedTableRule {
+                tier: crate::items::AscendedTier::RareEpicLegendary,
+                families: vec![crate::items::AscendedFamily::Armor],
+            },
         );
-        db.ascended_tables
-            .insert(t2.to_string(), crate::items::AscendedTier::Common);
+        db.ascended_tables.insert(
+            t2.to_string(),
+            crate::items::AscendedTableRule {
+                tier: crate::items::AscendedTier::Common,
+                families: vec![crate::items::AscendedFamily::Armor],
+            },
+        );
         // A Rare (monster infrequent) head: tier-1 legal, tier-2 illegal.
         if let Some(head) = db.items.iter_mut().find(|it| it.path == "head-a") {
             head.classification = Classification::Rare;
@@ -1969,12 +2006,12 @@ mod tests {
         let val = validator(&trees, &db, &cons);
         let mut rare = clean_build();
         rare.gear.items.insert(Slot::Head, "head-a".to_string());
-        rare.gear.prefix.insert(Slot::Head, asc_t1.to_string());
+        rare.gear.ascended.insert(Slot::Head, asc_t1.to_string());
         assert!(
             !codes(&rare, &val).contains(&ViolationCode::AscendedAffixInapplicable),
             "tier-1 ascended affix is legal on a rare item"
         );
-        rare.gear.prefix.insert(Slot::Head, asc_t2.to_string());
+        rare.gear.ascended.insert(Slot::Head, asc_t2.to_string());
         assert!(
             codes(&rare, &val).contains(&ViolationCode::AscendedAffixInapplicable),
             "tier-2 ascended affix must not roll on a rare item"
@@ -1989,14 +2026,21 @@ mod tests {
         let val = validator(&trees, &db, &cons);
         let mut magical = clean_build();
         magical.gear.items.insert(Slot::Head, "head-a".to_string());
-        magical.gear.prefix.insert(Slot::Head, asc_t1.to_string());
-        magical.gear.suffix.insert(Slot::Head, asc_t2.to_string());
+        magical.gear.ascended.insert(Slot::Head, asc_t1.to_string());
         let m = codes(&magical, &val);
         assert!(
             m.contains(&ViolationCode::AscendedAffixInapplicable),
             "{m:?}"
         );
         assert!(!m.contains(&ViolationCode::AffixOnFixedItem));
+
+        magical.gear.ascended.insert(Slot::Head, asc_t2.to_string());
+        magical.gear.prefix.insert(Slot::Head, asc_t1.to_string());
+        let m = codes(&magical, &val);
+        assert!(
+            m.contains(&ViolationCode::AscendedAffixInapplicable),
+            "an Ascended leaf in the ordinary prefix field must fail: {m:?}"
+        );
     }
 
     #[test]

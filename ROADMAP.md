@@ -58,12 +58,19 @@ disposition is `CONFIDENCE`, `PERSISTENCE`, and `EVIDENCE`; it does not change
 evaluator formulas, numeric ranking, legality, policy, search strategy, or
 archive dominance.
 
-Separately, the target absorption contract was corrected from fractional
-literals to percentage points for named target presets and survival scenarios.
-That is an `EVALUATION` change: `EVALUATOR_SEMANTIC_VERSION` is now `v10`, and
-identical evaluations using those named presets can produce different numbers.
-The M32 diagnostic records the historical M27 target's literal `0.7` without
-normalizing it.
+M33 added the dedicated v11 Ascended gear field across legality, policy,
+evaluation, persistence, search preservation, session mutation, and CLI views.
+Static survival now consumes modeled static-proc healing, chance-gated ADCTH on
+permanent grants retains source pairing, and equal survival vectors use DPS as
+their last tie-break. These semantic changes use evaluator version `v11`.
+Ordinary search does not generate Ascended bonuses, and the unverified
+transfer-stash second two-handed field remains fail-closed metadata.
+No current Steam Cloud save has equipped Ascended, so raw owner live-save E2E
+is unavailable and no live calibration is claimed.
+
+The earlier target absorption correction remains current: named target presets
+and survival scenarios use percentage points. The M32 diagnostic keeps the
+historical M27 target's literal `0.7` as source context.
 
 ## Current data identity
 

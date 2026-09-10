@@ -548,6 +548,12 @@ fn structural_delta(
         &current.gear.suffix,
         &candidate.gear.suffix,
     );
+    add_map(
+        &mut gear_affixes,
+        "ascended",
+        &current.gear.ascended,
+        &candidate.gear.ascended,
+    );
 
     let mut components = Vec::new();
     add_map(

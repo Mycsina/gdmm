@@ -844,6 +844,12 @@ pub fn check_equip_order(
         .iter()
         .map(|(s, p)| (*s, p.clone()))
         .collect();
+    let mut ascended: Vec<(Slot, String)> = build
+        .gear
+        .ascended
+        .iter()
+        .map(|(&slot, path)| (slot, path.clone()))
+        .collect();
     let mut augment: Vec<(Slot, String)> = build
         .gear
         .augment
@@ -860,11 +866,13 @@ pub fn check_equip_order(
     shuffle(&mut rng, &mut items);
     shuffle(&mut rng, &mut prefix);
     shuffle(&mut rng, &mut suffix);
+    shuffle(&mut rng, &mut ascended);
     shuffle(&mut rng, &mut augment);
     shuffle(&mut rng, &mut component);
     shuffled.gear.items = items.into_iter().collect();
     shuffled.gear.prefix = prefix.into_iter().collect();
     shuffled.gear.suffix = suffix.into_iter().collect();
+    shuffled.gear.ascended = ascended.into_iter().collect();
     shuffled.gear.augment = augment.into_iter().collect();
     shuffled.gear.component = component.into_iter().collect();
     let h1 = ctx.ev.build_hash(build);

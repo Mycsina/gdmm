@@ -21,3 +21,6 @@ gd-rotation = { path = "../gd-rotation" }
 gd-survival = { path = "../gd-survival" }
 gd-session = { path = "../gd-session" }
 signal-hook = "0.3"
+
+[dev-dependencies]
+gd-model = { path = "../gd-model", features = ["test-fixtures"] }

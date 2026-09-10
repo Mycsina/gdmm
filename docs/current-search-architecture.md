@@ -165,11 +165,14 @@ Changing one of those records removes that slot's seed before evaluation, so
 the changed slot uses nominal values. Addon-only changes preserve its seed.
 The normalized build is also the basis for the optimize report and saved spec.
 
-The save importer can expose a separate `ascended` affix field, but `Build`
-does not model that field. The build-spec parser rejects an unsupported
-`ascended` gear key, and `build_affix_pools` excludes Ascended leaves from
-ordinary loot-randomizer choices. Optimize therefore fails closed on a
-separate imported Ascended bonus and never invents one during search.
+The save importer exposes a dedicated `ascended` affix field on each equipped
+item, and `Build` preserves it separately from ordinary prefix and suffix
+choices. Central validation checks the leaf's installed-data tier, family,
+level, and base compatibility. `build_affix_pools` excludes Ascended leaves
+from ordinary loot-randomizer choices, so optimize preserves an imported
+Ascended bonus and never invents one during search. The transfer-stash-only
+second two-handed field remains physical metadata and fails closed at
+evaluation.
 
 OptimizeRank orders the evaluator's six deterministic no-heal scenarios and
 the sustain-per-second vector before the normal `RankKey` tie-break. It is a
@@ -793,7 +796,7 @@ P0-C fixed the evaluator cache identity problem. `EvalIdentity` includes the
 roll mode, actual imported slot rolls, and game-data fingerprint
 (`crates/gd-evaluator/src/cache.rs`). Every evaluator cache key also mixes
 the evaluator semantic fingerprint, currently
-`gd-evaluator-semantics-2026-08-14-v2`
+`gd-evaluator-semantics-2026-09-09-v11`
 (`crates/gd-evaluator/src/hashes.rs`). Cache hits compare the full
 identity and exact signatures, so a different roll, data fingerprint, or
 semantic version produces a miss rather than a stale result. The separate

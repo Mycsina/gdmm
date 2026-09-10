@@ -3095,7 +3095,10 @@ mod tests {
         );
         db.ascended_tables.insert(
             "lootrandomizer_accessory_ascended".to_string(),
-            gd_model::items::AscendedTier::RareEpicLegendary,
+            gd_model::items::AscendedTableRule {
+                tier: gd_model::items::AscendedTier::RareEpicLegendary,
+                families: vec![gd_model::items::AscendedFamily::Accessory],
+            },
         );
         let model = crate::bench::SyntheticModel {
             vocab,

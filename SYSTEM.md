@@ -87,6 +87,12 @@ The complete canonical build state consumed by validators/evaluators/search.
 
 Build identity is structural and target-independent.
 
+Equipped gear keeps its base item, ordinary prefix and suffix, dedicated GDX3
+Ascended bonus, components, augments, relic completion bonus, and imported roll
+identity as separate canonical fields. The transfer-stash-only second
+two-handed Ascended field remains physical inventory metadata until game
+evidence defines its selection rule.
+
 Search strategies may use private partial representations internally, but they must cross the evaluator/archive boundary as an ordinary Build.
 
 ### 2.5 GameLegality

@@ -84,6 +84,7 @@ pub enum StateDisposition {
 pub struct SlotDisposition {
     pub prefix: StateDisposition,
     pub suffix: StateDisposition,
+    pub ascended: StateDisposition,
     pub component: StateDisposition,
     pub augment: StateDisposition,
     pub rolls: StateDisposition,
@@ -477,6 +478,7 @@ impl<B: FeasibilityBackend> ConstraintKernel<B> {
         if !request.baseline.gear.items.contains_key(&Slot::OffHand) {
             let has_offhand_state = request.baseline.gear.prefix.contains_key(&Slot::OffHand)
                 || request.baseline.gear.suffix.contains_key(&Slot::OffHand)
+                || request.baseline.gear.ascended.contains_key(&Slot::OffHand)
                 || request.baseline.gear.component.contains_key(&Slot::OffHand)
                 || request.baseline.gear.augment.contains_key(&Slot::OffHand)
                 || request
@@ -1449,6 +1451,17 @@ fn reject_unsupported(request: &Layer1ServiceRequest<'_>) -> Result<(), Layer1Er
                 });
             }
         }
+        for (&slot, expected) in &policy.gear.ascended {
+            if request.template.gear.ascended.get(&slot) != expected.as_ref() {
+                return Err(Layer1Error::InvalidRequest {
+                    code: "POLICY_TEMPLATE_MISMATCH",
+                    message: format!(
+                        "frozen Ascended bonus in {} differs from template",
+                        slot.name()
+                    ),
+                });
+            }
+        }
         for (&slot, expected) in &policy.components.frozen {
             if request.template.gear.component.get(&slot) != expected.as_ref() {
                 return Err(Layer1Error::InvalidRequest {
@@ -1538,10 +1551,16 @@ fn filter_fixed_addons(
     };
     let prefix = policy.gear.prefix.get(&slot);
     let suffix = policy.gear.suffix.get(&slot);
+    let ascended = policy.gear.ascended.get(&slot);
     let component = policy.components.frozen.get(&slot);
     let augment = policy.augments.frozen.get(&slot);
     if slot == Slot::OffHand && candidates.is_empty() {
-        if prefix.is_some() || suffix.is_some() || component.is_some() || augment.is_some() {
+        if prefix.is_some()
+            || suffix.is_some()
+            || ascended.is_some()
+            || component.is_some()
+            || augment.is_some()
+        {
             return Err(Layer1Error::UnsupportedPolicy {
                 code: "EMPTY_OFFHAND_ADDON_PIN",
                 message: "an absent offhand cannot preserve an affix, component, or augment".into(),
@@ -1591,8 +1610,17 @@ fn filter_fixed_addons(
             })?;
             Ok(addon.reqs[0] <= request.character.level && items::addon_matches_item(addon, item))
         };
+        let ascended_ok = match ascended {
+            None | Some(None) => true,
+            Some(Some(path)) => request.evaluator.find_affix(path).is_some_and(|affix| {
+                affix.reqs[0] <= request.character.level
+                    && items::affix_ascended_tier(request.evaluator.items, path).is_some()
+                    && items::ascended_affix_allowed_on(request.evaluator.items, path, item)
+            }),
+        };
         if !affix_ok(prefix, true)?
             || !affix_ok(suffix, false)?
+            || !ascended_ok
             || !addon_ok(component, "component")?
             || !addon_ok(augment, "augment")?
         {
@@ -1635,11 +1663,15 @@ fn add_fixed_state_resistances(
                 });
         let keep_prefix = fully_frozen || policy.is_some_and(|p| p.gear.prefix.contains_key(&slot));
         let keep_suffix = fully_frozen || policy.is_some_and(|p| p.gear.suffix.contains_key(&slot));
+        let keep_ascended =
+            fully_frozen || policy.is_some_and(|p| p.gear.ascended.contains_key(&slot));
         let keep_component =
             fully_frozen || policy.is_some_and(|p| p.components.frozen.contains_key(&slot));
         let keep_augment =
             fully_frozen || policy.is_some_and(|p| p.augments.frozen.contains_key(&slot));
-        if !base_fixed && !(keep_prefix || keep_suffix || keep_component || keep_augment) {
+        if !base_fixed
+            && !(keep_prefix || keep_suffix || keep_ascended || keep_component || keep_augment)
+        {
             continue;
         }
         if keep_prefix {
@@ -1658,6 +1690,15 @@ fn add_fixed_state_resistances(
                 slot,
                 request.template.gear.suffix.get(&slot),
                 "suffix",
+            )?;
+        }
+        if keep_ascended {
+            add_optional_addon(
+                output,
+                request,
+                slot,
+                request.template.gear.ascended.get(&slot),
+                "ascended",
             )?;
         }
         if keep_component {
@@ -1710,7 +1751,7 @@ fn add_optional_addon(
 ) -> Result<(), Layer1Error> {
     let Some(path) = path else { return Ok(()) };
     let item = match kind {
-        "prefix" | "suffix" => request.evaluator.find_affix(path),
+        "prefix" | "suffix" | "ascended" => request.evaluator.find_affix(path),
         "component" => request.evaluator.find_component(path),
         "augment" => request.evaluator.find_augment(path),
         _ => None,
@@ -1997,6 +2038,7 @@ fn translate_build(
             build.gear.items.remove(&slot);
             build.gear.prefix.remove(&slot);
             build.gear.suffix.remove(&slot);
+            build.gear.ascended.remove(&slot);
             build.gear.component.remove(&slot);
             build.gear.augment.remove(&slot);
             build
@@ -2007,6 +2049,7 @@ fn translate_build(
                 SlotDisposition {
                     prefix: StateDisposition::ClearedFree,
                     suffix: StateDisposition::ClearedFree,
+                    ascended: StateDisposition::ClearedFree,
                     component: StateDisposition::ClearedFree,
                     augment: StateDisposition::ClearedFree,
                     rolls: StateDisposition::ClearedFree,
@@ -2027,6 +2070,10 @@ fn translate_build(
             && request
                 .policy
                 .is_some_and(|p| p.gear.suffix.contains_key(&slot) || full_frozen);
+        let preserve_ascended = request.preserve_all.contains(&slot)
+            || request
+                .policy
+                .is_some_and(|p| p.gear.ascended.contains_key(&slot) || full_frozen);
         let preserve_component = full_frozen
             || request
                 .policy
@@ -2042,6 +2089,7 @@ fn translate_build(
                 SlotDisposition {
                     prefix: StateDisposition::PreservedFrozen,
                     suffix: StateDisposition::PreservedFrozen,
+                    ascended: StateDisposition::PreservedFrozen,
                     component: StateDisposition::PreservedFrozen,
                     augment: StateDisposition::PreservedFrozen,
                     rolls: StateDisposition::PreservedFrozen,
@@ -2054,6 +2102,9 @@ fn translate_build(
             }
             if !preserve_suffix {
                 build.gear.suffix.remove(&slot);
+            }
+            if !preserve_ascended {
+                build.gear.ascended.remove(&slot);
             }
             if !preserve_augment {
                 build.gear.augment.remove(&slot);
@@ -2086,6 +2137,11 @@ fn translate_build(
                         StateDisposition::ClearedFree
                     },
                     suffix: if preserve_suffix {
+                        StateDisposition::PreservedIndependentlyFrozen
+                    } else {
+                        StateDisposition::ClearedFree
+                    },
+                    ascended: if preserve_ascended {
                         StateDisposition::PreservedIndependentlyFrozen
                     } else {
                         StateDisposition::ClearedFree
@@ -2869,6 +2925,7 @@ mod tests {
         let mut template = fixture.template.clone();
         template.gear.prefix.insert(Slot::Chest, "p".into());
         template.gear.suffix.insert(Slot::Chest, "s".into());
+        template.gear.ascended.insert(Slot::Chest, "x".into());
         template.gear.component.insert(Slot::Chest, "c".into());
         template.gear.augment.insert(Slot::Chest, "a".into());
 
@@ -2879,11 +2936,13 @@ mod tests {
         );
         policy.gear.prefix.insert(Slot::Chest, Some("p".into()));
         policy.gear.suffix.insert(Slot::Chest, Some("s".into()));
+        policy.gear.ascended.insert(Slot::Chest, Some("x".into()));
         let mut base_affixes = make_request(fixture);
         base_affixes.template = template.clone();
         base_affixes.policy = Some(&policy);
         let (build, state) = translate_build(&base_affixes, &assignment).unwrap();
         assert_eq!(build.gear.prefix.get(&Slot::Chest), Some(&"p".into()));
+        assert_eq!(build.gear.ascended.get(&Slot::Chest), Some(&"x".into()));
         assert!(build.gear.component.get(&Slot::Chest).is_none());
         assert_eq!(
             state.slots[&Slot::Chest].prefix,
@@ -2907,18 +2966,27 @@ mod tests {
             .gear
             .suffix
             .insert(Slot::Chest, Some("s".into()));
+        independent
+            .gear
+            .ascended
+            .insert(Slot::Chest, Some("x".into()));
         let mut independent_request = make_request(fixture);
         independent_request.template = template;
         independent_request.policy = Some(&independent);
         let (build, state) = translate_build(&independent_request, &assignment).unwrap();
         assert_eq!(build.gear.component.get(&Slot::Chest), Some(&"c".into()));
         assert_eq!(build.gear.augment.get(&Slot::Chest), Some(&"a".into()));
+        assert_eq!(build.gear.ascended.get(&Slot::Chest), Some(&"x".into()));
         assert_eq!(
             state.slots[&Slot::Chest].component,
             StateDisposition::PreservedIndependentlyFrozen
         );
         assert_eq!(
             state.slots[&Slot::Chest].prefix,
+            StateDisposition::PreservedIndependentlyFrozen
+        );
+        assert_eq!(
+            state.slots[&Slot::Chest].ascended,
             StateDisposition::PreservedIndependentlyFrozen
         );
     }

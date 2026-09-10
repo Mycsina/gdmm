@@ -291,6 +291,9 @@ pub fn affix_reachable(db: &ItemDb, affix_path: &str, is_prefix: bool, item: &It
     // Ascended affix leaves live outside the /prefix/ and /suffix/
     // directories and carry no slot marker; they are reachable as either.
     let ascended = affix_ascended_tier(db, affix_path).is_some();
+    if ascended {
+        return ascended_affix_allowed_on(db, affix_path, item);
+    }
     db.relic_bonus_tables.iter().any(|(table, leaves)| {
         if table.contains("/completionrelics/") {
             return false;
@@ -298,11 +301,9 @@ pub fn affix_reachable(db: &ItemDb, affix_path: &str, is_prefix: bool, item: &It
         if !leaves.iter().any(|leaf| leaf == affix_path) {
             return false;
         }
-        if !ascended {
-            let prefix = affix_path.contains("/prefix/");
-            if is_prefix != prefix {
-                return false;
-            }
+        let prefix = affix_path.contains("/prefix/");
+        if is_prefix != prefix {
+            return false;
         }
         table_affix_families(table.rsplit('/').next().unwrap_or(table))
             .iter()
@@ -1354,22 +1355,59 @@ pub struct SetRecord {
 /// * no description (the shared `*_offense` / `*_defense` tables) — plain
 ///   stat affixes that roll on anything.
 ///
-/// Within the model's rareness gate (Common, Magical, and Rare items roll
-/// affixes; a common base with affixes is the game's "magic" item) the tier
-/// rules read: Tier-1 on Rare items, Tier-2 on Common/Magical items, regular
-/// ascended on either. Affix records carry `lootRandomizerJitter = 0`
+/// The tier rules read: Tier-1 on Rare/Epic/Legendary/Set items, Tier-2 on
+/// Common/Magical items, and regular Ascended bonuses on either group.
+/// Affix records carry `lootRandomizerJitter = 0`
 /// for the Ascended leaves (verified in the installed data), so an Ascended
 /// affix's own stats never roll.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AscendedTier {
-    /// `FileDescription = "Rare / Epic / Legendary"` — mastery affixes for
-    /// rare (incl. monster infrequent) items.
+    /// `FileDescription = "Rare / Epic / Legendary"` — mastery bonuses for
+    /// rare (incl. monster infrequent), epic, legendary, and set items.
     RareEpicLegendary,
     /// `FileDescription = "Common"` — mastery affixes for common/magical
     /// items only.
     Common,
     /// Undescribed offense/defense tables — plain stats, any affixable item.
     Regular,
+}
+
+/// Item category named by an `ItemAscensionFormula` table field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AscendedFamily {
+    Accessory,
+    Armor,
+    Offhand,
+    OneHandMelee,
+    OneHandRanged,
+    Shield,
+    TwoHandMelee,
+    TwoHandRanged,
+}
+
+impl AscendedFamily {
+    fn from_formula_field(field: &str) -> Option<Self> {
+        let family = field
+            .strip_suffix("TablesAffix")
+            .or_else(|| field.strip_suffix("TablesMastery"))?;
+        Some(match family {
+            "accessory" => Self::Accessory,
+            "armor" => Self::Armor,
+            "offhand" => Self::Offhand,
+            "oneHandMelee" => Self::OneHandMelee,
+            "oneHandRanged" => Self::OneHandRanged,
+            "shield" => Self::Shield,
+            "twoHandMelee" => Self::TwoHandMelee,
+            "twoHandRanged" => Self::TwoHandRanged,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AscendedTableRule {
+    pub tier: AscendedTier,
+    pub families: Vec<AscendedFamily>,
 }
 
 impl AscendedTier {
@@ -1389,14 +1427,14 @@ impl AscendedTier {
 pub fn affix_ascended_tier(db: &ItemDb, affix_path: &str) -> Option<AscendedTier> {
     let mut tier: Option<AscendedTier> = None;
     for (table, leaves) in &db.relic_bonus_tables {
-        let Some(table_tier) = db.ascended_tables.get(table) else {
+        let Some(table_rule) = db.ascended_tables.get(table) else {
             continue;
         };
         if !leaves.iter().any(|leaf| leaf == affix_path) {
             continue;
         }
-        tier = Some(match (tier, table_tier) {
-            (None, t) => *t,
+        tier = Some(match (tier, table_rule.tier) {
+            (None, t) => t,
             (Some(AscendedTier::Common), _) => AscendedTier::Common,
             (_, AscendedTier::Common) => AscendedTier::Common,
             (Some(AscendedTier::RareEpicLegendary), _) => AscendedTier::RareEpicLegendary,
@@ -1411,14 +1449,75 @@ pub fn affix_ascended_tier(db: &ItemDb, affix_path: &str) -> Option<AscendedTier
 /// Non-ascended affixes are always allowed here (the Magical/Rare gate is
 /// enforced by the callers).
 pub fn ascended_affix_allowed_on(db: &ItemDb, affix_path: &str, item: &Item) -> bool {
-    match affix_ascended_tier(db, affix_path) {
-        None => true,
-        Some(AscendedTier::Regular) => true,
-        Some(AscendedTier::RareEpicLegendary) => item.classification == Classification::Rare,
-        Some(AscendedTier::Common) => matches!(
-            item.classification,
-            Classification::Common | Classification::Magical
+    let mut ascended = false;
+    for (table, leaves) in &db.relic_bonus_tables {
+        let Some(rule) = db.ascended_tables.get(table) else {
+            continue;
+        };
+        if !leaves.iter().any(|leaf| leaf == affix_path) {
+            continue;
+        }
+        ascended = true;
+        if ascended_tier_allows(rule.tier, item.classification)
+            && rule
+                .families
+                .iter()
+                .any(|family| ascended_family_applies_to_item(*family, item))
+        {
+            return true;
+        }
+    }
+    !ascended
+}
+
+fn ascended_tier_allows(tier: AscendedTier, classification: Classification) -> bool {
+    match tier {
+        AscendedTier::Regular => !matches!(classification, Classification::Other),
+        AscendedTier::RareEpicLegendary => matches!(
+            classification,
+            Classification::Rare
+                | Classification::Epic
+                | Classification::Legendary
+                | Classification::Set
         ),
+        AscendedTier::Common => {
+            matches!(
+                classification,
+                Classification::Common | Classification::Magical
+            )
+        }
+    }
+}
+
+fn ascended_family_applies_to_item(family: AscendedFamily, item: &Item) -> bool {
+    match family {
+        AscendedFamily::Accessory => matches!(
+            item.slot,
+            Slot::Amulet | Slot::Medal | Slot::Ring1 | Slot::Ring2
+        ),
+        AscendedFamily::Armor => matches!(
+            item.slot,
+            Slot::Head
+                | Slot::Shoulders
+                | Slot::Chest
+                | Slot::Hands
+                | Slot::Legs
+                | Slot::Waist
+                | Slot::Feet
+        ),
+        AscendedFamily::Offhand => item.type_name == "WeaponArmor_Offhand",
+        AscendedFamily::OneHandMelee => {
+            one_hand_weapon_kind(item) == Some(OneHandWeaponKind::Melee)
+        }
+        AscendedFamily::OneHandRanged => {
+            one_hand_weapon_kind(item) == Some(OneHandWeaponKind::Ranged)
+        }
+        AscendedFamily::Shield => item.type_name == "WeaponArmor_Shield",
+        AscendedFamily::TwoHandMelee => {
+            (item.type_name.starts_with("WeaponMelee_") && item.two_hand)
+                || item.type_name == "WeaponMagical_Staff"
+        }
+        AscendedFamily::TwoHandRanged => item.type_name == "WeaponHunting_Ranged2h",
     }
 }
 
@@ -1454,7 +1553,7 @@ pub struct ItemDb {
     /// Ascended loot-affix tables (path -> tier), per the table's
     /// `FileDescription`. The tier decides which base-item classifications an
     /// Ascended affix can roll on ([`ascended_affix_allowed_on`]).
-    pub ascended_tables: std::collections::HashMap<String, AscendedTier>,
+    pub ascended_tables: std::collections::HashMap<String, AscendedTableRule>,
     /// Set records by path.
     pub sets: std::collections::HashMap<String, SetRecord>,
     /// The parsed granted-skill database: every skill record
@@ -1766,11 +1865,9 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
             } else if rec.path.contains("/suffix/") {
                 db.suffixes.push(item);
             } else if rec.path.contains("/lootaffixes/ascended/") {
-                // Ascended affix leaves sit outside the /prefix/ and /suffix/
-                // directories (e.g. `ascended/mastery/playerclass05/a301a.dbr`)
-                // and carry no prefix/suffix marker of their own. The game
-                // places them in either affix slot (the Ascension Altar's
-                // prefix/suffix swap lists), so they enter both pools.
+                // Keep Ascended records in the shared lookup pools for now;
+                // canonical builds select them through `gear.ascended`, and
+                // validation rejects them in ordinary prefix/suffix fields.
                 db.prefixes.push(item.clone());
                 db.suffixes.push(item);
             }
@@ -1856,9 +1953,41 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 Some("Rare / Epic / Legendary") => AscendedTier::RareEpicLegendary,
                 _ => AscendedTier::Regular,
             };
-            db.ascended_tables.insert(rec.path.clone(), tier);
+            db.ascended_tables.insert(
+                rec.path.clone(),
+                AscendedTableRule {
+                    tier,
+                    families: Vec::new(),
+                },
+            );
         }
         db.relic_bonus_tables.insert(rec.path.clone(), leaves);
+    }
+
+    // ItemAscensionFormula assigns each randomizer table to an authored item
+    // category. This is the legality source; table filenames are descriptive
+    // only and shared tables can intentionally serve several categories.
+    for rec in store
+        .records
+        .values()
+        .filter(|record| record.type_name == "ItemAscensionFormula")
+    {
+        for field in &rec.fields {
+            let Some(family) = AscendedFamily::from_formula_field(&field.name) else {
+                continue;
+            };
+            for value in &field.values {
+                let FieldValue::Str(table) = value else {
+                    continue;
+                };
+                let Some(rule) = db.ascended_tables.get_mut(table) else {
+                    continue;
+                };
+                if !rule.families.contains(&family) {
+                    rule.families.push(family);
+                }
+            }
+        }
     }
 
     // Set records: records/items/lootsets/itemset_*.dbr
@@ -3527,10 +3656,12 @@ mod tests {
         let tier2 = "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery05b.dbr";
         let regular =
             "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_offense.dbr";
+        let weapon_regular = "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weapon1h_offense.dbr";
         let ordinary = "records/items/lootaffixes/prefix/prefixtables/prefixa01_armor_all.dbr";
         let asc_t1 = "records/items/lootaffixes/ascended/mastery/playerclass05/a301a.dbr";
         let asc_t2 = "records/items/lootaffixes/ascended/mastery/playerclass05/b301a.dbr";
         let asc_regular = "records/items/lootaffixes/ascended/ao301a.dbr";
+        let asc_weapon = "records/items/lootaffixes/ascended/ao308c.dbr";
         let normal = "records/items/lootaffixes/prefix/arm_pref.dbr";
         let store = store_with(vec![
             record(
@@ -3560,6 +3691,21 @@ mod tests {
                 vec![string_field("randomizerName1", normal)],
             ),
             record(
+                weapon_regular,
+                "LootRandomizerTable",
+                vec![string_field("randomizerName1", asc_weapon)],
+            ),
+            record(
+                "records/items/crafting/blueprints/ascension/test_formula.dbr",
+                "ItemAscensionFormula",
+                vec![
+                    string_field("armorTablesMastery", tier1),
+                    string_field("armorTablesMastery", tier2),
+                    string_field("armorTablesAffix", regular),
+                    string_field("oneHandMeleeTablesAffix", weapon_regular),
+                ],
+            ),
+            record(
                 asc_t1,
                 "LootRandomizer",
                 vec![field("characterLife", &[1.0])],
@@ -3579,6 +3725,11 @@ mod tests {
                 "LootRandomizer",
                 vec![field("characterLife", &[1.0])],
             ),
+            record(
+                asc_weapon,
+                "LootRandomizer",
+                vec![field("characterLife", &[1.0])],
+            ),
         ]);
         let mut vocab = crate::vocab::StatVocab::new();
         let db = build_item_db(&store, &mut vocab);
@@ -3593,6 +3744,10 @@ mod tests {
             Some(AscendedTier::Regular)
         );
         assert_eq!(affix_ascended_tier(&db, normal), None);
+        assert_eq!(
+            affix_ascended_tier(&db, asc_weapon),
+            Some(AscendedTier::Regular)
+        );
         // The ascended leaves enter both affix pools (they carry no
         // prefix/suffix directory marker).
         assert!(db.prefixes.iter().any(|a| a.path == asc_t1));
@@ -3600,16 +3755,22 @@ mod tests {
         assert!(db.prefixes.iter().any(|a| a.path == asc_t2));
         assert!(db.suffixes.iter().any(|a| a.path == asc_t2));
 
-        // Tier-1 mastery affix: rare items only.
+        // Tier-1 mastery bonus: rare, epic, legendary, and set items.
         let mut rare = gear_item("mi", "ArmorProtective_Head", Slot::Head, false);
         rare.classification = Classification::Rare;
         let mut magical = gear_item("magic", "ArmorProtective_Head", Slot::Head, false);
         magical.classification = Classification::Magical;
         let mut epic = gear_item("epic", "ArmorProtective_Head", Slot::Head, false);
         epic.classification = Classification::Epic;
+        let mut legendary = gear_item("legendary", "ArmorProtective_Head", Slot::Head, false);
+        legendary.classification = Classification::Legendary;
+        let mut set = gear_item("set", "ArmorProtective_Head", Slot::Head, false);
+        set.classification = Classification::Set;
         assert!(ascended_affix_allowed_on(&db, asc_t1, &rare));
         assert!(!ascended_affix_allowed_on(&db, asc_t1, &magical));
-        assert!(!ascended_affix_allowed_on(&db, asc_t1, &epic));
+        assert!(ascended_affix_allowed_on(&db, asc_t1, &epic));
+        assert!(ascended_affix_allowed_on(&db, asc_t1, &legendary));
+        assert!(ascended_affix_allowed_on(&db, asc_t1, &set));
         // Tier-2 mastery affix: common/magical items only.
         let mut common = gear_item("common", "ArmorProtective_Head", Slot::Head, false);
         common.classification = Classification::Common;
@@ -3620,6 +3781,14 @@ mod tests {
         // Regular ascended affixes roll on anything affixable.
         assert!(ascended_affix_allowed_on(&db, asc_regular, &magical));
         assert!(ascended_affix_allowed_on(&db, asc_regular, &rare));
+        let mut other = gear_item("other", "ArmorProtective_Head", Slot::Head, false);
+        other.classification = Classification::Other;
+        assert!(!ascended_affix_allowed_on(&db, asc_regular, &other));
+        let sword = gear_item("sword", "WeaponMelee_Sword", Slot::MainHand, false);
+        assert!(ascended_affix_allowed_on(&db, asc_weapon, &sword));
+        assert!(affix_reachable(&db, asc_weapon, true, &sword));
+        assert!(!ascended_affix_allowed_on(&db, asc_weapon, &magical));
+        assert!(!affix_reachable(&db, asc_weapon, true, &magical));
         // Non-ascended affixes are untouched by this layer.
         assert!(ascended_affix_allowed_on(&db, normal, &magical));
         assert!(ascended_affix_allowed_on(&db, normal, &rare));

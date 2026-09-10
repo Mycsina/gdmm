@@ -3,6 +3,9 @@ name = "gd-model"
 version.workspace = true
 edition.workspace = true
 
+[features]
+test-fixtures = []
+
 [dependencies]
 anyhow = { workspace = true }
 bincode = { workspace = true }

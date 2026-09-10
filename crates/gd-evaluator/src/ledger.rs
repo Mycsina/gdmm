@@ -128,6 +128,7 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
         for (kind, map) in [
             ("prefix", &build.gear.prefix),
             ("suffix", &build.gear.suffix),
+            ("ascended", &build.gear.ascended),
         ] {
             let Some(affix_path) = map.get(slot).cloned() else {
                 continue;
@@ -138,8 +139,11 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
                 "prefix" => {
                     with.gear.prefix.insert(*slot, affix_path.clone());
                 }
-                _ => {
+                "suffix" => {
                     with.gear.suffix.insert(*slot, affix_path.clone());
+                }
+                _ => {
+                    with.gear.ascended.insert(*slot, affix_path.clone());
                 }
             }
             ev.fold_gear(&mut sink, &mut [], &with);
@@ -486,6 +490,13 @@ pub fn gear_conversions_sourced(
                 for c in &affix.conversions {
                     add(&affix.path, c);
                 }
+            }
+        }
+        if let Some(path) = build.gear.ascended.get(slot)
+            && let Some(affix) = ev.items.prefixes.iter().find(|item| item.path == *path)
+        {
+            for conversion in &affix.conversions {
+                add(&affix.path, conversion);
             }
         }
         if let Some(path) = build.gear.augment.get(slot)

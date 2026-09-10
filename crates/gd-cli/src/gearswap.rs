@@ -1227,6 +1227,7 @@ impl CandidateMetadata {
         metadata.base = build.gear.items.get(&slot).cloned().unwrap_or_default();
         metadata.prefix = build.gear.prefix.get(&slot).cloned().unwrap_or_default();
         metadata.suffix = build.gear.suffix.get(&slot).cloned().unwrap_or_default();
+        metadata.ascended_affix = build.gear.ascended.get(&slot).cloned().unwrap_or_default();
         metadata.component = build.gear.component.get(&slot).cloned().unwrap_or_default();
         metadata.augment = build.gear.augment.get(&slot).cloned().unwrap_or_default();
         metadata.relic_bonus = if slot == Slot::Relic {
@@ -2301,30 +2302,22 @@ fn apply_physical(
             physical.modifier_record
         ));
     }
-    let mut ascended = Vec::new();
-    for (label, path) in [
-        ("ascended affix", physical.ascended_affix_record.as_str()),
-        (
-            "second ascended affix",
-            physical.ascended_affix_2h_record.as_str(),
-        ),
-    ] {
-        if path.is_empty() {
-            continue;
+    if !physical.ascended_affix_2h_record.is_empty() {
+        return Err(format!(
+            "unmodeled transfer-stash two-handed Ascended record: {}",
+            physical.ascended_affix_2h_record
+        ));
+    }
+    let ascended = physical.ascended_affix_record.as_str();
+    if !ascended.is_empty() {
+        if gd_model::items::affix_ascended_tier(items, ascended).is_none() {
+            return Err(format!("unresolved Ascended bonus record: {ascended}"));
         }
-        let in_prefix = items.prefixes.iter().any(|item| item.path == path);
-        let in_suffix = items.suffixes.iter().any(|item| item.path == path);
-        if !in_prefix && !in_suffix {
-            return Err(format!("unresolved {label} record: {path}"));
+        if !gd_model::items::ascended_affix_allowed_on(items, ascended, base) {
+            return Err(format!(
+                "Ascended bonus is not legal on base item: {ascended}"
+            ));
         }
-        let prefix_legal = in_prefix && gd_model::items::affix_reachable(items, path, true, base);
-        let suffix_legal = in_suffix && gd_model::items::affix_reachable(items, path, false, base);
-        if !gd_model::items::ascended_affix_allowed_on(items, path, base)
-            || (!prefix_legal && !suffix_legal)
-        {
-            return Err(format!("{label} is not legal on base item: {path}"));
-        }
-        ascended.push((path.to_string(), prefix_legal, suffix_legal));
     }
     let mut candidate = baseline.clone();
     candidate
@@ -2333,6 +2326,7 @@ fn apply_physical(
         .insert(slot, physical.base_record.clone());
     candidate.gear.prefix.remove(&slot);
     candidate.gear.suffix.remove(&slot);
+    candidate.gear.ascended.remove(&slot);
     candidate.gear.component.remove(&slot);
     candidate.gear.augment.remove(&slot);
     if !physical.prefix_record.is_empty() {
@@ -2347,14 +2341,8 @@ fn apply_physical(
             .suffix
             .insert(slot, physical.suffix_record.clone());
     }
-    for (path, in_prefix, in_suffix) in ascended {
-        if !candidate.gear.prefix.contains_key(&slot) && in_prefix {
-            candidate.gear.prefix.insert(slot, path);
-        } else if !candidate.gear.suffix.contains_key(&slot) && in_suffix {
-            candidate.gear.suffix.insert(slot, path);
-        } else {
-            return Err("ascended affix has no compatible free affix slot".to_string());
-        }
+    if !ascended.is_empty() {
+        candidate.gear.ascended.insert(slot, ascended.to_string());
     }
     if !physical.component_record.is_empty() {
         candidate
@@ -2434,6 +2422,7 @@ fn apply_general(baseline: &Build, slot: Slot, base_record: &str) -> Result<Buil
     candidate.gear.items.insert(slot, base_record.to_string());
     candidate.gear.prefix.remove(&slot);
     candidate.gear.suffix.remove(&slot);
+    candidate.gear.ascended.remove(&slot);
     candidate.gear.component.remove(&slot);
     candidate.gear.augment.remove(&slot);
     if slot == Slot::Relic {
@@ -2453,6 +2442,7 @@ fn copy_pair_slot(mut out: Build, slot: Slot, source: &Build) -> Build {
     for (dst, src) in [
         (&mut out.gear.prefix, &source.gear.prefix),
         (&mut out.gear.suffix, &source.gear.suffix),
+        (&mut out.gear.ascended, &source.gear.ascended),
         (&mut out.gear.component, &source.gear.component),
         (&mut out.gear.augment, &source.gear.augment),
     ] {
@@ -3153,6 +3143,13 @@ mod tests {
         let stash_raw = std::fs::read_to_string(&stash).unwrap();
         let pool = gd_search::item_pool::resolve_physical_pool(&stash_raw, &model.items).unwrap();
         let owned = &pool.items[0];
+        let mut ambiguous = owned.clone();
+        ambiguous.ascended_affix_2h_record = "records/ascended2h/unverified.dbr".into();
+        assert!(
+            apply_physical(&baseline, Slot::Head, &ambiguous, &model.items, true)
+                .unwrap_err()
+                .contains("unmodeled transfer-stash two-handed Ascended record")
+        );
         assert_eq!(
             owned.source,
             gd_model::inventory::InventorySource::Gdia {

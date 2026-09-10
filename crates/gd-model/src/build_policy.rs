@@ -10,7 +10,7 @@
 //!   canonical state at compile time. Enforcement consumes only this
 //!   layer and never needs the baseline object or a name lookup.
 //!
-//! Domains: masteries, skills, devotions, gear (base items), components,
+//! Domains: masteries, skills, devotions, gear (base items and affixes), components,
 //! augments, attributes, rotation. Common concepts per domain are Free,
 //! FrozenToBaseline, and Constrained — deliberately NOT one generic enum:
 //! each domain's constraint carries its own shape (skill pins carry a rank
@@ -430,6 +430,7 @@ pub struct CompiledGearPolicy {
     /// Whole-slot freezes also anchor the rolled affix records.
     pub prefix: BTreeMap<Slot, Option<String>>,
     pub suffix: BTreeMap<Slot, Option<String>>,
+    pub ascended: BTreeMap<Slot, Option<String>>,
     pub legacy_locks: Vec<LockSpec>,
     /// Whole-slot relic freeze: `Some(None)` freezes the bonus to empty.
     pub relic_bonus: Option<Option<String>>,
@@ -769,6 +770,7 @@ pub fn gear_replacements_between(baseline: &Build, candidate: &Build) -> u32 {
             baseline.gear.items.get(slot) != candidate.gear.items.get(slot)
                 || baseline.gear.prefix.get(slot) != candidate.gear.prefix.get(slot)
                 || baseline.gear.suffix.get(slot) != candidate.gear.suffix.get(slot)
+                || baseline.gear.ascended.get(slot) != candidate.gear.ascended.get(slot)
                 || (**slot == crate::items::Slot::Relic
                     && baseline.gear.relic_bonus != candidate.gear.relic_bonus)
         })
@@ -1012,6 +1014,9 @@ impl CompiledBuildPolicy {
         }) || self.gear.suffix.iter().any(|(slot, expected)| {
             (complete || build.gear.suffix.contains_key(slot))
                 && build.gear.suffix.get(slot).map(String::as_str) != expected.as_deref()
+        }) || self.gear.ascended.iter().any(|(slot, expected)| {
+            (complete || build.gear.ascended.contains_key(slot))
+                && build.gear.ascended.get(slot).map(String::as_str) != expected.as_deref()
         })
     }
 
@@ -1299,6 +1304,14 @@ impl CompiledBuildPolicy {
         for (slot, expected) in &self.gear.suffix {
             if build.gear.suffix.get(slot).map(String::as_str) != expected.as_deref() {
                 add("gear", format!("suffix in slot {slot:?} is not frozen"));
+            }
+        }
+        for (slot, expected) in &self.gear.ascended {
+            if build.gear.ascended.get(slot).map(String::as_str) != expected.as_deref() {
+                add(
+                    "gear",
+                    format!("Ascended bonus in slot {slot:?} is not frozen"),
+                );
             }
         }
         if let Some(expected) = &self.gear.relic_bonus
@@ -2008,6 +2021,7 @@ fn compile_gear(
     let mut frozen_augments: BTreeSet<Slot> = BTreeSet::new();
     let mut frozen_prefix: BTreeMap<Slot, Option<String>> = BTreeMap::new();
     let mut frozen_suffix: BTreeMap<Slot, Option<String>> = BTreeMap::new();
+    let mut frozen_ascended: BTreeMap<Slot, Option<String>> = BTreeMap::new();
     let mut frozen_relic_bonus: Option<Option<String>> = None;
     for (name, slot_policy) in &user.gear.slots {
         let slot = parse_slot(name)?;
@@ -2024,6 +2038,7 @@ fn compile_gear(
                 if slot_policy.base == SlotBaseState::BaseAndAffixesFrozen {
                     frozen_prefix.insert(slot, baseline.gear.prefix.get(&slot).cloned());
                     frozen_suffix.insert(slot, baseline.gear.suffix.get(&slot).cloned());
+                    frozen_ascended.insert(slot, baseline.gear.ascended.get(&slot).cloned());
                     if slot == Slot::Relic {
                         frozen_relic_bonus = Some(baseline.gear.relic_bonus.clone());
                     }
@@ -2077,6 +2092,7 @@ fn compile_gear(
             base,
             prefix: frozen_prefix,
             suffix: frozen_suffix,
+            ascended: frozen_ascended,
             legacy_locks: user.gear.legacy_locks.clone(),
             relic_bonus: frozen_relic_bonus,
         },
@@ -2480,6 +2496,10 @@ mod tests {
             .gear
             .suffix
             .insert(Slot::Head, "suffix/old".to_string());
+        baseline
+            .gear
+            .ascended
+            .insert(Slot::Head, "ascended/old".to_string());
         let mut user = UserPolicy::default();
         user.gear.slots.insert(
             "Head".to_string(),
@@ -2507,6 +2527,10 @@ mod tests {
             .gear
             .suffix
             .insert(Slot::Head, "suffix/new".to_string());
+        changed
+            .gear
+            .ascended
+            .insert(Slot::Head, "ascended/new".to_string());
         assert!(legacy_policy.is_valid(&changed, &items, &trees, &devotions.constellations));
 
         user.gear.slots.get_mut("Head").unwrap().base = SlotBaseState::BaseAndAffixesFrozen;
@@ -2515,6 +2539,10 @@ mod tests {
             &base_ctx(&trees, &items, &devotions, Some(&baseline)),
         );
         assert_eq!(affix_policy.gear.prefix.len(), 1);
+        assert_eq!(
+            affix_policy.gear.ascended.get(&Slot::Head),
+            Some(&Some("ascended/old".to_string()))
+        );
         assert!(!affix_policy.is_valid(&changed, &items, &trees, &devotions.constellations));
     }
 

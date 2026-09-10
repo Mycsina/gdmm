@@ -1163,8 +1163,9 @@ impl<'a> Reader<'a> {
     }
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(any(test, feature = "test-fixtures"))]
+#[allow(dead_code, unused_imports)]
+pub mod test_fixtures {
     use super::*;
 
     /// A minimal save writer producing a byte-exact `player.gdc` for the
@@ -1267,7 +1268,7 @@ mod tests {
         encode_v(seed_override, 4)
     }
 
-    fn encode_v11(seed_override: u32) -> Vec<u8> {
+    pub fn encode_v11(seed_override: u32) -> Vec<u8> {
         encode_v(seed_override, 11)
     }
 
@@ -1349,13 +1350,27 @@ mod tests {
         w.int(0); // no bag items
         w.block_end(bag);
         w.byte(0); // use alternate
-        for slot in 0..12 {
-            w.string(&format!("records/items/gear/slot{slot}.dbr"));
+        let equipment = [
+            "records/items/gearhead/c211_head.dbr",
+            "records/items/gearaccessories/necklaces/a08_necklace02.dbr",
+            "records/items/geartorso/d107_torso.dbr",
+            "records/items/upgraded/gearlegs/d012_legs.dbr",
+            "records/items/gearfeet/d110_feet.dbr",
+            "records/items/gearhands/d110_hands.dbr",
+            "records/items/gearaccessories/rings/a006_ring03.dbr",
+            "records/items/gearaccessories/rings/d115_ring.dbr",
+            "records/items/gearaccessories/waist/d010_waist.dbr",
+            "records/items/upgraded/gearshoulders/d019_shoulder.dbr",
+            "records/items/gearaccessories/medals/b004d_medal.dbr",
+            "records/items/gearrelic/d008_relic.dbr",
+        ];
+        for (slot, base) in equipment.into_iter().enumerate() {
+            w.string(base);
             w.string(""); // prefix
             w.string(""); // suffix
             w.string(""); // modifier
             w.string(""); // transmute
-            w.int(seed_override + slot);
+            w.int(seed_override + slot as u32);
             w.string(""); // component
             w.string(""); // relic bonus
             w.int(0); // component seed
@@ -1366,13 +1381,19 @@ mod tests {
             w.byte(1); // used
         }
         w.byte(0); // alternate 1
-        for slot in 0..2 {
-            w.string(&format!("records/items/gear/weapon{slot}.dbr"));
+        for (slot, base) in [
+            "records/items/upgraded/gearweapons/guns1h/d009_gun1h.dbr",
+            "records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            w.string(base);
             w.string("");
             w.string("");
             w.string("");
             w.string("");
-            w.int(seed_override + 100 + slot);
+            w.int(seed_override + 100 + slot as u32);
             w.string("");
             w.string("");
             w.int(0);
@@ -1592,13 +1613,13 @@ mod tests {
         assert!(c.equipment.iter().all(|s| s.used));
         assert_eq!(
             c.equipment[0].item.base_name,
-            "records/items/gear/slot0.dbr"
+            "records/items/gearhead/c211_head.dbr"
         );
         assert_eq!(c.equipment[0].item.seed, 0xDEAD_BEEF);
         assert_eq!(c.weapons1[0].item.seed, 0xDEAD_BEEF + 100);
         assert_eq!(
             c.weapons1[0].item.base_name,
-            "records/items/gear/weapon0.dbr"
+            "records/items/upgraded/gearweapons/guns1h/d009_gun1h.dbr"
         );
         assert!(!c.weapons2[0].used);
         assert_eq!(c.skills.len(), 2);
@@ -1629,7 +1650,7 @@ mod tests {
         assert_eq!(c.level, 100);
         assert_eq!(c.equipment.len(), 12);
         let head = &c.equipment[0].item;
-        assert_eq!(head.base_name, "records/items/gear/slot0.dbr");
+        assert_eq!(head.base_name, "records/items/gearhead/c211_head.dbr");
         assert_eq!(head.seed, 0xC0FF_EE00);
         assert_eq!(head.ascended_name, "records/affixes/ascended/test.dbr");
         assert_eq!(head.unknown2, "unknown-v2-string");

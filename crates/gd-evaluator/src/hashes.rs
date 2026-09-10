@@ -130,7 +130,7 @@ pub fn roll_identity_hash(
 /// [`evaluator_semantics_fingerprint`] in, so a bump invalidates every
 /// in-process entry instead of serving results computed under the old
 /// semantics.
-pub const EVALUATOR_SEMANTIC_VERSION: &str = "gd-evaluator-semantics-2026-09-07-v10";
+pub const EVALUATOR_SEMANTIC_VERSION: &str = "gd-evaluator-semantics-2026-09-09-v11";
 
 /// The semantic fingerprint of the evaluator code in this binary.
 pub fn evaluator_semantics_fingerprint() -> u64 {
@@ -288,6 +288,9 @@ pub fn gear_components_with(lookup: PathLookup<'_>, gear: &GearChoice) -> Vec<u6
         }
         if let Some(p) = gear.suffix.get(slot) {
             push(2, p);
+        }
+        if let Some(p) = gear.ascended.get(slot) {
+            push(6, p);
         }
         if let Some(p) = gear.augment.get(slot) {
             push(3, p);
@@ -520,6 +523,14 @@ mod tests {
             "boots change must not touch the devotions hash"
         );
 
+        let mut ascended = base.clone();
+        ascended.gear.ascended.insert(
+            gd_model::items::Slot::Head,
+            "affixes/ascended.dbr".to_string(),
+        );
+        assert_ne!(gear_hash(&ascended.gear), gh);
+        assert_ne!(full_hash(&ascended), full_hash(&base));
+
         let mut skills = base.clone();
         skills.skills.points.insert("skills/c.dbr".to_string(), 1);
         assert_eq!(gear_hash(&skills.gear), gh, "skills change keeps gear hash");
@@ -554,6 +565,9 @@ mod tests {
             }
             if let Some(p) = base.gear.suffix.get(slot) {
                 one.suffix.insert(*slot, p.clone());
+            }
+            if let Some(p) = base.gear.ascended.get(slot) {
+                one.ascended.insert(*slot, p.clone());
             }
             if let Some(p) = base.gear.augment.get(slot) {
                 one.augment.insert(*slot, p.clone());

@@ -1334,11 +1334,10 @@ pub fn farmability_score(ev: &Evaluator, build: &Build) -> f32 {
             let Some(affix) = pool.iter().find(|a| a.path == *affix_path) else {
                 continue;
             };
-            farm += if items::affix_ascended_tier(ev.items, affix_path).is_some() {
-                1.0
-            } else {
-                0.25 + affix.jitter.abs() / 100.0
-            };
+            farm += 0.25 + affix.jitter.abs() / 100.0;
+        }
+        if build.gear.ascended.contains_key(slot) {
+            farm += 1.0;
         }
     }
     farm
@@ -2290,6 +2289,7 @@ pub fn build_spec_json(build: &Build, target: &TargetProfile) -> serde_json::Val
         for (kind, selections) in [
             ("prefix", &build.gear.prefix),
             ("suffix", &build.gear.suffix),
+            ("ascended", &build.gear.ascended),
             ("component", &build.gear.component),
             ("augment", &build.gear.augment),
         ] {
@@ -2363,6 +2363,7 @@ pub fn build_from_spec_json(value: &serde_json::Value) -> Option<Build> {
             for (key, map) in [
                 ("prefix", &mut gear.prefix),
                 ("suffix", &mut gear.suffix),
+                ("ascended", &mut gear.ascended),
                 ("component", &mut gear.component),
                 ("augment", &mut gear.augment),
             ] {
@@ -3417,7 +3418,10 @@ mod tests {
         );
         items.ascended_tables.insert(
             "tables/ascended_x.dbr".to_string(),
-            items::AscendedTier::Regular,
+            items::AscendedTableRule {
+                tier: items::AscendedTier::Regular,
+                families: vec![items::AscendedFamily::Accessory],
+            },
         );
         let trees: Vec<gd_model::skills::ClassTree> = vec![];
         let sets = HashMap::new();
@@ -3455,7 +3459,8 @@ mod tests {
         };
         assert!((farmability_score(&ev, &build) - 0.40).abs() < 1e-6);
         // An ascended affix is a flat 1.0 (jitter 0 in the installed data).
-        build.gear.prefix =
+        build.gear.prefix.clear();
+        build.gear.ascended =
             HashMap::from([(Slot::Amulet, "lootaffixes/ascended/a.dbr".to_string())]);
         assert!((farmability_score(&ev, &build) - 1.0).abs() < 1e-6);
     }
@@ -3604,6 +3609,10 @@ mod tests {
                 ]),
                 prefix: HashMap::from([(gd_model::items::Slot::Head, "affix/p".to_string())]),
                 suffix: HashMap::from([(gd_model::items::Slot::Head, "affix/s".to_string())]),
+                ascended: HashMap::from([(
+                    gd_model::items::Slot::Head,
+                    "affix/ascended".to_string(),
+                )]),
                 component: HashMap::from([(gd_model::items::Slot::Head, "comp/c".to_string())]),
                 augment: HashMap::new(),
                 relic_bonus: Some("loot/bonus".to_string()),

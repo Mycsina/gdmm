@@ -706,6 +706,7 @@ fn clear_slot(build: &mut Build, slot: Slot) {
     build.gear.items.remove(&slot);
     build.gear.prefix.remove(&slot);
     build.gear.suffix.remove(&slot);
+    build.gear.ascended.remove(&slot);
     build.gear.augment.remove(&slot);
     build.gear.component.remove(&slot);
 }

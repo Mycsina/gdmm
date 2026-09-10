@@ -67,11 +67,22 @@ This M32 change affects `CONFIDENCE`, `PERSISTENCE`, and `EVIDENCE` only. It doe
 not change evaluator formulas, numeric ranking, legality, policy, search
 strategy, or archive dominance.
 
-Separately, the target absorption contract was corrected from fractional
-literals to percentage points for named target presets and survival scenarios.
-That is an `EVALUATION` change: `EVALUATOR_SEMANTIC_VERSION` is now `v10`, and
-identical evaluations using those named presets can produce different numbers.
-The M32 diagnostic records the historical M27 target's literal `0.7` without
+M33 completed the dedicated GDX3 Ascended gear path and repaired survival
+sustain consistency. Canonical builds now retain, validate, evaluate, hash,
+freeze, compare, serialize, explain, and preserve the one Ascended record in
+v11 character saves. Ordinary search does not invent Ascended bonuses. The
+unverified transfer-stash second two-handed field remains physical metadata and
+fails closed at the evaluation boundary. Static survival now consumes the full
+target-specific evaluator leech result, including modeled static procs, and
+equal survival vectors use DPS as their final tie-break. Permanent granted
+passives now retain chance-gated ADCTH source pairing. These `EVALUATION` and
+`RANKING` changes bump `EVALUATOR_SEMANTIC_VERSION` to `v11`.
+No current Steam Cloud save has equipped Ascended, so raw owner live-save E2E
+is unavailable and no live calibration is claimed.
+
+The prior target absorption correction remains part of the semantic history:
+named target presets and survival scenarios use percentage points. The M32
+diagnostic records the historical M27 target's literal `0.7` without
 normalizing it.
 
 ## Installed data identity
@@ -90,6 +101,10 @@ Arcane Missile path is
 that row and its 3/3 start gates pass.
 
 ## Evidence limits and next work
+
+M33 is complete. Accepted scope, evidence limits, and gates are recorded in
+`tasks/M33-ASCENDED-SURVIVAL-SEMANTICS.md` and
+`evidence/m33/ascended-survival-semantics.md`.
 
 - `IMPROVE-TOPOLOGY-001` is `OPEN / RESOURCE-LIMITED`: obtain genuine improve
   A/B inputs and a realistic work budget before making a global topology claim.

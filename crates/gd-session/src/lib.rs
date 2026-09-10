@@ -332,6 +332,10 @@ pub enum Mutation {
         slot: Slot,
         path: Option<String>,
     },
+    Ascended {
+        slot: Slot,
+        path: Option<String>,
+    },
     Component {
         slot: Slot,
         path: Option<String>,
@@ -361,6 +365,7 @@ trait MutationSink {
     fn set_gear_item(&mut self, slot: Slot, path: Option<String>);
     fn set_prefix(&mut self, slot: Slot, path: Option<String>);
     fn set_suffix(&mut self, slot: Slot, path: Option<String>);
+    fn set_ascended(&mut self, slot: Slot, path: Option<String>);
     fn set_component(&mut self, slot: Slot, path: Option<String>);
     fn set_augment(&mut self, slot: Slot, path: Option<String>);
     fn set_relic_bonus(&mut self, path: Option<String>);
@@ -387,6 +392,7 @@ fn apply_mutation<S: MutationSink>(sink: &mut S, mutation: &Mutation) -> Result<
         Mutation::GearItem { slot, path } => sink.set_gear_item(*slot, path.clone()),
         Mutation::Prefix { slot, path } => sink.set_prefix(*slot, path.clone()),
         Mutation::Suffix { slot, path } => sink.set_suffix(*slot, path.clone()),
+        Mutation::Ascended { slot, path } => sink.set_ascended(*slot, path.clone()),
         Mutation::Component { slot, path } => sink.set_component(*slot, path.clone()),
         Mutation::Augment { slot, path } => sink.set_augment(*slot, path.clone()),
         Mutation::RelicBonus(path) => sink.set_relic_bonus(path.clone()),
@@ -429,6 +435,9 @@ impl MutationSink for Build {
     }
     fn set_suffix(&mut self, slot: Slot, path: Option<String>) {
         set_slot(&mut self.gear.suffix, slot, path);
+    }
+    fn set_ascended(&mut self, slot: Slot, path: Option<String>) {
+        set_slot(&mut self.gear.ascended, slot, path);
     }
     fn set_component(&mut self, slot: Slot, path: Option<String>) {
         set_slot(&mut self.gear.component, slot, path);
@@ -478,6 +487,9 @@ impl<'a> MutationSink for gd_evaluator::delta::BuildDelta<'a> {
     }
     fn set_suffix(&mut self, slot: Slot, path: Option<String>) {
         gd_evaluator::delta::BuildDelta::set_gear_suffix(self, slot, path);
+    }
+    fn set_ascended(&mut self, slot: Slot, path: Option<String>) {
+        gd_evaluator::delta::BuildDelta::set_gear_ascended(self, slot, path);
     }
     fn set_component(&mut self, slot: Slot, path: Option<String>) {
         gd_evaluator::delta::BuildDelta::set_gear_component(self, slot, path);
@@ -853,6 +865,7 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
             Mutation::GearItem { .. }
             | Mutation::Prefix { .. }
             | Mutation::Suffix { .. }
+            | Mutation::Ascended { .. }
             | Mutation::Component { .. }
             | Mutation::Augment { .. }
             | Mutation::RelicBonus(_) => {
@@ -914,6 +927,13 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         path: Option<String>,
     ) -> Result<Invalidation, SessionError> {
         self.apply(Mutation::Suffix { slot, path })
+    }
+    pub fn set_ascended(
+        &mut self,
+        slot: Slot,
+        path: Option<String>,
+    ) -> Result<Invalidation, SessionError> {
+        self.apply(Mutation::Ascended { slot, path })
     }
     pub fn set_component(
         &mut self,
@@ -1773,6 +1793,13 @@ mod tests {
             .items
             .affix_by_path
             .insert(suffix.path.clone(), (1, 0));
+        let mut ascended = suffix;
+        ascended.path = "records/items/lootaffixes/ascended/fixture.dbr".into();
+        model.items.prefixes.push(ascended.clone());
+        model
+            .items
+            .affix_by_path
+            .insert(ascended.path.clone(), (0, 1));
         model.items.relic_bonus_tables.insert(
             "records/items/lootaffixes/prefix/accessory_ring_fixture.dbr".into(),
             vec!["records/items/lootaffixes/prefix/fixture_prefix.dbr".into()],
@@ -1780,6 +1807,18 @@ mod tests {
         model.items.relic_bonus_tables.insert(
             "records/items/lootaffixes/suffix/accessory_ring_fixture.dbr".into(),
             vec!["records/items/lootaffixes/suffix/fixture_suffix.dbr".into()],
+        );
+        let ascended_table = "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_accessory_mastery05b.dbr";
+        model
+            .items
+            .relic_bonus_tables
+            .insert(ascended_table.into(), vec![ascended.path]);
+        model.items.ascended_tables.insert(
+            ascended_table.into(),
+            gd_model::items::AscendedTableRule {
+                tier: gd_model::items::AscendedTier::Common,
+                families: vec![gd_model::items::AscendedFamily::Accessory],
+            },
         );
 
         let mut relic = model.items.items[0].clone();
@@ -1929,6 +1968,10 @@ mod tests {
                     Slot::Ring1,
                     "records/items/lootaffixes/suffix/fixture_suffix.dbr".into(),
                 )]),
+                ascended: HashMap::from([(
+                    Slot::Ring1,
+                    "records/items/lootaffixes/ascended/fixture.dbr".into(),
+                )]),
                 component: HashMap::from([(Slot::Ring1, "fixture_component".into())]),
                 augment: HashMap::from([(Slot::Ring1, "fixture_augment".into())]),
                 relic_bonus: Some(
@@ -1972,6 +2015,10 @@ mod tests {
                 path: None,
             },
             Mutation::Suffix {
+                slot: Slot::Ring1,
+                path: None,
+            },
+            Mutation::Ascended {
                 slot: Slot::Ring1,
                 path: None,
             },

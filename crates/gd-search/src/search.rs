@@ -1517,6 +1517,13 @@ fn local_secondary_changes(baseline: &Build, candidate: &Build) -> Vec<String> {
                 candidate.gear.suffix.get(slot)
             ));
         }
+        if baseline.gear.ascended.get(slot) != candidate.gear.ascended.get(slot) {
+            changes.push(format!(
+                "{slot:?} Ascended bonus: {:?} -> {:?}",
+                baseline.gear.ascended.get(slot),
+                candidate.gear.ascended.get(slot)
+            ));
+        }
     }
     if baseline.gear.relic_bonus != candidate.gear.relic_bonus {
         changes.push(format!(
@@ -4259,7 +4266,7 @@ impl<'a> SearchEngine<'a> {
                 1,
                 self.objective_with_waste(out, &report),
                 report.minimum_normalized_margin,
-                0.0,
+                out.result.dps_total(),
             )
         } else if !policy_ok {
             (0, -1_000_000.0, -1.0, out.result.dps_total())
@@ -5039,6 +5046,7 @@ impl<'a> SearchEngine<'a> {
             build.gear.component.remove(&slot);
             build.gear.prefix.remove(&slot);
             build.gear.suffix.remove(&slot);
+            build.gear.ascended.remove(&slot);
         }
         unresolved
     }
@@ -7919,6 +7927,9 @@ impl<'a> SearchEngine<'a> {
             };
             let mut candidate = original.clone();
             candidate.gear.items.insert(slot, item.path.clone());
+            if original.gear.items.get(&slot) != Some(&item.path) {
+                candidate.gear.ascended.remove(&slot);
+            }
             // This operator changes only the base item. Keep the complete
             // slot state intact; a later addon/affix operator owns those
             // layers, and frozen layers must never be dropped as a side
@@ -7961,6 +7972,7 @@ impl<'a> SearchEngine<'a> {
         build.gear.items.remove(&slot);
         build.gear.prefix.remove(&slot);
         build.gear.suffix.remove(&slot);
+        build.gear.ascended.remove(&slot);
         build.gear.augment.remove(&slot);
         build.gear.component.remove(&slot);
         true
@@ -8577,15 +8589,25 @@ impl<'a> SearchEngine<'a> {
         // The oracle proposes slot replacements without knowing the
         // locks; snapshot the locked slots and restore any it touches (the
         // attribute proposal stands — attributes cannot violate a gear lock).
-        let locked_snapshot: Vec<(Slot, String)> = SLOTS
+        let locked_snapshot: Vec<(Slot, String, Option<String>)> = SLOTS
             .iter()
             .filter(|s| self.slot_is_locked(build, **s))
-            .map(|s| (*s, build.gear.items[s].clone()))
+            .map(|s| {
+                (
+                    *s,
+                    build.gear.items[s].clone(),
+                    build.gear.ascended.get(s).cloned(),
+                )
+            })
             .collect();
         let result = oracle.propose(build, pools, &prefiltered, evals, deadline);
-        for (slot, path) in locked_snapshot {
+        for (slot, path, ascended) in locked_snapshot {
             if build.gear.items.get(&slot) != Some(&path) {
                 build.gear.items.insert(slot, path);
+                match ascended {
+                    Some(path) => build.gear.ascended.insert(slot, path),
+                    None => build.gear.ascended.remove(&slot),
+                };
                 if gd_evaluator::build::dbg_enabled() {
                     eprintln!("[search] oracle replaced locked slot {slot:?}; lock restored");
                 }
@@ -8598,8 +8620,7 @@ impl<'a> SearchEngine<'a> {
     }
 
     /// Farmability-biased affix repair. On the two equipped slots with the
-    /// highest farm burden (ascended
-    /// affixes first, then high-jitter affixes), re-pick the prefix/suffix
+    /// highest farm burden, re-pick the ordinary prefix/suffix
     /// pair minimizing the farm cost among the pairs that do not regress the
     /// slot's rank (the empty pair included — a slot can shed its affixes
     /// entirely). The chain's own evaluation and acceptance decide whether
@@ -8630,6 +8651,9 @@ impl<'a> SearchEngine<'a> {
                 }
                 if let Some(path) = build.gear.suffix.get(s) {
                     cost += farm(path, &self.ev.items.suffixes);
+                }
+                if let Some(path) = build.gear.ascended.get(s) {
+                    cost += farm(path, &self.ev.items.prefixes);
                 }
                 (cost > 0.0).then_some((cost, *s))
             })
@@ -9101,6 +9125,7 @@ impl<'a> SearchEngine<'a> {
                 candidate.gear.items.insert(slot, item.path.clone());
                 candidate.gear.prefix.remove(&slot);
                 candidate.gear.suffix.remove(&slot);
+                candidate.gear.ascended.remove(&slot);
                 if !loadout_legal(self.ev.items, &candidate.gear.items)
                     || !self.gear_requirements_met(&candidate)
                     || !validator.is_valid(&candidate)
@@ -9215,6 +9240,7 @@ impl<'a> SearchEngine<'a> {
             self.clear_free_addons(build, *slot);
             build.gear.prefix.remove(slot);
             build.gear.suffix.remove(slot);
+            build.gear.ascended.remove(slot);
         }
         if !self.slot_gear_fixed(build, Slot::Relic) {
             build.gear.relic_bonus = None;
@@ -10962,6 +10988,9 @@ impl<'a> SearchEngine<'a> {
                         }
                     }
                 }
+                if cand.gear.items.get(&slot) != Some(member) {
+                    cand.gear.ascended.remove(&slot);
+                }
                 cand.gear.items.insert(slot, member.clone());
                 changed = true;
             }
@@ -11527,6 +11556,7 @@ pub(crate) fn builds_equal(a: &Build, b: &Build) -> bool {
         && a.gear.items == b.gear.items
         && a.gear.prefix == b.gear.prefix
         && a.gear.suffix == b.gear.suffix
+        && a.gear.ascended == b.gear.ascended
         && a.gear.augment == b.gear.augment
         && a.gear.component == b.gear.component
         && a.gear.relic_bonus == b.gear.relic_bonus
@@ -14129,7 +14159,10 @@ mod tests {
         );
         db.ascended_tables.insert(
             "prefix_accessory_ascended".to_string(),
-            gd_model::items::AscendedTier::Common,
+            gd_model::items::AscendedTableRule {
+                tier: gd_model::items::AscendedTier::Common,
+                families: vec![gd_model::items::AscendedFamily::Accessory],
+            },
         );
 
         let (prefixes, suffixes) = build_affix_pools(&db);
@@ -15039,6 +15072,21 @@ mod tests {
     }
 
     #[test]
+    fn optimize_survival_rank_uses_dps_after_equal_survival_vectors() {
+        let low = OptimizeRank {
+            feasible: true,
+            no_heal_ttw: [20.0; 6],
+            sustain_per_sec: [100.0; 6],
+            tie: (1, 0.0, 0.0, 1_000.0),
+        };
+        let high = OptimizeRank {
+            tie: (1, 0.0, 0.0, 2_000.0),
+            ..low
+        };
+        assert!(high > low);
+    }
+
+    #[test]
     fn optimize_infeasible_rank_keeps_constraint_ordering_before_survival() {
         let better_constraints = OptimizeRank {
             feasible: false,
@@ -15768,8 +15816,8 @@ mod tests {
         };
         // A Magical head and a Rare (monster infrequent) head; the ascended
         // armor tables feed both tiers plus a regular offense table. The
-        // search must leave both Ascended leaves out because Build cannot
-        // represent the save's separate Ascended bonus field.
+        // search must leave both Ascended leaves out because ordinary search
+        // does not invent the save's separate Ascended bonus field.
         let mut magical_head = gear_item("magic-head", Slot::Head, false);
         magical_head.classification = Classification::Magical;
         let mut rare_head = gear_item("mi-head", Slot::Head, false);
@@ -15793,10 +15841,20 @@ mod tests {
             .insert(tier1.to_string(), vec![asc_t1.to_string()]);
         db.relic_bonus_tables
             .insert(tier2.to_string(), vec![asc_t2.to_string()]);
-        db.ascended_tables
-            .insert(tier1.to_string(), items::AscendedTier::RareEpicLegendary);
-        db.ascended_tables
-            .insert(tier2.to_string(), items::AscendedTier::Common);
+        db.ascended_tables.insert(
+            tier1.to_string(),
+            items::AscendedTableRule {
+                tier: items::AscendedTier::RareEpicLegendary,
+                families: vec![items::AscendedFamily::Armor],
+            },
+        );
+        db.ascended_tables.insert(
+            tier2.to_string(),
+            items::AscendedTableRule {
+                tier: items::AscendedTier::Common,
+                families: vec![items::AscendedFamily::Armor],
+            },
+        );
         db.relic_bonus_tables.insert(
             "records/items/lootaffixes/suffix/suffixtables/suffixb01_armor_all.dbr".to_string(),
             vec!["records/items/lootaffixes/suffix/arm_suff.dbr".to_string()],

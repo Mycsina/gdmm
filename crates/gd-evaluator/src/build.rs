@@ -990,6 +990,11 @@ impl<'a> Evaluator<'a> {
                     correct(&affix.stats, affix.jitter);
                 }
             }
+            if let Some(path) = build.gear.ascended.get(slot)
+                && let Some(affix) = self.find_affix(path)
+            {
+                correct(&affix.stats, 0.0);
+            }
             if let Some(path) = build.gear.augment.get(slot)
                 && let Some(augment) = self.find_augment(path)
             {
@@ -1063,6 +1068,23 @@ impl<'a> Evaluator<'a> {
             if !star.ends_with("_skill.dbr")
                 && let Some(stats) = self.star_stats.get(star)
             {
+                correct(stats, 0.0);
+            }
+        }
+        for grant in self.resolved_grants(build) {
+            if !grant.class.folds_into_base() {
+                continue;
+            }
+            let Some(skill) = self.items.grants.skill(&grant.skill) else {
+                continue;
+            };
+            if Self::is_timed_record(skill) {
+                continue;
+            }
+            let idx = (grant.level as usize)
+                .saturating_sub(1)
+                .min(skill.level_stats.len().saturating_sub(1));
+            if let Some(stats) = skill.level_stats.get(idx) {
                 correct(stats, 0.0);
             }
         }
@@ -1465,6 +1487,11 @@ impl<'a> Evaluator<'a> {
                 {
                     scan(&affix.stats, &mut out);
                 }
+            }
+            if let Some(path) = build.gear.ascended.get(slot)
+                && let Some(affix) = self.find_affix(path)
+            {
+                scan(&affix.stats, &mut out);
             }
             if let Some(path) = build.gear.augment.get(slot)
                 && let Some(addon) = self.find_augment(path)
@@ -2033,6 +2060,13 @@ impl<'a> Evaluator<'a> {
                     }
                 }
             }
+            if let Some(apath) = build.gear.ascended.get(slot)
+                && let Some(affix) = self.find_affix(apath)
+            {
+                // Imported roll maps contain only base + prefix + suffix.
+                // Ascended is a fixed zero-jitter layer in both roll modes.
+                self.fold_slot_stats(base, min_only, &affix.stats, *slot, 0.0, None);
+            }
             if let Some(apath) = build.gear.augment.get(slot)
                 && let Some(aug) = self.find_augment(apath)
             {
@@ -2437,6 +2471,17 @@ impl<'a> Evaluator<'a> {
                         false,
                     );
                 }
+            }
+            if let Some(apath) = build.gear.ascended.get(slot)
+                && let Some(affix) = self.find_affix(apath)
+            {
+                push(
+                    &mut out,
+                    &affix.granted_skills,
+                    &affix.path,
+                    item_level,
+                    false,
+                );
             }
             if let Some(apath) = build.gear.augment.get(slot)
                 && let Some(aug) = self.find_augment(apath)
@@ -2854,6 +2899,11 @@ impl<'a> Evaluator<'a> {
                 {
                     collect(affix);
                 }
+            }
+            if let Some(path) = build.gear.ascended.get(slot)
+                && let Some(affix) = self.find_affix(path)
+            {
+                collect(affix);
             }
             if let Some(path) = build.gear.augment.get(slot)
                 && let Some(augment) = self.find_augment(path)
@@ -5597,6 +5647,11 @@ impl<'a> Evaluator<'a> {
                             fold(&affix.pet_bonus);
                         }
                     }
+                    if let Some(apath) = build.gear.ascended.get(slot)
+                        && let Some(affix) = self.find_affix(apath)
+                    {
+                        fold(&affix.pet_bonus);
+                    }
                     if let Some(apath) = build.gear.augment.get(slot)
                         && let Some(aug) = self.find_augment(apath)
                     {
@@ -6250,6 +6305,11 @@ impl<'a> Evaluator<'a> {
                 {
                     out.extend(affix.conversions.iter().copied());
                 }
+            }
+            if let Some(path) = build.gear.ascended.get(slot)
+                && let Some(affix) = self.find_affix(path)
+            {
+                out.extend(affix.conversions.iter().copied());
             }
             if let Some(path) = build.gear.augment.get(slot)
                 && let Some(addon) = self.items.augments.iter().find(|a| a.path == *path)
@@ -7585,7 +7645,7 @@ mod tests {
     }
 
     #[test]
-    fn gear_skill_bonus_includes_affixes_augments_and_components() {
+    fn gear_skill_bonus_includes_ascended_affixes_augments_and_components() {
         let mut vocab = StatVocab::new();
         vocab.intern("characterLife");
         let sets = HashMap::new();
@@ -7599,6 +7659,9 @@ mod tests {
         let mut prefix = item("prefix", Slot::Head, vec![]);
         prefix.skill_bonuses.push((skill.to_string(), 2));
         items.prefixes.push(prefix);
+        let mut ascended = item("ascended", Slot::Head, vec![]);
+        ascended.skill_bonuses.push((skill.to_string(), 5));
+        items.prefixes.push(ascended);
         let mut augment = item("augment", Slot::Head, vec![]);
         augment.skill_bonuses.push((skill.to_string(), 3));
         items.augments.push(augment);
@@ -7614,6 +7677,10 @@ mod tests {
         let mut build = Build::default();
         build.gear.items.insert(Slot::Head, "head".to_string());
         build.gear.prefix.insert(Slot::Head, "prefix".to_string());
+        build
+            .gear
+            .ascended
+            .insert(Slot::Head, "ascended".to_string());
         build.gear.augment.insert(Slot::Head, "augment".to_string());
         build
             .gear
@@ -7621,7 +7688,7 @@ mod tests {
             .insert(Slot::Head, "component".to_string());
         build.gear.relic_bonus = Some("relic-bonus".to_string());
 
-        assert_eq!(ev.gear_skill_bonus(&build, skill), 11);
+        assert_eq!(ev.gear_skill_bonus(&build, skill), 16);
     }
 
     #[test]
@@ -8628,9 +8695,10 @@ mod tests {
         items.by_path.insert("head".to_string(), 0);
         items.prefixes.push(modifier_item("prefix", 2.0));
         items.suffixes.push(modifier_item("suffix", 4.0));
+        items.prefixes.push(modifier_item("ascended", 32.0));
         items.augments.push(modifier_item("augment", 8.0));
         items.components.push(modifier_item("component", 16.0));
-        items.relic_bonuses.push(modifier_item("relic-bonus", 32.0));
+        items.relic_bonuses.push(modifier_item("relic-bonus", 64.0));
 
         let sets = HashMap::new();
         let ev = evaluator(&trees, &vocab, &sets, &items);
@@ -8638,6 +8706,10 @@ mod tests {
         build.gear.items.insert(Slot::Head, "head".to_string());
         build.gear.prefix.insert(Slot::Head, "prefix".to_string());
         build.gear.suffix.insert(Slot::Head, "suffix".to_string());
+        build
+            .gear
+            .ascended
+            .insert(Slot::Head, "ascended".to_string());
         build.gear.augment.insert(Slot::Head, "augment".to_string());
         build
             .gear
@@ -8667,7 +8739,7 @@ mod tests {
         };
         assert_eq!(
             score(main_path).dmg_breakdown[damage::LIGHTNING as usize],
-            63.0
+            127.0
         );
         assert_eq!(
             score(other_path).dmg_breakdown[damage::LIGHTNING as usize],
@@ -11895,15 +11967,19 @@ mod tests {
         let trees = [tree0()];
         let sets = HashMap::new();
         let mut items = empty_items();
-        let mut completion = item("chance-leech", Slot::Head, Vec::new());
-        completion.stats = vec![(leech, 33.0), (chance, 5.0)];
-        items.by_path.insert(completion.path.clone(), 0);
-        items.items.push(completion);
+        let mut head = item("head", Slot::Head, Vec::new());
+        head.classification = Classification::Magical;
+        items.by_path.insert(head.path.clone(), 0);
+        items.items.push(head);
+        let mut ascended = item("chance-leech", Slot::Head, Vec::new());
+        ascended.stats = vec![(leech, 33.0), (chance, 5.0)];
+        items.prefixes.push(ascended);
         let ev = evaluator(&trees, &vocab, &sets, &items);
         let mut build = Build::default();
+        build.gear.items.insert(Slot::Head, "head".to_string());
         build
             .gear
-            .items
+            .ascended
             .insert(Slot::Head, "chance-leech".to_string());
         let mut base = vec![0.0; vocab.len()];
         ev.fold_gear(&mut base, &mut [], &build);
@@ -11911,9 +11987,10 @@ mod tests {
     }
 
     #[test]
-    fn item_granted_skills_are_named_unknown_zero_leech_sources() {
+    fn static_item_proc_contributes_source_aware_leech() {
         let mut vocab = StatVocab::new();
         let fire = vocab.intern("offensiveFireMin");
+        let leech = vocab.intern("offensiveLifeLeechMin");
         let path = "skills/main.dbr";
         let main = skill_with(path, "Skill_AttackProjectile", vec![(fire, 100.0)]);
         let trees = [ClassTree {
@@ -11939,7 +12016,7 @@ mod tests {
         let proc_skill = skill_with(
             "skills/item_proc.dbr",
             "Skill_AttackProjectile",
-            vec![(fire, 50.0)],
+            vec![(fire, 50.0), (leech, 20.0)],
         );
         items
             .grants
@@ -11970,6 +12047,9 @@ mod tests {
                 || term.health_per_second == 0.0
                 || term.damage_kind != LeechDamageKind::Unknown
         }));
+        assert!(result.leech.terms.iter().any(|term| {
+            term.damage_source == "skills/item_proc.dbr" && term.health_per_second > 0.0
+        }));
         // The modeled on-attack stream is evaluated in static mode now, as
         // an explicit isolated-rate approximation.
         assert!(result.grants.iter().any(|g| {
@@ -11984,8 +12064,9 @@ mod tests {
 
     // --- cache identity (roll mode + imported rolls + semantics) ----
 
-    /// The fixture: one jittered affix on a magical ring, so every roll
-    /// mode folds a different `characterLife` value into the sheet.
+    /// The fixture: one jittered affix and one fixed Ascended bonus on a
+    /// magical ring, so every roll mode folds a different rolled value while
+    /// retaining the fixed layer.
     fn roll_fixture<'a>(vocab: &'a StatVocab) -> (Evaluator<'a>, Build) {
         let life = vocab.get("characterLife").expect("life interned");
         let sets: &'a HashMap<String, SetRecord> = Box::leak(Box::new(HashMap::new()));
@@ -11995,10 +12076,12 @@ mod tests {
         let mut affix = item("pref", Slot::Ring1, Vec::new());
         affix.stats = vec![(life, 400.0)];
         affix.jitter = 25.0;
+        let mut ascended = item("ascended", Slot::Ring1, Vec::new());
+        ascended.stats = vec![(life, 100.0)];
         let mut items = empty_items();
         items.items = vec![ring];
         items.by_path.insert("magic-ring".to_string(), 0);
-        items.prefixes = vec![affix];
+        items.prefixes = vec![affix, ascended];
         let items: &'a ItemDb = Box::leak(Box::new(items));
         let ev = evaluator(trees, vocab, sets, items);
         let mut build = Build::default();
@@ -12007,6 +12090,10 @@ mod tests {
             .items
             .insert(Slot::Ring1, "magic-ring".to_string());
         build.gear.prefix.insert(Slot::Ring1, "pref".to_string());
+        build
+            .gear
+            .ascended
+            .insert(Slot::Ring1, "ascended".to_string());
         (ev, build)
     }
 
@@ -12021,8 +12108,8 @@ mod tests {
 
         let nominal = life_of(&ev.evaluate_targets(&build, None, &[target], &cfg));
         assert_eq!(
-            nominal, 650.0,
-            "nominal folds the 400-life affix on the 250-life base"
+            nominal, 750.0,
+            "nominal folds the 400-life affix and fixed 100-life Ascended bonus"
         );
 
         // Actual: the same structural build under RollMode::Imported with
@@ -12035,8 +12122,8 @@ mod tests {
         )]));
         let imported = life_of(&ev.evaluate_targets(&build, None, &[target], &cfg));
         assert_eq!(
-            imported, 700.0,
-            "the imported evaluation must fold the reconstructed 450-life roll"
+            imported, 800.0,
+            "the imported evaluation must fold the reconstructed 450-life roll plus Ascended"
         );
 
         // Nominal again: the second nominal result must be bit-identical to
@@ -12074,15 +12161,18 @@ mod tests {
             HashMap::from([(life, 350.0)]),
         )]));
         let low = life_of(&ev.evaluate_targets(&build, None, &[target], &cfg));
-        assert_eq!(low, 600.0, "the 350-life roll folds exactly");
+        assert_eq!(
+            low, 700.0,
+            "the 350-life roll and Ascended bonus fold exactly"
+        );
         ev.imported_slot_rolls = Arc::new(HashMap::from([(
             Slot::Ring1,
             HashMap::from([(life, 460.0)]),
         )]));
         let high = life_of(&ev.evaluate_targets(&build, None, &[target], &cfg));
         assert_eq!(
-            high, 710.0,
-            "the 460-life roll folds exactly, not the cached 350-life result"
+            high, 810.0,
+            "the 460-life roll plus Ascended folds, not the cached 350-life result"
         );
         // The first roll set is still its own cache entry.
         ev.imported_slot_rolls = Arc::new(HashMap::from([(
@@ -12455,12 +12545,19 @@ mod tests {
         let mut vocab = StatVocab::new();
         let reserve = vocab.intern("characterManaLimitReserve");
         let fire_pct = vocab.intern("offensiveFireModifier");
+        let leech = vocab.intern("offensiveLifeLeechMin");
+        let leech_chance = vocab.intern("offensiveLifeLeechChance");
         let sets = HashMap::new();
         let trees = [tree0()];
         let mut items = empty_items();
         let toggle_path = "skills/item_toggle.dbr";
         let mut toggle = skill_with(toggle_path, "Skill_BuffSelfToggled", Vec::new());
-        toggle.level_stats = vec![vec![(reserve, 300.0), (fire_pct, 50.0)]];
+        toggle.level_stats = vec![vec![
+            (reserve, 300.0),
+            (fire_pct, 50.0),
+            (leech, 20.0),
+            (leech_chance, 25.0),
+        ]];
         items.grants.skills.insert(toggle_path.to_string(), toggle);
         let item_path = grant_item(
             &mut items,
@@ -12482,6 +12579,7 @@ mod tests {
             "granted toggle folds its % damage"
         );
         assert_eq!(ev.toggle_reserved(&build, &base), 300.0);
+        assert_eq!(ev.global_life_leech_pct(&base, &build), 5.0);
         let report = ev.grant_reports(&build, false, &ProcStreamOutcomes::none());
         assert_eq!(report.len(), 1);
         assert!(

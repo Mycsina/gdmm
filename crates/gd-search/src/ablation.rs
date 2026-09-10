@@ -480,6 +480,7 @@ enum RemovalKind {
     Whole,
     Prefix,
     Suffix,
+    Ascended,
     Component,
     Augment,
     RelicBonus,
@@ -491,6 +492,7 @@ impl RemovalKind {
             RemovalKind::Whole => "item",
             RemovalKind::Prefix => "prefix",
             RemovalKind::Suffix => "suffix",
+            RemovalKind::Ascended => "Ascended bonus",
             RemovalKind::Component => "component",
             RemovalKind::Augment => "augment",
             RemovalKind::RelicBonus => "relic bonus",
@@ -506,6 +508,7 @@ fn apply_removal(delta: &mut BuildDelta, slot: Slot, kind: &RemovalKind, origina
             delta.set_gear_item(slot, None);
             delta.set_gear_prefix(slot, None);
             delta.set_gear_suffix(slot, None);
+            delta.set_gear_ascended(slot, None);
             delta.set_gear_component(slot, None);
             delta.set_gear_augment(slot, None);
             if slot == Slot::Relic && original.gear.relic_bonus.is_some() {
@@ -514,6 +517,7 @@ fn apply_removal(delta: &mut BuildDelta, slot: Slot, kind: &RemovalKind, origina
         }
         RemovalKind::Prefix => delta.set_gear_prefix(slot, None),
         RemovalKind::Suffix => delta.set_gear_suffix(slot, None),
+        RemovalKind::Ascended => delta.set_gear_ascended(slot, None),
         RemovalKind::Component => delta.set_gear_component(slot, None),
         RemovalKind::Augment => delta.set_gear_augment(slot, None),
         RemovalKind::RelicBonus => delta.set_relic_bonus(None),
@@ -526,6 +530,7 @@ fn removed_path(build: &Build, slot: Slot, kind: &RemovalKind) -> String {
         RemovalKind::Whole => build.gear.items.get(&slot).cloned().unwrap_or_default(),
         RemovalKind::Prefix => build.gear.prefix.get(&slot).cloned().unwrap_or_default(),
         RemovalKind::Suffix => build.gear.suffix.get(&slot).cloned().unwrap_or_default(),
+        RemovalKind::Ascended => build.gear.ascended.get(&slot).cloned().unwrap_or_default(),
         RemovalKind::Component => build.gear.component.get(&slot).cloned().unwrap_or_default(),
         RemovalKind::Augment => build.gear.augment.get(&slot).cloned().unwrap_or_default(),
         RemovalKind::RelicBonus => build.gear.relic_bonus.clone().unwrap_or_default(),
@@ -649,6 +654,11 @@ fn skill_contributions(
                 add_item(affix, via);
             }
         }
+    }
+    if let Some(path) = build.gear.ascended.get(&slot)
+        && let Some(affix) = ev.find_affix(path)
+    {
+        add_item(affix, "Ascended bonus");
     }
     for (map, via) in [
         (&build.gear.augment, "augment"),
@@ -792,6 +802,7 @@ fn ablate_slot(
     for kind in [
         RemovalKind::Prefix,
         RemovalKind::Suffix,
+        RemovalKind::Ascended,
         RemovalKind::Component,
         RemovalKind::Augment,
         RemovalKind::RelicBonus,
@@ -799,6 +810,7 @@ fn ablate_slot(
         let present = match kind {
             RemovalKind::Prefix => build.gear.prefix.contains_key(&slot),
             RemovalKind::Suffix => build.gear.suffix.contains_key(&slot),
+            RemovalKind::Ascended => build.gear.ascended.contains_key(&slot),
             RemovalKind::Component => build.gear.component.contains_key(&slot),
             RemovalKind::Augment => build.gear.augment.contains_key(&slot),
             RemovalKind::RelicBonus => slot == Slot::Relic && build.gear.relic_bonus.is_some(),
@@ -854,6 +866,7 @@ fn whole_result_of(
     b.gear.items.remove(&slot);
     b.gear.prefix.remove(&slot);
     b.gear.suffix.remove(&slot);
+    b.gear.ascended.remove(&slot);
     b.gear.component.remove(&slot);
     b.gear.augment.remove(&slot);
     if slot == Slot::Relic {
@@ -889,6 +902,7 @@ fn best_alternative_for_slot(
     rest.gear.items.remove(&slot);
     rest.gear.prefix.remove(&slot);
     rest.gear.suffix.remove(&slot);
+    rest.gear.ascended.remove(&slot);
     rest.gear.component.remove(&slot);
     rest.gear.augment.remove(&slot);
     if slot == Slot::Relic {

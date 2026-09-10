@@ -197,6 +197,34 @@ fn import_save_parses_the_v11_fixture_live_data() {
 }
 
 #[test]
+fn import_save_reads_v11_ascended_bytes_and_emits_dedicated_field_live_data() {
+    let Some(_game) = game_dir() else {
+        eprintln!("SKIP: Grim Dawn not found under CrossOver");
+        return;
+    };
+    let path = std::env::temp_dir().join(format!(
+        "gdmm-v11-ascended-import-{}.gdc",
+        std::process::id()
+    ));
+    std::fs::write(
+        &path,
+        gd_model::save::test_fixtures::encode_v11(0xA5C3_ED01),
+    )
+    .unwrap();
+    let stdout = run(&["import-save", path.to_str().unwrap()]);
+    let spec = parse_spec_output(&stdout);
+    assert_eq!(
+        spec["gear"]["Head"]["ascended"],
+        serde_json::json!("UNRESOLVED:records/affixes/ascended/test.dbr")
+    );
+    assert_eq!(
+        spec["gear"]["Main Hand"]["ascended"],
+        serde_json::json!("UNRESOLVED:records/affixes/ascended/test.dbr")
+    );
+    std::fs::remove_file(path).ok();
+}
+
+#[test]
 fn imported_build_sheet_lies_within_the_roll_envelope_of_the_reference_live_data() {
     let Some(_game) = game_dir() else {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");

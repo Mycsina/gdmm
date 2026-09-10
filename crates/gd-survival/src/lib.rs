@@ -1774,7 +1774,7 @@ fn burst_sim(
 // Evaluator integration: circuit-breaker extraction and the survival report
 // ---------------------------------------------------------------------------
 
-use gd_evaluator::build::{BuildResult, DpsContext, Evaluator};
+use gd_evaluator::build::{BuildResult, Evaluator};
 use gd_model::build_spec::Build;
 use gd_model::charsheet::{self, CharConfig};
 use gd_model::rotation_report::{ActionKind, RotationReport};
@@ -2065,6 +2065,11 @@ pub fn circuit_breakers(
                     add_bonuses(affix);
                 }
             }
+            if let Some(path) = build.gear.ascended.get(slot)
+                && let Some(affix) = ev.find_affix(path)
+            {
+                add_bonuses(affix);
+            }
         }
         if let Some(apath) = build.gear.augment.get(slot)
             && let Some(augment) = ev.find_augment(apath)
@@ -2236,7 +2241,7 @@ pub fn evaluate_survival(
     charsheet::fold_character(&mut base, ev.vocab, char_cfg);
     ev.fold_gear(&mut base, &mut min_only, build);
     ev.fold_sets(&mut base, &mut min_only, build);
-    let skill_fold = ev.fold_skills_scoped(&mut base, &mut min_only, build);
+    ev.fold_skills_scoped(&mut base, &mut min_only, build);
     ev.fold_devotions(&mut base, &mut min_only, build);
     let mut sheet = charsheet::compute_sheet_refs(&base, &ev.sheet_refs);
     ev.apply_attack_speed_display(&mut sheet, build);
@@ -2259,29 +2264,11 @@ pub fn evaluate_survival(
             (leech, report)
         }
         None => {
-            let skill = main_skill.and_then(|p| ev.find_skill(p));
-            let leech = scenarios
-                .iter()
-                .map(|s| {
-                    skill
-                        .map(|sk| {
-                            ev.main_skill_dps(
-                                &base,
-                                &min_only,
-                                &sheet,
-                                build,
-                                sk,
-                                &skill_fold.combat_stats,
-                                DpsContext {
-                                    target: &s.outgoing,
-                                    include_set_bonuses: true,
-                                },
-                            )
-                            .leech
-                            .health_per_second
-                        })
-                        .unwrap_or(0.0)
-                })
+            let targets: Vec<TargetProfile> = scenarios.iter().map(|s| s.outgoing).collect();
+            let leech = ev
+                .evaluate_targets(build, main_skill, &targets, char_cfg)
+                .into_iter()
+                .map(|result| result.leech.health_per_second)
                 .collect();
             (leech, None)
         }
@@ -2351,6 +2338,13 @@ pub fn survival_primary_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gd_evaluator::build::Evaluator;
+    use gd_model::items::{Classification, GrantLevel, Item, ItemDb, ItemGrant, Slot};
+    use gd_model::procs::ProcTrigger;
+    use gd_model::skills::{ClassTree, Skill};
+    use gd_model::vocab::{SparseStat, StatVocab};
+    use std::collections::HashMap;
+    use std::sync::Arc;
 
     /// A bare defensive baseline with no breaker interactions: 10k life, no
     /// resists, no armor, no dodge/block/absorb.
@@ -2401,6 +2395,173 @@ mod tests {
             outgoing: TargetProfile::default(),
             cc_eligible: false,
         }
+    }
+
+    fn static_proc_skill(path: &str, type_name: &str, stats: Vec<SparseStat>) -> Skill {
+        Skill {
+            path: path.to_string(),
+            type_name: type_name.to_string(),
+            name: path.to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 1,
+            ultimate: 1,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![stats],
+            pet_debuff: None,
+            exclusive: false,
+            rr_freezebound: false,
+            cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
+            charge_level: 0,
+            pet_spawn: None,
+            granted_attack: None,
+            sub_skill: None,
+            name_tag: None,
+            clear_meta: gd_model::clear::ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
+            is_charge_skill: false,
+        }
+    }
+
+    fn static_proc_fixture(with_proc: bool) -> (Evaluator<'static>, Build) {
+        let mut vocab = StatVocab::new();
+        let life = vocab.intern("characterLife");
+        let fire_min = vocab.intern("offensiveFireMin");
+        let fire_max = vocab.intern("offensiveFireMax");
+        let leech = vocab.intern("offensiveLifeLeechMin");
+        let main_path = "skills/main.dbr";
+        let proc_path = "skills/item_proc.dbr";
+        let main = static_proc_skill(
+            main_path,
+            "Skill_AttackProjectile",
+            vec![(fire_min, 100.0), (fire_max, 100.0)],
+        );
+        let trees = Box::leak(Box::new([ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: static_proc_skill("mastery", "Skill_BuffSelfDuration", Vec::new()),
+            skills: vec![main],
+        }]));
+
+        let mut helm = Item {
+            id: 0,
+            path: "items/proc_helm.dbr".to_string(),
+            type_name: String::new(),
+            name: "Proc Helm".to_string(),
+            slot: Slot::Head,
+            level: 100,
+            attribute_scale: 0.0,
+            classification: Classification::Common,
+            stats: vec![(life, 10_000.0)],
+            conversions: Vec::new(),
+            skill_bonuses: Vec::new(),
+            mastery_bonuses: Vec::new(),
+            skill_modifiers: Vec::new(),
+            pet_bonus: Vec::new(),
+            pierce_ratio: 0.0,
+            augment_slots: Vec::new(),
+            links: Vec::new(),
+            granted_skills: Vec::new(),
+            base_attack_speed: 0.0,
+            attack_speed_tag: None,
+            jitter: 0.0,
+            reqs: [0; 4],
+            set: None,
+            armor: 0.0,
+            block: 0.0,
+            block_chance: 0.0,
+            block_recovery_seconds: 0.0,
+            dual_wield_melee: false,
+            dual_wield_ranged: false,
+            two_hand: false,
+        };
+
+        let mut items = ItemDb {
+            items: vec![helm.clone()],
+            by_path: HashMap::from([(helm.path.clone(), 0)]),
+            augments: Vec::new(),
+            components: Vec::new(),
+            prefixes: Vec::new(),
+            suffixes: Vec::new(),
+            relic_bonuses: Vec::new(),
+            relic_bonus_tables: HashMap::new(),
+            by_slot: std::array::from_fn(|_| Vec::new()),
+            ascended_tables: HashMap::new(),
+            sets: HashMap::new(),
+            augment_by_path: HashMap::new(),
+            component_by_path: HashMap::new(),
+            affix_by_path: HashMap::new(),
+            grants: gd_model::procs::GrantDb::default(),
+            not_player_usable: std::collections::HashSet::new(),
+        };
+        items.by_slot[gd_model::items::slot_index(Slot::Head)].push(0);
+        if with_proc {
+            helm.granted_skills.push(ItemGrant {
+                skill: proc_path.to_string(),
+                level: GrantLevel::Fixed(1),
+                auto_controller: Some("controllers/cast_@enemyonattack_20%.dbr".to_string()),
+            });
+            items.items[0] = helm;
+            items.grants.controllers.insert(
+                "controllers/cast_@enemyonattack_20%.dbr".to_string(),
+                (ProcTrigger::OnAttack, 20.0),
+            );
+            items.grants.skills.insert(
+                proc_path.to_string(),
+                static_proc_skill(
+                    proc_path,
+                    "Skill_AttackProjectile",
+                    vec![(fire_min, 50.0), (fire_max, 50.0), (leech, 20.0)],
+                ),
+            );
+            items
+                .grants
+                .damage_flags
+                .insert(proc_path.to_string(), true);
+        }
+
+        let items = Box::leak(Box::new(items));
+        let sets = Box::leak(Box::new(HashMap::new()));
+        let mut ev = Evaluator {
+            trees,
+            items,
+            vocab: Box::leak(Box::new(vocab)),
+            constellations: Box::leak(Box::new(HashMap::new())),
+            star_stats: Box::leak(Box::new(HashMap::new())),
+            affinity: Box::leak(Box::new(HashMap::new())),
+            devotion_names: Box::leak(Box::new(HashMap::new())),
+            procs: Box::leak(Box::new(HashMap::new())),
+            sets,
+            skill_index: HashMap::new(),
+            item_sets: HashMap::new(),
+            refs: Default::default(),
+            sheet_refs: Default::default(),
+            roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Arc::new(HashMap::new()),
+            data_fingerprint: 0,
+            hash_values: HashMap::new(),
+            cache: Default::default(),
+            bonus_cache: Default::default(),
+        };
+        ev.build_index();
+        let mut build = Build {
+            main_skill: Some(main_path.to_string()),
+            ..Build::default()
+        };
+        build.skills.points.insert(main_path.to_string(), 1);
+        build
+            .gear
+            .items
+            .insert(Slot::Head, "items/proc_helm.dbr".to_string());
+        (ev, build)
     }
 
     /// A Blast Shield-shaped on-life breaker: triggers at 60% life, 4 s
@@ -2530,6 +2691,40 @@ mod tests {
             .time_to_death_sustain_seconds;
         assert!((t0 - incoming / 10_000.0).abs() < 1e-6);
         assert!((t2 - (incoming - 2_000.0) / 10_000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn evaluate_survival_includes_static_proc_healing() {
+        let config = SurvivalConfig {
+            scenarios: vec![ScenarioSpec::preset("celestial").unwrap()],
+            ..SurvivalConfig::default()
+        };
+        let cfg = CharConfig::default();
+        let (plain_ev, plain_build) = static_proc_fixture(false);
+        let (proc_ev, proc_build) = static_proc_fixture(true);
+        let plain = evaluate_survival(
+            &plain_ev,
+            &plain_build,
+            Some("skills/main.dbr"),
+            &cfg,
+            &config,
+            None,
+        );
+        let with_proc = evaluate_survival(
+            &proc_ev,
+            &proc_build,
+            Some("skills/main.dbr"),
+            &cfg,
+            &config,
+            None,
+        );
+        assert!(
+            with_proc.scores.outcomes[0].time_to_death_sustain_seconds
+                > plain.scores.outcomes[0].time_to_death_sustain_seconds,
+            "static proc healing must reach survival: plain={} proc={}",
+            plain.scores.outcomes[0].time_to_death_sustain_seconds,
+            with_proc.scores.outcomes[0].time_to_death_sustain_seconds
+        );
     }
 
     /// The circuit-breaker fixture: a build with a Blast Shield-shaped
@@ -3458,29 +3653,4 @@ mod tests {
         subtract_active_buff_leaks(std::slice::from_ref(&cb), &mut defense);
         assert_eq!(defense.energy_absorption_pct, 0.0);
     }
-}
-#[test]
-fn probe() {
-    use crate::{PlayerDefense, Scenario};
-    use gd_model::damage;
-    let mut d = PlayerDefense {
-        life: 10000.0,
-        da: 1000.0,
-        max_resists: [80.0; damage::N_TYPES],
-        ..Default::default()
-    };
-    d.resists[damage::PHYS as usize] = 200.0;
-    let mut s = Scenario::preset("celestial").unwrap();
-    let mut dps = [0.0; damage::N_TYPES];
-    dps[damage::PHYS as usize] = 5000.0;
-    s.attack_rate = 1.0;
-    s.attacker_oa = 1000.0;
-    s.dps_by_type = dps;
-    s.hit_size_mix = vec![(1.0, 1.0)];
-    let rates = incoming_process(&s, &d, 0.0);
-    let (l, m, inc) = (rates.landed, rates.mean, rates.incoming);
-    eprintln!(
-        "landed {l} mean {m} incoming {inc} mult {}",
-        d.resist_mult(damage::PHYS as usize)
-    );
 }

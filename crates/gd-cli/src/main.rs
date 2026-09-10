@@ -7007,6 +7007,7 @@ fn search(
             for (kind, selections) in [
                 ("prefix", &build.gear.prefix),
                 ("suffix", &build.gear.suffix),
+                ("ascended", &build.gear.ascended),
                 ("component", &build.gear.component),
                 ("augment", &build.gear.augment),
             ] {
@@ -7223,6 +7224,7 @@ fn search_spec_json(
         for (kind, selections) in [
             ("prefix", &build.gear.prefix),
             ("suffix", &build.gear.suffix),
+            ("ascended", &build.gear.ascended),
             ("component", &build.gear.component),
             ("augment", &build.gear.augment),
         ] {
@@ -8954,6 +8956,21 @@ pub(crate) fn parse_build_spec(
                         })
                         .map(|a| a.path.clone())
                         .ok_or_else(|| anyhow::anyhow!("no suffix matches {p:?}"))?,
+                    "ascended" => items
+                        .prefixes
+                        .iter()
+                        .filter(|a| gd_model::items::affix_ascended_tier(items, &a.path).is_some())
+                        .find(|a| a.path == p || a.path.ends_with(&format!("/{p}.dbr")))
+                        .or_else(|| {
+                            items.prefixes.iter().find(|a| {
+                                gd_model::items::affix_ascended_tier(items, &a.path).is_some()
+                                    && a.name
+                                        .to_ascii_lowercase()
+                                        .contains(&p.to_ascii_lowercase())
+                            })
+                        })
+                        .map(|a| a.path.clone())
+                        .ok_or_else(|| anyhow::anyhow!("no Ascended bonus matches {p:?}"))?,
                     "component" => items
                         .components
                         .iter()
@@ -8993,6 +9010,9 @@ pub(crate) fn parse_build_spec(
                     }
                     "suffix" => {
                         build.gear.suffix.insert(slot, resolved);
+                    }
+                    "ascended" => {
+                        build.gear.ascended.insert(slot, resolved);
                     }
                     "component" => {
                         build.gear.component.insert(slot, resolved);
@@ -12399,13 +12419,14 @@ fn gear_choice(
     put!("item", item.base_name.as_str(), &[&items.items]);
     put!("prefix", item.prefix_name.as_str(), &[&items.prefixes]);
     put!("suffix", item.suffix_name.as_str(), &[&items.suffixes]);
-    // Ascended affix leaves live in the prefix/suffix pools (their tables
-    // under `records/items/lootaffixes/ascended/` classify them).
-    put!(
-        "ascended",
-        item.ascended_name.as_str(),
-        &[&items.prefixes, &items.suffixes]
-    );
+    if !item.ascended_name.is_empty() {
+        let value = if gd_model::items::affix_ascended_tier(items, &item.ascended_name).is_some() {
+            item.ascended_name.clone()
+        } else {
+            format!("UNRESOLVED:{}", item.ascended_name)
+        };
+        choice.insert("ascended".to_string(), serde_json::Value::from(value));
+    }
     put!(
         "component",
         item.component_name.as_str(),
@@ -12760,6 +12781,26 @@ mod tests {
             "gear": {},
             "main_skill": "records/skills/test/main.dbr"
         })
+    }
+
+    #[test]
+    fn import_v11_emits_dedicated_ascended_gear_field() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/import/sorcerer_v11_fixture.gdc");
+        let mut character = gd_model::save::parse_save(&std::fs::read(path).unwrap()).unwrap();
+        character.equipment[0].item.ascended_name = "records/affixes/ascended/test.dbr".to_string();
+        let spec = character_spec(
+            &character,
+            &tiny_loaded_model(false).items,
+            std::path::Path::new("fixture.gdc"),
+            "fixture-fingerprint",
+            "fixture-v11",
+        )
+        .unwrap();
+        assert_eq!(
+            spec["gear"]["Head"]["ascended"],
+            "UNRESOLVED:records/affixes/ascended/test.dbr"
+        );
     }
 
     #[test]
