@@ -46,7 +46,7 @@ saved choice.
   persisted front/config round-trips; existing single-objective/diverse paths
   remain green.
 - Explicit non-goals: no thirteenth objective, no new optimizer, no adaptive
-  ALNS research, no global-optimality claim, no save writing, no UI, and no
+  ALNS research, no global-optimality claim, no graphical UI, and no
   imported-roll improve support.
 - Stop conditions: stop on a conflict with current semantic contracts, on a
   required formula change, or if selected-config identity cannot be made
@@ -73,6 +73,7 @@ terminal view selects the three named choices, deduplicating identical builds.
 
 ## Handoff
 
+- Implementation commit: `3c53323` (candidate commit before integration).
 - Impact classes: `RANKING`, `SEARCH_COVERAGE`, `PERSISTENCE`,
   `INTERACTION`, and confidence-admission plumbing.
 - Invariants touched: INV-SEM-01/02/03, INV-EVAL-01/04/05,
