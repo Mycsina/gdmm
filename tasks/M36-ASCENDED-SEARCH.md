@@ -52,3 +52,21 @@ semantic identity remain unchanged.
   duplicate copies remain distinct and stale source fingerprints are rejected.
 - Search, policy, legality, evaluator, confidence, archive, session delta, and
   CLI output use the same canonical Build and source metadata.
+
+## Stage A — candidate/provenance foundation
+
+Preflight confirmed that the scaffold's search and evaluator boundaries still
+consume bare `Build` values, while `OwnedItemInstance` already contains the
+complete physical layers and roll seeds. Stage A adds `CandidateBuild` as a
+validated sidecar: it retains the canonical `Build`, exact per-slot owned
+rows, source fingerprints, and a deterministic provenance identity. Bare
+`Build` callers remain unchanged.
+
+Proof is intentionally staged. The model tests cover owned seed projection,
+source mismatch rejection, layer mismatch rejection, second two-handed
+metadata rejection, duplicate roll identity, and provenance JSON round-trip.
+The search test evaluates one imported candidate through the existing full
+evaluator/cache boundary and verifies that the returned candidate carries the
+exact row seeds and combined identity. General source selection, mutation
+transport, archive persistence, incremental candidate evaluation, and session
+comparison remain Stage B work.

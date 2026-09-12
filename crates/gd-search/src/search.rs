@@ -24,6 +24,8 @@ use gd_model::validation::{BuildValidator, Severity};
 
 use gd_evaluator::build::{Build, BuildResult, Evaluator};
 
+pub use gd_model::build_spec::{CandidateBuild, CandidateProvenance};
+
 #[derive(Debug, Clone, Copy, Default)]
 struct KernelRepairWork {
     kernel: gd_evaluator::cache::WorkSnapshot,
@@ -1209,6 +1211,16 @@ pub struct EvalOutcome {
     pub lock_violations: Vec<String>,
 }
 
+/// Evaluation output retaining candidate-local provenance. Structural
+/// consumers can continue using [`EvalOutcome`]; cache/archive owners use
+/// `identity` when exact physical copies must remain distinct.
+#[derive(Debug, Clone)]
+pub struct CandidateEvaluation {
+    pub candidate: CandidateBuild,
+    pub outcome: EvalOutcome,
+    pub identity: u64,
+}
+
 /// Equipped set piece counts per set record path, tracked by each partial
 /// beam state so the exact `SetRecord` tier can be folded when a piece that
 /// belongs to a set is added (replacing the previous tier, never accumulating).
@@ -1929,6 +1941,31 @@ impl<'a> SearchEngine<'a> {
     /// method does not add the build to a search result or archive.
     pub fn evaluate_once(&self, build: &Build) -> EvalOutcome {
         self.eval(build)
+    }
+
+    /// Evaluate a candidate while preserving its physical source identity.
+    /// The existing evaluator reconstructs imported rolls from the build's
+    /// seed table; this boundary installs the candidate's exact row seeds
+    /// before evaluation and returns the sidecar alongside the result.
+    pub fn evaluate_candidate_once(
+        &self,
+        candidate: &CandidateBuild,
+    ) -> Result<CandidateEvaluation, String> {
+        candidate.validate()?;
+        let mut evaluated_candidate = candidate.clone();
+        if self.cfg.roll_mode == gd_model::rolls::RollMode::Imported {
+            evaluated_candidate.build.rolls = candidate.roll_seeds();
+        }
+        let outcome = self.eval(&evaluated_candidate.build);
+        let identity = gd_evaluator::hashes::combine(
+            self.ev.build_hash(&evaluated_candidate.build),
+            candidate.provenance_hash(),
+        );
+        Ok(CandidateEvaluation {
+            candidate: evaluated_candidate,
+            outcome,
+            identity,
+        })
     }
 
     /// Rank an exact Tier-0 evaluation for a one-slot repair beam.
@@ -11797,6 +11834,7 @@ mod tests {
     use super::*;
     use crate::diverse::DiverseConfig;
     use gd_model::charsheet::Sheet;
+    use gd_model::inventory::{InventorySource, OwnedItemInstance};
     use gd_model::items::{
         Classification, GrantLevel, Item, ItemGrant, SetRecord, fill_slots, slot_index,
     };
@@ -11845,6 +11883,82 @@ mod tests {
             cfg.validate_frontier()
                 .unwrap_err()
                 .contains("roll identity")
+        );
+    }
+
+    #[test]
+    fn candidate_evaluation_carries_exact_row_and_seed_identity() {
+        let db = db_with(vec![gear_item("head", Slot::Head, false)], HashMap::new());
+        let trees = vec![
+            ClassTree {
+                id: 1,
+                name: "one".into(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+            ClassTree {
+                id: 2,
+                name: "two".into(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let mut build = Build {
+            level: 100,
+            classes: [1, 2],
+            ..Build::default()
+        };
+        build.gear.items.insert(Slot::Head, "head".into());
+        let source = InventorySource::Gdia {
+            db_sha256: "db".into(),
+            gdia_id: 7,
+        };
+        let row = OwnedItemInstance {
+            instance_id: source.instance_id(),
+            source,
+            position: None,
+            base_record: "head".into(),
+            prefix_record: String::new(),
+            suffix_record: String::new(),
+            modifier_record: String::new(),
+            transmute_record: String::new(),
+            component_record: String::new(),
+            relic_completion_bonus_record: String::new(),
+            augment_record: String::new(),
+            ascended_affix_record: String::new(),
+            ascended_affix_2h_record: String::new(),
+            item_seed: 11,
+            component_seed: 12,
+            augment_seed: 13,
+            seed_rerolls: 0,
+            affix_rerolls: 0,
+            stack_count: 1,
+        };
+        let candidate = CandidateBuild::from_owned(
+            build,
+            BTreeMap::from([(Slot::Head, row)]),
+            BTreeMap::from([(String::from("gdia"), String::from("db"))]),
+        )
+        .unwrap();
+        let mut cfg = SearchConfig {
+            classes: [1, 2],
+            roll_mode: gd_model::rolls::RollMode::Imported,
+            constraints: crate::bench::loose_constraints(),
+            ..SearchConfig::default()
+        };
+        cfg.timeout = Duration::from_secs(1);
+        let vocab = StatVocab::new();
+        let sets = HashMap::new();
+        let engine = SearchEngine::new(evaluator(&trees, &vocab, &sets, &db), cfg);
+        let evaluated = engine.evaluate_candidate_once(&candidate).unwrap();
+        assert_eq!(evaluated.candidate.build.rolls["Head"].item_seed, 11);
+        assert_eq!(evaluated.candidate.provenance(), candidate.provenance());
+        assert_eq!(
+            evaluated.identity,
+            gd_evaluator::hashes::combine(
+                engine.ev.build_hash(&evaluated.candidate.build),
+                candidate.provenance_hash()
+            )
         );
     }
 

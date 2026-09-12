@@ -2,7 +2,7 @@
 //! devotions, gear) plus the optimizer's main-skill hint. Pure data — the
 //! evaluation of a `Build` lives in `crate::build`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::items::Slot;
 
@@ -70,6 +70,176 @@ pub struct Build {
     /// Roll seeds per slot (keyed by slot name, e.g. `"Chest"`), present on
     /// imported builds.
     pub rolls: std::collections::BTreeMap<String, SlotRollSeeds>,
+}
+
+/// A complete search candidate: the canonical build plus the physical rows
+/// that supplied its equipped gear.  Ordinary/hypothetical candidates leave
+/// `owned_items` and `source_fingerprints` empty, preserving the existing
+/// `Build`-only path.  Owned rows are keyed by their destination slot so a
+/// duplicate physical copy remains distinguishable even when all structural
+/// build fields are equal.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CandidateBuild {
+    pub build: Build,
+    pub owned_items: BTreeMap<Slot, crate::inventory::OwnedItemInstance>,
+    pub source_fingerprints: BTreeMap<String, String>,
+}
+
+/// Serializable sidecar for a candidate.  `Build` intentionally remains a
+/// pure structural value, so archives and checkpoints can persist this sidecar
+/// without changing the legacy build-spec format.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CandidateProvenance {
+    pub source_fingerprints: BTreeMap<String, String>,
+    pub owned_items: BTreeMap<String, crate::inventory::OwnedItemInstance>,
+}
+
+impl CandidateBuild {
+    /// Wrap a structural build without changing its legacy semantics.
+    pub fn new(build: Build) -> Self {
+        Self {
+            build,
+            ..Self::default()
+        }
+    }
+
+    /// Build a candidate from exact physical equipped rows.  Every row must
+    /// agree with the canonical gear layers for its slot; otherwise callers
+    /// could evaluate a row's rolls against a different item.
+    pub fn from_owned(
+        build: Build,
+        owned_items: BTreeMap<Slot, crate::inventory::OwnedItemInstance>,
+        source_fingerprints: BTreeMap<String, String>,
+    ) -> Result<Self, String> {
+        if !owned_items.is_empty() && source_fingerprints.is_empty() {
+            return Err("owned candidate requires source fingerprints".to_string());
+        }
+        let candidate = Self {
+            build,
+            owned_items,
+            source_fingerprints,
+        };
+        candidate.validate()?;
+        Ok(candidate)
+    }
+
+    /// Validate source identity and the physical row's complete equipped
+    /// layer.  Empty rows are valid for slots with no equipped base.
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.owned_items.is_empty() && self.source_fingerprints.is_empty() {
+            return Err("owned candidate requires source fingerprints".to_string());
+        }
+        for (slot, item) in &self.owned_items {
+            item.validate_identity()?;
+            if !item.ascended_affix_2h_record.is_empty() {
+                return Err(format!(
+                    "owned item {} carries unsupported second two-handed Ascended metadata",
+                    item.instance_id
+                ));
+            }
+            if item.base_record != self.build.gear.items.get(slot).map_or("", String::as_str)
+                || item.prefix_record != self.build.gear.prefix.get(slot).map_or("", String::as_str)
+                || item.suffix_record != self.build.gear.suffix.get(slot).map_or("", String::as_str)
+                || item.component_record
+                    != self
+                        .build
+                        .gear
+                        .component
+                        .get(slot)
+                        .map_or("", String::as_str)
+                || item.augment_record
+                    != self.build.gear.augment.get(slot).map_or("", String::as_str)
+                || item.ascended_affix_record
+                    != self
+                        .build
+                        .gear
+                        .ascended
+                        .get(slot)
+                        .map_or("", String::as_str)
+                || item.relic_completion_bonus_record
+                    != if *slot == Slot::Relic {
+                        self.build.gear.relic_bonus.as_deref().unwrap_or("")
+                    } else {
+                        ""
+                    }
+            {
+                return Err(format!(
+                    "owned item {} does not match canonical gear at {}",
+                    item.instance_id,
+                    slot.name()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Return the exact per-slot seed projection consumed by the existing
+    /// imported-roll evaluator.  The canonical build's explicit seeds remain
+    /// the fallback when no physical row is attached for a slot.
+    pub fn roll_seeds(&self) -> BTreeMap<String, SlotRollSeeds> {
+        let mut rolls = self.build.rolls.clone();
+        for (slot, item) in &self.owned_items {
+            rolls.insert(
+                slot.name().to_string(),
+                SlotRollSeeds {
+                    item_seed: item.item_seed,
+                    component_seed: item.component_seed,
+                    augment_seed: item.augment_seed,
+                    seed_rerolls: item.seed_rerolls,
+                    affix_rerolls: item.affix_rerolls,
+                },
+            );
+        }
+        rolls
+    }
+
+    /// Stable, exact candidate identity for cache/archive layers.  This is
+    /// intentionally separate from the structural `Build` hash: source,
+    /// layers, and seeds can differ while the canonical build is equal.
+    pub fn provenance_identity(&self) -> String {
+        serde_json::to_string(&self.provenance()).expect("candidate provenance is serializable")
+    }
+
+    pub fn provenance(&self) -> CandidateProvenance {
+        CandidateProvenance {
+            source_fingerprints: self.source_fingerprints.clone(),
+            owned_items: self
+                .owned_items
+                .iter()
+                .map(|(slot, item)| (slot.name().to_string(), item.clone()))
+                .collect(),
+        }
+    }
+
+    /// Stable non-cryptographic key for in-process candidate maps.  The
+    /// source fingerprint itself remains available for persisted provenance.
+    pub fn provenance_hash(&self) -> u64 {
+        self.provenance_identity()
+            .bytes()
+            .fold(0xcbf29ce484222325u64, |hash, byte| {
+                hash.wrapping_mul(0x100000001b3) ^ u64::from(byte)
+            })
+    }
+
+    pub fn is_owned(&self) -> bool {
+        !self.owned_items.is_empty()
+    }
+
+    /// Compare the candidate's source identity with the source currently
+    /// loaded by a caller.  Search/session boundaries should call this before
+    /// evaluating a persisted candidate so stale inventory is rejected.
+    pub fn validate_source_fingerprints(
+        &self,
+        expected: &BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        if self.source_fingerprints != *expected {
+            return Err(format!(
+                "candidate source fingerprints {:?} do not match loaded {:?}",
+                self.source_fingerprints, expected
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Reconstruct the exact in-game stat values of every seeded slot: the
@@ -191,4 +361,122 @@ fn record_inputs<'a>(
         });
     }
     stats
+}
+
+#[cfg(test)]
+mod candidate_tests {
+    use super::*;
+    use crate::inventory::{InventorySource, OwnedItemInstance};
+
+    fn owned(base: &str, seed: u32) -> OwnedItemInstance {
+        let source = InventorySource::Gdia {
+            db_sha256: "db".into(),
+            gdia_id: i64::from(seed),
+        };
+        OwnedItemInstance {
+            instance_id: source.instance_id(),
+            source,
+            position: None,
+            base_record: base.into(),
+            prefix_record: String::new(),
+            suffix_record: String::new(),
+            modifier_record: String::new(),
+            transmute_record: String::new(),
+            component_record: String::new(),
+            relic_completion_bonus_record: String::new(),
+            augment_record: String::new(),
+            ascended_affix_record: String::new(),
+            ascended_affix_2h_record: String::new(),
+            item_seed: seed,
+            component_seed: seed + 1,
+            augment_seed: seed + 2,
+            seed_rerolls: 0,
+            affix_rerolls: 0,
+            stack_count: 1,
+        }
+    }
+
+    #[test]
+    fn candidate_preserves_owned_rolls_and_exact_identity() {
+        let mut build = Build::default();
+        build.gear.items.insert(Slot::Head, "head".into());
+        let row = owned("head", 41);
+        let mut rows = BTreeMap::new();
+        rows.insert(Slot::Head, row.clone());
+        let candidate = CandidateBuild::from_owned(
+            build,
+            rows,
+            BTreeMap::from([(String::from("gdia"), String::from("db"))]),
+        )
+        .unwrap();
+        assert!(candidate.is_owned());
+        assert_eq!(candidate.roll_seeds()["Head"].item_seed, 41);
+        assert!(
+            candidate
+                .validate_source_fingerprints(&BTreeMap::from([(
+                    String::from("gdia"),
+                    String::from("db"),
+                )]))
+                .is_ok()
+        );
+        assert!(
+            candidate
+                .validate_source_fingerprints(&BTreeMap::from([(
+                    String::from("gdia"),
+                    String::from("stale"),
+                )]))
+                .is_err()
+        );
+        let first = candidate.provenance_identity();
+        let restored: CandidateProvenance =
+            serde_json::from_str(&first).expect("provenance round trip");
+        assert_eq!(restored, candidate.provenance());
+
+        let mut changed = row;
+        changed.item_seed = 42;
+        let mut rows = BTreeMap::new();
+        rows.insert(Slot::Head, changed);
+        let changed = CandidateBuild::from_owned(
+            candidate.build.clone(),
+            rows,
+            candidate.source_fingerprints.clone(),
+        )
+        .unwrap();
+        assert_ne!(first, changed.provenance_identity());
+        assert_ne!(candidate.provenance_hash(), changed.provenance_hash());
+    }
+
+    #[test]
+    fn candidate_rejects_missing_fingerprint_and_layer_mismatch() {
+        let mut build = Build::default();
+        build.gear.items.insert(Slot::Head, "head".into());
+        let mut rows = BTreeMap::new();
+        rows.insert(Slot::Head, owned("other", 1));
+        assert!(CandidateBuild::from_owned(build.clone(), rows.clone(), BTreeMap::new()).is_err());
+        assert!(
+            CandidateBuild::from_owned(
+                build,
+                rows,
+                BTreeMap::from([(String::from("gdia"), String::from("db"))]),
+            )
+            .unwrap_err()
+            .contains("does not match canonical gear")
+        );
+    }
+
+    #[test]
+    fn bare_candidate_keeps_legacy_build_and_rolls() {
+        let mut build = Build::default();
+        build.rolls.insert(
+            "Head".into(),
+            SlotRollSeeds {
+                item_seed: 9,
+                ..Default::default()
+            },
+        );
+        let candidate = CandidateBuild::new(build.clone());
+        assert_eq!(candidate.build, build);
+        assert_eq!(candidate.roll_seeds()["Head"].item_seed, 9);
+        assert!(!candidate.is_owned());
+    }
 }
