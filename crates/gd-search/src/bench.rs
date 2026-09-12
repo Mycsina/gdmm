@@ -190,6 +190,7 @@ impl Instance {
             init_budget_seconds: None,
             locked_items: Vec::new(),
             item_pool: None,
+            ascended_source: crate::search::AscendedSource::Hypothetical,
             policy: None,
             improve_subsystems: None,
             optimize_replacements_only: false,

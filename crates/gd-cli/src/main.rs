@@ -142,6 +142,7 @@ pub(crate) fn search_config_for_skeleton(
         init_budget_seconds: None,
         locked_items: Vec::new(),
         item_pool: None,
+        ascended_source: gd_search::search::AscendedSource::Hypothetical,
         improve_subsystems: None,
         optimize_replacements_only: false,
         diverse: None,
@@ -218,7 +219,8 @@ enum Command {
         #[arg(long, default_value_t = 3)]
         top: usize,
         /// Subsystems to change: skills, devotions, attributes, components,
-        /// augments, and gear. Comma-separated combinations are allowed.
+        /// augments, ascended, and gear. Comma-separated combinations are
+        /// allowed.
         #[arg(long)]
         only: Option<String>,
         /// Write the selected improvement as a JSON build spec.
@@ -1757,6 +1759,7 @@ fn projection_search_config(
         policy: cfg.policy.clone(),
         improve_subsystems: cfg.improve_subsystems.clone(),
         optimize_replacements_only: cfg.optimize_replacements_only,
+        ascended_source: gd_search::search::AscendedSource::Hypothetical,
     })
 }
 
@@ -4540,6 +4543,7 @@ fn optimize_scope_user_policy(
             SlotGearPolicy {
                 base: SlotBaseState::Free,
                 required: None,
+                ..Default::default()
             },
         );
     }
@@ -4769,6 +4773,7 @@ fn optimize(
         policy: Some(policy),
         improve_subsystems: Some(phase_selected.into_iter().collect()),
         optimize_replacements_only: replacements_only,
+        ascended_source: gd_search::search::AscendedSource::Hypothetical,
     };
     let mut engine = SearchEngine::try_new(evaluator, cfg).map_err(anyhow::Error::msg)?;
     print!(
@@ -5221,6 +5226,7 @@ enum ImproveDispatch {
     DevotionFinalLayout,
     AttributeAllocator,
     AddonScan,
+    Ascended,
     Alns,
 }
 
@@ -5231,6 +5237,7 @@ impl ImproveDispatch {
             Self::DevotionFinalLayout => "devotion-final-layout",
             Self::AttributeAllocator => "attribute-allocator",
             Self::AddonScan => "addon-scan",
+            Self::Ascended => "ascended",
             Self::Alns => "alns",
         }
     }
@@ -5238,6 +5245,7 @@ impl ImproveDispatch {
     fn search_mode(self) -> gd_search::alns::SearchMode {
         match self {
             Self::AddonScan => gd_search::alns::SearchMode::Optimize,
+            Self::Ascended => gd_search::alns::SearchMode::Subsystem,
             Self::SkillAllocator | Self::DevotionFinalLayout | Self::AttributeAllocator => {
                 gd_search::alns::SearchMode::Subsystem
             }
@@ -5256,13 +5264,16 @@ fn choose_improve_dispatch(
             Subsystem::Devotions => ImproveDispatch::DevotionFinalLayout,
             Subsystem::Attributes => ImproveDispatch::AttributeAllocator,
             Subsystem::Components | Subsystem::Augments => ImproveDispatch::AddonScan,
+            Subsystem::Ascended => ImproveDispatch::Ascended,
             Subsystem::Gear => ImproveDispatch::Alns,
         };
     }
-    if selected
-        .iter()
-        .all(|subsystem| matches!(subsystem, Subsystem::Components | Subsystem::Augments))
-    {
+    if selected.iter().all(|subsystem| {
+        matches!(
+            subsystem,
+            Subsystem::Components | Subsystem::Augments | Subsystem::Ascended
+        )
+    }) {
         ImproveDispatch::AddonScan
     } else {
         ImproveDispatch::Alns
@@ -5290,9 +5301,13 @@ fn compose_subsystem_policy(
         ("attributes", Subsystem::Attributes),
         ("components", Subsystem::Components),
         ("augments", Subsystem::Augments),
+        ("ascended", Subsystem::Ascended),
         ("gear", Subsystem::Gear),
     ] {
-        if !domain_selected(domain) && has_meaningful(name) {
+        if !domain_selected(domain)
+            && !(domain == Subsystem::Gear && domain_selected(Subsystem::Ascended))
+            && has_meaningful(name)
+        {
             bail!("policy domain {name:?} is frozen by --only; remove it or select {name}");
         }
     }
@@ -5319,6 +5334,20 @@ fn compose_subsystem_policy(
     }
     if domain_selected(Subsystem::Gear) {
         preset.gear = inline.gear.clone();
+    } else if domain_selected(Subsystem::Ascended) {
+        for (slot, requested) in &inline.gear.slots {
+            if requested.base != gd_model::build_policy::SlotBaseState::Free
+                || requested.prefix != gd_model::build_policy::SlotPartState::Free
+                || requested.suffix != gd_model::build_policy::SlotPartState::Free
+                || requested.relic_bonus != gd_model::build_policy::SlotPartState::Free
+                || requested.required.is_some()
+            {
+                bail!("--only ascended permits only the gear slot's ascended policy");
+            }
+            if let Some(target) = preset.gear.slots.get_mut(slot) {
+                target.ascended = requested.ascended;
+            }
+        }
     }
     preset.change_budgets = inline.change_budgets.clone();
     Ok(preset)
@@ -5636,6 +5665,7 @@ fn run_improve_with_profile(
         init_budget_seconds: Some((seconds as f64 * 0.2).min(60.0)),
         locked_items: Vec::new(),
         item_pool: None,
+        ascended_source: gd_search::search::AscendedSource::Hypothetical,
         policy: Some(policy.clone()),
         improve_subsystems: selected.as_ref().map(|set| set.iter().copied().collect()),
         optimize_replacements_only: false,
@@ -6103,10 +6133,12 @@ fn run_tradeoff_improve(
     )
     .map_err(|error| anyhow::anyhow!("invalid top-level policy: {error}"))?;
 
-    let (item_pool, item_pool_identity) = match item_pool_path {
+    let mut owned_rows_for_metadata = Vec::new();
+    let (item_pool, item_pool_identity, ascended_source) = match item_pool_path {
         None => (
             None,
             serde_json::json!({"paths": [], "entries": 0, "resolved": 0}),
+            gd_search::search::AscendedSource::Hypothetical,
         ),
         Some(path) => {
             let pool_raw = std::fs::read_to_string(path)
@@ -6119,6 +6151,23 @@ fn run_tradeoff_improve(
             let resolved = physical.resolved;
             let unresolved = physical.unresolved.len();
             let source_fingerprints = physical.source_fingerprints.clone();
+            let owned_items = physical.items.clone();
+            owned_rows_for_metadata = owned_items.clone();
+            let mut instance_ids: Vec<_> = physical
+                .items
+                .iter()
+                .map(|item| item.instance_id.clone())
+                .collect();
+            instance_ids.sort();
+            if selected
+                .as_ref()
+                .is_some_and(|set| set.contains(&gd_model::build_policy::Subsystem::Ascended))
+                && (source_fingerprints.is_empty() || unresolved != 0)
+            {
+                bail!(
+                    "owned Ascended search requires complete source fingerprints and zero unresolved inventory rows"
+                );
+            }
             let paths_set: std::collections::HashSet<_> = physical
                 .items
                 .iter()
@@ -6148,7 +6197,12 @@ fn run_tradeoff_improve(
                     "source_fingerprints": source_fingerprints,
                     "source_db_sha256": pool_value.get("source_db_sha256"),
                     "source_wal_sha256": pool_value.get("source_wal_sha256"),
+                    "instance_ids": instance_ids,
                 }),
+                gd_search::search::AscendedSource::Owned {
+                    items: owned_items,
+                    source_fingerprints,
+                },
             )
         }
     };
@@ -6305,6 +6359,7 @@ fn run_tradeoff_improve(
         init_budget_seconds: Some((seconds as f64 * 0.2).min(60.0)),
         locked_items: Vec::new(),
         item_pool: item_pool.clone(),
+        ascended_source,
         policy: Some(policy.clone()),
         improve_subsystems: selected.as_ref().map(|set| set.iter().copied().collect()),
         optimize_replacements_only: false,
@@ -6489,6 +6544,33 @@ fn run_tradeoff_improve(
         }
     }
     let candidates = front.ordered_candidates();
+    let mut selected_instance_ids = BTreeSet::new();
+    if selected
+        .as_ref()
+        .is_some_and(|set| set.contains(&gd_model::build_policy::Subsystem::Ascended))
+    {
+        for candidate in &candidates {
+            for row in &owned_rows_for_metadata {
+                if candidate
+                    .build
+                    .gear
+                    .items
+                    .values()
+                    .any(|base| base == &row.base_record)
+                {
+                    if candidate
+                        .build
+                        .gear
+                        .ascended
+                        .values()
+                        .any(|path| path == &row.ascended_affix_record)
+                    {
+                        selected_instance_ids.insert(row.instance_id.clone());
+                    }
+                }
+            }
+        }
+    }
     let selected_subsystems = selected.clone();
     let selected = select_tradeoff_choices(&candidates);
     if let Some(path) = save {
@@ -6588,6 +6670,7 @@ fn run_tradeoff_improve(
             },
             "ownership": {
                 "item_pool": item_pool_identity,
+                "selected_instance_ids": selected_instance_ids,
                 "mutable_gear_requires_pool": true,
             },
             "seed": 42,
@@ -7398,6 +7481,7 @@ fn search(
         policy: (!locked_items.is_empty()).then_some(policy),
         improve_subsystems: None,
         optimize_replacements_only: false,
+        ascended_source: gd_search::search::AscendedSource::Hypothetical,
     };
     let mut evaluator = gd_evaluator::build::Evaluator {
         trees: &trees,
@@ -10885,6 +10969,7 @@ fn explain(
         enemy_absorption: target.absorption,
         enemy_freeze_eligible: target.freeze_eligible,
         timeout: std::time::Duration::from_secs(1),
+        ascended_source: gd_search::search::AscendedSource::Hypothetical,
         ..Default::default()
     };
     cfg.constraints.difficulty = gd_evaluator::quality::Difficulty::Ascendant;
@@ -14562,6 +14647,8 @@ mod tests {
             ("devotions", ImproveDispatch::DevotionFinalLayout),
             ("attributes", ImproveDispatch::AttributeAllocator),
             ("components,augments", ImproveDispatch::AddonScan),
+            ("ascended", ImproveDispatch::Ascended),
+            ("components,ascended", ImproveDispatch::AddonScan),
             ("gear", ImproveDispatch::Alns),
             ("skills,devotions", ImproveDispatch::Alns),
         ] {

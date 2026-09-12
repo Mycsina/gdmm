@@ -652,6 +652,7 @@ fn build_search_config(
         policy: None,
         improve_subsystems: None,
         optimize_replacements_only: false,
+        ascended_source: gd_search::search::AscendedSource::Hypothetical,
     })
 }
 

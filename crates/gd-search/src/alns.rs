@@ -171,6 +171,9 @@ fn policy_domain_frozen(
                 Some(gd_model::build_policy::CompiledSlotBase::Frozen(_))
             )
         }),
+        gd_model::build_policy::Subsystem::Ascended => {
+            policy.gear.ascended.len() >= gd_model::items::SLOTS.len()
+        }
         // A compiled skills map may contain ordinary pins.  Pins are not a
         // frozen domain, so selected-subsystems is the authoritative gate.
         gd_model::build_policy::Subsystem::Skills => false,

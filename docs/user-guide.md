@@ -128,10 +128,11 @@ the slot seed is removed before evaluation and that slot uses nominal values;
 addon-only changes keep the slot seed. The saved spec contains this normalized
 roll set.
 
-The save format has a separate `ascended` affix field. This build model does
-not support that field: an imported spec that contains it is rejected as an
-unsupported gear field, and normal search pools exclude Ascended leaves. This
-fails closed instead of silently dropping or inventing the separate bonus.
+The save format has a separate `ascended` affix field. Normal search still
+excludes Ascended leaves unless `--only ascended` is selected. That scope
+derives every legal Ascended tier for each equipped base while preserving the
+other gear fields; the transfer-stash-only second two-handed field remains
+unsupported.
 
 Optimize results are model predictions and bounded searches. A strict
 `OptimizeRank` improvement is not proof of global optimality or live-game
@@ -154,8 +155,11 @@ run the search with the pool attached:
     gdmm search demo arcanist --skill grenado --item-pool pool.json --save best.json
 
 The header reports how many pool entries resolved against the game
-database. Affix rolls, components, and augments stay unrestricted (they
-are farmable or craftable); only base gear comes from the pool.
+database. Ordinary search keeps affixes, components, and augments
+unrestricted. Portfolio improve can combine `--item-pool` with
+`--only ascended`; in that mode Ascended choices come only from complete
+physical rows whose other layers match the candidate slot, and source
+fingerprints and instance IDs are retained in operation metadata.
 
 `best.json` lists complete gear (base + affixes + addons). Split it
 against your stash to get the farm list — what you still need to go get:

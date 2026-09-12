@@ -107,7 +107,10 @@ The configuration of one search run. It lives at
 - `initial_build: Option<Build>` — the warm-start seed.
 - `init_budget_seconds` — the warm-up budget cap.
 - `locked_items: Vec<LockSpec>` — the gear locks.
-- `item_pool: Option<HashSet<String>>` — the owned-gear restriction.
+- `item_pool: Option<HashSet<String>>` — the legacy owned-base restriction.
+- `ascended_source` is orthogonal: hypothetical mode derives legal Ascended
+  leaves from each candidate base, while owned mode carries exact inventory
+  rows, source fingerprints, and instance IDs.
 - `policy: Option<CompiledBuildPolicy>` — M23 B1: the compiled build
   policy (canonical IDs only, baseline-anchored). `None` (the default)
   means unrestricted: the search behaves exactly as pre-Wave-2. B1 defines
@@ -169,10 +172,10 @@ The save importer exposes a dedicated `ascended` affix field on each equipped
 item, and `Build` preserves it separately from ordinary prefix and suffix
 choices. Central validation checks the leaf's installed-data tier, family,
 level, and base compatibility. `build_affix_pools` excludes Ascended leaves
-from ordinary loot-randomizer choices, so optimize preserves an imported
-Ascended bonus and never invents one during search. The transfer-stash-only
-second two-handed field remains physical metadata and fails closed at
-evaluation.
+from ordinary loot-randomizer choices. Selecting `--only ascended` enables a
+candidate-local legal pool for the current base, including all three tiers,
+while preserving every other Build field. The transfer-stash-only second
+two-handed field remains physical metadata and fails closed at evaluation.
 
 OptimizeRank orders the evaluator's six deterministic no-heal scenarios and
 the sustain-per-second vector before the normal `RankKey` tie-break. It is a
@@ -289,8 +292,10 @@ free. The C2 base-and-affixes state also fixes prefix and suffix. This keeps
 existing B2 and B3 behavior unchanged.
 
 The internal dispatcher calls only the selected existing phase for a
-skills-only, devotions-only, or attributes-only preset. Components and augments
-use the existing addon scan. Gear and mixed selections use ALNS. Phase counters
+skills-only, devotions-only, attributes-only, or ascended-only preset. The
+Ascended phase changes only the dedicated Ascended map. Components and augments
+use the existing addon scan. Gear and mixed selections use ALNS, with an
+Ascended phase when selected. Phase counters
 come from search execution. Only attribute enumeration has a global exactness
 claim. The other paths keep their current bounded solver guarantees.
 

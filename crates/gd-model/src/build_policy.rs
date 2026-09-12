@@ -101,16 +101,18 @@ pub enum Subsystem {
     Attributes,
     Components,
     Augments,
+    Ascended,
     Gear,
 }
 
 impl Subsystem {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Skills,
         Self::Devotions,
         Self::Attributes,
         Self::Components,
         Self::Augments,
+        Self::Ascended,
         Self::Gear,
     ];
 
@@ -121,6 +123,7 @@ impl Subsystem {
             "attributes" => Some(Self::Attributes),
             "components" => Some(Self::Components),
             "augments" => Some(Self::Augments),
+            "ascended" => Some(Self::Ascended),
             "gear" => Some(Self::Gear),
             _ => None,
         }
@@ -133,6 +136,7 @@ impl Subsystem {
             Self::Attributes => "attributes",
             Self::Components => "components",
             Self::Augments => "augments",
+            Self::Ascended => "ascended",
             Self::Gear => "gear",
         }
     }
@@ -193,8 +197,13 @@ pub fn subsystem_preset(selected: &BTreeSet<Subsystem>, baseline: &Build) -> Use
             policy.gear.slots.insert(
                 slot.name().to_string(),
                 SlotGearPolicy {
-                    base: SlotBaseState::BaseAndAffixesFrozen,
+                    base: if selected.contains(&Subsystem::Ascended) {
+                        SlotBaseState::BaseAndOrdinaryAffixesFrozen
+                    } else {
+                        SlotBaseState::BaseAndAffixesFrozen
+                    },
                     required: None,
+                    ..Default::default()
                 },
             );
         }
@@ -222,6 +231,7 @@ pub fn subsystem_preset(selected: &BTreeSet<Subsystem>, baseline: &Build) -> Use
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeBudgets {
     pub max_gear_base_changes: Option<u32>,
+    pub max_ascended_changes: Option<u32>,
     pub max_component_changes: Option<u32>,
     pub max_augment_changes: Option<u32>,
     pub max_skill_points_moved: Option<u32>,
@@ -307,6 +317,9 @@ pub enum SlotBaseState {
     BaseFrozen,
     /// Base item and affixes pinned to the baseline. Addons stay free.
     BaseAndAffixesFrozen,
+    /// Base item and ordinary prefix/suffix pinned to the baseline; the
+    /// dedicated Ascended layer remains independently selectable.
+    BaseAndOrdinaryAffixesFrozen,
 }
 
 /// The user gear domain: per-slot base states plus the absorbed legacy
@@ -334,11 +347,32 @@ pub struct GearPolicy {
 pub struct SlotGearPolicy {
     #[serde(default)]
     pub base: SlotBaseState,
+    /// Independent ordinary prefix policy. `Frozen` anchors only this layer.
+    #[serde(default)]
+    pub prefix: SlotPartState,
+    /// Independent ordinary suffix policy. `Frozen` anchors only this layer.
+    #[serde(default)]
+    pub suffix: SlotPartState,
+    /// Independent dedicated Ascended policy.
+    #[serde(default)]
+    pub ascended: SlotPartState,
+    /// Independent relic completion-bonus policy.
+    #[serde(default)]
+    pub relic_bonus: SlotPartState,
     /// A required base item by name fragment or canonical path. When
     /// `base` is frozen too, compile rejects a requirement that names a
     /// different item than the baseline's in this slot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub required: Option<String>,
+}
+
+/// Whether one gear part may vary from the baseline during an operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotPartState {
+    #[default]
+    Free,
+    Frozen,
 }
 
 /// The user components/augments domain: frozen slots (absent = free).
@@ -481,6 +515,7 @@ pub enum CompiledRotationPolicy {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeCounts {
     pub gear_base_changes: u32,
+    pub ascended_changes: u32,
     pub component_changes: u32,
     pub augment_changes: u32,
     pub skill_points_moved: u32,
@@ -740,6 +775,7 @@ impl ChangeCounts {
 
         Self {
             gear_base_changes: map_changes(&baseline.gear.items, &candidate.gear.items),
+            ascended_changes: map_changes(&baseline.gear.ascended, &candidate.gear.ascended),
             component_changes: map_changes(&baseline.gear.component, &candidate.gear.component),
             augment_changes: map_changes(&baseline.gear.augment, &candidate.gear.augment),
             skill_points_moved: skill_points_moved(baseline, candidate),
@@ -1061,6 +1097,10 @@ impl CompiledBuildPolicy {
                 .is_none_or(|max| counts.component_changes <= max)
             && self
                 .change_budgets
+                .max_ascended_changes
+                .is_none_or(|max| counts.ascended_changes <= max)
+            && self
+                .change_budgets
                 .max_augment_changes
                 .is_none_or(|max| counts.augment_changes <= max)
             && self
@@ -1115,6 +1155,10 @@ impl CompiledBuildPolicy {
                 .change_budgets
                 .max_component_changes
                 .is_none_or(|max| counts.component_changes <= max)
+            && self
+                .change_budgets
+                .max_ascended_changes
+                .is_none_or(|max| counts.ascended_changes <= max)
             && self
                 .change_budgets
                 .max_augment_changes
@@ -1177,6 +1221,11 @@ impl CompiledBuildPolicy {
             "component_changes",
             counts.component_changes,
             self.change_budgets.max_component_changes,
+        );
+        check(
+            "ascended_changes",
+            counts.ascended_changes,
+            self.change_budgets.max_ascended_changes,
         );
         check(
             "augment_changes",
@@ -2030,15 +2079,29 @@ fn compile_gear(
             SlotBaseState::Free => {}
             SlotBaseState::Frozen
             | SlotBaseState::BaseFrozen
-            | SlotBaseState::BaseAndAffixesFrozen => {
+            | SlotBaseState::BaseAndAffixesFrozen
+            | SlotBaseState::BaseAndOrdinaryAffixesFrozen => {
                 let baseline = ctx
                     .baseline
                     .ok_or(PolicyError::FrozenToBaselineWithoutBaseline { domain: "gear" })?;
                 frozen_anchor = Some(baseline.gear.items.get(&slot).cloned());
-                if slot_policy.base == SlotBaseState::BaseAndAffixesFrozen {
+                if matches!(
+                    slot_policy.base,
+                    SlotBaseState::BaseAndAffixesFrozen
+                        | SlotBaseState::BaseAndOrdinaryAffixesFrozen
+                ) || slot_policy.prefix == SlotPartState::Frozen
+                    || slot_policy.suffix == SlotPartState::Frozen
+                {
                     frozen_prefix.insert(slot, baseline.gear.prefix.get(&slot).cloned());
                     frozen_suffix.insert(slot, baseline.gear.suffix.get(&slot).cloned());
-                    frozen_ascended.insert(slot, baseline.gear.ascended.get(&slot).cloned());
+                    if slot_policy.base == SlotBaseState::BaseAndAffixesFrozen
+                        || slot_policy.ascended == SlotPartState::Frozen
+                    {
+                        frozen_ascended.insert(slot, baseline.gear.ascended.get(&slot).cloned());
+                    }
+                    if slot_policy.relic_bonus == SlotPartState::Frozen {
+                        frozen_relic_bonus = Some(baseline.gear.relic_bonus.clone());
+                    }
                     if slot == Slot::Relic {
                         frozen_relic_bonus = Some(baseline.gear.relic_bonus.clone());
                     }
@@ -2051,6 +2114,30 @@ fn compile_gear(
                     }
                 }
             }
+        }
+        if slot_policy.prefix == SlotPartState::Frozen && !frozen_prefix.contains_key(&slot) {
+            let baseline = ctx
+                .baseline
+                .ok_or(PolicyError::FrozenToBaselineWithoutBaseline { domain: "gear" })?;
+            frozen_prefix.insert(slot, baseline.gear.prefix.get(&slot).cloned());
+        }
+        if slot_policy.suffix == SlotPartState::Frozen && !frozen_suffix.contains_key(&slot) {
+            let baseline = ctx
+                .baseline
+                .ok_or(PolicyError::FrozenToBaselineWithoutBaseline { domain: "gear" })?;
+            frozen_suffix.insert(slot, baseline.gear.suffix.get(&slot).cloned());
+        }
+        if slot_policy.ascended == SlotPartState::Frozen && !frozen_ascended.contains_key(&slot) {
+            let baseline = ctx
+                .baseline
+                .ok_or(PolicyError::FrozenToBaselineWithoutBaseline { domain: "gear" })?;
+            frozen_ascended.insert(slot, baseline.gear.ascended.get(&slot).cloned());
+        }
+        if slot_policy.relic_bonus == SlotPartState::Frozen && slot == Slot::Relic {
+            let baseline = ctx
+                .baseline
+                .ok_or(PolicyError::FrozenToBaselineWithoutBaseline { domain: "gear" })?;
+            frozen_relic_bonus = Some(baseline.gear.relic_bonus.clone());
         }
         if let Some(required) = &slot_policy.required {
             let path = resolve_item(required, ctx.items)?;
@@ -2422,6 +2509,11 @@ mod tests {
     #[test]
     fn subsystem_parser_rejects_empty_duplicate_and_unknown_names() {
         assert_eq!(parse_subsystems("components, augments").unwrap().len(), 2);
+        assert!(
+            parse_subsystems("ascended")
+                .unwrap()
+                .contains(&Subsystem::Ascended)
+        );
         assert!(parse_subsystems("").unwrap_err().contains("at least one"));
         assert!(
             parse_subsystems("gear,gear")
@@ -2429,6 +2521,27 @@ mod tests {
                 .contains("duplicate")
         );
         assert!(parse_subsystems("loot").unwrap_err().contains("unknown"));
+    }
+
+    #[test]
+    fn ascended_subsystem_freezes_ordinary_gear_layers_only() {
+        let baseline = baseline_build();
+        let selected = BTreeSet::from([Subsystem::Ascended]);
+        let preset = subsystem_preset(&selected, &baseline);
+        let (trees, items, devotions) = fixture_context();
+        let ctx = base_ctx(&trees, &items, &devotions, Some(&baseline));
+        let compiled = compile_ok(&preset, &ctx);
+        assert_eq!(
+            compiled.gear.base.get(&Slot::Head),
+            Some(&CompiledSlotBase::Frozen(
+                baseline.gear.items.get(&Slot::Head).cloned()
+            ))
+        );
+        assert_eq!(
+            compiled.gear.prefix.get(&Slot::Head),
+            Some(&baseline.gear.prefix.get(&Slot::Head).cloned())
+        );
+        assert!(!compiled.gear.ascended.contains_key(&Slot::Head));
     }
 
     #[test]
@@ -2506,6 +2619,7 @@ mod tests {
             SlotGearPolicy {
                 base: SlotBaseState::Frozen,
                 required: None,
+                ..Default::default()
             },
         );
         let legacy_policy = compile_ok(
@@ -2579,6 +2693,7 @@ mod tests {
             baseline: Some(baseline.clone()),
             change_budgets: ChangeBudgets {
                 max_gear_base_changes: Some(1),
+                max_ascended_changes: None,
                 max_component_changes: Some(1),
                 max_augment_changes: Some(1),
                 max_skill_points_moved: Some(2),
@@ -2949,6 +3064,7 @@ mod tests {
             baseline: Some(baseline.clone()),
             change_budgets: ChangeBudgets {
                 max_gear_base_changes: Some(5),
+                max_ascended_changes: Some(5),
                 max_component_changes: Some(5),
                 max_augment_changes: Some(5),
                 max_skill_points_moved: Some(5),
@@ -3822,6 +3938,7 @@ mod tests {
                         SlotGearPolicy {
                             base: SlotBaseState::Free,
                             required: Some("Salvo Helm".to_string()),
+                            ..Default::default()
                         },
                     ),
                     (
@@ -3829,6 +3946,7 @@ mod tests {
                         SlotGearPolicy {
                             base: SlotBaseState::Free,
                             required: Some("items/boots-1".to_string()),
+                            ..Default::default()
                         },
                     ),
                 ]),
@@ -3858,6 +3976,7 @@ mod tests {
                     SlotGearPolicy {
                         base: SlotBaseState::Free,
                         required: Some("Aegis Crown".to_string()),
+                        ..Default::default()
                     },
                 )]),
                 legacy_locks: vec![],
@@ -3882,6 +4001,7 @@ mod tests {
                     SlotGearPolicy {
                         base: SlotBaseState::Free,
                         required: Some("items/boots-1".to_string()),
+                        ..Default::default()
                     },
                 )]),
                 legacy_locks: vec![],
@@ -3910,6 +4030,7 @@ mod tests {
                     SlotGearPolicy {
                         base: SlotBaseState::Free,
                         required: Some("l".to_string()),
+                        ..Default::default()
                     },
                 )]),
                 legacy_locks: vec![],
@@ -3932,6 +4053,7 @@ mod tests {
                     SlotGearPolicy {
                         base: SlotBaseState::Free,
                         required: Some("Not An Item".to_string()),
+                        ..Default::default()
                     },
                 )]),
                 legacy_locks: vec![],
@@ -3957,6 +4079,7 @@ mod tests {
                     SlotGearPolicy {
                         base: SlotBaseState::BaseFrozen,
                         required: None,
+                        ..Default::default()
                     },
                 )]),
                 legacy_locks: vec![],
@@ -3982,6 +4105,7 @@ mod tests {
                     SlotGearPolicy {
                         base: SlotBaseState::BaseFrozen,
                         required: None,
+                        ..Default::default()
                     },
                 )]),
                 legacy_locks: vec![],
@@ -4011,6 +4135,7 @@ mod tests {
                     SlotGearPolicy {
                         base: SlotBaseState::BaseFrozen,
                         required: None,
+                        ..Default::default()
                     },
                 )]),
                 legacy_locks: vec![],
@@ -4042,6 +4167,7 @@ mod tests {
                     SlotGearPolicy {
                         base: SlotBaseState::Frozen,
                         required: None,
+                        ..Default::default()
                     },
                 )]),
                 legacy_locks: vec![],
@@ -4077,6 +4203,7 @@ mod tests {
                     SlotGearPolicy {
                         base: SlotBaseState::Frozen,
                         required: Some("Aegis Crown".to_string()),
+                        ..Default::default()
                     },
                 )]),
                 legacy_locks: vec![],
@@ -4103,6 +4230,7 @@ mod tests {
                     SlotGearPolicy {
                         base: SlotBaseState::Frozen,
                         required: Some("Salvo Helm".to_string()),
+                        ..Default::default()
                     },
                 )]),
                 legacy_locks: vec![],
@@ -4392,6 +4520,7 @@ mod tests {
                     SlotGearPolicy {
                         base: SlotBaseState::Frozen,
                         required: None,
+                        ..Default::default()
                     },
                 )]),
                 ..Default::default()
@@ -4511,6 +4640,7 @@ mod tests {
         candidate.gear.items.insert(Slot::Head, "head".to_string());
         let counts = ChangeCounts {
             gear_base_changes: 1,
+            ascended_changes: 0,
             component_changes: 2,
             augment_changes: 3,
             skill_points_moved: 4,

@@ -1608,6 +1608,7 @@ fn run_chain(
             bias_dims: diverse.bias_dims,
             confidence_gate,
         }),
+        ascended_source: crate::search::AscendedSource::Hypothetical,
     };
     let mut engine = SearchEngine::try_new(ev2, cfg)?;
     let outcome = rayon::ThreadPoolBuilder::new()

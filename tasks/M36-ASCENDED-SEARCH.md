@@ -1,0 +1,54 @@
+# M36 — Generalized Ascended and physical gear search
+
+Status: ACTIVE; implementation branch only
+
+## Objective
+
+Make the source universe and mutable-part policy independent search inputs.
+Hypothetical mode derives legal Ascended choices for each candidate base item;
+owned mode carries exact physical inventory rows and their roll provenance.
+Existing searches retain their behavior when neither input is selected.
+
+## Impact classes
+
+`LEGALITY POLICY SEARCH_COVERAGE PERSISTENCE INTERACTION`
+
+`EVALUATION` applies only where candidate-local roll transport or evaluator
+identity is required by exact owned imported rows. Ascended formulas and
+semantic identity remain unchanged.
+
+## Required preflight
+
+- Current behavior: ordinary search uses path-only base pools and intentionally
+  excludes Ascended leaves; imported-roll improve is unsupported.
+- Relevant types: `Build`, `GearChoice`, `OwnedItemInstance`, `SearchConfig`,
+  `UserPolicy`, `CompiledBuildPolicy`, `Subsystem`.
+- Invariants: `INV-SEM-01/03/05`, `INV-SRCH-01/04/09/10`,
+  `INV-EVAL-01..05`, `INV-INT-01..04`, `INV-EPI-01..04`,
+  `INV-ENG-01/03/05`.
+- Evidence: M33 Ascended parser/model/evaluator fixtures; M35 policy and
+  improve dispatch; exact physical `gearswap` pipeline; ItemDb Ascended tier,
+  family, classification, and level helpers.
+- Gap: the existing six-domain `--only` policy cannot independently unlock
+  Ascended, and SearchConfig discards physical inventory rows.
+- Planned files: `gd-model/build_policy.rs`, `gd-search/search.rs`,
+  `gd-search/item_pool.rs`, `gd-search/archive.rs`, `gd-cli/main.rs`, and
+  user/current-search documentation.
+- Non-goals: transfer-only second two-handed Ascended metadata; new evaluator
+  formulas; silently synthesizing owned rows or mixing physical rows.
+- Stop conditions: stale/missing owned source identity fails closed; imported
+  exact rows are not evaluated until their roll identity is transported.
+
+## Acceptance
+
+- Existing ordinary search output and Ascended exclusion remain unchanged when
+  no Ascended/source option is selected.
+- Hypothetical Ascended search enumerates all three tiers for every candidate
+  base, filtered by family, classification, slot, and level reachability.
+- Per-part policy can independently freeze or unlock base, prefix, suffix,
+  component, augment, Ascended, and relic completion bonus, while existing
+  subsystem presets remain compatible.
+- Owned candidates retain exact instance/source identity and all item layers;
+  duplicate copies remain distinct and stale source fingerprints are rejected.
+- Search, policy, legality, evaluator, confidence, archive, session delta, and
+  CLI output use the same canonical Build and source metadata.
