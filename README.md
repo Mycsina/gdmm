@@ -108,8 +108,8 @@ cargo run -- validate
 # Evaluate an arbitrary build from a JSON spec file
 cargo run -- build path/to/build.json
 
-# Find baseline-relative improvements and print actionable deltas
-cargo run -- improve path/to/build.json --seconds 60 --top 3
+# Find constrained damage/survival tradeoffs from the current build
+cargo run -- improve path/to/build.json --item-pool pool.json --seconds 60 --top 3
 
 # Print a devotion construction/respec sequence for a build spec's final
 # devotion layout (every prefix legal, star names, costs, running affinity);
@@ -382,8 +382,16 @@ Search can score a selected list of execution profiles with
 This changes the search objective only; the `ArchivePoint` shape stays the
 same.
 
-`gdmm improve` uses the practical execution profile by default. Its product
-front uses typed practical DPS, survival, and baseline change-cost axes.
+`gdmm improve` uses the practical execution profile and the five-chain
+damage/survival portfolio by default. It requires `--item-pool` whenever gear
+is mutable. The two product axes are practical DPS and selected-encounter
+survival. Use `--single-objective` for the bounded legacy workflow.
+`--portfolio-candidate-evals` is a soft full-evaluator request target divided
+across the five chains; an atomic search step can overshoot it. Saved output
+records the actual request count and the overrun.
+Use `--practical-dps-floor P` to require every retained candidate to keep at
+least `P` percent of the baseline practical DPS; the comparison is
+baseline-relative.
 
 ## Output and limitations
 

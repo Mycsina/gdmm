@@ -701,23 +701,46 @@ pub enum ImprovementRejection {
 pub struct ImprovementFront {
     pub baseline: ArchiveEntry,
     archive: Archive,
+    /// Legacy improve retains one primary epsilon step around the baseline.
+    /// Product tradeoff fronts opt out so a real survival gain may spend a
+    /// material amount of DPS; explicit policy floors remain the caller's
+    /// responsibility.
+    retain_primary_epsilon: bool,
     practical_dps_floor: Option<f32>,
 }
 
 impl ImprovementFront {
     pub fn new(config: ArchiveConfig, baseline: ArchiveEntry) -> Self {
-        Self::new_with_practical_dps_floor(config, baseline, None)
+        Self::with_primary_retention(config, baseline, true, None)
     }
 
+    /// Construct a product tradeoff front. Its two-axis Pareto archive may
+    /// retain a candidate below the baseline DPS when survival improves.
+    pub fn new_product(config: ArchiveConfig, baseline: ArchiveEntry) -> Self {
+        Self::with_primary_retention(config, baseline, false, None)
+    }
+
+    /// Construct a product tradeoff front with an absolute practical-DPS
+    /// minimum. Candidates below the floor never enter the archive.
     pub fn new_with_practical_dps_floor(
         config: ArchiveConfig,
         baseline: ArchiveEntry,
+        practical_dps_floor: Option<f32>,
+    ) -> Self {
+        Self::with_primary_retention(config, baseline, false, practical_dps_floor)
+    }
+
+    fn with_primary_retention(
+        config: ArchiveConfig,
+        baseline: ArchiveEntry,
+        retain_primary_epsilon: bool,
         practical_dps_floor: Option<f32>,
     ) -> Self {
         let schema = baseline.point.frontier.map(|p| p.schema);
         Self {
             baseline,
             archive: Archive::new_with_schema(config, schema),
+            retain_primary_epsilon,
             practical_dps_floor,
         }
     }
@@ -755,6 +778,20 @@ impl ImprovementFront {
         self.archive.is_empty()
     }
 
+    fn primary_improvement_value(&self, point: &ArchivePoint) -> f32 {
+        point
+            .frontier
+            .and_then(|projection| {
+                projection
+                    .schema
+                    .axes()
+                    .iter()
+                    .position(|axis| axis.metric == FrontierMetric::PracticalDps)
+                    .map(|index| projection.values[index])
+            })
+            .unwrap_or_else(|| point.dps())
+    }
+
     /// Add a candidate after the baseline-relative gates.
     pub fn insert(&mut self, candidate: ArchiveEntry) -> Result<(), ImprovementRejection> {
         if candidate.hash == self.baseline.hash {
@@ -778,7 +815,11 @@ impl ImprovementFront {
             return Err(ImprovementRejection::BaselineDominated);
         }
         if let Some(floor) = self.practical_dps_floor {
-            let practical_dps = candidate
+            if self.primary_improvement_value(&candidate.point) < floor {
+                return Err(ImprovementRejection::PrimaryRegression);
+            }
+        } else if self.retain_primary_epsilon {
+            let dps_epsilon = candidate
                 .point
                 .frontier
                 .and_then(|projection| {
@@ -786,16 +827,13 @@ impl ImprovementFront {
                         .schema
                         .axes()
                         .iter()
-                        .position(|axis| axis.metric == FrontierMetric::PracticalDps)
-                        .map(|index| projection.values[index])
+                        .find(|axis| axis.metric == FrontierMetric::PracticalDps)
+                        .map(|axis| axis.epsilon)
                 })
-                .unwrap_or_else(|| candidate.point.dps());
-            if practical_dps < floor {
-                return Err(ImprovementRejection::PrimaryRegression);
-            }
-        } else {
-            let dps_epsilon = self.archive.config.epsilon(crate::archive::Dimension::Dps);
-            if candidate.point.dps() < self.baseline.point.dps() - dps_epsilon {
+                .unwrap_or_else(|| self.archive.config.epsilon(crate::archive::Dimension::Dps));
+            if self.primary_improvement_value(&candidate.point)
+                < self.primary_improvement_value(&self.baseline.point) - dps_epsilon
+            {
                 return Err(ImprovementRejection::PrimaryRegression);
             }
         }
@@ -1391,6 +1429,38 @@ pub fn archive_point(
     cost: f32,
     life: f32,
 ) -> ArchivePoint {
+    archive_point_with_survival(
+        ev,
+        build,
+        main_skill,
+        char_cfg,
+        rotation,
+        dps,
+        metrics,
+        regen,
+        cost,
+        life,
+        &gd_survival::SurvivalConfig::default(),
+    )
+}
+
+/// Complete archive point with an explicit survival ensemble. This preserves
+/// the legacy helper while allowing product tradeoff searches to make the
+/// selected encounter and difficulty part of archive identity.
+#[allow(clippy::too_many_arguments)]
+pub fn archive_point_with_survival(
+    ev: &Evaluator,
+    build: &Build,
+    main_skill: Option<&str>,
+    char_cfg: &gd_model::charsheet::CharConfig,
+    rotation: Option<&gd_rotation::RotationConfig>,
+    dps: f32,
+    metrics: &gd_model::skills::ButtonMetrics,
+    regen: f32,
+    cost: f32,
+    life: f32,
+    scfg: &gd_survival::SurvivalConfig,
+) -> ArchivePoint {
     let ecfg = gd_evaluator::ensemble::EnsembleConfig::default();
     let targets: Vec<TargetProfile> = ecfg.profiles.iter().map(|p| p.target).collect();
     let results = match rotation {
@@ -1402,8 +1472,7 @@ pub fn archive_point(
     let profile_clear: Vec<f32> = results.iter().map(|r| r.clear.score).collect();
     let clear = gd_evaluator::ensemble::aggregate_clear(&ecfg, &profile_clear);
 
-    let scfg = gd_survival::SurvivalConfig::default();
-    let surv = gd_survival::evaluate_survival(ev, build, main_skill, char_cfg, &scfg, rotation);
+    let surv = gd_survival::evaluate_survival(ev, build, main_skill, char_cfg, scfg, rotation);
     let survival = surv.scores.aggregate;
     let burst = surv
         .scores
@@ -1528,6 +1597,11 @@ pub struct ImprovementFile {
     /// User policy copied from the input spec.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy: Option<serde_json::Value>,
+    /// Product operation metadata such as the selected encounter, portfolio
+    /// preference names, and per-scenario diagnostics. Optional so ordinary
+    /// improve fronts keep their existing representation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: Option<serde_json::Value>,
     /// Wall-clock discovery times for this run, present only when result
     /// timing was enabled and at least one improvement was found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1631,6 +1705,7 @@ impl ImprovementFile {
             preset,
             source,
             policy,
+            product: None,
             timing: None,
             baseline: json(&front.baseline),
             improvements,
@@ -2804,6 +2879,43 @@ mod tests {
     }
 
     #[test]
+    fn improvement_product_metadata_round_trips_without_losing_portfolio_identity() {
+        let front = ImprovementFront::new(
+            ArchiveConfig::default(),
+            ArchiveEntry {
+                hash: 1,
+                build: Build::default(),
+                point: point([100.0; 8]),
+            },
+        );
+        let mut file = ImprovementFile::from_front(
+            &front,
+            &TargetProfile::default(),
+            "now".into(),
+            None,
+            None,
+            None,
+        );
+        file.product = Some(serde_json::json!({
+            "kind": "damage_survival_tradeoff",
+            "preferences": ["damage", "damage-lean", "balanced", "survival-lean", "survival"],
+            "encounter": "celestial",
+            "survival": {
+                "difficulty": "Ultimate",
+                "floors": [["sustained-boss", 30.0]]
+            },
+            "scenario_diagnostics": {
+                "baseline": {"celestial": 12.0}
+            }
+        }));
+        let json = serde_json::to_string(&file).expect("serialize product front");
+        let restored: ImprovementFile = serde_json::from_str(&json).expect("restore product front");
+        assert_eq!(restored.product, file.product);
+        assert_eq!(restored.baseline.hash, file.baseline.hash);
+        assert_eq!(restored.improvements.len(), file.improvements.len());
+    }
+
+    #[test]
     fn practical_dps_requires_an_explicit_execution_result() {
         let schema = FrontierSchema::new(vec![
             FrontierAxis::new(FrontierMetric::PracticalDps, true, 500.0).unwrap(),
@@ -3750,5 +3862,69 @@ mod tests {
             .insert(near)
             .expect("a tradeoff inside the dps epsilon is not a regression");
         assert_eq!(front.len(), 1);
+    }
+
+    #[test]
+    fn product_front_allows_material_primary_tradeoff_for_survival() {
+        let baseline = ArchiveEntry {
+            hash: 31,
+            build: Build::default(),
+            point: point([100.0, 0.0, 10.0, 1.0, 1.0, 2.0, 20.0, 1.0]),
+        };
+        let candidate = ArchiveEntry {
+            hash: 32,
+            build: Build::default(),
+            point: point([50.0, 0.0, 20.0, 2.0, 1.0, 2.0, 20.0, 1.0]),
+        };
+        let mut front = ImprovementFront::new_product(ArchiveConfig::default(), baseline.clone());
+        front
+            .insert(candidate.clone())
+            .expect("a survival improvement may spend DPS");
+        assert_eq!(front.len(), 1);
+
+        let mut floored = ImprovementFront::new_with_practical_dps_floor(
+            ArchiveConfig::default(),
+            baseline,
+            Some(60.0),
+        );
+        assert_eq!(
+            floored.insert(candidate),
+            Err(ImprovementRejection::PrimaryRegression)
+        );
+    }
+
+    #[test]
+    fn improvement_front_uses_practical_dps_for_a_practical_projection() {
+        let schema = FrontierSchema::new(vec![
+            FrontierAxis::new(FrontierMetric::PracticalDps, true, 10.0).unwrap(),
+            FrontierAxis::new(FrontierMetric::Survival, true, 1.0).unwrap(),
+        ])
+        .unwrap();
+        let baseline = ArchiveEntry {
+            hash: 21,
+            build: Build::default(),
+            point: point([100.0, 0.0, 10.0, 1.0, 1.0, 2.0, 20.0, 1.0]).with_projection(
+                FrontierProjection {
+                    schema,
+                    values: [100.0, 10.0, 0.0, 0.0],
+                },
+            ),
+        };
+        let mut front = ImprovementFront::new(ArchiveConfig::default(), baseline);
+        let candidate = ArchiveEntry {
+            hash: 22,
+            build: Build::default(),
+            // Static DPS falls below the legacy primary threshold, while
+            // practical DPS is a one-epsilon improvement.
+            point: point([1.0, 0.0, 10.0, 1.0, 1.0, 2.0, 20.0, 1.0]).with_projection(
+                FrontierProjection {
+                    schema,
+                    values: [110.0, 11.0, 0.0, 0.0],
+                },
+            ),
+        };
+        front
+            .insert(candidate)
+            .expect("practical projection should be the admission primary");
     }
 }

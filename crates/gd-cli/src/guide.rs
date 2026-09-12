@@ -4,7 +4,7 @@
 
 /// One guide topic and the section headings it prints.
 pub const TOPICS: [(&str, &[&str]); 5] = [
-    ("optimize", &["Optimize your current build"]),
+    ("optimize", &["Improve your current build"]),
     ("stash", &["Search with your stash"]),
     ("search", &["Constrained search"]),
     ("names", &["Finding names"]),

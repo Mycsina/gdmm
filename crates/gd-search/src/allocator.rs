@@ -1122,7 +1122,7 @@ impl<'a> SkillAllocator<'a> {
                             targets.extend(ecfg.profiles.iter().map(|p| p.target));
                         }
                         if sc.uses_survival() {
-                            let scfg = gd_survival::SurvivalConfig::default();
+                            let scfg = sc.survival_config.clone().unwrap_or_default();
                             targets.extend(
                                 scfg.scenarios
                                     .iter()
@@ -1472,7 +1472,7 @@ pub(crate) fn rank_candidate(
                         targets.extend(ecfg.profiles.iter().map(|p| p.target));
                     }
                     if sc.uses_survival() {
-                        let scfg = gd_survival::SurvivalConfig::default();
+                        let scfg = sc.survival_config.clone().unwrap_or_default();
                         targets.extend(
                             scfg.scenarios
                                 .iter()
@@ -1749,16 +1749,7 @@ fn survival_rank(
     let scores = survival_scores_from_results(cfg, results, base, cand, ev);
     ev.cache.record_constraint_check();
     let mut report = constraints.evaluate(&primary);
-    report.survival_floor_deficit = scores.floor_deficit;
-    if scores.floor_deficit > 0.0 {
-        let target = report.total_normalized_deficit.max(1.0);
-        report.violation_count += 1;
-        report.total_normalized_deficit += scores.floor_deficit / target;
-        report.minimum_normalized_margin = report
-            .minimum_normalized_margin
-            .min(-scores.floor_deficit / target);
-        report.feasible = false;
-    }
+    report = apply_survival_floor_deficit(report, scores.floor_deficit);
     if report.feasible {
         (
             1,
@@ -1843,6 +1834,7 @@ fn diverse_rank(
         .next()
         .expect("diverse results carry the configured target");
     let mut values = [0.0f32; 8];
+    let mut survival_floor_deficit = 0.0f32;
     values[crate::archive::Dimension::Dps as usize] = primary.dps_total();
     if sc.uses_clear() {
         let rest: Vec<BuildResult> = it.by_ref().take(8).collect();
@@ -1855,9 +1847,10 @@ fn diverse_rank(
     }
     if sc.uses_survival() {
         let rest: Vec<BuildResult> = it.collect();
-        let scfg = gd_survival::SurvivalConfig::default();
+        let scfg = sc.survival_config.clone().unwrap_or_default();
         let scores = survival_scores_from_results(&scfg, rest, base, cand, ev);
         values[crate::archive::Dimension::Survival as usize] = scores.aggregate;
+        survival_floor_deficit = scores.floor_deficit;
         let life = primary.sheet.life;
         values[crate::archive::Dimension::Burst as usize] = scores
             .outcomes
@@ -1879,6 +1872,7 @@ fn diverse_rank(
 
     ev.cache.record_constraint_check();
     let mut report = constraints.evaluate(&primary);
+    report = apply_survival_floor_deficit(report, survival_floor_deficit);
     let mut deficits: Vec<(f32, &str)> = Vec::new();
     if let Some(floor) = sc.survival_floor
         && values[crate::archive::Dimension::Survival as usize] < floor
@@ -1963,6 +1957,23 @@ fn diverse_rank(
             primary.dps_total(),
         )
     }
+}
+
+/// Fold per-scenario survival floors into the same report fields and hard
+/// feasibility gate used by the ordinary survival rank.
+fn apply_survival_floor_deficit(
+    mut report: gd_evaluator::quality::ConstraintReport,
+    deficit: f32,
+) -> gd_evaluator::quality::ConstraintReport {
+    report.survival_floor_deficit = deficit;
+    if deficit > 0.0 {
+        let target = report.total_normalized_deficit.max(1.0);
+        report.violation_count += 1;
+        report.total_normalized_deficit += deficit / target;
+        report.minimum_normalized_margin = report.minimum_normalized_margin.min(-deficit / target);
+        report.feasible = false;
+    }
+    report
 }
 #[cfg(test)]
 mod tests {
@@ -2321,6 +2332,42 @@ mod tests {
             &result,
             &ev.cache,
         )
+    }
+
+    #[test]
+    fn survival_floor_report_matches_shared_rank_contract() {
+        let mut vocab = StatVocab::new();
+        let trees = grenado_shaped_model(&mut vocab);
+        let db = empty_db();
+        let sets = HashMap::new();
+        let ev = make_ev(&trees, &vocab, &db, &sets);
+        let build = Build {
+            level: 100,
+            classes: [2, 5],
+            main_skill: Some("grenado".to_string()),
+            ..Default::default()
+        };
+        let cfg = CharConfig::from_allocations(100, build.attributes, build.mastery);
+        let result = ev.evaluate_target(
+            &build,
+            Some("grenado"),
+            &TargetProfile::from_resists(&[0.0; N_TYPES]),
+            &cfg,
+        );
+        let report = constraints_fixture().evaluate(&result);
+        let expected_violation_count = report.violation_count + 1;
+        let expected_deficit =
+            report.total_normalized_deficit + 2.0 / report.total_normalized_deficit.max(1.0);
+        let expected_margin = report
+            .minimum_normalized_margin
+            .min(-2.0 / report.total_normalized_deficit.max(1.0));
+        let actual = apply_survival_floor_deficit(report, 2.0);
+
+        assert_eq!(actual.survival_floor_deficit, 2.0);
+        assert_eq!(actual.violation_count, expected_violation_count);
+        assert_eq!(actual.total_normalized_deficit, expected_deficit);
+        assert_eq!(actual.minimum_normalized_margin, expected_margin);
+        assert!(!actual.feasible);
     }
 
     /// Brute force: enumerate every legal allocation spending exactly

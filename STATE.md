@@ -19,11 +19,21 @@ canonical `Build` values. Central legality, policy, requirements, constraint,
 set-parity, and archive gates remain authoritative; search strategies do not
 redefine them.
 
-`improve` uses compatible uniform LNS:
+`improve` starts from one feasible baseline and runs a fixed five-preference
+portfolio:
 
 ```text
-feasible incumbent -> compatible LNS actions -> uniform scheduling
+feasible baseline -> damage / damage-lean / balanced / survival-lean /
+survival endpoint -> shared nondominated front
 ```
+
+The product axes are practical DPS and selected-encounter survival. Encounter
+selection and survival floors are explicit inputs; the six modeled scenarios
+remain diagnostics. The complete front and portfolio metadata are persisted,
+while the terminal view presents the damage, balanced-knee, and survival
+choices, deduplicating identical builds. `--single-objective` preserves the
+bounded legacy route. Portfolio search is a bounded heuristic and does not
+claim a global optimum.
 
 `discover` uses the multi-start skeleton portfolio with local uniform LNS below
 each accepted start, then pooled comparison and archive admission. Discover is
@@ -86,6 +96,16 @@ after reachability checks; the fuzz corpus was already test-only. This removed
 10,602 lines without changing production semantics, evaluator identity, or
 evidence history. The trim task records the completed gates and handoff.
 
+M35 completed the baseline-relative damage/survival product route. It adds the
+five-chain portfolio, selected-encounter survival configuration, explicit
+baseline-relative DPS floors, shared nondominated admission, and persisted
+portfolio diagnostics. It changes `RANKING`, `SEARCH_COVERAGE`, `PERSISTENCE`,
+and `INTERACTION` behavior while preserving evaluator formulas and semantic
+identity `v11`. The focused gates passed with gd-search groups of 3, 4, 8, and
+21 tests, gd-session 16 tests, and gd-cli 148 passed with 1 ignored; workspace
+check, format, and diff checks passed, and Clippy reported only pre-existing
+warnings. The M35 task records the exact handoff and limitations.
+
 The prior target absorption correction remains part of the semantic history:
 named target presets and survival scenarios use percentage points. The M32
 diagnostic records the historical M27 target's literal `0.7` without
@@ -108,9 +128,10 @@ that row and its 3/3 start gates pass.
 
 ## Evidence limits and next work
 
-M33 is complete. Accepted scope, evidence limits, and gates are recorded in
-`tasks/M33-ASCENDED-SURVIVAL-SEMANTICS.md` and
-`evidence/m33/ascended-survival-semantics.md`.
+M33 and M35 are complete. Accepted scope, evidence limits, and gates are
+recorded in `tasks/M33-ASCENDED-SURVIVAL-SEMANTICS.md`,
+`evidence/m33/ascended-survival-semantics.md`, and
+`tasks/M35-TRADEOFF-PRODUCT.md`.
 
 - `IMPROVE-TOPOLOGY-001` is `OPEN / RESOURCE-LIMITED`: obtain genuine improve
   A/B inputs and a realistic work budget before making a global topology claim.

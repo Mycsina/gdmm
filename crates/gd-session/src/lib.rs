@@ -1575,6 +1575,41 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         }
         Ok(outcome)
     }
+
+    /// Delegate discovery to an explicit operation-owned chain portfolio.
+    /// This keeps product preference selection below the session boundary
+    /// while preserving the same context and policy validation as discover.
+    pub fn discover_with_chains(
+        &self,
+        config: &gd_search::search::SearchConfig,
+        diverse: &gd_search::diverse::DiverseConfig,
+        chains: Vec<gd_search::diverse::ChainSpec>,
+    ) -> Result<gd_search::diverse::DiverseOutcome, SessionError> {
+        self.validate_search_context(config)?;
+        let ev = self.runtime.fork_evaluator();
+        let items = ev.items;
+        let policy_override = (config.policy.is_none())
+            .then_some(self.policy.as_ref())
+            .flatten();
+        let outcome = gd_search::diverse::run_diverse_search_with_policy_and_chains(
+            config,
+            &ev,
+            items,
+            diverse,
+            Some(chains),
+            policy_override,
+        )
+        .map_err(SessionError::Evaluator)?;
+        for entry in outcome
+            .discovered
+            .entries()
+            .iter()
+            .chain(outcome.compacted.entries().iter())
+        {
+            self.validate_build(&entry.build)?;
+        }
+        Ok(outcome)
+    }
 }
 
 fn set_slot(map: &mut std::collections::HashMap<Slot, String>, slot: Slot, path: Option<String>) {

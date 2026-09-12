@@ -16,8 +16,15 @@ ordinary canonical `Build` values, after which centralized legality, policy,
 requirements, constraint, set-parity, evaluator, confidence, and archive gates
 remain authoritative.
 
-`improve` runs compatible uniform LNS from a feasible incumbent. Its global
-basin adequacy remains evidence debt `IMPROVE-TOPOLOGY-001` with status
+`improve` starts from one feasible baseline and runs five fixed preferences:
+damage endpoint, damage-lean, balanced, survival-lean, and survival endpoint.
+It pools validated candidates in one nondominated front over practical DPS and
+selected-encounter survival. The selected encounter and survival floors are
+explicit inputs, and the six modeled scenarios remain diagnostics. The full
+front and portfolio metadata are persisted; the terminal view presents the
+damage, balanced-knee, and survival choices. `--single-objective` preserves
+the bounded legacy route. This remains a bounded heuristic, so global basin
+adequacy is still evidence debt `IMPROVE-TOPOLOGY-001` with status
 `OPEN / RESOURCE-LIMITED`.
 
 `discover` runs a fixed multi-start skeleton portfolio with local uniform LNS
@@ -67,6 +74,14 @@ Ordinary search does not generate Ascended bonuses, and the unverified
 transfer-stash second two-handed field remains fail-closed metadata.
 No current Steam Cloud save has equipped Ascended, so raw owner live-save E2E
 is unavailable and no live calibration is claimed.
+
+M35 completed the baseline-relative damage/survival product route. It changes
+ranking, search coverage, persistence, and interaction plumbing while keeping
+evaluator formulas and semantic identity `v11` unchanged. The focused gates
+passed with gd-search groups of 3, 4, 8, and 21 tests, gd-session 16 tests,
+gd-cli 148 passed with 1 ignored, workspace check/format/diff checks, and
+Clippy with only pre-existing warnings. Imported-roll portfolio improve and
+global-optimality claims remain out of scope.
 
 The earlier target absorption correction remains current: named target presets
 and survival scenarios use percentage points. The M32 diagnostic keeps the

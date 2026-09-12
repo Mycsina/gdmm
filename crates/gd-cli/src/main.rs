@@ -51,9 +51,23 @@ pub(crate) fn evaluator_for(model: &LoadedModel) -> Result<gd_evaluator::build::
 mod m30_cli_portfolio_tests {
     use super::*;
 
+    fn parse_cli(args: &[&str]) -> Result<Cli, clap::error::Error> {
+        let args = args
+            .iter()
+            .map(|arg| (*arg).to_string())
+            .collect::<Vec<_>>();
+        std::thread::Builder::new()
+            .name("cli-parse".to_string())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || Cli::try_parse_from(args))
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
     #[test]
     fn discover_defaults_to_the_portfolio_route() {
-        let cli = Cli::try_parse_from(["gdmm", "discover"]).unwrap();
+        let cli = parse_cli(&["gdmm", "discover"]).unwrap();
         let Command::Discover {
             evals,
             allocator_diagnostic,
@@ -72,8 +86,8 @@ mod m30_cli_portfolio_tests {
 
     #[test]
     fn discover_rejects_removed_staged_flags() {
-        assert!(Cli::try_parse_from(["gdmm", "discover", "--sweep-evals", "8"]).is_err());
-        assert!(Cli::try_parse_from(["gdmm", "discover", "--top-survivors", "1"]).is_err());
+        assert!(parse_cli(&["gdmm", "discover", "--sweep-evals", "8"]).is_err());
+        assert!(parse_cli(&["gdmm", "discover", "--top-survivors", "1"]).is_err());
     }
 }
 
@@ -227,6 +241,29 @@ enum Command {
         /// revert to the pre-credit pipeline bit-for-bit.
         #[arg(long)]
         no_proc_credit: bool,
+        /// Keep the legacy single-objective improve search instead of the
+        /// default damage/survival tradeoff portfolio.
+        #[arg(long)]
+        single_objective: bool,
+        /// Encounter scenario used as the primary survival signal in
+        /// portfolio mode (for example: sustained-boss or celestial).
+        #[arg(long)]
+        encounter: Option<String>,
+        /// Hard survival floor as scenario=seconds (repeatable) in portfolio
+        /// mode.
+        #[arg(long = "survival-floor")]
+        survival_floor: Vec<String>,
+        /// Optional total search evaluator-request budget for the five-chain
+        /// portfolio. It is divided across preferences; baseline and
+        /// post-processing work are reported separately in saved metadata.
+        #[arg(long = "portfolio-candidate-evals", alias = "portfolio-evals")]
+        portfolio_candidate_evals: Option<u64>,
+        /// Minimum practical DPS as a percent of the baseline (0..=100).
+        #[arg(long = "practical-dps-floor", alias = "minimum-dps-percent")]
+        minimum_dps_percent: Option<f32>,
+        /// Restrict mutable gear to owned base records from this pool.
+        #[arg(long)]
+        item_pool: Option<PathBuf>,
     },
     /// Deterministic per-slot gear-swap advice. Owned mode reads exact
     /// inventory rows and uses stash-and-gdia sources by default. The
@@ -2780,6 +2817,12 @@ fn main() -> Result<()> {
             axes,
             change_cost,
             no_proc_credit,
+            single_objective,
+            encounter,
+            survival_floor,
+            portfolio_candidate_evals,
+            minimum_dps_percent,
+            item_pool,
         } => improve(
             &game_dir,
             &spec,
@@ -2792,6 +2835,12 @@ fn main() -> Result<()> {
             &split_axes(axes.as_deref()),
             &change_cost,
             no_proc_credit,
+            single_objective,
+            encounter.as_deref(),
+            &survival_floor,
+            minimum_dps_percent,
+            portfolio_candidate_evals,
+            item_pool.as_deref(),
         )?,
         Command::Swap {
             spec,
@@ -4919,6 +4968,12 @@ fn improve(
     frontier_axis: &[String],
     change_cost: &[String],
     no_proc_credit: bool,
+    single_objective: bool,
+    encounter: Option<&str>,
+    survival_floor: &[String],
+    minimum_dps_percent: Option<f32>,
+    portfolio_candidate_evals: Option<u64>,
+    item_pool_path: Option<&std::path::Path>,
 ) -> Result<()> {
     // Product default: improve searches the practical execution profile.
     // Test seams can still pass an explicit profile or exercise legacy
@@ -4926,7 +4981,43 @@ fn improve(
     let execution_profile = effective_improve_execution_profile(execution_profile);
     let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(spec_path)?)
         .with_context(|| format!("bad build spec {}", spec_path.display()))?;
+    if single_objective
+        && (encounter.is_some()
+            || !survival_floor.is_empty()
+            || minimum_dps_percent.is_some()
+            || portfolio_candidate_evals.is_some()
+            || item_pool_path.is_some())
+    {
+        bail!(
+            "--encounter, --survival-floor, --practical-dps-floor, --portfolio-candidate-evals, and --item-pool require portfolio improve; remove --single-objective"
+        );
+    }
     let model = load_model(game_dir)?;
+    if !single_objective {
+        let run = run_tradeoff_improve(
+            raw,
+            model,
+            seconds,
+            top,
+            only,
+            save,
+            archive_path,
+            execution_profile,
+            frontier_axis,
+            change_cost,
+            encounter,
+            survival_floor,
+            minimum_dps_percent,
+            portfolio_candidate_evals,
+            no_proc_credit,
+            item_pool_path,
+        )?;
+        print_tradeoff_run(&run, top)?;
+        return Ok(());
+    }
+    if item_pool_path.is_some() {
+        bail!("--item-pool is only supported by the default tradeoff portfolio");
+    }
     let run = run_improve_with_profile(
         raw,
         model,
@@ -5856,6 +5947,778 @@ fn run_improve_with_profile(
     })
 }
 
+#[derive(Debug)]
+struct TradeoffRun {
+    front: gd_search::archive::ImprovementFront,
+    deltas: std::collections::HashMap<u64, gd_search::delta::ActionableDelta>,
+    diagnostics: std::collections::BTreeMap<String, std::collections::BTreeMap<String, f32>>,
+    selected: Vec<(String, gd_search::archive::ArchiveEntry)>,
+    encounter: String,
+}
+
+fn tradeoff_survival_config(
+    encounter: &str,
+    floors: &[String],
+    difficulty: gd_evaluator::quality::Difficulty,
+) -> Result<gd_survival::SurvivalConfig> {
+    let mut config = make_survival("primary", Some(encounter), None, None, floors)?;
+    config.difficulty = difficulty;
+    Ok(config)
+}
+
+fn practical_dps(point: &gd_search::archive::ArchivePoint) -> f32 {
+    point
+        .frontier
+        .and_then(|projection| {
+            projection
+                .schema
+                .axes()
+                .iter()
+                .position(|axis| axis.metric == gd_search::archive::FrontierMetric::PracticalDps)
+                .map(|index| projection.values[index])
+        })
+        .unwrap_or_else(|| point.dps())
+}
+
+fn tradeoff_dps_floor(
+    baseline: &gd_search::archive::ArchivePoint,
+    minimum_percent: Option<f32>,
+) -> Option<f32> {
+    minimum_percent.map(|percent| practical_dps(baseline) * (percent / 100.0))
+}
+
+/// Run the product's fixed five-preference improve portfolio. The search
+/// archive is shared across chains; baseline-relative admission and the
+/// diagnostic re-evaluation remain operation-owned here.
+#[allow(clippy::too_many_arguments)]
+fn run_tradeoff_improve(
+    raw: serde_json::Value,
+    model: LoadedModel,
+    seconds: u64,
+    top: usize,
+    only: Option<&str>,
+    save: Option<&std::path::Path>,
+    archive_path: Option<&std::path::Path>,
+    execution_profile: Option<&str>,
+    frontier_axis: &[String],
+    change_cost: &[String],
+    encounter: Option<&str>,
+    floor_specs: &[String],
+    minimum_dps_percent: Option<f32>,
+    portfolio_evals: Option<u64>,
+    no_proc_credit: bool,
+    item_pool_path: Option<&std::path::Path>,
+) -> Result<TradeoffRun> {
+    use gd_model::build_policy::{PolicyCompile, UserPolicy, compile, parse_subsystems};
+    use gd_search::archive::{
+        ArchiveConfig, ArchiveEntry, FrontierAxis, FrontierMetric, FrontierSchema, ImprovementFile,
+        ImprovementFront,
+    };
+    use gd_search::search::{DiverseScalar, Objective, SearchConfig, SearchEngine};
+
+    if seconds == 0 {
+        bail!("improve budget must be at least one second");
+    }
+    if top == 0 {
+        bail!("--top must be at least 1");
+    }
+    if minimum_dps_percent
+        .is_some_and(|value| !value.is_finite() || !(0.0..=100.0).contains(&value))
+    {
+        bail!("--practical-dps-floor must be finite and in 0-100");
+    }
+    if execution_profile.is_some_and(|profile| profile != "practical") {
+        bail!("--portfolio currently requires --execution-profile practical");
+    }
+    if !frontier_axis.is_empty() {
+        bail!("portfolio improve uses fixed axes practical_dps and survival; omit --axes");
+    }
+    if !change_cost.is_empty() {
+        bail!("--change-cost requires --single-objective improve");
+    }
+    let encounter = encounter.unwrap_or("sustained-boss");
+    let difficulty = build_spec_difficulty(&raw)?;
+    let survival_config = tradeoff_survival_config(encounter, floor_specs, difficulty)?;
+    let LoadedModel {
+        store,
+        mut vocab,
+        mut trees,
+        items,
+        devotions,
+    } = model;
+    let (build, _spec_main, target, _char_cfg) =
+        parse_build_spec(&raw, &store, &mut vocab, &mut trees, &items, &devotions)?;
+    validate_improve_rolls(&raw, &build)?;
+    if !build.rolls.is_empty() {
+        bail!("improve portfolio is unsupported for imported-roll builds");
+    }
+    let main_skill = build
+        .main_skill
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("improve requires a top-level main_skill"))?;
+
+    let devotion_rules = gd_model::devotions::DevotionRules::new(
+        &devotions.constellations,
+        &devotions.affinity,
+        &devotions.names,
+    );
+    let validator = gd_model::validation::BuildValidator::new(&trees, &items, devotion_rules);
+    let errors: Vec<String> = validator
+        .validate(&build)
+        .into_iter()
+        .filter(|v| v.severity == gd_model::validation::Severity::Error)
+        .map(|v| v.to_string())
+        .collect();
+    if !errors.is_empty() {
+        bail!("invalid improve baseline:\n  {}", errors.join("\n  "));
+    }
+    let user_policy: UserPolicy = raw
+        .get("policy")
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .context("invalid top-level policy")?
+        .unwrap_or_default();
+    let selected = only
+        .map(parse_subsystems)
+        .transpose()
+        .map_err(anyhow::Error::msg)?;
+    let user_policy = if let Some(selected) = &selected {
+        compose_subsystem_policy(&raw, &user_policy, selected, &build)?
+    } else {
+        user_policy
+    };
+    let policy_trees: Vec<_> = trees
+        .iter()
+        .filter(|tree| tree.id == build.classes[0] || tree.id == build.classes[1])
+        .cloned()
+        .collect();
+    let policy = compile(
+        &user_policy,
+        &PolicyCompile {
+            baseline: Some(&build),
+            trees: &policy_trees,
+            items: &items,
+            devotions: &devotions,
+        },
+    )
+    .map_err(|error| anyhow::anyhow!("invalid top-level policy: {error}"))?;
+
+    let (item_pool, item_pool_identity) = match item_pool_path {
+        None => (
+            None,
+            serde_json::json!({"paths": [], "entries": 0, "resolved": 0}),
+        ),
+        Some(path) => {
+            let pool_raw = std::fs::read_to_string(path)
+                .with_context(|| format!("cannot read --item-pool {}", path.display()))?;
+            let pool_value: serde_json::Value = serde_json::from_str(&pool_raw)
+                .with_context(|| format!("bad --item-pool JSON {}", path.display()))?;
+            let physical = gd_search::item_pool::resolve_physical_pool(&pool_raw, &items)
+                .map_err(anyhow::Error::msg)?;
+            let entries = physical.entries;
+            let resolved = physical.resolved;
+            let unresolved = physical.unresolved.len();
+            let source_fingerprints = physical.source_fingerprints.clone();
+            let paths_set: std::collections::HashSet<_> = physical
+                .items
+                .iter()
+                .map(|item| item.base_record.clone())
+                .collect();
+            if paths_set.is_empty() {
+                bail!("--item-pool resolves to zero owned base records; refusing empty pool");
+            }
+            let mut paths: Vec<_> = paths_set.iter().cloned().collect();
+            paths.sort();
+            println!(
+                "item pool {}: {} entries, {} owned base records resolved ({} dropped)",
+                path.display(),
+                entries,
+                resolved,
+                unresolved
+            );
+            (
+                Some(paths_set),
+                serde_json::json!({
+                    "path": path,
+                    "content_sha256": gd_data::provenance::sha256_hex(pool_raw.as_bytes()),
+                    "paths": paths,
+                    "entries": entries,
+                    "resolved": resolved,
+                    "unresolved": unresolved,
+                    "source_fingerprints": source_fingerprints,
+                    "source_db_sha256": pool_value.get("source_db_sha256"),
+                    "source_wal_sha256": pool_value.get("source_wal_sha256"),
+                }),
+            )
+        }
+    };
+    let gear_mutable = selected
+        .as_ref()
+        .is_none_or(|subsystems| subsystems.contains(&gd_model::build_policy::Subsystem::Gear));
+    if gear_mutable && item_pool.is_none() {
+        bail!("portfolio improve requires --item-pool whenever gear is mutable");
+    }
+
+    let rotation = gd_rotation::RotationConfig::for_profile(
+        gd_model::execution::ExecutionProfile::preset("practical").unwrap(),
+    );
+    let archive_config = ArchiveConfig::default();
+    let fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
+    let mut runtime = EvaluationRuntime::from_model(
+        &trees,
+        &items,
+        &devotions,
+        &vocab,
+        fingerprint,
+        gd_model::rolls::RollMode::Nominal,
+        &build,
+    )
+    .map_err(anyhow::Error::msg)?;
+    runtime.set_proc_credit_enabled(!no_proc_credit);
+    let baseline_cfg = gd_model::charsheet::CharConfig::from_allocations(
+        build.level,
+        build.attributes,
+        build.mastery,
+    );
+    let baseline_result = gd_rotation::evaluate_rotation_targets(
+        runtime.evaluator(),
+        &build,
+        Some(main_skill.as_str()),
+        &[target],
+        &baseline_cfg,
+        &rotation,
+    )
+    .into_iter()
+    .next()
+    .expect("one practical baseline target");
+    let baseline_confidence = gd_evaluator::confidence::ConfidenceReport::new(
+        gd_evaluator::confidence::build_confidence_components(
+            runtime.evaluator(),
+            &build,
+            Some(main_skill.as_str()),
+            &baseline_result,
+        ),
+    );
+    if baseline_confidence.absolute().is_blocking() {
+        bail!(
+            "tradeoff improve baseline has unsupported headline mechanics; refusing archive and recommendation"
+        );
+    }
+    let baseline_survival_result = gd_survival::evaluate_survival(
+        runtime.evaluator(),
+        &build,
+        Some(main_skill.as_str()),
+        &baseline_cfg,
+        &survival_config,
+        Some(&rotation),
+    );
+    for (scenario, floor) in &survival_config.floors {
+        let score = baseline_survival_result
+            .scores
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.scenario == *scenario)
+            .map(|outcome| outcome.score)
+            .unwrap_or(0.0);
+        if score < *floor {
+            bail!("baseline violates --survival-floor {scenario}={floor}: {score:.3}");
+        }
+    }
+    let baseline_survival = baseline_survival_result.scores.aggregate;
+    let dps_scale = archive_config.epsilons[0]
+        / baseline_result
+            .dps_total()
+            .abs()
+            .max(archive_config.epsilons[0]);
+    let survival_scale =
+        archive_config.epsilons[2] / baseline_survival.abs().max(archive_config.epsilons[2]);
+    let frontier_schema = FrontierSchema::new(vec![
+        FrontierAxis::new(FrontierMetric::PracticalDps, true, 500.0).map_err(anyhow::Error::msg)?,
+        FrontierAxis::new(FrontierMetric::Survival, true, 3.0).map_err(anyhow::Error::msg)?,
+    ])
+    .map_err(anyhow::Error::msg)?;
+    let diverse_defaults = gd_search::diverse::DiverseConfig::default();
+    let base_scalar = DiverseScalar {
+        weights: [0.5, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
+        epsilons: archive_config.epsilons,
+        reference: diverse_defaults.reference,
+        survival_floor: None,
+        clear_floor: None,
+        max_buttons: None,
+        max_apm: None,
+        max_farm: None,
+        survival_config: Some(survival_config.clone()),
+    };
+    let complete_baseline = gd_model::items::SLOTS
+        .iter()
+        .all(|slot| *slot == gd_model::items::Slot::OffHand || build.gear.items.contains_key(slot));
+    let kernel_repair = complete_baseline.then_some(gd_search::alns::KernelRepairConfig {
+        joint_actions: true,
+        joint_selector: Some(gd_search::alns::JointActionSelector::Uniform),
+        ..Default::default()
+    });
+    let constraints = gd_evaluator::quality::BuildConstraints {
+        difficulty,
+        ..Default::default()
+    };
+    let cfg = SearchConfig {
+        classes: build.classes,
+        main_skill: Some(main_skill.clone()),
+        budget_evals: portfolio_evals,
+        objective: Objective::Diverse(base_scalar),
+        baseline: Default::default(),
+        constraints,
+        level: build.level.max(1),
+        enemy_resist: target.resists,
+        enemy_da: target.da,
+        enemy_armor: target.armor,
+        enemy_absorption: target.absorption,
+        enemy_freeze_eligible: target.freeze_eligible,
+        enemy_pack_size: target.pack_size,
+        enemy_pack_radius: target.pack_radius,
+        beam_width: 64,
+        timeout: std::time::Duration::from_secs(seconds),
+        top_n: top,
+        seed: 42,
+        roll_mode: gd_model::rolls::RollMode::Nominal,
+        skill_budget: None,
+        attribute_budget: None,
+        devotion_budget: None,
+        rotation: Some(rotation.clone()),
+        execution_profiles: vec![
+            gd_evaluator::ensemble::ExecutionSpec::preset("practical")
+                .expect("built-in practical execution profile"),
+        ],
+        execution_aggregation: Some(gd_evaluator::ensemble::Aggregation::WeightedAverage),
+        execution_primary_target: None,
+        execution_primary: None,
+        execution_floor: None,
+        search_mode: gd_search::alns::SearchMode::Alns,
+        kernel_repair,
+        archive: None,
+        frontier_schema: Some(frontier_schema),
+        frontier_cost_weights: None,
+        frontier_baseline: None,
+        diverse: None,
+        initial_build: Some(build.clone()),
+        preserve_initial_build: true,
+        init_budget_seconds: Some((seconds as f64 * 0.2).min(60.0)),
+        locked_items: Vec::new(),
+        item_pool: item_pool.clone(),
+        policy: Some(policy.clone()),
+        improve_subsystems: selected.as_ref().map(|set| set.iter().copied().collect()),
+        optimize_replacements_only: false,
+    };
+    cfg.validate_frontier().map_err(anyhow::Error::msg)?;
+    let chains = gd_search::diverse::tradeoff_chains_with_scales(
+        survival_config.clone(),
+        [dps_scale, survival_scale],
+    );
+    let chain_count = chains.len();
+    if portfolio_evals.is_some_and(|budget| budget < chains.len() as u64) {
+        bail!(
+            "--portfolio-evals must allow at least one warm evaluation for each of the {} chains",
+            chains.len()
+        );
+    }
+    let chain_identity: Vec<_> = chains
+        .iter()
+        .map(|chain| {
+            serde_json::json!({
+                "name": chain.name,
+                "weights": chain.weights,
+                "survival_floor": chain.survival_floor,
+                "clear_floor": chain.clear_floor,
+                "max_buttons": chain.max_buttons,
+                "max_apm": chain.max_apm,
+                "max_farm": chain.max_farm,
+            })
+        })
+        .collect();
+    let scenario_identity: Vec<_> = survival_config
+        .scenarios
+        .iter()
+        .map(|scenario| serde_json::json!({"name": scenario.name, "weight": scenario.weight}))
+        .collect();
+    let per_chain_evals = portfolio_evals.map(|budget| {
+        let count = chains.len() as u64;
+        let quotient = budget / count;
+        let remainder = budget % count;
+        chains
+            .iter()
+            .enumerate()
+            .map(|(index, _)| quotient + u64::from((index as u64) < remainder))
+            .collect::<Vec<_>>()
+    });
+    let context = gd_session::SessionContext {
+        target,
+        rotation: Some(rotation.clone()),
+        execution_profiles: cfg.execution_profiles.clone(),
+        execution_aggregation: cfg.execution_aggregation,
+        ..Default::default()
+    };
+    let outcome = {
+        let session =
+            EvaluationSession::new(&mut runtime, build.clone(), context, Some(policy.clone()))
+                .map_err(anyhow::Error::msg)?;
+        session
+            .discover_with_chains(&cfg, &diverse_defaults, chains)
+            .map_err(anyhow::Error::msg)?
+    };
+    let actual_candidate_evals: u64 = outcome.chains.iter().map(|chain| chain.evals).sum();
+    let chain_work = outcome
+        .chains
+        .iter()
+        .map(|chain| {
+            serde_json::json!({
+                "name": chain.name,
+                "evals": chain.evals,
+                "work": chain.work,
+                "timeout_seconds": seconds as f64 / chain_count as f64,
+            })
+        })
+        .collect::<Vec<_>>();
+    let candidate_eval_overrun =
+        portfolio_evals.map(|target| actual_candidate_evals.saturating_sub(target));
+    let projection_cfg = projection_search_config(&cfg)?;
+    let projection_engine = SearchEngine::try_new(runtime.fork_evaluator(), projection_cfg)
+        .map_err(anyhow::Error::msg)?;
+    let build = projection_engine.normalize_build_for_evaluation(&build);
+    let baseline_outcome = projection_engine.evaluate_once(&build);
+    let baseline_point = projection_engine
+        .archive_point_for_build(&build, &baseline_outcome)
+        .map_err(anyhow::Error::msg)?;
+    let baseline_hash = baseline_outcome
+        .hash
+        .unwrap_or_else(|| projection_engine.ev.build_hash(&build));
+    let baseline_entry = ArchiveEntry {
+        hash: baseline_hash,
+        build: build.clone(),
+        point: baseline_point,
+    };
+    let mut front = ImprovementFront::new_with_practical_dps_floor(
+        archive_config,
+        baseline_entry,
+        tradeoff_dps_floor(&baseline_point, minimum_dps_percent),
+    );
+    let mut deltas = std::collections::HashMap::new();
+    let mut diagnostics = std::collections::BTreeMap::new();
+    diagnostics.insert(
+        format!("{baseline_hash:016x}"),
+        gd_survival::evaluate_survival(
+            &projection_engine.ev,
+            &build,
+            Some(main_skill.as_str()),
+            &gd_model::charsheet::CharConfig::from_allocations(
+                build.level,
+                build.attributes,
+                build.mastery,
+            ),
+            &survival_config,
+            Some(&rotation),
+        )
+        .scores
+        .outcomes
+        .iter()
+        .map(|row| (row.scenario.clone(), row.score))
+        .collect(),
+    );
+    for entry in outcome.compacted.entries().iter().cloned() {
+        let candidate = projection_engine.normalize_build_for_evaluation(&entry.build);
+        let hash = projection_engine.ev.build_hash(&candidate);
+        let candidate_outcome = projection_engine.evaluate_once(&candidate);
+        let confidence = gd_evaluator::confidence::ConfidenceReport::new(
+            gd_evaluator::confidence::build_confidence_components(
+                &projection_engine.ev,
+                &candidate,
+                candidate
+                    .main_skill
+                    .as_deref()
+                    .or(Some(main_skill.as_str())),
+                &candidate_outcome.result,
+            ),
+        );
+        if confidence.absolute().is_blocking() {
+            eprintln!("tradeoff candidate {hash:016x} rejected: unsupported headline mechanic");
+            continue;
+        }
+        let point = projection_engine
+            .archive_point_for_build(&candidate, &candidate_outcome)
+            .map_err(anyhow::Error::msg)?;
+        let comparison = gd_search::delta::ActionableDelta::from_evaluated(
+            &projection_engine.ev,
+            &build,
+            &baseline_outcome.result,
+            baseline_point,
+            &candidate,
+            &candidate_outcome.result,
+            point,
+            Some(&rotation),
+            Some(&rotation),
+            Some(main_skill.as_str()),
+            entry.build.main_skill.as_deref(),
+        );
+        let entry = ArchiveEntry {
+            hash,
+            build: candidate,
+            point,
+        };
+        let scenario = gd_survival::evaluate_survival(
+            &projection_engine.ev,
+            &entry.build,
+            entry.build.main_skill.as_deref(),
+            &gd_model::charsheet::CharConfig::from_allocations(
+                entry.build.level,
+                entry.build.attributes,
+                entry.build.mastery,
+            ),
+            &survival_config,
+            Some(&rotation),
+        );
+        diagnostics.insert(
+            format!("{hash:016x}"),
+            scenario
+                .scores
+                .outcomes
+                .iter()
+                .map(|row| (row.scenario.clone(), row.score))
+                .collect(),
+        );
+        if front.insert(entry.clone()).is_ok() {
+            deltas.insert(hash, comparison);
+        }
+    }
+    let candidates = front.ordered_candidates();
+    let selected_subsystems = selected.clone();
+    let selected = select_tradeoff_choices(&candidates);
+    if let Some(path) = save {
+        let choice = selected
+            .iter()
+            .find(|(name, _)| name == "balanced")
+            .or_else(|| selected.first())
+            .map(|(_, entry)| entry);
+        let mut output = raw.clone();
+        if let Some(choice) = choice {
+            apply_candidate_to_spec(&mut output, &choice.build, &target);
+            apply_improve_metadata(
+                &mut output,
+                None,
+                deltas.get(&choice.hash),
+                Some("practical"),
+            );
+        }
+        apply_tradeoff_save_metadata(
+            &mut output,
+            selected.is_empty(),
+            baseline_hash,
+            difficulty,
+            encounter,
+            &diagnostics,
+        );
+        std::fs::write(path, serde_json::to_string_pretty(&output)?)?;
+    }
+    if let Some(path) = archive_path {
+        let mut file = ImprovementFile::from_front_with_deltas(
+            &front,
+            &target,
+            today_string(),
+            None,
+            raw.get("source").cloned(),
+            raw.get("policy").cloned(),
+            &deltas,
+        );
+        file.product = Some(serde_json::json!({
+            "kind": "damage_survival_tradeoff",
+            "status": if selected.is_empty() { "no_improvement" } else { "improvement_found" },
+            "preferences": ["damage", "damage-lean", "balanced", "survival-lean", "survival"],
+            "selected": selected.iter().map(|(name, entry)| serde_json::json!({
+                "name": name,
+                "hash": format!("{:016x}", entry.hash),
+                "cell": entry.point.frontier.map(|projection| projection.schema.cell(&projection)),
+            })).collect::<Vec<_>>(),
+            "recommendation": if selected.is_empty() { "none" } else { "balanced" },
+            "baseline": {
+                "hash": format!("{baseline_hash:016x}"),
+                "confidence": {
+                    "absolute": baseline_confidence.absolute().label(),
+                    "relative": baseline_confidence.relative().label(),
+                    "flags": baseline_confidence.policy_flags(),
+                },
+                "practical_dps": baseline_point
+                    .frontier
+                    .and_then(|projection| {
+                        projection
+                            .schema
+                            .axes()
+                            .iter()
+                            .position(|axis| axis.metric == FrontierMetric::PracticalDps)
+                            .map(|index| projection.values[index])
+                    }),
+                "survival": baseline_survival,
+            },
+            "encounter": encounter,
+            "survival": {
+                "scenarios": scenario_identity,
+                "aggregation": survival_config.aggregation.name(),
+                "primary": survival_config.primary.clone(),
+                "floors": survival_config.floors.clone(),
+                "difficulty": format!("{:?}", survival_config.difficulty),
+            },
+            "execution": {
+                "profile": "practical",
+                "rotation": {
+                    "duration_seconds": rotation.duration_seconds,
+                    "max_actions_per_minute": rotation.max_actions_per_minute,
+                    "movement_uptime_loss": rotation.movement_uptime_loss,
+                    "use_filler": rotation.use_filler,
+                },
+                "aggregation": "weighted_average",
+            },
+            "constraints": {
+                "difficulty": format!("{:?}", difficulty),
+                "survival_floors": survival_config.floors.clone(),
+                "policy": raw.get("policy").cloned().unwrap_or(serde_json::Value::Null),
+                "selected_subsystems": selected_subsystems.as_ref().map(|set| {
+                    gd_model::build_policy::Subsystem::ALL
+                        .iter()
+                        .filter(|subsystem| set.contains(subsystem))
+                        .map(|subsystem| subsystem.name())
+                        .collect::<Vec<_>>()
+                }),
+            },
+            "ownership": {
+                "item_pool": item_pool_identity,
+                "mutable_gear_requires_pool": true,
+            },
+            "seed": 42,
+            "timeout_seconds": seconds,
+            "minimum_dps_percent": minimum_dps_percent,
+            "portfolio_evals": portfolio_evals,
+            "actual_candidate_evals": actual_candidate_evals,
+            "candidate_eval_overrun": candidate_eval_overrun,
+            "chain_work": chain_work,
+            "per_chain_evals": per_chain_evals,
+            "normalization": {"dps_scale": dps_scale, "survival_scale": survival_scale},
+            "frontier_schema": frontier_schema,
+            "chains": chain_identity,
+            "evaluator": {
+                "data_fingerprint": store.provenance.fingerprint(),
+                "data_fingerprint_hash": fingerprint,
+                "semantic_version": gd_evaluator::hashes::EVALUATOR_SEMANTIC_VERSION,
+                "semantic_identity": gd_evaluator::hashes::semantics_identity_hash(fingerprint),
+            },
+            "scenario_diagnostics": diagnostics,
+        }));
+        gd_search::durable_io::write_json_pretty(path, &file).map_err(anyhow::Error::msg)?;
+    }
+    Ok(TradeoffRun {
+        front,
+        deltas,
+        diagnostics,
+        selected,
+        encounter: encounter.to_string(),
+    })
+}
+
+fn select_tradeoff_choices(
+    candidates: &[gd_search::archive::ArchiveEntry],
+) -> Vec<(String, gd_search::archive::ArchiveEntry)> {
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let best_damage = candidates
+        .iter()
+        .max_by(|a, b| a.point.primary_value().total_cmp(&b.point.primary_value()))
+        .cloned();
+    let best_survival = candidates
+        .iter()
+        .max_by(|a, b| {
+            a.point.frontier.unwrap().values[1].total_cmp(&b.point.frontier.unwrap().values[1])
+        })
+        .cloned();
+    let lo = candidates
+        .iter()
+        .map(|e| e.point.frontier.unwrap().values)
+        .fold([f32::INFINITY; 4], |mut acc, values| {
+            acc[0] = acc[0].min(values[0]);
+            acc[1] = acc[1].min(values[1]);
+            acc
+        });
+    let hi = candidates
+        .iter()
+        .map(|e| e.point.frontier.unwrap().values)
+        .fold([f32::NEG_INFINITY; 4], |mut acc, values| {
+            acc[0] = acc[0].max(values[0]);
+            acc[1] = acc[1].max(values[1]);
+            acc
+        });
+    let balanced = candidates
+        .iter()
+        .max_by(|a, b| {
+            let score = |entry: &gd_search::archive::ArchiveEntry| {
+                let values = entry.point.frontier.unwrap().values;
+                let dps = if hi[0] > lo[0] {
+                    (values[0] - lo[0]) / (hi[0] - lo[0])
+                } else {
+                    1.0
+                };
+                let survival = if hi[1] > lo[1] {
+                    (values[1] - lo[1]) / (hi[1] - lo[1])
+                } else {
+                    1.0
+                };
+                dps + survival
+            };
+            score(a)
+                .total_cmp(&score(b))
+                .then_with(|| b.hash.cmp(&a.hash))
+        })
+        .cloned();
+    let mut out = Vec::new();
+    for (name, entry) in [
+        ("damage", best_damage),
+        ("balanced", balanced),
+        ("survival", best_survival),
+    ] {
+        if let Some(entry) = entry
+            && !out
+                .iter()
+                .any(|(_, prior): &(String, gd_search::archive::ArchiveEntry)| {
+                    prior.hash == entry.hash
+                })
+        {
+            out.push((name.to_string(), entry));
+        }
+    }
+    out
+}
+
+fn print_tradeoff_run(run: &TradeoffRun, top: usize) -> Result<()> {
+    println!("== improve portfolio ==");
+    println!(
+        "encounter: {}  improvements: {}",
+        run.encounter,
+        run.front.len()
+    );
+    println!("choices: damage, balanced (default), survival");
+    for (name, entry) in run.selected.iter().take(top.max(3)) {
+        let values = entry.point.frontier.map(|p| p.values).unwrap_or_default();
+        println!(
+            "{name}: hash {:016x}  practical_dps {:.1}  survival {:.1}s",
+            entry.hash, values[0], values[1]
+        );
+        if let Some(delta) = run.deltas.get(&entry.hash) {
+            print!("{}", delta.render_text());
+        }
+        if let Some(scenarios) = run.diagnostics.get(&format!("{:016x}", entry.hash)) {
+            for (scenario, score) in scenarios {
+                println!("  scenario {scenario}: {score:.1}s");
+            }
+        }
+    }
+    Ok(())
+}
+
 fn print_improve_run(run: &ImproveRun, top: usize) -> Result<()> {
     println!("== improve ==");
     let candidates = run.front.ordered_candidates();
@@ -6009,6 +6872,32 @@ fn apply_improve_metadata(
             );
         }
         object.insert("improve".to_string(), serde_json::Value::Object(improve));
+    }
+}
+
+fn apply_tradeoff_save_metadata(
+    output: &mut serde_json::Value,
+    no_improvement: bool,
+    baseline_hash: u64,
+    difficulty: gd_evaluator::quality::Difficulty,
+    encounter: &str,
+    diagnostics: &std::collections::BTreeMap<String, std::collections::BTreeMap<String, f32>>,
+) {
+    let portfolio = serde_json::json!({
+        "kind": "damage_survival_tradeoff",
+        "status": if no_improvement { "no_improvement" } else { "improvement_found" },
+        "baseline_hash": format!("{baseline_hash:016x}"),
+        "difficulty": format!("{difficulty:?}"),
+        "encounter": encounter,
+        "diagnostics": diagnostics,
+    });
+    if let Some(object) = output.as_object_mut() {
+        let improve = object
+            .entry("improve".to_string())
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(improve) = improve.as_object_mut() {
+            improve.insert("portfolio".to_string(), portfolio);
+        }
     }
 }
 
@@ -12626,6 +13515,24 @@ mod tests {
 
     use super::*;
 
+    fn parse_cli<I, S>(args: I) -> Result<Cli, clap::error::Error>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<std::ffi::OsString>,
+    {
+        let args = args
+            .into_iter()
+            .map(Into::into)
+            .collect::<Vec<std::ffi::OsString>>();
+        std::thread::Builder::new()
+            .name("cli-parse".to_string())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || Cli::try_parse_from(args))
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
     fn tiny_loaded_model(npc_item: bool) -> LoadedModel {
         use gd_data::record::{Field, FieldValue, Record};
         use gd_model::devotions::DevotionDb;
@@ -13385,7 +14292,7 @@ mod tests {
                 "ascendant",
             ],
         ] {
-            let cli = Cli::try_parse_from(args).unwrap();
+            let cli = parse_cli(args).unwrap();
             let Command::Search { difficulty, .. } = cli.cmd else {
                 panic!("expected search command");
             };
@@ -13428,7 +14335,7 @@ mod tests {
             ],
         ];
         for args in cases {
-            Cli::try_parse_from(args).expect("execution profile flag parses");
+            parse_cli(args).expect("execution profile flag parses");
         }
         let profile = gd_model::execution::ExecutionProfile::preset("practical").unwrap();
         let cfg = gd_rotation::RotationConfig::for_profile(profile.clone());
@@ -13504,7 +14411,7 @@ mod tests {
 
     #[test]
     fn lock_item_flag_is_repeatable_and_parses_counts() {
-        let cli = Cli::try_parse_from([
+        let cli = parse_cli([
             "gdmm",
             "search",
             "demo",
@@ -13551,7 +14458,7 @@ mod tests {
 
     #[test]
     fn init_build_flag_parses_to_a_path() {
-        let cli = Cli::try_parse_from([
+        let cli = parse_cli([
             "gdmm",
             "search",
             "demo",
@@ -13621,12 +14528,31 @@ mod tests {
 
     #[test]
     fn improve_defaults_to_three_results_and_parses_policy_in_spec() {
-        let cli = Cli::try_parse_from(["gdmm", "improve", "/tmp/build.json"]).unwrap();
-        let Command::Improve { top, seconds, .. } = cli.cmd else {
+        // Clap's generated command tree is large enough that parsing it on
+        // the default libtest stack can overflow on macOS.
+        let cli = std::thread::Builder::new()
+            .name("improve-cli-parse".to_string())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| Cli::try_parse_from(["gdmm", "improve", "/tmp/build.json"]))
+            .unwrap()
+            .join()
+            .unwrap()
+            .unwrap();
+        let Command::Improve {
+            top,
+            seconds,
+            single_objective,
+            ..
+        } = cli.cmd
+        else {
             panic!("expected improve command");
         };
         assert_eq!(top, 3);
         assert_eq!(seconds, 60);
+        assert!(
+            !single_objective,
+            "tradeoff portfolio is the product default"
+        );
     }
 
     #[test]
@@ -13640,8 +14566,7 @@ mod tests {
             ("skills,devotions", ImproveDispatch::Alns),
         ] {
             let cli =
-                Cli::try_parse_from(["gdmm", "improve", "/tmp/build.json", "--only", selector])
-                    .unwrap();
+                parse_cli(["gdmm", "improve", "/tmp/build.json", "--only", selector]).unwrap();
             let Command::Improve { only, .. } = cli.cmd else {
                 panic!("expected improve command");
             };
@@ -13691,8 +14616,7 @@ mod tests {
     fn improve_only_rejects_empty_duplicate_and_unknown_values() {
         for selector in ["", "gear,gear", "loot"] {
             let cli =
-                Cli::try_parse_from(["gdmm", "improve", "/tmp/build.json", "--only", selector])
-                    .unwrap();
+                parse_cli(["gdmm", "improve", "/tmp/build.json", "--only", selector]).unwrap();
             let Command::Improve { only, .. } = cli.cmd else {
                 panic!("expected improve command");
             };
@@ -14639,7 +15563,7 @@ mod tests {
 
     #[test]
     fn optimize_flag_defaults_and_parses() {
-        let cli = Cli::try_parse_from(["gdmm", "optimize", "/tmp/owner.json"]).unwrap();
+        let cli = parse_cli(["gdmm", "optimize", "/tmp/owner.json"]).unwrap();
         let Command::Optimize {
             spec,
             seconds,
@@ -14674,7 +15598,7 @@ mod tests {
         assert!(!replacements_only);
         assert_eq!(trace, None);
 
-        let cli = Cli::try_parse_from([
+        let cli = parse_cli([
             "gdmm",
             "optimize",
             "/tmp/owner.json",
@@ -14988,6 +15912,38 @@ mod tests {
         );
         assert!(build_spec_difficulty(&serde_json::json!({ "difficulty": "hard" })).is_err());
         assert!(build_spec_difficulty(&serde_json::json!({ "difficulty": 3 })).is_err());
+    }
+
+    #[test]
+    fn tradeoff_survival_uses_the_build_spec_difficulty() {
+        let difficulty = build_spec_difficulty(&serde_json::json!({"difficulty": "elite"}))
+            .expect("valid build difficulty");
+        let config = tradeoff_survival_config("celestial", &[], difficulty).unwrap();
+        assert_eq!(config.difficulty, gd_evaluator::quality::Difficulty::Elite);
+    }
+
+    #[test]
+    fn tradeoff_save_marks_an_empty_result_and_keeps_baseline_diagnostics() {
+        let mut output = serde_json::json!({"classes": [1, 2]});
+        let mut diagnostics = std::collections::BTreeMap::new();
+        diagnostics.insert(
+            "0000000000000001".to_string(),
+            std::collections::BTreeMap::from([("celestial".to_string(), 12.0)]),
+        );
+        apply_tradeoff_save_metadata(
+            &mut output,
+            true,
+            1,
+            gd_evaluator::quality::Difficulty::Elite,
+            "celestial",
+            &diagnostics,
+        );
+        assert_eq!(output["improve"]["portfolio"]["status"], "no_improvement");
+        assert_eq!(output["improve"]["portfolio"]["difficulty"], "Elite");
+        assert_eq!(
+            output["improve"]["portfolio"]["diagnostics"]["0000000000000001"]["celestial"],
+            12.0
+        );
     }
 
     #[test]
@@ -16041,14 +16997,14 @@ mod tests {
                 "front.json",
             ],
         ] {
-            Cli::try_parse_from(args).expect("archive flags parse");
+            parse_cli(args).expect("archive flags parse");
         }
         // The objective names the archive presets accept.
         for name in gd_search::archive::Preset::ALL {
             assert!(gd_search::archive::Preset::parse(name).is_some());
         }
         // Unknown preset and epsilon dimension names are rejected.
-        let cli = Cli::try_parse_from(["gdmm", "search", "demo", "arcanist", "--preset", "bogus"]);
+        let cli = parse_cli(["gdmm", "search", "demo", "arcanist", "--preset", "bogus"]);
         assert!(
             cli.is_ok(),
             "the flag itself parses (the value is validated in search)"
@@ -16095,7 +17051,15 @@ mod tests {
             ArchiveConfig, ArchiveEntry, ArchivePoint, FrontierMetric, ImprovementFront,
         };
 
-        let cli = Cli::try_parse_from([
+        fn entry(hash: u64, point: ArchivePoint) -> ArchiveEntry {
+            ArchiveEntry {
+                hash,
+                build: gd_model::build_spec::Build::default(),
+                point,
+            }
+        }
+
+        let cli = parse_cli([
             "gdmm",
             "search",
             "demo",
@@ -16140,39 +17104,15 @@ mod tests {
                 )
                 .unwrap(),
         );
-        let mut legacy = ImprovementFront::new(
-            ArchiveConfig::default(),
-            ArchiveEntry {
-                hash: 1,
-                build: gd_model::build_spec::Build::default(),
-                point: baseline_raw,
-            },
-        );
-        assert!(
-            legacy
-                .insert(ArchiveEntry {
-                    hash: 2,
-                    build: gd_model::build_spec::Build::default(),
-                    point: candidate_raw,
-                })
-                .is_err()
-        );
-        let mut selected = ImprovementFront::new(
-            ArchiveConfig::default(),
-            ArchiveEntry {
-                hash: 1,
-                build: gd_model::build_spec::Build::default(),
-                point: selected_baseline,
-            },
-        );
-        selected
-            .insert(ArchiveEntry {
-                hash: 2,
-                build: gd_model::build_spec::Build::default(),
-                point: selected_candidate,
-            })
-            .unwrap();
-        assert_eq!(legacy.entries().len(), 1);
+        {
+            let mut legacy =
+                ImprovementFront::new(ArchiveConfig::default(), entry(1, baseline_raw));
+            assert!(legacy.insert(entry(2, candidate_raw)).is_err());
+            assert_eq!(legacy.entries().len(), 1);
+        }
+        let mut selected =
+            ImprovementFront::new(ArchiveConfig::default(), entry(1, selected_baseline));
+        selected.insert(entry(2, selected_candidate)).unwrap();
         assert_eq!(selected.entries().len(), 2);
     }
 
@@ -16233,6 +17173,153 @@ mod tests {
         // The default full-order render also parses.
         assert_eq!(parsed.dimensions(None).expect("dims").len(), 8);
         std::fs::remove_file(&dir).ok();
+    }
+
+    #[test]
+    fn tradeoff_choices_use_distinct_frontier_cells() {
+        use gd_search::archive::{
+            ArchiveEntry, ArchivePoint, FrontierAxis, FrontierMetric, FrontierProjection,
+            FrontierSchema,
+        };
+
+        let schema = FrontierSchema::new(vec![
+            FrontierAxis::new(FrontierMetric::PracticalDps, true, 10.0).unwrap(),
+            FrontierAxis::new(FrontierMetric::Survival, true, 1.0).unwrap(),
+        ])
+        .unwrap();
+        let entry = |hash, dps, survival| ArchiveEntry {
+            hash,
+            build: Default::default(),
+            point: ArchivePoint::new([dps, 0.0, survival, 0.0, 0.0, 0.0, 0.0, 0.0])
+                .with_projection(FrontierProjection {
+                    schema,
+                    values: [dps, survival, 0.0, 0.0],
+                }),
+        };
+        let choices = select_tradeoff_choices(&[
+            entry(1, 100.0, 10.0),
+            entry(2, 105.0, 10.5),
+            entry(3, 90.0, 20.0),
+        ]);
+        let cells: Vec<_> = choices
+            .iter()
+            .map(|(_, entry)| {
+                let projection = entry.point.frontier.unwrap();
+                projection.schema.cell(&projection)
+            })
+            .collect();
+        assert_eq!(cells.len(), 2);
+        assert_ne!(cells[0], cells[1]);
+    }
+
+    #[test]
+    fn tradeoff_dps_floor_is_baseline_relative_and_uses_practical_projection() {
+        use gd_search::archive::{
+            ArchivePoint, FrontierAxis, FrontierMetric, FrontierProjection, FrontierSchema,
+        };
+
+        let schema = FrontierSchema::new(vec![
+            FrontierAxis::new(FrontierMetric::PracticalDps, true, 1.0).unwrap(),
+            FrontierAxis::new(FrontierMetric::Survival, true, 1.0).unwrap(),
+        ])
+        .unwrap();
+        let point = |practical_dps| {
+            ArchivePoint::new([999.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]).with_projection(
+                FrontierProjection {
+                    schema,
+                    values: [practical_dps, 1.0, 0.0, 0.0],
+                },
+            )
+        };
+        let baseline = point(80.0);
+        assert_eq!(tradeoff_dps_floor(&baseline, Some(100.0)), Some(80.0));
+        assert_eq!(tradeoff_dps_floor(&baseline, Some(90.0)), Some(72.0));
+        assert_eq!(tradeoff_dps_floor(&baseline, None), None);
+    }
+
+    #[test]
+    fn tradeoff_rejects_invalid_dps_floor_before_loading_data() {
+        let error = run_tradeoff_improve(
+            tiny_spec(),
+            tiny_loaded_model(false),
+            1,
+            1,
+            Some("components"),
+            None,
+            None,
+            Some("practical"),
+            &[],
+            &[],
+            None,
+            &[],
+            Some(100.1),
+            None,
+            false,
+            None,
+        )
+        .expect_err("a DPS floor above 100 percent must be rejected");
+        assert!(error.to_string().contains("finite and in 0-100"));
+    }
+
+    #[test]
+    fn improve_rejects_portfolio_flags_in_single_objective_mode() {
+        let dir = std::env::temp_dir().join(format!(
+            "gdmm-improve-single-objective-flags-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = dir.join("build.json");
+        std::fs::write(&spec, serde_json::to_string(&tiny_spec()).unwrap()).unwrap();
+        let error = improve(
+            std::path::Path::new("/missing-game-dir"),
+            &spec,
+            1,
+            1,
+            None,
+            None,
+            None,
+            None,
+            &[],
+            &[],
+            false,
+            true,
+            Some("sustained-boss"),
+            &[],
+            None,
+            None,
+            None,
+        )
+        .expect_err("portfolio-only flags must be rejected");
+        assert!(error.to_string().contains("require portfolio improve"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn tradeoff_rejects_baseline_that_misses_an_explicit_survival_floor() {
+        let error = run_tradeoff_improve(
+            tiny_spec(),
+            tiny_loaded_model(false),
+            1,
+            1,
+            Some("components"),
+            None,
+            None,
+            Some("practical"),
+            &[],
+            &[],
+            Some("sustained-boss"),
+            &["sustained-boss=1000000000".to_string()],
+            None,
+            Some(5),
+            false,
+            None,
+        )
+        .expect_err("the baseline must satisfy the requested floor");
+        assert!(
+            error
+                .to_string()
+                .contains("baseline violates --survival-floor")
+        );
     }
 
     #[test]

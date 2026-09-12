@@ -118,6 +118,9 @@ pub struct ChainSpec {
     pub max_buttons: Option<f32>,
     pub max_apm: Option<f32>,
     pub max_farm: Option<f32>,
+    /// Optional survival ensemble for a product-specific chain portfolio.
+    /// `None` keeps the canonical diverse-search default.
+    pub survival_config: Option<gd_survival::SurvivalConfig>,
 }
 
 impl ChainSpec {
@@ -131,8 +134,53 @@ impl ChainSpec {
             max_buttons: self.max_buttons,
             max_apm: self.max_apm,
             max_farm: self.max_farm,
+            survival_config: self.survival_config.clone(),
         }
     }
+}
+
+/// The five product preferences over the two user-facing axes. The archive
+/// still stores its fixed metric vector for diagnostics; only DPS and the
+/// selected survival ensemble enter these scalarizations.
+pub fn tradeoff_chains(survival_config: gd_survival::SurvivalConfig) -> Vec<ChainSpec> {
+    tradeoff_chains_with_scales(survival_config, [1.0, 1.0])
+}
+
+/// Build the product preferences after caller-supplied baseline-relative
+/// normalization. The scales convert each raw axis to the same baseline
+/// fraction without introducing a fitted game constant.
+pub fn tradeoff_chains_with_scales(
+    survival_config: gd_survival::SurvivalConfig,
+    scales: [f32; 2],
+) -> Vec<ChainSpec> {
+    [
+        ("damage", 1.0, 0.0),
+        ("damage-lean", 0.75, 0.25),
+        ("balanced", 0.5, 0.5),
+        ("survival-lean", 0.25, 0.75),
+        ("survival", 0.0, 1.0),
+    ]
+    .into_iter()
+    .map(|(name, dps, survival)| ChainSpec {
+        name,
+        weights: [
+            dps * scales[0],
+            0.0,
+            survival * scales[1],
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        ],
+        survival_floor: None,
+        clear_floor: None,
+        max_buttons: None,
+        max_apm: None,
+        max_farm: None,
+        survival_config: Some(survival_config.clone()),
+    })
+    .collect()
 }
 
 /// The nine canonical chains (the documented list, in order). Weights are per
@@ -148,6 +196,7 @@ pub fn canonical_chains() -> Vec<ChainSpec> {
             max_buttons: None,
             max_apm: None,
             max_farm: None,
+            survival_config: None,
         },
         ChainSpec {
             name: "pure-clear",
@@ -157,6 +206,7 @@ pub fn canonical_chains() -> Vec<ChainSpec> {
             max_buttons: None,
             max_apm: None,
             max_farm: None,
+            survival_config: None,
         },
         ChainSpec {
             name: "pure-survival",
@@ -166,6 +216,7 @@ pub fn canonical_chains() -> Vec<ChainSpec> {
             max_buttons: None,
             max_apm: None,
             max_farm: None,
+            survival_config: None,
         },
         ChainSpec {
             name: "dps-survival-floor",
@@ -175,6 +226,7 @@ pub fn canonical_chains() -> Vec<ChainSpec> {
             max_buttons: None,
             max_apm: None,
             max_farm: None,
+            survival_config: None,
         },
         ChainSpec {
             name: "clear-survival-floor",
@@ -184,6 +236,7 @@ pub fn canonical_chains() -> Vec<ChainSpec> {
             max_buttons: None,
             max_apm: None,
             max_farm: None,
+            survival_config: None,
         },
         ChainSpec {
             name: "low-complexity",
@@ -193,6 +246,7 @@ pub fn canonical_chains() -> Vec<ChainSpec> {
             max_buttons: None,
             max_apm: None,
             max_farm: None,
+            survival_config: None,
         },
         ChainSpec {
             name: "low-farm",
@@ -202,6 +256,7 @@ pub fn canonical_chains() -> Vec<ChainSpec> {
             max_buttons: None,
             max_apm: None,
             max_farm: None,
+            survival_config: None,
         },
         ChainSpec {
             name: "dirichlet-random",
@@ -211,6 +266,7 @@ pub fn canonical_chains() -> Vec<ChainSpec> {
             max_buttons: None,
             max_apm: None,
             max_farm: None,
+            survival_config: None,
         },
         ChainSpec {
             name: "epsilon-constrained",
@@ -220,6 +276,7 @@ pub fn canonical_chains() -> Vec<ChainSpec> {
             max_buttons: Some(6.0),
             max_apm: None,
             max_farm: Some(2.0),
+            survival_config: None,
         },
     ]
 }
@@ -1205,6 +1262,14 @@ fn hv_recursive(points: &mut [Vec<f64>], dim: usize) -> f64 {
 #[derive(Debug, Clone)]
 pub struct ChainOutcome {
     pub name: String,
+    /// Evaluator requests consumed by this chain, bounded by its assigned
+    /// `SearchConfig::budget_evals` when a product portfolio declares one.
+    pub evals: u64,
+    /// Raw evaluator work performed by this chain's private evaluator meter.
+    /// The product caller aggregates these snapshots into its search phase;
+    /// they cannot be read from the parent evaluator because chains fork
+    /// independent caches.
+    pub work: gd_evaluator::cache::WorkSnapshot,
     pub iterations: u64,
     pub accepted: u64,
     pub initializations_started: u64,
@@ -1280,9 +1345,27 @@ pub fn run_diverse_search_with_policy(
     diverse: &DiverseConfig,
     policy_override: Option<&gd_model::build_policy::CompiledBuildPolicy>,
 ) -> Result<DiverseOutcome, String> {
+    run_diverse_search_with_policy_and_chains(base, ev, items, diverse, None, policy_override)
+}
+
+/// Diverse-search adapter with an explicit chain portfolio. Product flows use
+/// this to run a bounded five-preference damage/survival portfolio while the
+/// canonical nine-chain route remains unchanged.
+pub fn run_diverse_search_with_policy_and_chains(
+    base: &SearchConfig,
+    ev: &Evaluator,
+    items: &gd_model::items::ItemDb,
+    diverse: &DiverseConfig,
+    custom_chains: Option<Vec<ChainSpec>>,
+    policy_override: Option<&gd_model::build_policy::CompiledBuildPolicy>,
+) -> Result<DiverseOutcome, String> {
     use rayon::prelude::*;
     validate_hv_dims(&diverse.hv_dims)?;
-    let chains = chain_specs(diverse.chain_count, diverse.seed);
+    let custom_budget = custom_chains.is_some();
+    let chains = custom_chains.unwrap_or_else(|| chain_specs(diverse.chain_count, diverse.seed));
+    if chains.is_empty() {
+        return Err("diverse search requires at least one chain".to_string());
+    }
     let journal = match &diverse.journal {
         Some(path) => Some(crate::journal::Journal::create(path)?),
         None => None,
@@ -1306,25 +1389,44 @@ pub fn run_diverse_search_with_policy(
         .build()
         .map_err(|e| format!("worker pool: {e}"))?;
     let start = Instant::now();
-    let results: Vec<Result<ChainOutcome, String>> = pool.install(|| {
-        chains
-            .par_iter()
-            .enumerate()
-            .map(|(i, spec)| {
-                run_chain(
-                    i,
-                    spec,
-                    base,
-                    ev,
-                    items,
-                    diverse,
-                    shared.clone(),
-                    stop.clone(),
-                    policy_override,
-                )
+    let chain_timeout = if custom_budget {
+        base.timeout.div_f64(chains.len() as f64)
+    } else {
+        base.timeout
+    };
+    let run = |(i, spec): (usize, &ChainSpec)| {
+        run_chain(
+            i,
+            spec,
+            base,
+            ev,
+            items,
+            diverse,
+            shared.clone(),
+            stop.clone(),
+            policy_override,
+            custom_budget,
+            chain_timeout,
+            (if custom_budget {
+                base.budget_evals
+            } else {
+                None
             })
-            .collect()
-    });
+            .map(|budget| {
+                let count = chains.len() as u64;
+                let quotient = budget / count;
+                let remainder = budget % count;
+                quotient + u64::from((i as u64) < remainder)
+            }),
+        )
+    };
+    // Product portfolios deliberately run in chain order. The canonical
+    // diverse route retains its legacy parallel worker behavior.
+    let results: Vec<Result<ChainOutcome, String>> = if custom_budget {
+        chains.iter().enumerate().map(run).collect()
+    } else {
+        pool.install(|| chains.par_iter().enumerate().map(run).collect())
+    };
     let elapsed = start.elapsed();
     let _ = elapsed;
     let results = results.into_iter().collect::<Result<Vec<_>, _>>()?;
@@ -1417,6 +1519,7 @@ fn chain_specs(count: usize, seed: u64) -> Vec<ChainSpec> {
             max_buttons: None,
             max_apm: None,
             max_farm: None,
+            survival_config: None,
         });
     }
     out.truncate(count);
@@ -1436,6 +1539,9 @@ fn run_chain(
     shared: Arc<Mutex<SharedArchive>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
     policy_override: Option<&gd_model::build_policy::CompiledBuildPolicy>,
+    confidence_gate: bool,
+    timeout: Duration,
+    budget_evals: Option<u64>,
 ) -> Result<ChainOutcome, String> {
     let ev2 = fork_evaluator(ev);
     let mut weights = spec.weights;
@@ -1452,7 +1558,7 @@ fn run_chain(
     let cfg = SearchConfig {
         classes: base.classes,
         main_skill: base.main_skill.clone(),
-        budget_evals: None,
+        budget_evals,
         objective: Objective::Diverse(scalar),
         baseline: base.baseline,
         constraints: base.constraints.clone(),
@@ -1465,7 +1571,7 @@ fn run_chain(
         enemy_pack_size: base.enemy_pack_size,
         enemy_pack_radius: base.enemy_pack_radius,
         beam_width: base.beam_width,
-        timeout: base.timeout,
+        timeout,
         top_n: base.top_n,
         seed: base.seed ^ (index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
         roll_mode: base.roll_mode,
@@ -1484,8 +1590,8 @@ fn run_chain(
         frontier_schema: base.frontier_schema,
         frontier_cost_weights: base.frontier_cost_weights.clone(),
         frontier_baseline: base.frontier_baseline.clone(),
-        initial_build: None,
-        preserve_initial_build: false,
+        initial_build: base.initial_build.clone(),
+        preserve_initial_build: base.preserve_initial_build,
         init_budget_seconds: diverse.init_budget_seconds,
         locked_items: base.locked_items.clone(),
         item_pool: base.item_pool.clone(),
@@ -1500,6 +1606,7 @@ fn run_chain(
             recent_window: diverse.recent_window,
             bias_strength: diverse.bias_strength,
             bias_dims: diverse.bias_dims,
+            confidence_gate,
         }),
     };
     let mut engine = SearchEngine::try_new(ev2, cfg)?;
@@ -1517,6 +1624,8 @@ fn run_chain(
         .expect("diverse chains run ALNS");
     Ok(ChainOutcome {
         name: spec.name.to_string(),
+        evals: outcome.evals,
+        work: outcome.work,
         iterations: stats.iterations,
         accepted: stats.accepted,
         initializations_started: stats.initializations_started,
@@ -3324,5 +3433,37 @@ mod tests {
             ..DiverseConfig::default()
         };
         run_diverse_search(base, ev, items, &cfg).expect("single run")
+    }
+
+    #[test]
+    fn tradeoff_chains_are_fixed_two_axis_preferences() {
+        let mut survival = gd_survival::SurvivalConfig::default();
+        survival.aggregation = gd_evaluator::ensemble::Aggregation::PrimaryWithFloor;
+        survival.primary = Some("sustained-boss".to_string());
+        survival.floors = vec![("celestial".to_string(), 1.5)];
+        let chains = tradeoff_chains(survival.clone());
+        assert_eq!(chains.len(), 5);
+        assert_eq!(
+            chains.iter().map(|c| c.name).collect::<Vec<_>>(),
+            vec![
+                "damage",
+                "damage-lean",
+                "balanced",
+                "survival-lean",
+                "survival"
+            ]
+        );
+        assert_eq!(chains[0].weights, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(chains[2].weights, [0.5, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(chains[4].weights, [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let selected = chains[2].survival_config.as_ref().unwrap();
+        assert_eq!(selected.primary.as_deref(), Some("sustained-boss"));
+        assert_eq!(selected.aggregation, survival.aggregation);
+        assert_eq!(selected.floors, survival.floors);
+        assert!(
+            chains
+                .iter()
+                .all(|chain| { chain.scalar([1.0; 8], [0.0; 8]).uses_survival() })
+        );
     }
 }

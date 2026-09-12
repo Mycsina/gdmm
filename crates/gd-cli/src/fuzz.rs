@@ -1457,6 +1457,7 @@ pub fn check_minimized_direction(seed: u64) -> Option<CheckFail> {
         max_buttons: None,
         max_apm: None,
         max_farm: None,
+        survival_config: None,
     };
     let va = scalar.score(&a.values);
     let vb = scalar.score(&b.values);

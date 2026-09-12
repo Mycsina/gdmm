@@ -270,6 +270,9 @@ pub struct DiverseScalar {
     pub max_apm: Option<f32>,
     /// Hard farmability-cost ceiling when set.
     pub max_farm: Option<f32>,
+    /// Survival ensemble used by this scalarization. `None` preserves the
+    /// existing default six-scenario worst-profile behavior.
+    pub survival_config: Option<gd_survival::SurvivalConfig>,
 }
 
 impl DiverseScalar {
@@ -286,6 +289,7 @@ impl DiverseScalar {
         self.weights[crate::archive::Dimension::Survival as usize] > 0.0
             || self.weights[crate::archive::Dimension::Burst as usize] > 0.0
             || self.survival_floor.is_some()
+            || self.survival_config.is_some()
     }
 
     /// The scalarized score of a build's eight archive-dimension values: the
@@ -537,6 +541,10 @@ pub struct DiverseSink {
     /// User-named target dimensions (positive per-dimension weights select
     /// eligible oriented axes; `None` permits every active grid axis).
     pub bias_dims: Option<[f32; 8]>,
+    /// Product improve mode rejects unsupported headline mechanics before
+    /// pooled dominance can evict a supported entry. Legacy diverse search
+    /// leaves this disabled.
+    pub confidence_gate: bool,
 }
 
 impl Default for SearchConfig {
@@ -2714,7 +2722,17 @@ impl<'a> SearchEngine<'a> {
         hash: u64,
         build: Build,
         point: crate::archive::ArchivePoint,
+        confidence_ok: bool,
     ) -> Result<crate::diverse::InsertResult, String> {
+        if self
+            .cfg
+            .diverse
+            .as_ref()
+            .is_some_and(|sink| sink.confidence_gate)
+            && !confidence_ok
+        {
+            return Ok(crate::diverse::InsertResult::Rejected);
+        }
         if !self.telemetry_enabled {
             if !self.policy_is_valid(&build) {
                 return Err("candidate rejected by compiled build policy".to_string());
@@ -2753,7 +2771,17 @@ impl<'a> SearchEngine<'a> {
         hash: u64,
         build: Build,
         point: crate::archive::ArchivePoint,
+        confidence_ok: bool,
     ) -> Result<(crate::diverse::InsertResult, Duration), String> {
+        if self
+            .cfg
+            .diverse
+            .as_ref()
+            .is_some_and(|sink| sink.confidence_gate)
+            && !confidence_ok
+        {
+            return Ok((crate::diverse::InsertResult::Rejected, Duration::ZERO));
+        }
         if !self.policy_is_valid(&build) {
             return Err("candidate rejected by compiled build policy".to_string());
         }
@@ -2768,6 +2796,21 @@ impl<'a> SearchEngine<'a> {
             self.record_front_improvement(Some(hash));
         }
         Ok((result, admission_wall_time))
+    }
+
+    fn confidence_supported_for_product(&self, build: &Build, result: &BuildResult) -> bool {
+        let components = gd_evaluator::confidence::build_confidence_components(
+            &self.ev,
+            build,
+            build
+                .main_skill
+                .as_deref()
+                .or(self.cfg.main_skill.as_deref()),
+            result,
+        );
+        !gd_evaluator::confidence::ConfidenceReport::new(components)
+            .absolute()
+            .is_blocking()
     }
 
     /// Check a candidate without adding its result to the ordinary game
@@ -3505,7 +3548,7 @@ impl<'a> SearchEngine<'a> {
                 None
             };
             let survival = if sc.uses_survival() {
-                let scfg = gd_survival::SurvivalConfig::default();
+                let scfg = sc.survival_config.clone().unwrap_or_default();
                 let report = gd_survival::evaluate_survival(
                     &self.ev,
                     build,
@@ -3834,7 +3877,12 @@ impl<'a> SearchEngine<'a> {
             })
         });
         let point = if needs_expensive {
-            crate::archive::archive_point(
+            let survival_config = match &self.cfg.objective {
+                Objective::Survival(config) => config.clone(),
+                Objective::Diverse(scalar) => scalar.survival_config.clone().unwrap_or_default(),
+                _ => gd_survival::SurvivalConfig::default(),
+            };
+            crate::archive::archive_point_with_survival(
                 &self.ev,
                 build,
                 main_skill,
@@ -3845,6 +3893,7 @@ impl<'a> SearchEngine<'a> {
                 out.result.sheet.energy_regen,
                 out.result.energy_cost_per_sec,
                 out.result.sheet.life,
+                &survival_config,
             )
         } else {
             let energy = (out.result.sheet.energy_regen - out.result.energy_cost_per_sec)
@@ -5722,7 +5771,14 @@ impl<'a> SearchEngine<'a> {
                     break 'restarts;
                 };
                 if self
-                    .submit_shared_candidate(shared, chain, hash, incumbent.clone(), point)
+                    .submit_shared_candidate(
+                        shared,
+                        chain,
+                        hash,
+                        incumbent.clone(),
+                        point,
+                        self.confidence_supported_for_product(&incumbent, &warm.result),
+                    )
                     .is_err()
                 {
                     diverse_stop
@@ -6581,6 +6637,7 @@ impl<'a> SearchEngine<'a> {
                                     hash,
                                     cand.clone(),
                                     point,
+                                    self.confidence_supported_for_product(&cand, &out.result),
                                 )
                                 .map(|(result, wall_time)| {
                                     action_archive.wall_time = wall_time;
@@ -6593,6 +6650,7 @@ impl<'a> SearchEngine<'a> {
                                     hash,
                                     cand.clone(),
                                     point,
+                                    self.confidence_supported_for_product(&cand, &out.result),
                                 )
                             };
                             action_archive.attempts += 1;
@@ -6885,7 +6943,14 @@ impl<'a> SearchEngine<'a> {
                         break 'restarts;
                     };
                     if self
-                        .submit_shared_candidate(shared, chain, hash, best.clone(), point)
+                        .submit_shared_candidate(
+                            shared,
+                            chain,
+                            hash,
+                            best.clone(),
+                            point,
+                            self.confidence_supported_for_product(&best, &out.result),
+                        )
                         .is_err()
                     {
                         diverse_stop
@@ -13262,6 +13327,7 @@ mod tests {
                     recent_window: 32,
                     bias_strength: 0.0,
                     bias_dims: None,
+                    confidence_gate: false,
                 }),
                 ..Default::default()
             };
@@ -16431,6 +16497,58 @@ mod tests {
         c.min_overcap = [0.0; N_TYPES];
         c.max_overcap = [0.0; N_TYPES];
         c
+    }
+
+    #[test]
+    fn product_confidence_gate_rejects_before_shared_dominance() {
+        let inst = crate::bench::archive_front_instance();
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::diverse::SharedArchive::new_with_schema(
+                crate::archive::ArchiveConfig::default(),
+                None,
+                64,
+                0,
+                32,
+                None,
+                1,
+                None,
+            ),
+        ));
+        let engine = SearchEngine::try_new(
+            inst.evaluator(),
+            SearchConfig {
+                classes: inst.classes,
+                main_skill: Some(inst.main_skill.clone()),
+                constraints: noop_constraints(),
+                diverse: Some(DiverseSink {
+                    chain: 0,
+                    shared: shared.clone(),
+                    stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    repair_interval: 0,
+                    recent_window: 32,
+                    bias_strength: 0.0,
+                    bias_dims: None,
+                    confidence_gate: true,
+                }),
+                ..Default::default()
+            },
+        )
+        .expect("product search engine");
+        let build = Build {
+            classes: inst.classes,
+            main_skill: Some(inst.main_skill.clone()),
+            ..Default::default()
+        };
+        let result = engine.submit_shared_candidate(
+            &shared,
+            0,
+            7,
+            build,
+            crate::archive::ArchivePoint::new([100.0; 8]),
+            false,
+        );
+        assert_eq!(result.unwrap(), crate::diverse::InsertResult::Rejected);
+        assert_eq!(shared.lock().unwrap().attempts, 0);
     }
 
     #[test]
@@ -19853,6 +19971,7 @@ mod tests {
                     recent_window: 32,
                     bias_strength: 0.0,
                     bias_dims: None,
+                    confidence_gate: false,
                 }),
                 ..Default::default()
             },
@@ -19923,6 +20042,7 @@ mod tests {
                     recent_window: 32,
                     bias_strength: 0.0,
                     bias_dims: None,
+                    confidence_gate: false,
                 }),
                 ..Default::default()
             },

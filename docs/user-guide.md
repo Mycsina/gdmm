@@ -22,12 +22,32 @@ Every command also accepts `--game-dir <install>` if your Grim Dawn is not
 in the auto-discovered CrossOver bottle. Run `gdmm <command> --help` for
 every flag.
 
-## Optimize your current build
+## Improve your current build
 
-The fastest way to improve your existing character. `gdmm` imports your build
-and searches its addon layer by default: components and augments. The
-imported level-100 build's classes, mastery, attributes, skills, devotions,
-gear, roll seeds, and main skill stay fixed in the default scope.
+`gdmm improve` runs five constrained damage/survival preferences from your
+current build, pools their nondominated results, and shows damage, balanced,
+and survival choices. The balanced choice is the default saved build. The
+front uses practical DPS and the selected encounter's survival score; the
+individual scenario results remain in the front JSON for inspection.
+Set the build spec's `difficulty` field to `normal`, `elite`, `ultimate`, or
+`ascendant` to select the player resistance penalties and survival model.
+
+Because the default portfolio may change gear, pass an owned base-record pool:
+
+    gdmm improve build.json --item-pool pool.json --encounter sustained-boss --survival-floor celestial=1.5 --save build-improved.json --front improve-front.json
+
+Use `--single-objective` only when you need the older bounded single-objective
+workflow. Its `--only`, `--axes`, and `--change-cost` options remain available
+there. The portfolio accepts exactly two axes, `practical_dps` and `survival`.
+Use `--portfolio-candidate-evals` to set a soft target for full evaluator
+requests across the five chains. Search steps are atomic and can overshoot the
+target; saved output reports actual use and the overrun.
+Use `--practical-dps-floor P` to set a baseline-relative practical DPS floor
+for retained candidates.
+
+Portfolio improve currently accepts nominal builds only. Imported-roll improve
+is deferred because the five-chain portfolio does not yet carry imported roll
+identity through its shared search state.
 
 First, import the save. Find your `player.gdc` under
 `.../Grim Dawn/Save/main/_<character>/player.gdc` (on Windows:
