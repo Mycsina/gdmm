@@ -701,14 +701,24 @@ pub enum ImprovementRejection {
 pub struct ImprovementFront {
     pub baseline: ArchiveEntry,
     archive: Archive,
+    practical_dps_floor: Option<f32>,
 }
 
 impl ImprovementFront {
     pub fn new(config: ArchiveConfig, baseline: ArchiveEntry) -> Self {
+        Self::new_with_practical_dps_floor(config, baseline, None)
+    }
+
+    pub fn new_with_practical_dps_floor(
+        config: ArchiveConfig,
+        baseline: ArchiveEntry,
+        practical_dps_floor: Option<f32>,
+    ) -> Self {
         let schema = baseline.point.frontier.map(|p| p.schema);
         Self {
             baseline,
             archive: Archive::new_with_schema(config, schema),
+            practical_dps_floor,
         }
     }
 
@@ -767,9 +777,27 @@ impl ImprovementFront {
         {
             return Err(ImprovementRejection::BaselineDominated);
         }
-        let dps_epsilon = self.archive.config.epsilon(crate::archive::Dimension::Dps);
-        if candidate.point.dps() < self.baseline.point.dps() - dps_epsilon {
-            return Err(ImprovementRejection::PrimaryRegression);
+        if let Some(floor) = self.practical_dps_floor {
+            let practical_dps = candidate
+                .point
+                .frontier
+                .and_then(|projection| {
+                    projection
+                        .schema
+                        .axes()
+                        .iter()
+                        .position(|axis| axis.metric == FrontierMetric::PracticalDps)
+                        .map(|index| projection.values[index])
+                })
+                .unwrap_or_else(|| candidate.point.dps());
+            if practical_dps < floor {
+                return Err(ImprovementRejection::PrimaryRegression);
+            }
+        } else {
+            let dps_epsilon = self.archive.config.epsilon(crate::archive::Dimension::Dps);
+            if candidate.point.dps() < self.baseline.point.dps() - dps_epsilon {
+                return Err(ImprovementRejection::PrimaryRegression);
+            }
         }
         self.archive
             .insert_diagnosed(candidate.hash, candidate.build, candidate.point)
