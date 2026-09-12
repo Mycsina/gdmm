@@ -73,7 +73,7 @@ terminal view selects the three named choices, deduplicating identical builds.
 
 ## Handoff
 
-- Implementation commit: `3c53323` (candidate commit before integration).
+- Implementation commit: `a12aeef` on `main`.
 - Impact classes: `RANKING`, `SEARCH_COVERAGE`, `PERSISTENCE`,
   `INTERACTION`, and confidence-admission plumbing.
 - Invariants touched: INV-SEM-01/02/03, INV-EVAL-01/04/05,
