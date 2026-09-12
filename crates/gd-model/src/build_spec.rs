@@ -111,9 +111,6 @@ impl CandidateBuild {
         owned_items: BTreeMap<Slot, crate::inventory::OwnedItemInstance>,
         source_fingerprints: BTreeMap<String, String>,
     ) -> Result<Self, String> {
-        if !owned_items.is_empty() && source_fingerprints.is_empty() {
-            return Err("owned candidate requires source fingerprints".to_string());
-        }
         let candidate = Self {
             build,
             owned_items,
@@ -131,9 +128,34 @@ impl CandidateBuild {
         }
         for (slot, item) in &self.owned_items {
             item.validate_identity()?;
+            if !item.is_exact_physical() {
+                return Err(format!(
+                    "owned candidate row {} is not an exact physical instance",
+                    item.instance_id
+                ));
+            }
+            let source_key = item.source.fingerprint_key();
+            let Some(fingerprint) = self.source_fingerprints.get(source_key) else {
+                return Err(format!(
+                    "owned candidate row {} has no {} source fingerprint",
+                    item.instance_id, source_key
+                ));
+            };
+            if fingerprint.is_empty() || fingerprint != item.source.fingerprint() {
+                return Err(format!(
+                    "owned candidate row {} source fingerprint does not match {}",
+                    item.instance_id, source_key
+                ));
+            }
             if !item.ascended_affix_2h_record.is_empty() {
                 return Err(format!(
                     "owned item {} carries unsupported second two-handed Ascended metadata",
+                    item.instance_id
+                ));
+            }
+            if !item.modifier_record.is_empty() || !item.transmute_record.is_empty() {
+                return Err(format!(
+                    "owned item {} carries modifier/transmute data that Build cannot represent",
                     item.instance_id
                 ));
             }
@@ -232,11 +254,12 @@ impl CandidateBuild {
         &self,
         expected: &BTreeMap<String, String>,
     ) -> Result<(), String> {
-        if self.source_fingerprints != *expected {
-            return Err(format!(
-                "candidate source fingerprints {:?} do not match loaded {:?}",
-                self.source_fingerprints, expected
-            ));
+        for (name, fingerprint) in &self.source_fingerprints {
+            if expected.get(name) != Some(fingerprint) {
+                return Err(format!(
+                    "candidate source fingerprint {name:?} does not match loaded source"
+                ));
+            }
         }
         Ok(())
     }
@@ -444,12 +467,37 @@ mod candidate_tests {
         .unwrap();
         assert_ne!(first, changed.provenance_identity());
         assert_ne!(candidate.provenance_hash(), changed.provenance_hash());
+
+        let mut duplicate_row = owned("head", 43);
+        duplicate_row.item_seed = 41;
+        let duplicate = CandidateBuild::from_owned(
+            candidate.build.clone(),
+            BTreeMap::from([(Slot::Head, duplicate_row)]),
+            candidate.source_fingerprints.clone(),
+        )
+        .unwrap();
+        assert_ne!(first, duplicate.provenance_identity());
     }
 
     #[test]
     fn candidate_rejects_missing_fingerprint_and_layer_mismatch() {
         let mut build = Build::default();
         build.gear.items.insert(Slot::Head, "head".into());
+        let mut legacy = owned("head", 1);
+        legacy.source = InventorySource::LegacyPool {
+            pool_id: "pool".into(),
+            index: 0,
+        };
+        legacy.instance_id = legacy.source.instance_id();
+        assert!(
+            CandidateBuild::from_owned(
+                build.clone(),
+                BTreeMap::from([(Slot::Head, legacy)]),
+                BTreeMap::from([(String::from("legacy"), String::from("pool"))]),
+            )
+            .unwrap_err()
+            .contains("not an exact physical")
+        );
         let mut rows = BTreeMap::new();
         rows.insert(Slot::Head, owned("other", 1));
         assert!(CandidateBuild::from_owned(build.clone(), rows.clone(), BTreeMap::new()).is_err());
@@ -462,6 +510,31 @@ mod candidate_tests {
             .unwrap_err()
             .contains("does not match canonical gear")
         );
+    }
+
+    #[test]
+    fn candidate_rejects_unrepresented_physical_layers() {
+        let mut build = Build::default();
+        build.gear.items.insert(Slot::Head, "head".into());
+        let mut row = owned("head", 1);
+        row.ascended_affix_2h_record = "second-2h".into();
+        let error = CandidateBuild::from_owned(
+            build.clone(),
+            BTreeMap::from([(Slot::Head, row)]),
+            BTreeMap::from([(String::from("gdia"), String::from("db"))]),
+        )
+        .unwrap_err();
+        assert!(error.contains("second two-handed"));
+
+        let mut row = owned("head", 1);
+        row.modifier_record = "modifier".into();
+        let error = CandidateBuild::from_owned(
+            build,
+            BTreeMap::from([(Slot::Head, row)]),
+            BTreeMap::from([(String::from("gdia"), String::from("db"))]),
+        )
+        .unwrap_err();
+        assert!(error.contains("modifier/transmute"));
     }
 
     #[test]

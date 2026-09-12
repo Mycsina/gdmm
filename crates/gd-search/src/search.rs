@@ -1218,7 +1218,11 @@ pub struct EvalOutcome {
 pub struct CandidateEvaluation {
     pub candidate: CandidateBuild,
     pub outcome: EvalOutcome,
-    pub identity: u64,
+    /// Full identity: structural build hash plus serialized physical
+    /// provenance. This string, together with the sidecar, is authoritative;
+    /// `identity_hash` is only a map/index convenience.
+    pub identity: String,
+    pub identity_hash: u64,
 }
 
 /// Equipped set piece counts per set record path, tracked by each partial
@@ -1952,19 +1956,31 @@ impl<'a> SearchEngine<'a> {
         candidate: &CandidateBuild,
     ) -> Result<CandidateEvaluation, String> {
         candidate.validate()?;
+        if candidate.is_owned() {
+            let expected = match &self.cfg.ascended_source {
+                AscendedSource::Owned {
+                    source_fingerprints,
+                    ..
+                } => source_fingerprints,
+                AscendedSource::Hypothetical => {
+                    return Err("owned candidate requires an owned SearchConfig source".to_string());
+                }
+            };
+            candidate.validate_source_fingerprints(expected)?;
+        }
         let mut evaluated_candidate = candidate.clone();
         if self.cfg.roll_mode == gd_model::rolls::RollMode::Imported {
             evaluated_candidate.build.rolls = candidate.roll_seeds();
         }
         let outcome = self.eval(&evaluated_candidate.build);
-        let identity = gd_evaluator::hashes::combine(
-            self.ev.build_hash(&evaluated_candidate.build),
-            candidate.provenance_hash(),
-        );
+        let build_hash = self.ev.build_hash(&evaluated_candidate.build);
+        let identity = format!("{build_hash:016x}:{}", candidate.provenance_identity());
+        let identity_hash = gd_evaluator::hashes::combine(build_hash, candidate.provenance_hash());
         Ok(CandidateEvaluation {
             candidate: evaluated_candidate,
             outcome,
             identity,
+            identity_hash,
         })
     }
 
@@ -11934,6 +11950,7 @@ mod tests {
             affix_rerolls: 0,
             stack_count: 1,
         };
+        let row_for_cfg = row.clone();
         let candidate = CandidateBuild::from_owned(
             build,
             BTreeMap::from([(Slot::Head, row)]),
@@ -11944,6 +11961,10 @@ mod tests {
             classes: [1, 2],
             roll_mode: gd_model::rolls::RollMode::Imported,
             constraints: crate::bench::loose_constraints(),
+            ascended_source: AscendedSource::Owned {
+                items: vec![row_for_cfg],
+                source_fingerprints: BTreeMap::from([("gdia".into(), "db".into())]),
+            },
             ..SearchConfig::default()
         };
         cfg.timeout = Duration::from_secs(1);
@@ -11954,11 +11975,16 @@ mod tests {
         assert_eq!(evaluated.candidate.build.rolls["Head"].item_seed, 11);
         assert_eq!(evaluated.candidate.provenance(), candidate.provenance());
         assert_eq!(
-            evaluated.identity,
+            evaluated.identity_hash,
             gd_evaluator::hashes::combine(
                 engine.ev.build_hash(&evaluated.candidate.build),
                 candidate.provenance_hash()
             )
+        );
+        assert!(
+            evaluated
+                .identity
+                .contains(&candidate.provenance_identity())
         );
     }
 

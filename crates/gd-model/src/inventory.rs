@@ -86,6 +86,34 @@ impl InventorySource {
             Self::LegacyPool { pool_id, index } => format!("legacy:{pool_id}:{index}"),
         }
     }
+
+    /// Source-fingerprint key used by inventory envelopes and candidate
+    /// validation. The key names match the producers in this module and the
+    /// transfer/GDIA importers.
+    pub fn fingerprint_key(&self) -> &str {
+        match self {
+            Self::Equipped { .. } | Self::SaveStash { .. } | Self::SaveInventory { .. } => {
+                "player.gdc"
+            }
+            Self::SharedTransfer { file_kind, .. } => file_kind,
+            Self::Gdia { .. } => "gdia",
+            Self::LegacyPool { .. } => "legacy",
+        }
+    }
+
+    /// The source hash embedded in this typed physical identity.
+    pub fn fingerprint(&self) -> &str {
+        match self {
+            Self::Equipped { save_sha256, .. }
+            | Self::SaveStash { save_sha256, .. }
+            | Self::SaveInventory { save_sha256, .. } => save_sha256,
+            Self::SharedTransfer {
+                transfer_sha256, ..
+            } => transfer_sha256,
+            Self::Gdia { db_sha256, .. } => db_sha256,
+            Self::LegacyPool { pool_id, .. } => pool_id,
+        }
+    }
 }
 
 /// One exact physical copy, including the roll inputs stored by Grim Dawn or

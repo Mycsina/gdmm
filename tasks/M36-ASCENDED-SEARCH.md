@@ -62,11 +62,13 @@ validated sidecar: it retains the canonical `Build`, exact per-slot owned
 rows, source fingerprints, and a deterministic provenance identity. Bare
 `Build` callers remain unchanged.
 
-Proof is intentionally staged. The model tests cover owned seed projection,
-source mismatch rejection, layer mismatch rejection, second two-handed
-metadata rejection, duplicate roll identity, and provenance JSON round-trip.
-The search test evaluates one imported candidate through the existing full
-evaluator/cache boundary and verifies that the returned candidate carries the
-exact row seeds and combined identity. General source selection, mutation
-transport, archive persistence, incremental candidate evaluation, and session
-comparison remain Stage B work.
+Proof is intentionally staged. The model tests cover exact-physical-row
+acceptance, per-row source-fingerprint binding, stale-source rejection, owned
+seed projection, layer mismatch rejection, unsupported second two-handed and
+modifier/transmute metadata rejection, duplicate physical-copy identity, and
+provenance JSON round-trip. The search test evaluates one imported candidate
+through the existing full evaluator/cache boundary and verifies that the
+returned candidate carries the exact row seeds and full canonical identity;
+the numeric hash is only an index convenience. General source selection,
+mutation transport, archive persistence, incremental candidate evaluation,
+and session comparison remain Stage B work.
