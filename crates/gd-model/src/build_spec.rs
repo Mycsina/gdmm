@@ -94,6 +94,27 @@ pub struct CandidateProvenance {
     pub owned_items: BTreeMap<String, crate::inventory::OwnedItemInstance>,
 }
 
+impl CandidateProvenance {
+    /// Reattach a persisted sidecar to its canonical build. Unknown or
+    /// duplicate slot names fail closed instead of silently dropping rows.
+    pub fn into_candidate(self, build: Build) -> Result<CandidateBuild, String> {
+        let mut owned_items = BTreeMap::new();
+        for (name, item) in self.owned_items {
+            let Some(slot) = crate::items::SLOTS
+                .iter()
+                .copied()
+                .find(|slot| slot.name() == name)
+            else {
+                return Err(format!("unknown candidate provenance slot {name:?}"));
+            };
+            if owned_items.insert(slot, item).is_some() {
+                return Err(format!("duplicate candidate provenance slot {name:?}"));
+            }
+        }
+        CandidateBuild::from_owned(build, owned_items, self.source_fingerprints)
+    }
+}
+
 impl CandidateBuild {
     /// Wrap a structural build without changing its legacy semantics.
     pub fn new(build: Build) -> Self {
@@ -269,6 +290,57 @@ impl CandidateBuild {
             }
         }
         Ok(())
+    }
+
+    /// Carry a mutation forward while dropping physical provenance for every
+    /// gear slot whose represented layer changed. Non-gear mutations retain
+    /// all selected physical rows.
+    pub fn with_mutated_build(&self, build: Build) -> Result<Self, String> {
+        let mut candidate = self.clone();
+        for slot in crate::items::SLOTS {
+            let gear_changed = self.build.gear.items.get(slot) != build.gear.items.get(slot)
+                || self.build.gear.prefix.get(slot) != build.gear.prefix.get(slot)
+                || self.build.gear.suffix.get(slot) != build.gear.suffix.get(slot)
+                || self.build.gear.ascended.get(slot) != build.gear.ascended.get(slot)
+                || self.build.gear.component.get(slot) != build.gear.component.get(slot)
+                || self.build.gear.augment.get(slot) != build.gear.augment.get(slot)
+                || (self.build.gear.relic_bonus != build.gear.relic_bonus && *slot == Slot::Relic);
+            if gear_changed {
+                candidate.owned_items.remove(slot);
+            }
+        }
+        candidate.build = build;
+        for slot in crate::items::SLOTS {
+            let gear_changed = self.build.gear.items.get(slot)
+                != candidate.build.gear.items.get(slot)
+                || self.build.gear.prefix.get(slot) != candidate.build.gear.prefix.get(slot)
+                || self.build.gear.suffix.get(slot) != candidate.build.gear.suffix.get(slot)
+                || self.build.gear.ascended.get(slot) != candidate.build.gear.ascended.get(slot)
+                || self.build.gear.component.get(slot) != candidate.build.gear.component.get(slot)
+                || self.build.gear.augment.get(slot) != candidate.build.gear.augment.get(slot)
+                || (self.build.gear.relic_bonus != candidate.build.gear.relic_bonus
+                    && *slot == Slot::Relic);
+            if gear_changed {
+                candidate
+                    .build
+                    .rolls
+                    .retain(|name, _| !slot.name().eq_ignore_ascii_case(name));
+            }
+        }
+        candidate.validate()?;
+        Ok(candidate)
+    }
+
+    /// Attach a replacement physical row to one slot after a gear mutation.
+    pub fn with_owned_item(
+        &self,
+        slot: Slot,
+        item: crate::inventory::OwnedItemInstance,
+    ) -> Result<Self, String> {
+        let mut candidate = self.clone();
+        candidate.owned_items.insert(slot, item);
+        candidate.validate()?;
+        Ok(candidate)
     }
 }
 
@@ -573,5 +645,35 @@ mod candidate_tests {
         assert_eq!(candidate.build, build);
         assert_eq!(candidate.roll_seeds()["Head"].item_seed, 9);
         assert!(!candidate.is_owned());
+    }
+
+    #[test]
+    fn candidate_mutation_retains_non_gear_rows_and_clears_changed_gear() {
+        let mut build = Build::default();
+        build.gear.items.insert(Slot::Head, "head".into());
+        build.rolls.insert(
+            "Head".into(),
+            SlotRollSeeds {
+                item_seed: 77,
+                ..Default::default()
+            },
+        );
+        let candidate = CandidateBuild::from_owned(
+            build.clone(),
+            BTreeMap::from([(Slot::Head, owned("head", 1))]),
+            BTreeMap::from([(String::from("gdia"), String::from("db"))]),
+        )
+        .unwrap();
+
+        let mut non_gear = build.clone();
+        non_gear.attributes[0] = 1;
+        let retained = candidate.with_mutated_build(non_gear).unwrap();
+        assert!(retained.owned_items.contains_key(&Slot::Head));
+
+        let mut gear = build;
+        gear.gear.items.insert(Slot::Head, "other".into());
+        let cleared = candidate.with_mutated_build(gear).unwrap();
+        assert!(cleared.owned_items.is_empty());
+        assert!(cleared.build.rolls.is_empty());
     }
 }

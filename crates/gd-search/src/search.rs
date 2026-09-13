@@ -1047,6 +1047,9 @@ pub struct SearchOutcome {
     /// in subsystem mode, when its exact phase completes). Hashes missing
     /// from this map were produced without a stamp.
     pub found_at: std::collections::BTreeMap<u64, Duration>,
+    /// Candidate provenance keyed by the identity hash. Legacy searches keep
+    /// this empty; owned candidate paths populate it at the output boundary.
+    pub candidate_provenance: BTreeMap<u64, CandidateProvenance>,
 }
 
 /// Optimize-mode report: the spec build's baseline evaluation, the final
@@ -3065,6 +3068,75 @@ impl<'a> SearchEngine<'a> {
         .0
     }
 
+    /// Reattach owned rows to a complete build when the search source can
+    /// prove every represented gear layer came from one exact physical copy.
+    /// A changed slot simply has no sidecar row; this preserves provenance for
+    /// untouched slots while allowing ordinary hypothetical candidates.
+    fn candidate_for_build(&self, build: &Build) -> Option<CandidateBuild> {
+        let AscendedSource::Owned {
+            items,
+            source_fingerprints,
+        } = &self.cfg.ascended_source
+        else {
+            return None;
+        };
+        let mut owned = BTreeMap::new();
+        for slot in SLOTS {
+            let base = build.gear.items.get(slot).map(String::as_str).unwrap_or("");
+            if base.is_empty() {
+                continue;
+            }
+            let prefix = build
+                .gear
+                .prefix
+                .get(slot)
+                .map(String::as_str)
+                .unwrap_or("");
+            let suffix = build
+                .gear
+                .suffix
+                .get(slot)
+                .map(String::as_str)
+                .unwrap_or("");
+            let component = build
+                .gear
+                .component
+                .get(slot)
+                .map(String::as_str)
+                .unwrap_or("");
+            let augment = build
+                .gear
+                .augment
+                .get(slot)
+                .map(String::as_str)
+                .unwrap_or("");
+            let ascended = build
+                .gear
+                .ascended
+                .get(slot)
+                .map(String::as_str)
+                .unwrap_or("");
+            let relic_bonus = if *slot == Slot::Relic {
+                build.gear.relic_bonus.as_deref().unwrap_or("")
+            } else {
+                ""
+            };
+            let Some(row) = items.iter().find(|row| {
+                row.base_record == base
+                    && row.prefix_record == prefix
+                    && row.suffix_record == suffix
+                    && row.component_record == component
+                    && row.augment_record == augment
+                    && row.ascended_affix_record == ascended
+                    && row.relic_completion_bonus_record == relic_bonus
+            }) else {
+                continue;
+            };
+            owned.insert(*slot, row.clone());
+        }
+        CandidateBuild::from_owned(build.clone(), owned, source_fingerprints.clone()).ok()
+    }
+
     fn insert_valid_archive_candidate_timed(
         &self,
         validator: &BuildValidator<'_>,
@@ -3078,13 +3150,23 @@ impl<'a> SearchEngine<'a> {
             return (false, Duration::ZERO);
         }
         let archive_start = measure_admission.then(Instant::now);
-        let inserted = archive.insert(hash, build, point);
+        let candidate = self
+            .candidate_for_build(&build)
+            .unwrap_or_else(|| CandidateBuild::new(build));
+        let identity_hash = if candidate.is_owned() {
+            gd_evaluator::hashes::combine(hash, candidate.provenance_hash())
+        } else {
+            hash
+        };
+        let inserted = archive
+            .insert_candidate(identity_hash, candidate, point)
+            .is_ok();
         let admission_wall_time = archive_start.map_or(Duration::ZERO, |start| start.elapsed());
         if measure_admission {
             self.record_stage_time("archive", admission_wall_time);
         }
         if inserted {
-            self.record_front_improvement(Some(hash));
+            self.record_front_improvement(Some(identity_hash));
         }
         (inserted, admission_wall_time)
     }
@@ -4573,11 +4655,39 @@ impl<'a> SearchEngine<'a> {
         if self.telemetry_enabled {
             self.telemetry_start = Some(Instant::now());
         }
-        match self.cfg.search_mode {
+        let mut outcome = match self.cfg.search_mode {
             SearchMode::Coordinate => self.run_coordinate(items),
             SearchMode::Alns => self.run_alns(items),
             SearchMode::Optimize => self.run_optimize(items),
             SearchMode::Subsystem => self.run_subsystem(items),
+        };
+        self.attach_candidate_provenance(&mut outcome);
+        outcome
+    }
+
+    fn attach_candidate_provenance(&self, outcome: &mut SearchOutcome) {
+        let mut attach = |build: &Build, key: u64| {
+            let Some(candidate) = self.candidate_for_build(build) else {
+                return;
+            };
+            if candidate.is_owned() {
+                outcome
+                    .candidate_provenance
+                    .insert(key, candidate.provenance());
+            }
+        };
+        for (_, build, _) in &outcome.builds {
+            let hash = self.ev.build_hash(build);
+            let key = self
+                .candidate_for_build(build)
+                .filter(|candidate| candidate.is_owned())
+                .map_or(hash, |candidate| {
+                    gd_evaluator::hashes::combine(hash, candidate.provenance_hash())
+                });
+            attach(build, key);
+        }
+        for entry in &outcome.archive {
+            attach(&entry.build, entry.hash);
         }
     }
 
@@ -4648,6 +4758,7 @@ impl<'a> SearchEngine<'a> {
             } else {
                 Default::default()
             },
+            candidate_provenance: Default::default(),
         }
     }
 
@@ -4837,6 +4948,7 @@ impl<'a> SearchEngine<'a> {
                 rejection: Some(reasons.join("; ")),
                 policy_report,
                 found_at: Default::default(),
+                candidate_provenance: Default::default(),
             };
         }
         if debug {
@@ -5136,6 +5248,7 @@ impl<'a> SearchEngine<'a> {
                 ),
                 policy_report: self.policy_report(&build),
                 found_at: Default::default(),
+                candidate_provenance: Default::default(),
             };
         }
         let policy_report = self.policy_report(&build);
@@ -5172,6 +5285,7 @@ impl<'a> SearchEngine<'a> {
                 rejection: Some(reasons),
                 policy_report,
                 found_at: Default::default(),
+                candidate_provenance: Default::default(),
             };
         }
         if debug {
@@ -5275,6 +5389,7 @@ impl<'a> SearchEngine<'a> {
             rejection: None,
             policy_report,
             found_at: Default::default(),
+            candidate_provenance: Default::default(),
         }
     }
 
@@ -5607,6 +5722,7 @@ impl<'a> SearchEngine<'a> {
             rejection: None,
             policy_report,
             found_at,
+            candidate_provenance: Default::default(),
         }
     }
 
@@ -7344,6 +7460,7 @@ impl<'a> SearchEngine<'a> {
             rejection: None,
             policy_report,
             found_at,
+            candidate_provenance: Default::default(),
         }
     }
 

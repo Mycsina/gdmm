@@ -66,6 +66,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use gd_evaluator::build::{Build, Evaluator};
+use gd_model::build_spec::{CandidateBuild, CandidateProvenance};
 use gd_model::damage::TargetProfile;
 use gd_model::items;
 
@@ -645,6 +646,11 @@ pub struct Archive {
     entries: Vec<ArchiveEntry>,
     by_cell: HashMap<Vec<i64>, usize>,
     by_hash: HashMap<u64, usize>,
+    /// Candidate provenance keyed by the complete canonical candidate
+    /// identity. The hash-to-identity index exists only because the compact
+    /// `ArchiveEntry` API still exposes its historical u64 key.
+    candidate_provenance: HashMap<String, CandidateProvenance>,
+    candidate_identity_by_hash: HashMap<u64, String>,
 }
 
 /// Why a point did not join an archive. The categories follow the insertion
@@ -653,6 +659,7 @@ pub struct Archive {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveRejection {
     NonFinite,
+    InvalidCandidateProvenance,
     DuplicateHash,
     SchemaMismatch,
     CellRepresentative,
@@ -794,33 +801,44 @@ impl ImprovementFront {
 
     /// Add a candidate after the baseline-relative gates.
     pub fn insert(&mut self, candidate: ArchiveEntry) -> Result<(), ImprovementRejection> {
-        if candidate.hash == self.baseline.hash {
+        self.check_baseline_gates(candidate.hash, &candidate.point)?;
+        self.archive
+            .insert_diagnosed(candidate.hash, candidate.build, candidate.point)
+            .map(|_| ())
+            .map_err(ImprovementRejection::Archive)
+    }
+
+    fn check_baseline_gates(
+        &self,
+        hash: u64,
+        point: &ArchivePoint,
+    ) -> Result<(), ImprovementRejection> {
+        if hash == self.baseline.hash {
             return Err(ImprovementRejection::BaselineDuplicate);
         }
-        if self.archive.cell_for(&candidate.point).is_none()
+        if self.archive.cell_for(point).is_none()
             || self.archive.cell_for(&self.baseline.point).is_none()
         {
             return Err(ImprovementRejection::Archive(
                 ArchiveRejection::SchemaMismatch,
             ));
         }
-        if self.archive.cell_for(&candidate.point) == self.archive.cell_for(&self.baseline.point) {
+        if self.archive.cell_for(point) == self.archive.cell_for(&self.baseline.point) {
             return Err(ImprovementRejection::BaselineCell);
         }
         if self
             .archive
             .config
-            .cell_dominates(&self.baseline.point, &candidate.point)
+            .cell_dominates(&self.baseline.point, point)
         {
             return Err(ImprovementRejection::BaselineDominated);
         }
         if let Some(floor) = self.practical_dps_floor {
-            if self.primary_improvement_value(&candidate.point) < floor {
+            if self.primary_improvement_value(point) < floor {
                 return Err(ImprovementRejection::PrimaryRegression);
             }
         } else if self.retain_primary_epsilon {
-            let dps_epsilon = candidate
-                .point
+            let dps_epsilon = point
                 .frontier
                 .and_then(|projection| {
                     projection
@@ -831,14 +849,32 @@ impl ImprovementFront {
                         .map(|axis| axis.epsilon)
                 })
                 .unwrap_or_else(|| self.archive.config.epsilon(crate::archive::Dimension::Dps));
-            if self.primary_improvement_value(&candidate.point)
+            if self.primary_improvement_value(point)
                 < self.primary_improvement_value(&self.baseline.point) - dps_epsilon
             {
                 return Err(ImprovementRejection::PrimaryRegression);
             }
         }
+        Ok(())
+    }
+
+    /// Candidate-aware improvement insertion. Objective and baseline gates
+    /// use the canonical build, while archive identity retains the physical
+    /// provenance sidecar.
+    pub fn insert_candidate(
+        &mut self,
+        hash: u64,
+        candidate: CandidateBuild,
+        point: ArchivePoint,
+    ) -> Result<(), ImprovementRejection> {
+        if candidate.validate().is_err() {
+            return Err(ImprovementRejection::Archive(
+                ArchiveRejection::InvalidCandidateProvenance,
+            ));
+        }
+        self.check_baseline_gates(hash, &point)?;
         self.archive
-            .insert_diagnosed(candidate.hash, candidate.build, candidate.point)
+            .insert_candidate(hash, candidate, point)
             .map(|_| ())
             .map_err(ImprovementRejection::Archive)
     }
@@ -856,6 +892,7 @@ impl ArchiveRejection {
     pub fn name(self) -> &'static str {
         match self {
             Self::NonFinite => "non-finite",
+            Self::InvalidCandidateProvenance => "invalid-candidate-provenance",
             Self::DuplicateHash => "duplicate-hash",
             Self::SchemaMismatch => "schema-mismatch",
             Self::CellRepresentative => "cell-representative",
@@ -876,6 +913,8 @@ impl Archive {
             entries: Vec::new(),
             by_cell: HashMap::new(),
             by_hash: HashMap::new(),
+            candidate_provenance: HashMap::new(),
+            candidate_identity_by_hash: HashMap::new(),
         }
     }
 
@@ -992,6 +1031,9 @@ impl Archive {
     /// eviction path: the caller retains the entry in the evicted history).
     pub fn remove_entry(&mut self, idx: usize) -> ArchiveEntry {
         let entry = self.entries.remove(idx);
+        if let Some(identity) = self.candidate_identity_by_hash.remove(&entry.hash) {
+            self.candidate_provenance.remove(&identity);
+        }
         self.rebuild_index();
         entry
     }
@@ -1012,8 +1054,56 @@ impl Archive {
     /// rejected: an identical semantic build (same canonical hash), a
     /// dominated point, or a point that loses the cell-representative
     /// contest.
+    #[allow(dead_code)]
     pub(crate) fn insert(&mut self, hash: u64, build: Build, point: ArchivePoint) -> bool {
         self.insert_diagnosed(hash, build, point).is_ok()
+    }
+
+    /// Insert a candidate while retaining its exact physical provenance.
+    /// `hash` is an index key supplied by the evaluator; the sidecar remains
+    /// available for exact identity checks and persistence.
+    pub fn insert_candidate(
+        &mut self,
+        hash: u64,
+        candidate: CandidateBuild,
+        point: ArchivePoint,
+    ) -> Result<ArchiveDelta, ArchiveRejection> {
+        candidate
+            .validate()
+            .map_err(|_| ArchiveRejection::InvalidCandidateProvenance)?;
+        let provenance = candidate.is_owned().then(|| candidate.provenance());
+        let identity = format!("{hash:016x}:{}", candidate.provenance_identity());
+        let delta = self.insert_diagnosed(hash, candidate.build, point)?;
+        for entry in delta
+            .replaced
+            .iter()
+            .chain(delta.removed_by_dominance.iter())
+        {
+            if let Some(identity) = self.candidate_identity_by_hash.remove(&entry.hash) {
+                self.candidate_provenance.remove(&identity);
+            }
+        }
+        if let Some(provenance) = provenance {
+            self.candidate_identity_by_hash
+                .insert(hash, identity.clone());
+            self.candidate_provenance.insert(identity, provenance);
+        }
+        Ok(delta)
+    }
+
+    /// Return the exact candidate provenance retained for an archive entry.
+    pub fn candidate_provenance(&self, hash: u64) -> Option<&CandidateProvenance> {
+        let identity = self.candidate_identity_by_hash.get(&hash)?;
+        self.candidate_provenance.get(identity)
+    }
+
+    /// Return the full candidate identity associated with a legacy archive
+    /// hash. Consumers that compare exact physical copies should use this
+    /// value rather than the compact hash alone.
+    pub fn candidate_identity(&self, hash: u64) -> Option<&str> {
+        self.candidate_identity_by_hash
+            .get(&hash)
+            .map(String::as_str)
     }
 
     /// Insert a build transactionally and report its exact archive delta.
@@ -1509,6 +1599,21 @@ pub enum FrontFileKind {
     Search,
 }
 
+/// Source universe used for an archived candidate.  Older files omit this
+/// field and therefore decode as hypothetical Build-only entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateSourceMode {
+    Hypothetical,
+    Owned,
+}
+
+impl Default for CandidateSourceMode {
+    fn default() -> Self {
+        Self::Hypothetical
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArchiveFile {
     pub format: String,
@@ -1567,11 +1672,55 @@ pub struct ArchiveBuildJson {
     pub hash: String,
     pub build: serde_json::Value,
     pub scores: std::collections::BTreeMap<String, f32>,
+    /// Whether this row came from the hypothetical game universe or an
+    /// exact owned physical source.  This is explicit so replay cannot
+    /// silently treat a missing owned sidecar as a valid candidate.
+    #[serde(default)]
+    pub source_mode: CandidateSourceMode,
+    /// Exact physical candidate sidecar, when this entry came from an owned
+    /// candidate. Legacy archives omit it and remain readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<CandidateProvenance>,
     /// Baseline delta, present only in improvement-front files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delta: Option<crate::delta::ActionableDelta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frontier: Option<FrontierProjection>,
+}
+
+impl ArchiveBuildJson {
+    /// Decode this archived build and, when present, reattach its exact
+    /// physical candidate provenance. Missing provenance is a legacy
+    /// Build-only entry; malformed provenance is rejected.
+    pub fn candidate(&self) -> Result<Option<CandidateBuild>, String> {
+        if self.source_mode == CandidateSourceMode::Owned && self.provenance.is_none() {
+            return Err("owned archive row is missing candidate provenance".to_string());
+        }
+        if self.source_mode == CandidateSourceMode::Hypothetical && self.provenance.is_some() {
+            return Err("hypothetical archive row carries owned provenance".to_string());
+        }
+        let build = build_from_spec_json(&self.build)
+            .ok_or_else(|| "archive build is not a valid build spec".to_string())?;
+        self.provenance
+            .clone()
+            .map(|provenance| provenance.into_candidate(build))
+            .transpose()
+    }
+
+    /// Replay this entry against currently loaded source fingerprints. A
+    /// legacy Build-only entry returns `None`; owned entries fail closed when
+    /// their source is missing or stale.
+    pub fn candidate_against(
+        &self,
+        source_fingerprints: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Option<CandidateBuild>, String> {
+        self.candidate()?
+            .map(|candidate| {
+                candidate.validate_source_fingerprints(source_fingerprints)?;
+                Ok(candidate)
+            })
+            .transpose()
+    }
 }
 
 /// JSON output for a baseline-relative improve run.
@@ -1687,6 +1836,12 @@ impl ImprovementFile {
                     .zip(DIMENSIONS)
                     .map(|(v, dim)| (dim.name().to_string(), *v))
                     .collect(),
+                source_mode: if front.archive.candidate_provenance(entry.hash).is_some() {
+                    CandidateSourceMode::Owned
+                } else {
+                    CandidateSourceMode::Hypothetical
+                },
+                provenance: front.archive.candidate_provenance(entry.hash).cloned(),
                 delta: deltas.get(&entry.hash).cloned(),
                 frontier: entry.point.frontier,
             }
@@ -2000,6 +2155,12 @@ impl ArchiveFile {
                     .zip(DIMENSIONS)
                     .map(|(v, dim)| (dim.name().to_string(), *v))
                     .collect(),
+                source_mode: if archive.candidate_provenance(e.hash).is_some() {
+                    CandidateSourceMode::Owned
+                } else {
+                    CandidateSourceMode::Hypothetical
+                },
+                provenance: archive.candidate_provenance(e.hash).cloned(),
                 delta: None,
                 frontier: e.point.frontier,
             })
@@ -2023,6 +2184,62 @@ impl ArchiveFile {
             frontier_schema: archive.schema,
             builds,
         }
+    }
+
+    /// Reconstruct the archive and its exact candidate sidecars from a
+    /// persisted file. Owned rows are validated against the currently loaded
+    /// source fingerprints before insertion; missing or stale sources fail
+    /// closed. Legacy hypothetical rows remain Build-only candidates.
+    pub fn reconstruct_archive(
+        &self,
+        source_fingerprints: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Archive, String> {
+        self.dimensions(None)?;
+        let mut config = ArchiveConfig::default();
+        for (name, epsilon) in &self.epsilons {
+            let Some(dim) = Dimension::parse(name) else {
+                return Err(format!(
+                    "archive carries unknown epsilon dimension {name:?}"
+                ));
+            };
+            if !epsilon.is_finite() || *epsilon <= 0.0 {
+                return Err(format!(
+                    "archive epsilon for {name:?} must be positive and finite"
+                ));
+            }
+            config.epsilons[dim as usize] = *epsilon;
+        }
+        let mut archive = Archive::new_with_schema(config, self.frontier_schema);
+        for row in &self.builds {
+            let hash = u64::from_str_radix(&row.hash, 16)
+                .map_err(|_| format!("invalid archive build hash {:?}", row.hash))?;
+            let mut values = [0.0; 8];
+            for dim in DIMENSIONS {
+                let Some(value) = row.scores.get(dim.name()).copied() else {
+                    return Err(format!(
+                        "archive row {} is missing {} score",
+                        row.hash,
+                        dim.name()
+                    ));
+                };
+                values[dim as usize] = value;
+            }
+            let point = ArchivePoint {
+                values,
+                frontier: row.frontier,
+            };
+            let candidate = row
+                .candidate_against(source_fingerprints)?
+                .unwrap_or_else(|| {
+                    CandidateBuild::new(
+                        build_from_spec_json(&row.build).expect("validated archive build"),
+                    )
+                });
+            archive
+                .insert_candidate(hash, candidate, point)
+                .map_err(|reason| format!("archive reconstruction rejected {}", reason.name()))?;
+        }
+        Ok(archive)
     }
 
     /// Validate the file structure (format/version/dimension names) and
@@ -2521,11 +2738,116 @@ pub fn build_from_spec_json(value: &serde_json::Value) -> Option<Build> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gd_model::build_spec::Build;
+    use gd_model::inventory::{InventorySource, OwnedItemInstance};
     use gd_model::items::ItemDb;
     use gd_model::vocab::SparseStat;
+    use std::collections::BTreeMap;
 
     fn point(v: [f32; 8]) -> ArchivePoint {
         ArchivePoint::new(v)
+    }
+
+    fn physical_candidate(gdia_id: i64) -> CandidateBuild {
+        let source = InventorySource::Gdia {
+            db_sha256: "db".into(),
+            gdia_id,
+        };
+        let mut build = Build::default();
+        build.gear.items.insert(items::Slot::Head, "head".into());
+        CandidateBuild::from_owned(
+            build,
+            BTreeMap::from([(
+                items::Slot::Head,
+                OwnedItemInstance {
+                    instance_id: source.instance_id(),
+                    source,
+                    position: None,
+                    base_record: "head".into(),
+                    prefix_record: String::new(),
+                    suffix_record: String::new(),
+                    modifier_record: String::new(),
+                    transmute_record: String::new(),
+                    component_record: String::new(),
+                    relic_completion_bonus_record: String::new(),
+                    augment_record: String::new(),
+                    ascended_affix_record: String::new(),
+                    ascended_affix_2h_record: String::new(),
+                    item_seed: 1,
+                    component_seed: 2,
+                    augment_seed: 3,
+                    seed_rerolls: 0,
+                    affix_rerolls: 0,
+                    stack_count: 1,
+                },
+            )]),
+            BTreeMap::from([(String::from("gdia"), String::from("db"))]),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn archive_candidate_identity_and_provenance_round_trip() {
+        let mut archive = Archive::new(ArchiveConfig { epsilons: [1.0; 8] });
+        let first = physical_candidate(1);
+        let second = physical_candidate(2);
+        archive
+            .insert_candidate(
+                1,
+                first.clone(),
+                point([100.0, 100.0, 100.0, 100.0, 100.0, 100.0, 100.0, 100.0]),
+            )
+            .unwrap();
+        archive
+            .insert_candidate(
+                2,
+                second.clone(),
+                point([101.0, 99.0, 101.0, 99.0, 101.0, 100.0, 100.0, 100.0]),
+            )
+            .unwrap();
+        assert_eq!(archive.len(), 2);
+        assert_eq!(archive.candidate_provenance(1), Some(&first.provenance()));
+        assert_eq!(archive.candidate_provenance(2), Some(&second.provenance()));
+        assert_ne!(archive.candidate_identity(1), archive.candidate_identity(2));
+
+        let file = ArchiveFile::from_archive(&archive, &TargetProfile::default(), "now".into());
+        let restored: ArchiveFile =
+            serde_json::from_str(&serde_json::to_string(&file).unwrap()).unwrap();
+        assert!(
+            restored
+                .builds
+                .iter()
+                .all(|entry| entry.provenance.is_some())
+        );
+        assert!(
+            restored
+                .builds
+                .iter()
+                .all(|entry| entry.source_mode == CandidateSourceMode::Owned)
+        );
+        assert!(
+            restored.builds[0]
+                .candidate_against(&BTreeMap::from([("gdia".into(), "db".into())]))
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            restored.builds[0]
+                .candidate_against(&BTreeMap::from([("gdia".into(), "stale".into())]))
+                .is_err()
+        );
+        let replayed = restored
+            .reconstruct_archive(&BTreeMap::from([("gdia".into(), "db".into())]))
+            .unwrap();
+        assert_eq!(replayed.len(), 2);
+        assert!(
+            restored
+                .reconstruct_archive(&BTreeMap::from([("gdia".into(), "stale".into())]))
+                .is_err()
+        );
+        let mut missing = restored.clone();
+        missing.builds[0].provenance = None;
+        assert!(missing.reconstruct_archive(&BTreeMap::new()).is_err());
     }
 
     #[test]

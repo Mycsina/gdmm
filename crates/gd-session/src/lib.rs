@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use gd_evaluator::build::{BuildResult, Evaluator};
 use gd_model::build_policy::{CompiledBuildPolicy, PolicyReport};
-use gd_model::build_spec::{Build, SlotRollSeeds};
+use gd_model::build_spec::{Build, CandidateBuild, SlotRollSeeds};
 use gd_model::charsheet::CharConfig;
 use gd_model::damage::TargetProfile;
 use gd_model::devotions::DevotionRules;
@@ -1242,6 +1242,29 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         Ok(result)
     }
 
+    /// Evaluate an exact candidate while installing its own roll seeds for
+    /// the duration of the request. The session's baseline roll identity is
+    /// restored before returning, so candidate-local provenance cannot leak
+    /// into later comparisons.
+    pub fn evaluate_candidate(
+        &mut self,
+        candidate: &CandidateBuild,
+    ) -> Result<BuildResult, SessionError> {
+        candidate.validate().map_err(SessionError::Evaluator)?;
+        self.validate_build(&candidate.build)?;
+        let original = self.runtime.evaluator.imported_slot_rolls.clone();
+        if self.runtime.evaluator.roll_mode == RollMode::Imported {
+            let mut build = candidate.build.clone();
+            build.rolls = candidate.roll_seeds();
+            self.runtime.evaluator.imported_slot_rolls = Arc::new(self.imported_rolls_for(&build)?);
+        }
+        let result = self.evaluate_build(&candidate.build);
+        if self.runtime.evaluator.roll_mode == RollMode::Imported {
+            self.runtime.evaluator.imported_slot_rolls = original;
+        }
+        Ok(result)
+    }
+
     fn evaluate_build(&self, build: &Build) -> BuildResult {
         let cfg = CharConfig::from_allocations(build.level, build.attributes, build.mastery);
         let main = build.main_skill.as_deref();
@@ -1325,6 +1348,21 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         candidate: Build,
     ) -> Result<&NamedComparison, SessionError> {
         self.compare_named_with_practical(name, candidate, None)
+    }
+
+    /// Compare an exact candidate and preserve its candidate-local imported
+    /// roll identity through the existing named-comparison boundary.
+    pub fn compare_named_candidate(
+        &mut self,
+        name: impl Into<String>,
+        candidate: &CandidateBuild,
+    ) -> Result<&NamedComparison, SessionError> {
+        candidate.validate().map_err(SessionError::Evaluator)?;
+        let mut build = candidate.build.clone();
+        if self.runtime.evaluator.roll_mode == RollMode::Imported {
+            build.rolls = candidate.roll_seeds();
+        }
+        self.compare_named(name, build)
     }
 
     /// Compare the current build with a candidate and optionally attach an

@@ -834,6 +834,7 @@ impl SharedArchive {
         self.rejected += 1;
         match reason {
             ArchiveRejection::NonFinite => self.rejected_non_finite += 1,
+            ArchiveRejection::InvalidCandidateProvenance => {}
             ArchiveRejection::DuplicateHash => self.rejected_duplicate_hash += 1,
             ArchiveRejection::SchemaMismatch => {}
             ArchiveRejection::CellRepresentative => self.rejected_cell_representative += 1,

@@ -72,3 +72,23 @@ returned candidate carries the exact row seeds and full canonical identity;
 the numeric hash is only an index convenience. General source selection,
 mutation transport, archive persistence, incremental candidate evaluation,
 and session comparison remain Stage B work.
+
+## Stage B1 — candidate transport and replay boundaries
+
+B1 threads the candidate sidecar through search archive admission, outcome
+provenance, archive/front JSON, inverse archive reconstruction, and session
+evaluation/comparison. Search admissions derive an exact owned row only when
+all represented canonical gear layers match that row; changed slots therefore
+cannot retain stale physical provenance, while non-gear changes retain it.
+Candidate-local roll seeds are installed for the duration of full evaluation
+and restored afterward. Archive objective cells still use canonical Build
+scores, while candidate sidecars are keyed by a full identity string and
+indexed by the historical hash API for compatibility.
+
+The B1 proof is focused: model mutation tests prove changed-slot roll metadata
+is cleared; search candidate evaluation proves full identity and imported-roll
+transport; archive tests prove distinct exact copies survive insertion and
+JSON round-trip, explicit `hypothetical`/`owned` source mode is emitted, and
+inverse replay rejects missing or stale owned sources. Session candidate
+evaluation and comparison compile through the same candidate-local boundary.
+Source-selection policy and the final generalized lock CLI remain B2 work.
