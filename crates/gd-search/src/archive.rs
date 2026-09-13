@@ -2722,8 +2722,35 @@ pub fn build_from_spec_json(value: &serde_json::Value) -> Option<Build> {
             }
         }
     }
+    let rolls = match obj.get("rolls") {
+        None => std::collections::BTreeMap::new(),
+        Some(value) => {
+            let rolls_obj = value.as_object()?;
+            rolls_obj
+                .iter()
+                .map(|(slot, value)| {
+                    let fields = value.as_object()?;
+                    let number = |name: &str| -> Option<u32> {
+                        fields
+                            .get(name)
+                            .map_or(Some(0), |value| value.as_u64()?.try_into().ok())
+                    };
+                    Some((
+                        slot.clone(),
+                        gd_model::build_spec::SlotRollSeeds {
+                            item_seed: number("item_seed")?,
+                            component_seed: number("component_seed")?,
+                            augment_seed: number("augment_seed")?,
+                            seed_rerolls: number("seed_rerolls")?,
+                            affix_rerolls: number("affix_rerolls")?,
+                        },
+                    ))
+                })
+                .collect::<Option<std::collections::BTreeMap<_, _>>>()?
+        }
+    };
     Some(Build {
-        rolls: Default::default(),
+        rolls,
         level: obj.get("level").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
         classes: [
             classes.first()?.as_u64()? as u8,

@@ -5720,7 +5720,7 @@ fn run_improve_with_profile(
         items,
         devotions,
     } = model;
-    let (build, _spec_main, target, _char_cfg) =
+    let (mut build, _spec_main, target, _char_cfg) =
         parse_build_spec(&raw, &store, &mut vocab, &mut trees, &items, &devotions)?;
     validate_improve_rolls(&raw, &build)?;
     let main_skill = build
@@ -5804,7 +5804,7 @@ fn run_improve_with_profile(
     // An owned improve uses the same exact physical source as portfolio
     // improve. Resolve it before constructing the engine so its baseline row
     // identity, rolls, and all mutable layers remain attached to the search.
-    let (item_pool, search_source, initial_candidate) = match item_pool_path {
+    let (item_pool, search_source, mut initial_candidate) = match item_pool_path {
         None => (None, gd_search::search::SearchSource::Hypothetical, None),
         Some(path) => {
             let pool_raw = std::fs::read_to_string(path)
@@ -5854,10 +5854,21 @@ fn run_improve_with_profile(
         }
     };
 
-    let roll_mode = if build.rolls.is_empty() {
-        gd_model::rolls::RollMode::Nominal
-    } else {
+    // The exact owned row is authoritative even when the input spec omitted
+    // its roll table. Materialize those seeds before the session baseline,
+    // comparisons, and SearchConfig are constructed.
+    if let Some(candidate) = initial_candidate.as_mut() {
+        build.rolls = candidate.roll_seeds();
+        candidate.build = build.clone();
+    }
+    let roll_mode = if matches!(
+        &search_source,
+        gd_search::search::SearchSource::Owned { .. }
+    ) || !build.rolls.is_empty()
+    {
         gd_model::rolls::RollMode::Imported
+    } else {
+        gd_model::rolls::RollMode::Nominal
     };
     if roll_mode == gd_model::rolls::RollMode::Nominal
         && !build.gear.items.is_empty()
@@ -6031,6 +6042,7 @@ fn run_improve_with_profile(
     let total_elapsed = outcome.elapsed;
     let mut stamps: std::collections::BTreeMap<u64, std::time::Duration> = Default::default();
     let mut rejections = RejectionCounts::default();
+    let candidate_sources = outcome.candidate_builds.clone();
     let mut archive_entries = outcome.archive;
     let mut needs_projection = false;
     // Optimize mode has a narrow addon result and does not populate the
@@ -6049,8 +6061,16 @@ fn run_improve_with_profile(
     }
     let candidate_builds: Vec<_> = archive_entries
         .iter()
-        .map(|entry| projection_engine.normalize_build_for_evaluation(&entry.build))
-        .collect();
+        .map(|entry| {
+            let build = projection_engine.normalize_build_for_evaluation(&entry.build);
+            candidate_sources
+                .get(&entry.hash)
+                .map(|source| materialize_owned_candidate(source, build.clone()))
+                .transpose()
+                .map(|candidate| candidate.map_or(build, |candidate| candidate.build))
+        })
+        .collect::<Result<_, _>>()
+        .map_err(anyhow::Error::msg)?;
     // Measure the existing post-search practical profile through a second
     // session context. This keeps the profile explicit while leaving the
     // search operation and front ownership outside the session.
@@ -6094,7 +6114,15 @@ fn run_improve_with_profile(
         EvaluationSession::new(&mut runtime, build.clone(), context, Some(policy.clone()))
             .map_err(anyhow::Error::msg)?;
     for entry in archive_entries {
-        let candidate = projection_engine.normalize_build_for_evaluation(&entry.build);
+        let normalized = projection_engine.normalize_build_for_evaluation(&entry.build);
+        let candidate_sidecar = candidate_sources
+            .get(&entry.hash)
+            .map(|source| materialize_owned_candidate(source, normalized.clone()))
+            .transpose()
+            .map_err(anyhow::Error::msg)?;
+        let candidate_sidecar = candidate_sidecar
+            .unwrap_or_else(|| gd_model::build_spec::CandidateBuild::new(normalized.clone()));
+        let candidate = candidate_sidecar.build.clone();
         let report = policy.validate(&candidate, &items, &trees, &devotions.constellations);
         if !report.is_ok() {
             filtered += 1;
@@ -6112,7 +6140,7 @@ fn run_improve_with_profile(
             continue;
         }
         let changed_roll_slots = changed_roll_slots(&build, &candidate);
-        if !changed_roll_slots.is_empty() {
+        if !candidate_sidecar.is_owned() && !changed_roll_slots.is_empty() {
             mixed_roll_warnings += 1;
             eprintln!(
                 "warning: {}",
@@ -6121,7 +6149,11 @@ fn run_improve_with_profile(
         }
         // Re-evaluate through the session before insertion. This keeps the
         // build, hash, point, and comparison from using different contexts.
-        let hash = projection_engine.ev.build_hash(&candidate);
+        let hash = if candidate_sidecar.is_owned() {
+            entry.hash
+        } else {
+            projection_engine.ev.build_hash(&candidate)
+        };
         let name = format!("improve-{hash}");
         let practical = practical_pairs.get(&hash).copied();
         let comparison = comparison_session
@@ -6143,7 +6175,11 @@ fn run_improve_with_profile(
         };
         let delta = comparison.delta;
         let hash = entry.hash;
-        match front.insert(entry) {
+        match if candidate_sidecar.is_owned() {
+            front.insert_candidate(hash, candidate_sidecar, candidate_point)
+        } else {
+            front.insert(entry)
+        } {
             Err(gd_search::archive::ImprovementRejection::BaselineDominated) => {
                 filtered += 1;
                 rejections.dominated += 1;
@@ -7203,8 +7239,20 @@ fn mixed_roll_warning(changed_slots: &[String], unchanged_slots: usize) -> Strin
     )
 }
 
-/// Apply only build fields to a source spec. Other top-level metadata stays
-/// unchanged, including source, target, policy, and roll metadata.
+/// Apply build fields to a source spec. Other top-level metadata stays
+/// unchanged, except that an owned candidate's authoritative roll table is
+/// written when the source spec did not carry one.
+fn materialize_owned_candidate(
+    source: &gd_model::build_spec::CandidateBuild,
+    build: gd_model::build_spec::Build,
+) -> Result<gd_model::build_spec::CandidateBuild, String> {
+    let mut candidate = source.with_mutated_build(build)?;
+    if candidate.is_owned() {
+        candidate.build.rolls = candidate.roll_seeds();
+    }
+    Ok(candidate)
+}
+
 fn apply_candidate_to_spec(
     output: &mut serde_json::Value,
     candidate: &gd_model::build_spec::Build,
@@ -7230,7 +7278,12 @@ fn apply_candidate_to_spec(
             out.insert(key.to_string(), value.clone());
         }
     }
-    if let Some(rolls) = out.get_mut("rolls").and_then(|v| v.as_object_mut()) {
+    if !candidate.rolls.is_empty() {
+        out.insert(
+            "rolls".to_string(),
+            serde_json::to_value(&candidate.rolls).expect("roll seeds serialize"),
+        );
+    } else if let Some(rolls) = out.get_mut("rolls").and_then(|v| v.as_object_mut()) {
         rolls.retain(|slot, _| {
             candidate
                 .rolls
@@ -15594,6 +15647,99 @@ mod tests {
                 .to_string();
             assert!(error.contains("always frozen"), "{domain}: {error}");
         }
+    }
+
+    #[test]
+    fn owned_improve_materializes_candidate_rolls_for_save_and_replay() {
+        let dir =
+            std::env::temp_dir().join(format!("gdmm-owned-improve-rolls-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pool = dir.join("pool.json");
+        let save = dir.join("saved.json");
+        let archive = dir.join("front.json");
+        std::fs::write(
+            &pool,
+            serde_json::json!({
+                "source_db_sha256": "db",
+                "items": [
+                    {"gdia_id": 1, "base_record": "records/items/gearhead/tiny_head.dbr", "item_seed": 11},
+                    {"gdia_id": 2, "base_record": "records/items/gearhead/tiny_head_better.dbr", "item_seed": 23},
+                    {"gdia_id": 3, "base_record": "records/items/gearchest/tiny_chest.dbr", "item_seed": 17}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut spec = tiny_gear_nominal_spec();
+        spec.as_object_mut().unwrap().remove("rolls");
+        let run = run_improve_with_profile(
+            spec,
+            tiny_loaded_model(false),
+            ImproveOptions {
+                seconds: 2,
+                top: 1,
+                only: Some("gear"),
+                save: Some(&save),
+                archive_path: Some(&archive),
+                execution_profile: None,
+                frontier_axis: &[],
+                change_cost: &[],
+                budget_evals: None,
+                no_proc_credit: false,
+                item_pool_path: Some(&pool),
+            },
+        )
+        .unwrap();
+        let selected = run.front.ordered_candidates().first().unwrap().clone();
+        assert_eq!(
+            selected.build.gear.items[&gd_model::items::Slot::Head],
+            "records/items/gearhead/tiny_head_better.dbr"
+        );
+        assert_eq!(selected.build.rolls["Head"].item_seed, 23);
+        assert!(run.deltas[&selected.hash].metrics.dps.candidate.is_some());
+
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&save).unwrap()).unwrap();
+        assert_eq!(saved["rolls"]["Head"]["item_seed"], 23);
+        assert_eq!(saved["rolls"]["Chest"]["item_seed"], 17);
+        let archived: gd_search::archive::ImprovementFile =
+            serde_json::from_str(&std::fs::read_to_string(&archive).unwrap()).unwrap();
+        let archived_candidate = archived.improvements[0]
+            .candidate()
+            .unwrap()
+            .expect("owned archive row carries its physical candidate");
+        assert_eq!(
+            archived_candidate.owned_items[&gd_model::items::Slot::Head].instance_id,
+            "gdia:db:2"
+        );
+        assert_eq!(archived_candidate.build.rolls["Head"].item_seed, 23);
+
+        let mut replay_model = tiny_loaded_model(false);
+        let (replay_build, _, replay_target, _) = parse_build_spec(
+            &saved,
+            &replay_model.store,
+            &mut replay_model.vocab,
+            &mut replay_model.trees,
+            &replay_model.items,
+            &replay_model.devotions,
+        )
+        .unwrap();
+        let replay_dps = with_evaluation_session(
+            replay_model,
+            replay_build,
+            gd_model::rolls::RollMode::Imported,
+            SessionContext {
+                target: replay_target,
+                ..SessionContext::default()
+            },
+            None,
+            |session| Ok(session.evaluate().map_err(anyhow::Error::msg)?.dps_total()),
+        )
+        .unwrap();
+        assert!(
+            (replay_dps - run.deltas[&selected.hash].metrics.dps.candidate.unwrap()).abs() < 1e-3
+        );
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
