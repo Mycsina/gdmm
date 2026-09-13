@@ -106,6 +106,21 @@ identity `v11`. The focused gates passed with gd-search groups of 3, 4, 8, and
 check, format, and diff checks passed, and Clippy reported only pre-existing
 warnings. The M35 task records the exact handoff and limitations.
 
+M36 completed the generalized Ascended and physical-gear source and policy
+route. Hypothetical searches enumerate legal Ascended tiers, while owned
+searches retain exact physical rows, roll seeds, rerolls, source identity, and
+duplicate-copy provenance through search, archive, session, improve, and save
+boundaries. Composable per-part and per-slot selectors are persisted as
+canonical selector metadata. Generic imported-roll improve without an exact
+owned source remains a typed unsupported operation.
+
+The integrated checkpoint is `2b588c3`. Final focused proof on the integrated
+tree passed the two imported-improve deferral tests, roll-overlay
+metadata/new-slot coverage, owned no-roll save/replay, hypothetical Ascended
+three-tier legality, diverse owned duplicate provenance round-trip, and the
+legacy nominal improve digest. `cargo check --workspace --release`, format,
+and diff checks passed. No live-data run or global-optimality claim is made.
+
 The prior target absorption correction remains part of the semantic history:
 named target presets and survival scenarios use percentage points. The M32
 diagnostic records the historical M27 target's literal `0.7` without
@@ -128,10 +143,10 @@ that row and its 3/3 start gates pass.
 
 ## Evidence limits and next work
 
-M33 and M35 are complete. Accepted scope, evidence limits, and gates are
+M33, M35, and M36 are complete. Accepted scope, evidence limits, and gates are
 recorded in `tasks/M33-ASCENDED-SURVIVAL-SEMANTICS.md`,
 `evidence/m33/ascended-survival-semantics.md`, and
-`tasks/M35-TRADEOFF-PRODUCT.md`.
+`tasks/M35-TRADEOFF-PRODUCT.md`, and `tasks/M36-ASCENDED-SEARCH.md`.
 
 - `IMPROVE-TOPOLOGY-001` is `OPEN / RESOURCE-LIMITED`: obtain genuine improve
   A/B inputs and a realistic work budget before making a global topology claim.

@@ -1,6 +1,6 @@
 # M36 — Generalized Ascended and physical gear search
 
-Status: ACTIVE; implementation branch only
+Status: COMPLETE; integrated at `2b588c3`
 
 ## Objective
 
@@ -204,3 +204,13 @@ devotions, and mastery are rejected. Bare slot shorthand expands ordinary gear
 layers, with the Relic completion bonus added only for a bare `relic` selector.
 Focused model parser, metadata round-trip, and tradeoff archive tests cover the
 correction.
+
+## Checkpoint close
+
+The implementation is integrated on main at `2b588c3`. Focused proof on the
+integrated tree passed the two imported-improve deferral tests, roll-overlay
+metadata/new-slot coverage, owned no-roll save/replay, hypothetical Ascended
+three-tier legality, diverse owned duplicate provenance round-trip, and the
+legacy nominal improve digest. `cargo check --workspace --release`, format,
+and diff checks passed. Generic imported-roll improve still requires an exact
+owned source; no live-data run or global-optimality claim is made.
