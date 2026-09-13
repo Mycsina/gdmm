@@ -6437,6 +6437,10 @@ fn run_tradeoff_improve(
     let candidate_eval_overrun =
         portfolio_evals.map(|target| actual_candidate_evals.saturating_sub(target));
     let projection_cfg = projection_search_config(&cfg)?;
+    let owned_source = matches!(
+        projection_cfg.ascended_source,
+        gd_search::search::SearchSource::Owned { .. }
+    );
     let projection_engine = SearchEngine::try_new(runtime.fork_evaluator(), projection_cfg)
         .map_err(anyhow::Error::msg)?;
     let build = projection_engine.normalize_build_for_evaluation(&build);
@@ -6478,10 +6482,6 @@ fn run_tradeoff_improve(
         .iter()
         .map(|row| (row.scenario.clone(), row.score))
         .collect(),
-    );
-    let owned_source = matches!(
-        projection_cfg.ascended_source,
-        gd_search::search::SearchSource::Owned { .. }
     );
     for entry in outcome.compacted.entries().iter().cloned() {
         let candidate_build = projection_engine.normalize_build_for_evaluation(&entry.build);

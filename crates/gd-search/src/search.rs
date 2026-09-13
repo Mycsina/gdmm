@@ -1331,12 +1331,14 @@ type BeamState = (
     Arc<SetCounts>,
     Arc<HashMap<String, u8>>,
     Arc<Vec<gd_model::vocab::SparseStat>>,
+    Option<CandidateBuild>,
 );
 type ScoredBeamState = (
     RankKey,
     // Candidate item id (`u32::MAX` = keep the prefix state without this
     // slot, i.e. the two-handed offhand-empty case).
     u32,
+    Option<gd_model::inventory::OwnedItemInstance>,
     Arc<SetCounts>,
     Arc<HashMap<String, u8>>,
 );
@@ -9835,6 +9837,15 @@ impl<'a> SearchEngine<'a> {
         charsheet::fold_character(&mut base0, self.ev.vocab, &cfg);
         let skill_fold = self.ev.fold_skills_scoped(&mut base0, &mut [], build);
         self.ev.fold_devotions(&mut base0, &mut [], build);
+        // Carry the exact rows already present in the fixed prefix. Each
+        // later owned choice extends this sidecar, so duplicate physical
+        // copies remain separate beam candidates instead of being rebuilt
+        // from the first matching row at the scoring boundary.
+        let initial_candidate = if matches!(self.cfg.ascended_source, SearchSource::Owned { .. }) {
+            self.candidate_for_build(build).ok().flatten()
+        } else {
+            None
+        };
 
         // item path -> the set(s) it belongs to, in deterministic order, so a
         // beam state can update its set piece counts when a slot is filled.
@@ -9862,6 +9873,7 @@ impl<'a> SearchEngine<'a> {
             Arc::new(HashMap::new()),
             Arc::new(HashMap::new()),
             Arc::new(skill_fold.combat_stats),
+            initial_candidate,
         )];
 
         for (slot_idx, slot) in SLOTS.iter().enumerate() {
@@ -9908,6 +9920,29 @@ impl<'a> SearchEngine<'a> {
                     raw_pool.len().saturating_sub(pool.len()),
                 );
             }
+            let choices: Vec<(u32, Option<gd_model::inventory::OwnedItemInstance>)> = match &self
+                .cfg
+                .ascended_source
+            {
+                SearchSource::Hypothetical => pool.iter().copied().map(|id| (id, None)).collect(),
+                SearchSource::Owned { items: owned, .. } => pool
+                    .iter()
+                    .copied()
+                    .flat_map(|id| {
+                        let path = self.ev.items.items[id as usize].path.as_str();
+                        owned
+                            .iter()
+                            .filter(move |row| row.base_record == path)
+                            .cloned()
+                            .map(move |row| (id, Some(row)))
+                    })
+                    .collect(),
+            };
+            if matches!(self.cfg.ascended_source, SearchSource::Owned { .. }) && choices.is_empty()
+            {
+                self.record_pre_evaluation_rejection("owned_source_no_physical_choice");
+                continue;
+            }
             if gd_evaluator::build::dbg_enabled() {
                 let exempts = pool
                     .iter()
@@ -9938,11 +9973,14 @@ impl<'a> SearchEngine<'a> {
             let ev = &self.ev;
             let beam_cfg = self.cfg.beam_width;
             let slot_start = Instant::now();
-            let scan_prefix = |(task_idx, (b, base, counts, folded, ext)): (usize, &BeamState)| {
+            let scan_prefix = |(task_idx, (b, base, counts, folded, ext, prefix_candidate)): (
+                usize,
+                &BeamState,
+            )| {
                 let task_start = Instant::now();
                 // Per-slot exhaustive scan with the beam prefix fixed.
                 let mut scored: Vec<ScoredBeamState> =
-                    Vec::with_capacity(pool.len() + usize::from(*slot == Slot::OffHand));
+                    Vec::with_capacity(choices.len() + usize::from(*slot == Slot::OffHand));
                 // One scratch buffer per prefix for the per-candidate
                 // set-tier fold: the candidate's base is copied into it
                 // (memcpy, no allocation) instead of cloned per item.
@@ -9992,9 +10030,15 @@ impl<'a> SearchEngine<'a> {
                         &mut eval_scratch,
                     );
                     let out = self.bundle_results(results, None, &b.gear.items, Some(b));
-                    scored.push((self.rank(&out), u32::MAX, counts.clone(), folded.clone()));
+                    scored.push((
+                        self.rank(&out),
+                        u32::MAX,
+                        None,
+                        counts.clone(),
+                        folded.clone(),
+                    ));
                 }
-                for (item_idx, &item_id) in pool.iter().enumerate() {
+                for (item_idx, (item_id, owned_row)) in choices.iter().enumerate() {
                     if stop.load(std::sync::atomic::Ordering::Relaxed) {
                         break;
                     }
@@ -10005,8 +10049,53 @@ impl<'a> SearchEngine<'a> {
                         stop.store(true, std::sync::atomic::Ordering::Relaxed);
                         break;
                     }
-                    let item = &ev.items.items[item_id as usize];
+                    let item = &ev.items.items[*item_id as usize];
                     cand.gear.items.insert(*slot, item.path.clone());
+                    if let Some(row) = owned_row {
+                        if row.prefix_record.is_empty() {
+                            cand.gear.prefix.remove(slot);
+                        } else {
+                            cand.gear.prefix.insert(*slot, row.prefix_record.clone());
+                        }
+                        if row.suffix_record.is_empty() {
+                            cand.gear.suffix.remove(slot);
+                        } else {
+                            cand.gear.suffix.insert(*slot, row.suffix_record.clone());
+                        }
+                        if row.component_record.is_empty() {
+                            cand.gear.component.remove(slot);
+                        } else {
+                            cand.gear
+                                .component
+                                .insert(*slot, row.component_record.clone());
+                        }
+                        if row.augment_record.is_empty() {
+                            cand.gear.augment.remove(slot);
+                        } else {
+                            cand.gear.augment.insert(*slot, row.augment_record.clone());
+                        }
+                        if row.ascended_affix_record.is_empty() {
+                            cand.gear.ascended.remove(slot);
+                        } else {
+                            cand.gear
+                                .ascended
+                                .insert(*slot, row.ascended_affix_record.clone());
+                        }
+                        if *slot == Slot::Relic {
+                            cand.gear.relic_bonus = (!row.relic_completion_bonus_record.is_empty())
+                                .then(|| row.relic_completion_bonus_record.clone());
+                        }
+                        cand.rolls.insert(
+                            slot.name().to_string(),
+                            gd_model::build_spec::SlotRollSeeds {
+                                item_seed: row.item_seed,
+                                component_seed: row.component_seed,
+                                augment_seed: row.augment_seed,
+                                seed_rerolls: row.seed_rerolls,
+                                affix_rerolls: row.affix_rerolls,
+                            },
+                        );
+                    }
                     if !self.policy_is_valid_partial(&cand) {
                         self.record_pre_evaluation_rejection("policy_partial");
                         cand.gear.items.remove(slot);
@@ -10084,7 +10173,34 @@ impl<'a> SearchEngine<'a> {
                     // slot's candidates never double-count them.
                     scratch.copy_from_slice(&base_work);
                     fold_set_tiers(&mut scratch, &counts_c, ev.sets);
-                    self.observe_proposal_hash(&cand);
+                    let candidate = prefix_candidate.as_ref().and_then(|candidate| {
+                        candidate
+                            .with_mutated_build(cand.clone())
+                            .ok()
+                            .and_then(|candidate| match owned_row.clone() {
+                                Some(row) => candidate.with_owned_item(*slot, row).ok(),
+                                None => Some(candidate),
+                            })
+                    });
+                    if matches!(self.cfg.ascended_source, SearchSource::Owned { .. })
+                        && candidate.is_none()
+                    {
+                        self.record_pre_evaluation_rejection("owned_source_incomplete_candidate");
+                        cand.gear.items.remove(slot);
+                        cand.gear.prefix.remove(slot);
+                        cand.gear.suffix.remove(slot);
+                        cand.gear.ascended.remove(slot);
+                        cand.gear.component.remove(slot);
+                        cand.gear.augment.remove(slot);
+                        cand.gear.relic_bonus = None;
+                        cand.rolls.remove(slot.name());
+                        continue;
+                    }
+                    let score_build = candidate
+                        .as_ref()
+                        .map(|candidate| &candidate.build)
+                        .unwrap_or(&cand);
+                    self.observe_proposal_hash(score_build);
                     if let Some(budget) = &self.joint_work_budget
                         && !budget.reserve()
                     {
@@ -10096,14 +10212,32 @@ impl<'a> SearchEngine<'a> {
                     let results = ev.score_targets_with_sets(
                         &scratch,
                         &[],
-                        &cand,
+                        score_build,
                         &targets,
                         ext,
                         &mut eval_scratch,
                     );
-                    let out = self.bundle_results(results, None, &cand.gear.items, Some(&cand));
-                    scored.push((self.rank(&out), item_id, counts_c, folded_c));
+                    let out = self.bundle_results(
+                        results,
+                        None,
+                        &score_build.gear.items,
+                        Some(score_build),
+                    );
+                    scored.push((
+                        self.rank(&out),
+                        *item_id,
+                        owned_row.clone(),
+                        counts_c,
+                        folded_c,
+                    ));
                     cand.gear.items.remove(slot);
+                    cand.gear.prefix.remove(slot);
+                    cand.gear.suffix.remove(slot);
+                    cand.gear.ascended.remove(slot);
+                    cand.gear.component.remove(slot);
+                    cand.gear.augment.remove(slot);
+                    cand.gear.relic_bonus = None;
+                    cand.rolls.remove(slot.name());
                 }
                 scored.sort_by(|a, c| c.0.partial_cmp(&a.0).unwrap());
                 if debug {
@@ -10120,19 +10254,72 @@ impl<'a> SearchEngine<'a> {
                 let retained: Vec<(RankKey, u32)> = scored
                     .iter()
                     .take(RUNNER_UP_CAP)
-                    .filter(|(_, item_id, _, _)| *item_id != u32::MAX)
-                    .map(|(rank, item_id, _, _)| (*rank, *item_id))
+                    .filter(|(_, item_id, _, _, _)| *item_id != u32::MAX)
+                    .map(|(rank, item_id, _, _, _)| (*rank, *item_id))
                     .collect();
                 let states: Vec<BeamState> = scored
                     .into_iter()
                     .take(beam_cfg)
-                    .map(|(_, item_id, counts_c, folded_c)| {
+                    .map(|(_, item_id, owned_row, counts_c, folded_c)| {
                         if item_id == u32::MAX {
-                            return (b.clone(), base.clone(), counts_c, folded_c, ext.clone());
+                            return (
+                                b.clone(),
+                                base.clone(),
+                                counts_c,
+                                folded_c,
+                                ext.clone(),
+                                prefix_candidate.clone(),
+                            );
                         }
                         let item = &ev.items.items[item_id as usize];
                         let mut cand = b.clone();
                         cand.gear.items.insert(*slot, item.path.clone());
+                        if let Some(row) = &owned_row {
+                            if row.prefix_record.is_empty() {
+                                cand.gear.prefix.remove(slot);
+                            } else {
+                                cand.gear.prefix.insert(*slot, row.prefix_record.clone());
+                            }
+                            if row.suffix_record.is_empty() {
+                                cand.gear.suffix.remove(slot);
+                            } else {
+                                cand.gear.suffix.insert(*slot, row.suffix_record.clone());
+                            }
+                            if row.component_record.is_empty() {
+                                cand.gear.component.remove(slot);
+                            } else {
+                                cand.gear
+                                    .component
+                                    .insert(*slot, row.component_record.clone());
+                            }
+                            if row.augment_record.is_empty() {
+                                cand.gear.augment.remove(slot);
+                            } else {
+                                cand.gear.augment.insert(*slot, row.augment_record.clone());
+                            }
+                            if row.ascended_affix_record.is_empty() {
+                                cand.gear.ascended.remove(slot);
+                            } else {
+                                cand.gear
+                                    .ascended
+                                    .insert(*slot, row.ascended_affix_record.clone());
+                            }
+                            if *slot == Slot::Relic {
+                                cand.gear.relic_bonus =
+                                    (!row.relic_completion_bonus_record.is_empty())
+                                        .then(|| row.relic_completion_bonus_record.clone());
+                            }
+                            cand.rolls.insert(
+                                slot.name().to_string(),
+                                gd_model::build_spec::SlotRollSeeds {
+                                    item_seed: row.item_seed,
+                                    component_seed: row.component_seed,
+                                    augment_seed: row.augment_seed,
+                                    seed_rerolls: row.seed_rerolls,
+                                    affix_rerolls: row.affix_rerolls,
+                                },
+                            );
+                        }
                         let mut base_c = base.clone();
                         ev.fold_slot_stats(
                             &mut base_c,
@@ -10142,7 +10329,16 @@ impl<'a> SearchEngine<'a> {
                             item.jitter,
                             None,
                         );
-                        (cand, base_c, counts_c, folded_c, ext.clone())
+                        let candidate = prefix_candidate.as_ref().and_then(|candidate| {
+                            candidate
+                                .with_mutated_build(cand.clone())
+                                .ok()
+                                .and_then(|candidate| match owned_row.clone() {
+                                    Some(row) => candidate.with_owned_item(*slot, row).ok(),
+                                    None => Some(candidate),
+                                })
+                        });
+                        (cand, base_c, counts_c, folded_c, ext.clone(), candidate)
                     })
                     .collect();
                 (states, retained)
@@ -10222,7 +10418,7 @@ impl<'a> SearchEngine<'a> {
             }
         }
         // Best beam build back into `build`.
-        if let Some((b, _, _, _, _)) = beam.first() {
+        if let Some((b, _, _, _, _, _)) = beam.first() {
             *build = b.clone();
         }
         // A deadline-cut scan can end with a lock-bound slot still
