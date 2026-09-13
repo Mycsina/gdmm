@@ -142,7 +142,7 @@ pub(crate) fn search_config_for_skeleton(
         init_budget_seconds: None,
         locked_items: Vec::new(),
         item_pool: None,
-        ascended_source: gd_search::search::SearchSource::Hypothetical,
+        search_source: gd_search::search::SearchSource::Hypothetical,
         improve_subsystems: None,
         optimize_replacements_only: false,
         diverse: None,
@@ -1759,7 +1759,7 @@ fn projection_search_config(
         policy: cfg.policy.clone(),
         improve_subsystems: cfg.improve_subsystems.clone(),
         optimize_replacements_only: cfg.optimize_replacements_only,
-        ascended_source: cfg.ascended_source.clone(),
+        search_source: cfg.search_source.clone(),
     })
 }
 
@@ -4773,7 +4773,7 @@ fn optimize(
         policy: Some(policy),
         improve_subsystems: Some(phase_selected.into_iter().collect()),
         optimize_replacements_only: replacements_only,
-        ascended_source: gd_search::search::SearchSource::Hypothetical,
+        search_source: gd_search::search::SearchSource::Hypothetical,
     };
     let mut engine = SearchEngine::try_new(evaluator, cfg).map_err(anyhow::Error::msg)?;
     print!(
@@ -5666,7 +5666,7 @@ fn run_improve_with_profile(
         init_budget_seconds: Some((seconds as f64 * 0.2).min(60.0)),
         locked_items: Vec::new(),
         item_pool: None,
-        ascended_source: gd_search::search::SearchSource::Hypothetical,
+        search_source: gd_search::search::SearchSource::Hypothetical,
         policy: Some(policy.clone()),
         improve_subsystems: selected.as_ref().map(|set| set.iter().copied().collect()),
         optimize_replacements_only: false,
@@ -6136,7 +6136,7 @@ fn run_tradeoff_improve(
     )
     .map_err(|error| anyhow::anyhow!("invalid top-level policy: {error}"))?;
 
-    let (item_pool, item_pool_identity, ascended_source) = match item_pool_path {
+    let (item_pool, item_pool_identity, search_source) = match item_pool_path {
         None => (
             None,
             serde_json::json!({"paths": [], "entries": 0, "resolved": 0}),
@@ -6360,7 +6360,7 @@ fn run_tradeoff_improve(
         init_budget_seconds: Some((seconds as f64 * 0.2).min(60.0)),
         locked_items: Vec::new(),
         item_pool: item_pool.clone(),
-        ascended_source,
+        search_source,
         policy: Some(policy.clone()),
         improve_subsystems: selected.as_ref().map(|set| set.iter().copied().collect()),
         optimize_replacements_only: false,
@@ -6438,7 +6438,7 @@ fn run_tradeoff_improve(
         portfolio_evals.map(|target| actual_candidate_evals.saturating_sub(target));
     let projection_cfg = projection_search_config(&cfg)?;
     let owned_source = matches!(
-        projection_cfg.ascended_source,
+        projection_cfg.search_source,
         gd_search::search::SearchSource::Owned { .. }
     );
     let projection_engine = SearchEngine::try_new(runtime.fork_evaluator(), projection_cfg)
@@ -7120,7 +7120,7 @@ fn search(
     // An item pool is an exact owned source. Keep the physical rows and their
     // source fingerprints beside the path restriction so candidate scoring
     // cannot reconstruct a first matching copy from a bare Build.
-    let (item_pool, ascended_source) = match item_pool_path {
+    let (item_pool, search_source) = match item_pool_path {
         None => (None, gd_search::search::SearchSource::Hypothetical),
         Some(path) => {
             let raw = std::fs::read_to_string(path)
@@ -7519,7 +7519,7 @@ fn search(
         policy: (!locked_items.is_empty()).then_some(policy),
         improve_subsystems: None,
         optimize_replacements_only: false,
-        ascended_source,
+        search_source,
     };
     let mut evaluator = gd_evaluator::build::Evaluator {
         trees: &trees,
@@ -11008,7 +11008,7 @@ fn explain(
         enemy_absorption: target.absorption,
         enemy_freeze_eligible: target.freeze_eligible,
         timeout: std::time::Duration::from_secs(1),
-        ascended_source: gd_search::search::SearchSource::Hypothetical,
+        search_source: gd_search::search::SearchSource::Hypothetical,
         ..Default::default()
     };
     cfg.constraints.difficulty = gd_evaluator::quality::Difficulty::Ascendant;

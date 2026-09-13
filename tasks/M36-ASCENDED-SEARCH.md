@@ -114,3 +114,12 @@ CLI and projection adapters; focused candidate tests cover duplicate seeded
 row selection and archive/session provenance. Full operator-state transport,
 generalized lock/source CLI coverage, and normal/diverse/improve end-to-end
 fixtures remain required before B2 completion.
+
+The current transport checkpoint extends that proof through the production
+gear and devotion states. Owned gear choices expand once per exact physical
+row and carry the row plus its layer-bound seeds through beam retention;
+devotion mutations retain the same sidecar, while owned addon/affix stages
+preserve the row-bound layers. `SearchOutcome` exposes aligned candidate
+sidecars for session consumers. Focused search, session, CLI, and workspace
+gates pass. Diverse/archive producer coverage and a dedicated duplicate-row
+beam-to-session fixture remain owner evidence before B2 completion.

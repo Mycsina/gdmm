@@ -1590,11 +1590,7 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         if let Some((_, build, _)) = outcome.builds.first() {
             self.validate_build(build)?;
             self.current = build.clone();
-            self.current_candidate = outcome
-                .candidate_builds
-                .values()
-                .find(|candidate| candidate.build == *build)
-                .cloned();
+            self.current_candidate = outcome.candidate_builds_aligned.first().cloned().flatten();
             self.commit_invalidation(Invalidation {
                 character: true,
                 gear: true,
@@ -1620,7 +1616,7 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         candidate
             .validate_source_fingerprints(expected_source_fingerprints)
             .map_err(SessionError::Evaluator)?;
-        config.ascended_source = gd_search::search::SearchSource::Owned {
+        config.search_source = gd_search::search::SearchSource::Owned {
             items: candidate.owned_items.values().cloned().collect(),
             source_fingerprints: expected_source_fingerprints.clone(),
         };

@@ -1926,7 +1926,7 @@ mod tests {
             classes: [2, 5],
             main_skill: Some("skills/main.dbr".to_string()),
             budget_evals: None,
-            ascended_source: crate::search::SearchSource::Hypothetical,
+            search_source: crate::search::SearchSource::Hypothetical,
             ..Default::default()
         };
         let engine = crate::search::SearchEngine::new(ev, cfg_s);
@@ -2004,7 +2004,7 @@ mod tests {
             ev,
             crate::search::SearchConfig {
                 classes: build.classes,
-                ascended_source: crate::search::SearchSource::Hypothetical,
+                search_source: crate::search::SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -2061,7 +2061,7 @@ mod tests {
             ev,
             crate::search::SearchConfig {
                 classes: build.classes,
-                ascended_source: crate::search::SearchSource::Hypothetical,
+                search_source: crate::search::SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -2152,7 +2152,7 @@ mod tests {
             ev,
             crate::search::SearchConfig {
                 classes: build.classes,
-                ascended_source: crate::search::SearchSource::Hypothetical,
+                search_source: crate::search::SearchSource::Hypothetical,
                 ..Default::default()
             },
         );

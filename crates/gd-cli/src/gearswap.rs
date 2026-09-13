@@ -412,7 +412,7 @@ pub(crate) fn run_swap_with_repair_beam(
         policy: Some(policy),
         improve_subsystems: None,
         optimize_replacements_only: false,
-        ascended_source: gd_search::search::SearchSource::Hypothetical,
+        search_source: gd_search::search::SearchSource::Hypothetical,
     };
     cfg.validate_frontier().map_err(anyhow::Error::msg)?;
     let engine =
@@ -1837,7 +1837,7 @@ pub(crate) fn run_owner_pair_oracle(
         policy: Some(policy),
         improve_subsystems: None,
         optimize_replacements_only: false,
-        ascended_source: gd_search::search::SearchSource::Hypothetical,
+        search_source: gd_search::search::SearchSource::Hypothetical,
     };
     cfg.validate_frontier().map_err(anyhow::Error::msg)?;
     let engine =
@@ -4189,7 +4189,7 @@ mod tests {
             policy: None,
             improve_subsystems: None,
             optimize_replacements_only: false,
-            ascended_source: gd_search::search::SearchSource::Hypothetical,
+            search_source: gd_search::search::SearchSource::Hypothetical,
         };
         let engine = gd_search::search::SearchEngine::try_new(evaluator, cfg).unwrap();
         let baseline = engine.normalize_build_for_evaluation(&build);

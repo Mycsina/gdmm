@@ -1708,7 +1708,7 @@ fn run_chain(
             bias_dims: diverse.bias_dims,
             confidence_gate,
         }),
-        ascended_source: base.ascended_source.clone(),
+        search_source: base.search_source.clone(),
     };
     let mut engine = SearchEngine::try_new(ev2, cfg)?;
     let outcome = rayon::ThreadPoolBuilder::new()
