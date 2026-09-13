@@ -23,7 +23,7 @@ use gd_model::damage::TargetProfile;
 use gd_model::devotions::SplitMix64;
 use gd_model::items::{SLOTS, Slot};
 use gd_model::rolls::RollMode;
-use gd_model::vocab::SparseStat;
+use gd_model::vocab::{SparseStat, StatVocab};
 
 /// Mix a single value into a running hash (SplitMix64 finalizer).
 #[inline]
@@ -121,6 +121,31 @@ pub fn roll_identity_hash(
     rolls: &std::collections::HashMap<Slot, std::collections::HashMap<u16, f32>>,
 ) -> u64 {
     combine(hash_roll_mode(mode), hash_imported_rolls(rolls))
+}
+
+/// Stable roll identity for persisted/reporting boundaries. Dense stat indices
+/// are assigned while model records are loaded and therefore are not stable
+/// across processes; use their canonical names for an identity that survives
+/// model construction order.
+pub fn roll_identity_hash_with_vocab(
+    mode: RollMode,
+    rolls: &std::collections::HashMap<Slot, std::collections::HashMap<u16, f32>>,
+    vocab: &StatVocab,
+) -> u64 {
+    let mut slots: Vec<&Slot> = rolls.keys().collect();
+    slots.sort_unstable();
+    let mut h = 0x51E7_3A44_7E2C_1D39u64;
+    for slot in slots {
+        h = combine(h, gd_model::items::slot_index(*slot) as u64);
+        let mut stats: Vec<(&u16, &f32)> = rolls[slot].iter().collect();
+        stats.sort_unstable_by_key(|(idx, _)| vocab.name(**idx));
+        for (idx, value) in stats {
+            h = combine(h, hash_str(0, vocab.name(*idx)));
+            h = combine(h, value.to_bits() as u64);
+        }
+        h = combine(h, rolls[slot].len() as u64);
+    }
+    combine(hash_roll_mode(mode), combine(h, rolls.len() as u64))
 }
 
 /// Evaluator semantic version: the compile-time identity of the evaluator's
@@ -718,6 +743,29 @@ mod tests {
         assert_ne!(
             roll_identity_hash(RollMode::Imported, &rolls),
             roll_identity_hash(RollMode::Nominal, &rolls)
+        );
+    }
+
+    #[test]
+    fn reported_roll_identity_ignores_dense_vocab_assignment_order() {
+        let mut first = StatVocab::new();
+        let first_a = first.intern("characterLife");
+        let first_b = first.intern("offensiveFireMin");
+        let mut second = StatVocab::new();
+        let second_b = second.intern("offensiveFireMin");
+        let second_a = second.intern("characterLife");
+        let rolls_a = std::collections::HashMap::from([(
+            Slot::Head,
+            std::collections::HashMap::from([(first_a, 100.0), (first_b, 25.0)]),
+        )]);
+        let rolls_b = std::collections::HashMap::from([(
+            Slot::Head,
+            std::collections::HashMap::from([(second_a, 100.0), (second_b, 25.0)]),
+        )]);
+        assert_eq!(
+            roll_identity_hash_with_vocab(RollMode::Imported, &rolls_a, &first),
+            roll_identity_hash_with_vocab(RollMode::Imported, &rolls_b, &second),
+            "reported identity must use stat names, not run-local dense indices"
         );
     }
 

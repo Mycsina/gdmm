@@ -674,9 +674,10 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
             execution: self.context.execution.clone(),
             rotation: self.context.rotation.clone(),
             roll_mode: self.runtime.evaluator.roll_mode,
-            roll_identity: gd_evaluator::hashes::roll_identity_hash(
+            roll_identity: gd_evaluator::hashes::roll_identity_hash_with_vocab(
                 self.runtime.evaluator.roll_mode,
                 &self.runtime.evaluator.imported_slot_rolls,
+                self.runtime.evaluator.vocab,
             ),
             data_fingerprint: self.runtime.data_fingerprint(),
             evaluator_semantic_identity: gd_evaluator::hashes::semantics_identity_hash(
