@@ -1569,6 +1569,39 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         options: ImproveOptions,
     ) -> Result<gd_search::search::SearchOutcome, SessionError> {
         self.validate_search_context(&config)?;
+        // Imported improve is only meaningful when the search boundary owns
+        // complete physical rows. A bare Build has no candidate-local roll
+        // identity, so letting it cross into search would silently reuse the
+        // session baseline's imported rolls after a gear mutation.
+        let candidate_aware_owned = match (&config.search_source, config.initial_candidate.as_ref())
+        {
+            (
+                gd_search::search::SearchSource::Owned {
+                    source_fingerprints,
+                    ..
+                },
+                Some(candidate),
+            ) if candidate.is_owned()
+                && candidate.validate().is_ok()
+                && candidate
+                    .validate_source_fingerprints(source_fingerprints)
+                    .is_ok()
+                && candidate
+                    .build
+                    .gear
+                    .items
+                    .keys()
+                    .all(|slot| candidate.owned_items.contains_key(slot)) =>
+            {
+                true
+            }
+            _ => false,
+        };
+        if self.runtime.evaluator.roll_mode == RollMode::Imported && !candidate_aware_owned {
+            return Err(SessionError::UnsupportedOperation {
+                operation: "improve",
+            });
+        }
         config.classes = self.current.classes;
         config.level = self.current.level;
         config.main_skill = self.current.main_skill.clone();
@@ -2741,9 +2774,12 @@ mod tests {
         let mut improve_config =
             instance.search_config(std::time::Duration::from_secs(1), 91, false);
         improve_config.roll_mode = RollMode::Imported;
-        if let Err(error) = session.improve(improve_config) {
-            panic!("imported improve should be supported: {error}");
-        }
+        assert!(matches!(
+            session.improve(improve_config),
+            Err(SessionError::UnsupportedOperation {
+                operation: "improve"
+            })
+        ));
     }
 
     #[test]

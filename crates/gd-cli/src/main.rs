@@ -6360,10 +6360,10 @@ fn run_tradeoff_improve(
     let (build, _spec_main, target, _char_cfg) =
         parse_build_spec(&raw, &store, &mut vocab, &mut trees, &items, &devotions)?;
     validate_improve_rolls(&raw, &build)?;
-    let roll_mode = if build.rolls.is_empty() {
-        gd_model::rolls::RollMode::Nominal
-    } else {
+    let roll_mode = if item_pool_path.is_some() || !build.rolls.is_empty() {
         gd_model::rolls::RollMode::Imported
+    } else {
+        gd_model::rolls::RollMode::Nominal
     };
     let main_skill = build
         .main_skill

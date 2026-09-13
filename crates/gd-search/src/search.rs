@@ -1750,7 +1750,15 @@ impl<'a> SearchEngine<'a> {
             })
             .collect();
         let mut ev = ev;
-        ev.roll_mode = cfg.roll_mode;
+        // A physical source carries the authoritative roll identity even
+        // when the starting BuildSpec omitted a roll table.  Keep nominal
+        // behavior for the empty/non-owned path, but make every exact owned
+        // candidate enter the evaluator's imported-roll path.
+        if matches!(cfg.search_source, SearchSource::Owned { .. }) {
+            ev.roll_mode = gd_model::rolls::RollMode::Imported;
+        } else {
+            ev.roll_mode = cfg.roll_mode;
+        }
         ev.cache.enable_work_meter();
         Self {
             ev,
@@ -2032,7 +2040,7 @@ impl<'a> SearchEngine<'a> {
     ) -> Result<CandidateEvaluation, String> {
         let outcome = self.evaluate_candidate_outcome(candidate)?;
         let mut evaluated_candidate = candidate.clone();
-        if self.cfg.roll_mode == gd_model::rolls::RollMode::Imported {
+        if candidate.is_owned() {
             evaluated_candidate.build.rolls = candidate.roll_seeds();
         }
         let build_hash = self.ev.build_hash(&evaluated_candidate.build);
@@ -3773,7 +3781,7 @@ impl<'a> SearchEngine<'a> {
             candidate.validate_source_fingerprints(expected)?;
         }
         let mut scored = candidate.build.clone();
-        if self.cfg.roll_mode == gd_model::rolls::RollMode::Imported {
+        if candidate.is_owned() {
             scored.rolls = candidate.roll_seeds();
         }
         Ok(self.eval_raw(&scored))
@@ -4492,7 +4500,7 @@ impl<'a> SearchEngine<'a> {
             return Ok(build.clone());
         };
         let mut resolved = candidate.build.clone();
-        if self.cfg.roll_mode == gd_model::rolls::RollMode::Imported {
+        if candidate.is_owned() {
             resolved.rolls = candidate.roll_seeds();
         }
         Ok(resolved)
@@ -8754,7 +8762,35 @@ impl<'a> SearchEngine<'a> {
         requirements_build.gear.items.remove(&slot);
         self.ev.fold_gear(&mut base, &mut [], &requirements_build);
 
-        for item_id in pool {
+        // Owned search choices are complete physical rows.  A base-only
+        // replacement would retain layers from the old copy and therefore
+        // either synthesize a combination or fail source matching.  Expand
+        // each eligible row and apply all of its layers and seeds together.
+        let choices: Vec<(u32, Option<gd_model::inventory::OwnedItemInstance>)> = match &self
+            .cfg
+            .search_source
+        {
+            SearchSource::Hypothetical => pool.into_iter().map(|item_id| (item_id, None)).collect(),
+            SearchSource::Owned { items, .. } => {
+                let mut filter_build = original.clone();
+                filter_build.gear.items.remove(&slot);
+                items
+                    .iter()
+                    .filter_map(|row| {
+                        let item_id = self.ev.items.by_path.get(&row.base_record).copied()?;
+                        pool.contains(&item_id)
+                            .then_some((item_id, Some(row.clone())))
+                    })
+                    .filter(|(_, row)| {
+                        row.as_ref().is_some_and(|row| {
+                            self.owned_row_matches_locked_layers(slot, row, &filter_build)
+                        })
+                    })
+                    .collect()
+            }
+        };
+
+        for (item_id, owned_row) in choices {
             if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
@@ -8762,14 +8798,18 @@ impl<'a> SearchEngine<'a> {
                 continue;
             };
             let mut candidate = original.clone();
-            candidate.gear.items.insert(slot, item.path.clone());
-            if original.gear.items.get(&slot) != Some(&item.path) {
-                candidate.gear.ascended.remove(&slot);
+            if let Some(row) = &owned_row {
+                Self::apply_owned_row(&mut candidate, slot, row);
+            } else {
+                candidate.gear.items.insert(slot, item.path.clone());
+                if original.gear.items.get(&slot) != Some(&item.path) {
+                    candidate.gear.ascended.remove(&slot);
+                }
+                // Hypothetical replacement changes only the base item. Keep
+                // the complete slot state intact; a later addon/affix
+                // operator owns those layers, and frozen layers must never be
+                // dropped as a side effect of a base replacement.
             }
-            // This operator changes only the base item. Keep the complete
-            // slot state intact; a later addon/affix operator owns those
-            // layers, and frozen layers must never be dropped as a side
-            // effect of a base replacement.
             if !self.policy_is_valid_partial(&candidate) {
                 self.record_pre_evaluation_rejection("policy_partial");
                 continue;
@@ -10166,7 +10206,12 @@ impl<'a> SearchEngine<'a> {
                     .collect(),
                 // Eager pre-filter: keep the top-K cheap-scored items plus
                 // set/conversion/+skill exempts. Cuts pool size before the
-                // expensive exact evaluations.
+                // expensive exact evaluations. Owned sources skip this
+                // base-only projection: the physical row's affixes,
+                // addons, and imported rolls can dominate its base score.
+                None if matches!(self.cfg.search_source, SearchSource::Owned { .. }) => {
+                    raw_pool.clone()
+                }
                 None => slot_candidates(self, self.ev.items, raw_pool),
             };
             if self.initializer_active {
@@ -12744,6 +12789,9 @@ mod tests {
         db.prefixes.extend([prefix, ascended]);
         db.affix_by_path.insert("prefix".into(), (0, 0));
         db.affix_by_path.insert("ascended".into(), (0, 1));
+        let suffix = stat_item("suffix", Slot::Ring1, vec![(life, 1_000.0)]);
+        db.suffixes.push(suffix);
+        db.affix_by_path.insert("suffix".into(), (1, 0));
         db.relic_bonus_tables
             .insert("asc-table".into(), vec!["ascended".into()]);
         db.ascended_tables.insert(
@@ -12775,16 +12823,6 @@ mod tests {
         build.gear.items.insert(Slot::Ring1, "ring".into());
         build.gear.prefix.insert(Slot::Ring1, "prefix".into());
         build.gear.ascended.insert(Slot::Ring1, "ascended".into());
-        build.rolls.insert(
-            "Ring 1".into(),
-            gd_model::build_spec::SlotRollSeeds {
-                item_seed: 0,
-                component_seed: 12,
-                augment_seed: 13,
-                seed_rerolls: 0,
-                affix_rerolls: 0,
-            },
-        );
         let source = InventorySource::Gdia {
             db_sha256: "db".into(),
             gdia_id: 7,
@@ -12820,6 +12858,21 @@ mod tests {
         row2_for_cfg.instance_id = source2.instance_id();
         row2_for_cfg.item_seed = 1;
         row2_for_cfg.affix_rerolls = 1;
+        let source3 = InventorySource::Gdia {
+            db_sha256: "db".into(),
+            gdia_id: 9,
+        };
+        let mut row3_for_cfg = row_for_cfg.clone();
+        row3_for_cfg.source = source3.clone();
+        row3_for_cfg.instance_id = source3.instance_id();
+        row3_for_cfg.base_record = "unowned-ring".into();
+        row3_for_cfg.prefix_record.clear();
+        row3_for_cfg.ascended_affix_record.clear();
+        row3_for_cfg.suffix_record = "suffix".into();
+        row3_for_cfg.item_seed = 2;
+        row3_for_cfg.component_seed = 14;
+        row3_for_cfg.augment_seed = 15;
+        row3_for_cfg.affix_rerolls = 2;
         let candidate = CandidateBuild::from_owned(
             build,
             BTreeMap::from([(Slot::Ring1, row)]),
@@ -12828,11 +12881,18 @@ mod tests {
         .unwrap();
         let mut cfg = SearchConfig {
             classes: [1, 2],
-            roll_mode: gd_model::rolls::RollMode::Imported,
+            // The baseline intentionally has a nominal search setting and
+            // no requirement for a BuildSpec roll table. The owned source
+            // rows must still supply the exact imported score.
+            roll_mode: gd_model::rolls::RollMode::Nominal,
             objective: Objective::Survival(gd_survival::SurvivalConfig::default()),
             constraints: crate::bench::loose_constraints(),
             search_source: SearchSource::Owned {
-                items: vec![row2_for_cfg.clone(), row_for_cfg.clone()],
+                items: vec![
+                    row_for_cfg.clone(),
+                    row2_for_cfg.clone(),
+                    row3_for_cfg.clone(),
+                ],
                 source_fingerprints: BTreeMap::from([("gdia".into(), "db".into())]),
             },
             ..SearchConfig::default()
@@ -12840,9 +12900,15 @@ mod tests {
         cfg.timeout = Duration::from_secs(1);
         let sets = HashMap::new();
         let mut engine = SearchEngine::new(evaluator(&trees, &vocab, &sets, &db), cfg);
+        assert_eq!(engine.cfg.roll_mode, gd_model::rolls::RollMode::Nominal);
+        assert_eq!(engine.ev.roll_mode, gd_model::rolls::RollMode::Imported);
+        assert!(
+            engine.ev.imported_slot_rolls.is_empty(),
+            "the nominal baseline has no imported roll table"
+        );
         assert_eq!(
             engine.build_pools(&db).items[slot_index(Slot::Ring1)],
-            vec![0],
+            vec![0, 1],
             "owned source derives the base pool from exact rows"
         );
         let matched = engine
@@ -12894,6 +12960,26 @@ mod tests {
             evaluated.outcome.result.sheet.life, evaluated2.outcome.result.sheet.life,
             "candidate-local seeds must affect the scored result"
         );
+        let row3 = row3_for_cfg;
+        let candidate3_build = {
+            let mut build = candidate.build.clone();
+            build.gear.items.insert(Slot::Ring1, "unowned-ring".into());
+            build.gear.prefix.remove(&Slot::Ring1);
+            build.gear.ascended.remove(&Slot::Ring1);
+            build.gear.suffix.insert(Slot::Ring1, "suffix".into());
+            build
+        };
+        let candidate3 = CandidateBuild::from_owned(
+            candidate3_build,
+            BTreeMap::from([(Slot::Ring1, row3)]),
+            BTreeMap::from([(String::from("gdia"), String::from("db"))]),
+        )
+        .unwrap();
+        let evaluated3 = engine.evaluate_candidate_once(&candidate3).unwrap();
+        assert!(
+            evaluated3.outcome.result.sheet.life > evaluated2.outcome.result.sheet.life,
+            "a lower-base-score owned row must remain reachable through its exact suffix"
+        );
         let mut beam_build = candidate.build.clone();
         let pools = engine.build_pools(&db);
         let mut beam_evals = 0;
@@ -12908,16 +12994,50 @@ mod tests {
             .candidate_state
             .as_ref()
             .expect("owned gear beam retains exact physical provenance");
-        let expected_instance =
-            if evaluated2.outcome.result.sheet.life > evaluated.outcome.result.sheet.life {
-                &candidate2.owned_items[&Slot::Ring1].instance_id
-            } else {
-                &candidate.owned_items[&Slot::Ring1].instance_id
-            };
+        let expected_instance = [
+            (
+                evaluated.outcome.result.sheet.life,
+                &candidate.owned_items[&Slot::Ring1].instance_id,
+            ),
+            (
+                evaluated2.outcome.result.sheet.life,
+                &candidate2.owned_items[&Slot::Ring1].instance_id,
+            ),
+            (
+                evaluated3.outcome.result.sheet.life,
+                &candidate3.owned_items[&Slot::Ring1].instance_id,
+            ),
+        ]
+        .into_iter()
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap()
+        .1;
         assert_eq!(
             &beam_candidate.owned_items[&Slot::Ring1].instance_id,
             expected_instance,
-            "gear beam selects the higher-scoring duplicate seed"
+            "gear beam selects the highest-scoring exact physical row"
+        );
+
+        // The ALNS repair must apply the complete physical row. Starting
+        // from the original ring makes a base-only mutation observably
+        // wrong: it would retain the old prefix/Ascended layers.
+        engine.candidate_state = Some(candidate.clone());
+        engine.gear_swap_cursor = slot_index(Slot::Ring1);
+        let mut repaired = candidate.build.clone();
+        let mut repair_evals = 0;
+        engine.gear_swap_repair(
+            &mut repaired,
+            &engine.build_pools(&db),
+            &mut repair_evals,
+            Instant::now() + Duration::from_secs(1),
+        );
+        assert_eq!(repaired.gear.items[&Slot::Ring1], "unowned-ring");
+        assert_eq!(repaired.gear.suffix[&Slot::Ring1], "suffix");
+        assert!(!repaired.gear.prefix.contains_key(&Slot::Ring1));
+        assert!(!repaired.gear.ascended.contains_key(&Slot::Ring1));
+        assert_eq!(
+            repaired.rolls["Ring 1"].item_seed, 2,
+            "ALNS carries the selected row's exact roll seed"
         );
 
         let mut incomplete = candidate.build.clone();
