@@ -96,3 +96,21 @@ JSON round-trip, explicit `hypothetical`/`owned` source mode is emitted, and
 inverse replay rejects missing or stale owned sources. Session candidate
 evaluation rejects a stale expected source fingerprint. Source-selection
 policy and the final generalized lock CLI remain B2 work.
+
+
+## Stage B2 — source integration and physical search identity
+
+B2 removes the path-only source boundary from CLI search and the portfolio
+projection path. An item pool now resolves exact physical rows and source
+fingerprints into `AscendedSource::Owned`; imported candidate-local seeds are
+accepted by search validation. Projection and improvement-front insertion
+reuse authoritative archive sidecars, and the old heuristic
+`selected_instance_ids` inference is removed. Duplicate rows with distinct
+roll seeds select through the canonical build roll table, preserving their
+physical identity at the candidate boundary.
+
+The current B2 proof is staged: workspace compilation covers the source-aware
+CLI and projection adapters; focused candidate tests cover duplicate seeded
+row selection and archive/session provenance. Full operator-state transport,
+generalized lock/source CLI coverage, and normal/diverse/improve end-to-end
+fixtures remain required before B2 completion.

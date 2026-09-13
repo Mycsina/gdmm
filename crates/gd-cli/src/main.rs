@@ -1759,7 +1759,7 @@ fn projection_search_config(
         policy: cfg.policy.clone(),
         improve_subsystems: cfg.improve_subsystems.clone(),
         optimize_replacements_only: cfg.optimize_replacements_only,
-        ascended_source: gd_search::search::AscendedSource::Hypothetical,
+        ascended_source: cfg.ascended_source.clone(),
     })
 }
 
@@ -6134,7 +6134,6 @@ fn run_tradeoff_improve(
     )
     .map_err(|error| anyhow::anyhow!("invalid top-level policy: {error}"))?;
 
-    let mut owned_rows_for_metadata = Vec::new();
     let (item_pool, item_pool_identity, ascended_source) = match item_pool_path {
         None => (
             None,
@@ -6153,7 +6152,6 @@ fn run_tradeoff_improve(
             let unresolved = physical.unresolved.len();
             let source_fingerprints = physical.source_fingerprints.clone();
             let owned_items = physical.items.clone();
-            owned_rows_for_metadata = owned_items.clone();
             let mut instance_ids: Vec<_> = physical
                 .items
                 .iter()
@@ -6480,9 +6478,35 @@ fn run_tradeoff_improve(
         .collect(),
     );
     for entry in outcome.compacted.entries().iter().cloned() {
-        let candidate = projection_engine.normalize_build_for_evaluation(&entry.build);
-        let hash = projection_engine.ev.build_hash(&candidate);
-        let candidate_outcome = projection_engine.evaluate_once(&candidate);
+        let candidate_build = projection_engine.normalize_build_for_evaluation(&entry.build);
+        let candidate = outcome
+            .compacted
+            .candidate_provenance(entry.hash)
+            .cloned()
+            .map(|provenance| {
+                provenance
+                    .into_candidate(candidate_build.clone())
+                    .map_err(anyhow::Error::msg)
+            })
+            .transpose()?
+            .unwrap_or_else(|| gd_model::build_spec::CandidateBuild::new(candidate_build.clone()));
+        let (candidate, candidate_outcome, hash) = if candidate.is_owned() {
+            let evaluated = projection_engine
+                .evaluate_candidate_once(&candidate)
+                .map_err(anyhow::Error::msg)?;
+            (
+                evaluated.candidate,
+                evaluated.outcome,
+                evaluated.identity_hash,
+            )
+        } else {
+            (
+                candidate,
+                projection_engine.evaluate_once(&candidate_build),
+                entry.hash,
+            )
+        };
+        let candidate = candidate.build;
         let confidence = gd_evaluator::confidence::ConfidenceReport::new(
             gd_evaluator::confidence::build_confidence_components(
                 &projection_engine.ev,
@@ -6540,38 +6564,22 @@ fn run_tradeoff_improve(
                 .map(|row| (row.scenario.clone(), row.score))
                 .collect(),
         );
-        if front.insert(entry.clone()).is_ok() {
+        let insertion =
+            if let Some(provenance) = outcome.compacted.candidate_provenance(entry.hash).cloned() {
+                let candidate = provenance
+                    .into_candidate(entry.build.clone())
+                    .map_err(anyhow::Error::msg)?;
+                front
+                    .insert_candidate(entry.hash, candidate, entry.point)
+                    .map_err(|_| ())
+            } else {
+                front.insert(entry.clone()).map_err(|_| ())
+            };
+        if insertion.is_ok() {
             deltas.insert(hash, comparison);
         }
     }
     let candidates = front.ordered_candidates();
-    let mut selected_instance_ids = BTreeSet::new();
-    if selected
-        .as_ref()
-        .is_some_and(|set| set.contains(&gd_model::build_policy::Subsystem::Ascended))
-    {
-        for candidate in &candidates {
-            for row in &owned_rows_for_metadata {
-                if candidate
-                    .build
-                    .gear
-                    .items
-                    .values()
-                    .any(|base| base == &row.base_record)
-                {
-                    if candidate
-                        .build
-                        .gear
-                        .ascended
-                        .values()
-                        .any(|path| path == &row.ascended_affix_record)
-                    {
-                        selected_instance_ids.insert(row.instance_id.clone());
-                    }
-                }
-            }
-        }
-    }
     let selected_subsystems = selected.clone();
     let selected = select_tradeoff_choices(&candidates);
     if let Some(path) = save {
@@ -6671,7 +6679,6 @@ fn run_tradeoff_improve(
             },
             "ownership": {
                 "item_pool": item_pool_identity,
-                "selected_instance_ids": selected_instance_ids,
                 "mutable_gear_requires_pool": true,
             },
             "seed": 42,
@@ -7105,32 +7112,58 @@ fn search(
         devotions,
     } = load_model(game_dir)?;
     let data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
-    // loot pool: the owned-base restriction (resolved against the item
-    // database; an empty or unparseable pool fails closed in the resolver).
-    let item_pool = match item_pool_path {
-        None => None,
+    // An item pool is an exact owned source. Keep the physical rows and their
+    // source fingerprints beside the path restriction so candidate scoring
+    // cannot reconstruct a first matching copy from a bare Build.
+    let (item_pool, ascended_source) = match item_pool_path {
+        None => (None, gd_search::search::AscendedSource::Hypothetical),
         Some(path) => {
             let raw = std::fs::read_to_string(path)
                 .with_context(|| format!("cannot read --item-pool {}", path.display()))?;
-            let pool =
-                gd_search::item_pool::resolve_pool(&raw, &items).map_err(anyhow::Error::msg)?;
+            let pool = gd_search::item_pool::resolve_physical_pool(&raw, &items)
+                .map_err(anyhow::Error::msg)?;
+            if pool.source_fingerprints.is_empty()
+                || pool.items.iter().any(|item| !item.is_exact_physical())
+            {
+                bail!(
+                    "--item-pool requires exact physical rows with source fingerprints; use a GDIA or inventory envelope"
+                );
+            }
+            let paths: std::collections::HashSet<_> = pool
+                .items
+                .iter()
+                .map(|item| item.base_record.clone())
+                .collect();
             println!(
                 "item pool {}: {} entries, {} owned base records resolved ({} dropped)",
                 path.display(),
                 pool.entries,
                 pool.resolved,
-                pool.skipped.len()
+                pool.unresolved.len()
             );
-            for skipped in pool.skipped.iter().take(10) {
-                eprintln!("item pool: no game-database record for {skipped} (dropped)");
-            }
-            if pool.skipped.len() > 10 {
+            for skipped in pool.unresolved.iter().take(10) {
                 eprintln!(
-                    "item pool: ... and {} more dropped",
-                    pool.skipped.len() - 10
+                    "item pool: no game-database record for {} (dropped)",
+                    skipped.base_record
                 );
             }
-            Some(pool.paths)
+            if pool.unresolved.len() > 10 {
+                eprintln!(
+                    "item pool: ... and {} more dropped",
+                    pool.unresolved.len() - 10
+                );
+            }
+            if paths.is_empty() {
+                bail!("--item-pool resolves to zero owned base records; refusing empty pool");
+            }
+            let source_fingerprints = pool.source_fingerprints;
+            (
+                Some(paths),
+                gd_search::search::AscendedSource::Owned {
+                    items: pool.items,
+                    source_fingerprints,
+                },
+            )
         }
     };
     // a warm-started build is a starting point, not a candidate source,
@@ -7145,9 +7178,8 @@ fn search(
             .cloned()
             .collect();
         if !outside.is_empty() {
-            eprintln!(
-                "warning: --init-build carries {} equipped item(s) outside the --item-pool \
-                 (e.g. {}); they stay equipped until a gear mutation replaces them",
+            bail!(
+                "--init-build carries {} equipped item(s) outside the exact --item-pool (e.g. {})",
                 outside.len(),
                 outside
                     .first()
@@ -7482,7 +7514,7 @@ fn search(
         policy: (!locked_items.is_empty()).then_some(policy),
         improve_subsystems: None,
         optimize_replacements_only: false,
-        ascended_source: gd_search::search::AscendedSource::Hypothetical,
+        ascended_source,
     };
     let mut evaluator = gd_evaluator::build::Evaluator {
         trees: &trees,

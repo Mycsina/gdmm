@@ -629,12 +629,6 @@ impl SearchConfig {
                 item.validate_identity()
                     .map_err(|error| format!("invalid owned Ascended row: {error}"))?;
             }
-            if matches!(self.roll_mode, gd_model::rolls::RollMode::Imported) {
-                return Err(
-                    "owned Ascended search with imported rolls requires candidate-local roll identity"
-                        .to_string(),
-                );
-            }
         }
         if let Some(config) = self.kernel_repair {
             config.validate().map_err(str::to_string)?;
@@ -3173,6 +3167,7 @@ impl<'a> SearchEngine<'a> {
             } else {
                 ""
             };
+            let expected_roll = build.rolls.get(slot.name());
             let Some(row) = items.iter().find(|row| {
                 row.base_record == base
                     && row.prefix_record == prefix
@@ -3181,6 +3176,13 @@ impl<'a> SearchEngine<'a> {
                     && row.augment_record == augment
                     && row.ascended_affix_record == ascended
                     && row.relic_completion_bonus_record == relic_bonus
+                    && expected_roll.is_none_or(|roll| {
+                        row.item_seed == roll.item_seed
+                            && row.component_seed == roll.component_seed
+                            && row.augment_seed == roll.augment_seed
+                            && row.seed_rerolls == roll.seed_rerolls
+                            && row.affix_rerolls == roll.affix_rerolls
+                    })
                     && !used_instance_ids.contains(&row.instance_id)
             }) else {
                 return Err(format!(
@@ -12158,7 +12160,7 @@ mod tests {
     }
 
     #[test]
-    fn owned_ascended_source_requires_fingerprint_and_non_imported_rolls() {
+    fn owned_ascended_source_requires_fingerprint_and_supports_imported_rolls() {
         let mut cfg = SearchConfig::default();
         cfg.ascended_source = AscendedSource::Owned {
             items: Vec::new(),
@@ -12174,11 +12176,7 @@ mod tests {
             source_fingerprints: BTreeMap::from([("stash".to_string(), "sha".to_string())]),
         };
         cfg.roll_mode = gd_model::rolls::RollMode::Imported;
-        assert!(
-            cfg.validate_frontier()
-                .unwrap_err()
-                .contains("roll identity")
-        );
+        assert!(cfg.validate_frontier().is_ok());
     }
 
     #[test]
@@ -12299,6 +12297,17 @@ mod tests {
             BTreeMap::from([(String::from("gdia"), String::from("db"))]),
         )
         .unwrap();
+        let mut seeded_build = candidate2.build.clone();
+        seeded_build.rolls = candidate2.roll_seeds();
+        assert_eq!(
+            engine
+                .candidate_for_build(&seeded_build)
+                .unwrap()
+                .unwrap()
+                .provenance(),
+            candidate2.provenance(),
+            "candidate-local roll seeds select the matching duplicate physical row"
+        );
         let evaluated2 = engine.evaluate_candidate_once(&candidate2).unwrap();
         assert_ne!(
             evaluated.outcome.result.sheet.life, evaluated2.outcome.result.sheet.life,
