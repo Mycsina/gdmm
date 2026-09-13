@@ -126,8 +126,15 @@ impl CandidateBuild {
         if !self.owned_items.is_empty() && self.source_fingerprints.is_empty() {
             return Err("owned candidate requires source fingerprints".to_string());
         }
+        let mut instance_ids = std::collections::BTreeSet::new();
         for (slot, item) in &self.owned_items {
             item.validate_identity()?;
+            if !instance_ids.insert(&item.instance_id) {
+                return Err(format!(
+                    "owned candidate reuses physical instance {} across slots",
+                    item.instance_id
+                ));
+            }
             if !item.is_exact_physical() {
                 return Err(format!(
                     "owned candidate row {} is not an exact physical instance",
@@ -510,6 +517,21 @@ mod candidate_tests {
             .unwrap_err()
             .contains("does not match canonical gear")
         );
+    }
+
+    #[test]
+    fn candidate_rejects_reusing_one_physical_copy_in_two_slots() {
+        let mut build = Build::default();
+        build.gear.items.insert(Slot::Head, "head".into());
+        build.gear.items.insert(Slot::Shoulders, "head".into());
+        let row = owned("head", 1);
+        let error = CandidateBuild::from_owned(
+            build,
+            BTreeMap::from([(Slot::Head, row.clone()), (Slot::Shoulders, row)]),
+            BTreeMap::from([(String::from("gdia"), String::from("db"))]),
+        )
+        .unwrap_err();
+        assert!(error.contains("reuses physical instance"));
     }
 
     #[test]
