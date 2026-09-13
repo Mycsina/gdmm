@@ -123,3 +123,17 @@ preserve the row-bound layers. `SearchOutcome` exposes aligned candidate
 sidecars for session consumers. Focused search, session, CLI, and workspace
 gates pass. Diverse/archive producer coverage and a dedicated duplicate-row
 beam-to-session fixture remain owner evidence before B2 completion.
+
+The next transport cut adds three fail-closed boundaries. `SearchConfig` can
+inject an `initial_candidate`, and `EvaluationSession::improve_candidate`
+passes that exact sidecar into the production search; a frozen-baseline session
+fixture proves the physical instance ID survives improve, outcome alignment,
+and session state. Owned base pools are derived internally from exact source
+rows when the legacy `item_pool` path set is absent. The addon and affix
+boundaries share one owned-row resolver, so a compatible physical row is
+selected once per coherent build and is not rescanned or synthesized at the
+next boundary. Portfolio improve resolves every equipped baseline slot to a
+distinct exact row before chains start and rejects a missing or stale physical
+baseline. Focused candidate, item-pool, CLI improve, session improve, and
+workspace check gates pass; generalized lock CLI and diverse duplicate-row
+end-to-end output remain owner evidence.

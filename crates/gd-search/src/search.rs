@@ -460,6 +460,10 @@ pub struct SearchConfig {
     /// constraints. `None` keeps the chain's own random-init warm-up
     /// (unchanged behavior).
     pub initial_build: Option<Build>,
+    /// Exact candidate sidecar for the injected incumbent. When supplied,
+    /// search carries this identity through non-gear operators and uses it
+    /// as the authoritative row for the initial gear state.
+    pub initial_candidate: Option<CandidateBuild>,
     /// Improve mode: keep the injected baseline exact before ALNS starts.
     /// Ordinary warm starts keep the legacy spend, legalize, and lock steps.
     pub preserve_initial_build: bool,
@@ -608,6 +612,7 @@ impl Default for SearchConfig {
             frontier_baseline: None,
             diverse: None,
             initial_build: None,
+            initial_candidate: None,
             preserve_initial_build: false,
             init_budget_seconds: None,
             locked_items: Vec::new(),
@@ -758,6 +763,10 @@ pub struct SearchEngine<'a> {
     /// non-gear operators carry it forward, while a gear mutation drops the
     /// changed slot before the next source resolution.
     candidate_state: Option<CandidateBuild>,
+    /// Base-record projection of an owned source. This is the internal loot
+    /// pool for owned searches; `SearchConfig::item_pool` remains only a
+    /// compatibility input for callers that still provide path sets.
+    owned_base_paths: std::collections::HashSet<String>,
     /// Record oracle-usefulness telemetry during ALNS runs (the
     /// exact trap classification and the leftover-placement agree-rate
     /// measurement). Off by default: the search trajectory, `evals`, and
@@ -1657,6 +1666,12 @@ impl<'a> SearchEngine<'a> {
     /// constructor does not panic on invalid frontier configuration; callers
     /// that accept user configuration must use [`Self::try_new`].
     pub fn new(ev: Evaluator<'a>, cfg: SearchConfig) -> Self {
+        let owned_base_paths = match &cfg.search_source {
+            SearchSource::Owned { items, .. } => {
+                items.iter().map(|item| item.base_record.clone()).collect()
+            }
+            SearchSource::Hypothetical => std::collections::HashSet::new(),
+        };
         let mut compiled_policy = cfg.policy.clone();
         if !cfg.locked_items.is_empty() {
             let p = compiled_policy.get_or_insert_with(Default::default);
@@ -1768,6 +1783,7 @@ impl<'a> SearchEngine<'a> {
             policy_cache: Default::default(),
             runner_ups: Vec::new(),
             candidate_state: None,
+            owned_base_paths,
             oracle_telemetry: false,
             restart_gate_rejections: RestartGateRejections::default(),
             #[cfg(test)]
@@ -1776,7 +1792,14 @@ impl<'a> SearchEngine<'a> {
     }
 
     pub fn build_pools(&self, items: &ItemDb) -> Pools {
-        build_pools(items, self.cfg.item_pool.as_ref())
+        build_pools(items, self.effective_item_pool())
+    }
+
+    fn effective_item_pool(&self) -> Option<&std::collections::HashSet<String>> {
+        self.cfg
+            .item_pool
+            .as_ref()
+            .or_else(|| (!self.owned_base_paths.is_empty()).then_some(&self.owned_base_paths))
     }
 
     pub fn telemetry_snapshot(&self) -> SearchTelemetry {
@@ -3144,6 +3167,16 @@ impl<'a> SearchEngine<'a> {
     /// A changed slot simply has no sidecar row; this preserves provenance for
     /// untouched slots while allowing ordinary hypothetical candidates.
     fn candidate_for_build(&self, build: &Build) -> Result<Option<CandidateBuild>, String> {
+        if let Some(candidate) = self.cfg.initial_candidate.as_ref()
+            && let Ok(carried) = candidate.with_mutated_build(build.clone())
+            && build
+                .gear
+                .items
+                .keys()
+                .all(|slot| carried.owned_items.contains_key(slot))
+        {
+            return Ok(Some(carried));
+        }
         if let Some(candidate) = self.candidate_state.as_ref()
             && let Ok(carried) = candidate.with_mutated_build(build.clone())
             && build
@@ -3503,7 +3536,7 @@ impl<'a> SearchEngine<'a> {
     /// so a lock the stash cannot satisfy fails here. The returned per-lock
     /// match lists back the search header's lock lines.
     pub fn lock_report(&self, items: &ItemDb) -> Result<Vec<LockMatch>, String> {
-        validate_locks(self.legacy_locks(), items, self.cfg.item_pool.as_ref())
+        validate_locks(self.legacy_locks(), items, self.effective_item_pool())
     }
 
     /// Init force-equip: for each unsatisfied lock, equip a matching
@@ -5676,6 +5709,174 @@ impl<'a> SearchEngine<'a> {
         if !policy.is_some_and(|p| p.components.frozen.contains_key(&slot)) {
             build.gear.component.remove(&slot);
         }
+    }
+
+    fn owned_row_matches_locked_layers(
+        &self,
+        slot: Slot,
+        row: &gd_model::inventory::OwnedItemInstance,
+        build: &Build,
+    ) -> bool {
+        let Some(policy) = self.effective_policy() else {
+            return true;
+        };
+        let matches =
+            |actual: &str, expected: &Option<String>| expected.as_deref().unwrap_or("") == actual;
+        if let Some(state) = policy.gear.base.get(&slot) {
+            let expected = match state {
+                gd_model::build_policy::CompiledSlotBase::Frozen(path) => path.as_deref(),
+                gd_model::build_policy::CompiledSlotBase::Required(path) => Some(path.as_str()),
+                gd_model::build_policy::CompiledSlotBase::Free => None,
+            };
+            if expected.is_some_and(|expected| expected != row.base_record) {
+                return false;
+            }
+        }
+        if policy
+            .gear
+            .prefix
+            .get(&slot)
+            .is_some_and(|expected| !matches(row.prefix_record.as_str(), expected))
+            || policy
+                .gear
+                .suffix
+                .get(&slot)
+                .is_some_and(|expected| !matches(row.suffix_record.as_str(), expected))
+            || policy
+                .gear
+                .ascended
+                .get(&slot)
+                .is_some_and(|expected| !matches(row.ascended_affix_record.as_str(), expected))
+            || policy
+                .components
+                .frozen
+                .get(&slot)
+                .is_some_and(|expected| !matches(row.component_record.as_str(), expected))
+            || policy
+                .augments
+                .frozen
+                .get(&slot)
+                .is_some_and(|expected| !matches(row.augment_record.as_str(), expected))
+        {
+            return false;
+        }
+        if slot == Slot::Relic
+            && policy.gear.relic_bonus.as_ref().is_some_and(|expected| {
+                expected.as_deref().unwrap_or("") != row.relic_completion_bonus_record
+            })
+        {
+            return false;
+        }
+        // `build` is intentionally consulted for the currently equipped base
+        // so an owned affix/addon pass cannot synthesize a row for another
+        // base when that base is fixed by policy.
+        build
+            .gear
+            .items
+            .get(&slot)
+            .is_none_or(|base| *base == row.base_record)
+    }
+
+    fn apply_owned_row(
+        build: &mut Build,
+        slot: Slot,
+        row: &gd_model::inventory::OwnedItemInstance,
+    ) {
+        build.gear.items.insert(slot, row.base_record.clone());
+        let set_layer = |target: &mut HashMap<Slot, String>, value: &str| {
+            if value.is_empty() {
+                target.remove(&slot);
+            } else {
+                target.insert(slot, value.to_string());
+            }
+        };
+        set_layer(&mut build.gear.prefix, &row.prefix_record);
+        set_layer(&mut build.gear.suffix, &row.suffix_record);
+        set_layer(&mut build.gear.component, &row.component_record);
+        set_layer(&mut build.gear.augment, &row.augment_record);
+        set_layer(&mut build.gear.ascended, &row.ascended_affix_record);
+        if slot == Slot::Relic {
+            build.gear.relic_bonus = (!row.relic_completion_bonus_record.is_empty())
+                .then(|| row.relic_completion_bonus_record.clone());
+        }
+        build.rolls.insert(
+            slot.name().to_string(),
+            gd_model::build_spec::SlotRollSeeds {
+                item_seed: row.item_seed,
+                component_seed: row.component_seed,
+                augment_seed: row.augment_seed,
+                seed_rerolls: row.seed_rerolls,
+                affix_rerolls: row.affix_rerolls,
+            },
+        );
+    }
+
+    fn pick_owned_rows(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
+        let SearchSource::Owned { items, .. } = &self.cfg.search_source else {
+            return;
+        };
+        for slot in SLOTS {
+            if Instant::now() >= deadline || self.out_of_budget() {
+                break;
+            }
+            let Some(base) = build.gear.items.get(&slot) else {
+                continue;
+            };
+            let rows: Vec<_> = items
+                .iter()
+                .filter(|row| row.base_record == *base)
+                .filter(|row| self.owned_row_matches_locked_layers(*slot, row, build))
+                .cloned()
+                .collect();
+            if rows.is_empty() {
+                self.record_pre_evaluation_rejection("owned_source_no_compatible_layer_row");
+                continue;
+            }
+            let original = build.clone();
+            let mut best = original.clone();
+            let mut best_rank = self.rank(&self.eval(&best));
+            for row in rows {
+                let mut candidate = original.clone();
+                Self::apply_owned_row(&mut candidate, *slot, &row);
+                if !self.policy_is_valid(&candidate) {
+                    continue;
+                }
+                *evals += 1;
+                let rank = self.rank(&self.eval(&candidate));
+                if rank > best_rank {
+                    best_rank = rank;
+                    best = candidate;
+                }
+            }
+            *build = best;
+        }
+    }
+
+    /// Resolve one complete owned physical row per equipped slot. Reuse the
+    /// sidecar when it still agrees with the build so the addon and affix
+    /// boundaries do not scan the same source twice. A gear mutation drops
+    /// only its stale row, which makes the next boundary resolve that slot.
+    fn ensure_owned_rows(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
+        if !matches!(self.cfg.search_source, SearchSource::Owned { .. }) {
+            return;
+        }
+        let complete = self.candidate_state.as_ref().is_some_and(|candidate| {
+            candidate
+                .with_mutated_build(build.clone())
+                .ok()
+                .is_some_and(|candidate| {
+                    build
+                        .gear
+                        .items
+                        .keys()
+                        .all(|slot| candidate.owned_items.contains_key(slot))
+                })
+        });
+        if complete {
+            return;
+        }
+        self.pick_owned_rows(build, evals, deadline);
+        self.candidate_state = self.candidate_for_build(build).ok().flatten();
     }
 
     /// The coordinate pipeline: restarts of three passes of
@@ -9862,9 +10063,16 @@ impl<'a> SearchEngine<'a> {
             }
             build.gear.items.remove(slot);
             self.clear_free_addons(build, *slot);
-            build.gear.prefix.remove(slot);
-            build.gear.suffix.remove(slot);
-            build.gear.ascended.remove(slot);
+            let policy = self.effective_policy();
+            if !policy.is_some_and(|p| p.gear.prefix.contains_key(slot)) {
+                build.gear.prefix.remove(slot);
+            }
+            if !policy.is_some_and(|p| p.gear.suffix.contains_key(slot)) {
+                build.gear.suffix.remove(slot);
+            }
+            if !policy.is_some_and(|p| p.gear.ascended.contains_key(slot)) {
+                build.gear.ascended.remove(slot);
+            }
         }
         if !self.slot_gear_fixed(build, Slot::Relic) {
             build.gear.relic_bonus = None;
@@ -9882,7 +10090,11 @@ impl<'a> SearchEngine<'a> {
         // copies remain separate beam candidates instead of being rebuilt
         // from the first matching row at the scoring boundary.
         let initial_candidate = if matches!(self.cfg.search_source, SearchSource::Owned { .. }) {
-            self.candidate_for_build(build).ok().flatten()
+            self.cfg
+                .initial_candidate
+                .as_ref()
+                .and_then(|candidate| candidate.with_mutated_build(build.clone()).ok())
+                .or_else(|| self.candidate_for_build(build).ok().flatten())
         } else {
             None
         };
@@ -9973,6 +10185,7 @@ impl<'a> SearchEngine<'a> {
                         owned
                             .iter()
                             .filter(move |row| row.base_record == path)
+                            .filter(|row| self.owned_row_matches_locked_layers(*slot, row, build))
                             .cloned()
                             .map(move |row| (id, Some(row)))
                     })
@@ -10521,9 +10734,7 @@ impl<'a> SearchEngine<'a> {
         let addon_evals = std::sync::atomic::AtomicU64::new(0);
         let picks: Vec<(Slot, Option<String>, Option<String>)> =
             if matches!(self.cfg.search_source, SearchSource::Owned { .. }) {
-                // Owned rows already carry their component and augment records.
-                // Re-picking either layer would detach the physical row from its
-                // imported seed table and create a synthetic candidate.
+                self.ensure_owned_rows(build, evals, deadline);
                 Vec::new()
             } else {
                 SLOTS
@@ -10853,9 +11064,7 @@ impl<'a> SearchEngine<'a> {
     /// pair the game cannot roll.
     fn pick_affixes(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
         if matches!(self.cfg.search_source, SearchSource::Owned { .. }) {
-            // Exact owned rows already include their affix and relic-bonus
-            // records. Keeping those layers intact preserves the row/seed
-            // identity carried by the gear beam.
+            self.ensure_owned_rows(build, evals, deadline);
             return;
         }
         use rayon::prelude::*;
@@ -11817,9 +12026,7 @@ impl<'a> SearchEngine<'a> {
                 // may be equipped (owned pieces still count toward the set
                 // tiers through the normal fold).
                 if self
-                    .cfg
-                    .item_pool
-                    .as_ref()
+                    .effective_item_pool()
                     .is_some_and(|pool| !pool.contains(member))
                 {
                     self.record_pre_evaluation_rejection("set_member_not_owned");
@@ -12502,6 +12709,10 @@ mod tests {
         let life = vocab.intern("characterLife");
         let ring = gear_item("ring", Slot::Ring1, false);
         let mut db = db_with(vec![ring], HashMap::new());
+        db.items.push(gear_item("unowned-ring", Slot::Ring1, false));
+        db.items[1].id = 1;
+        db.by_path.insert("unowned-ring".into(), 1);
+        db.by_slot[slot_index(Slot::Ring1)].push(1);
         let mut prefix = stat_item("prefix", Slot::Ring1, vec![(life, 400.0)]);
         prefix.jitter = 25.0;
         let ascended = stat_item("ascended", Slot::Ring1, vec![(life, 100.0)]);
@@ -12582,6 +12793,11 @@ mod tests {
         cfg.timeout = Duration::from_secs(1);
         let sets = HashMap::new();
         let engine = SearchEngine::new(evaluator(&trees, &vocab, &sets, &db), cfg);
+        assert_eq!(
+            engine.build_pools(&db).items[slot_index(Slot::Ring1)],
+            vec![0],
+            "owned source derives the base pool from exact rows"
+        );
         let matched = engine
             .candidate_for_build(&candidate.build)
             .unwrap()

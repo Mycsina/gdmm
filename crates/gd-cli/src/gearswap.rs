@@ -405,6 +405,7 @@ pub(crate) fn run_swap_with_repair_beam(
         // normalization strips seeds when records change; that is incorrect
         // for an exact physical owned row whose seed belongs to the new item.
         initial_build: None,
+        initial_candidate: None,
         preserve_initial_build: false,
         init_budget_seconds: None,
         locked_items: Vec::new(),
@@ -1830,6 +1831,7 @@ pub(crate) fn run_owner_pair_oracle(
         frontier_baseline: Some(build.clone()),
         diverse: None,
         initial_build: None,
+        initial_candidate: None,
         preserve_initial_build: false,
         init_budget_seconds: None,
         locked_items: Vec::new(),
@@ -4182,6 +4184,7 @@ mod tests {
             frontier_baseline: None,
             diverse: None,
             initial_build: None,
+            initial_candidate: None,
             preserve_initial_build: false,
             init_budget_seconds: None,
             locked_items: Vec::new(),

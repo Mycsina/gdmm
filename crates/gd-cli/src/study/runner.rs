@@ -637,6 +637,7 @@ fn build_search_config(
         frontier_baseline: None,
         diverse: None,
         initial_build: None,
+        initial_candidate: None,
         preserve_initial_build: false,
         init_budget_seconds: None,
         locked_items: instance

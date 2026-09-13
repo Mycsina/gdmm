@@ -138,6 +138,7 @@ pub(crate) fn search_config_for_skeleton(
         kernel_repair: None,
         policy: Some(policy),
         initial_build: None,
+        initial_candidate: None,
         preserve_initial_build: false,
         init_budget_seconds: None,
         locked_items: Vec::new(),
@@ -1752,6 +1753,7 @@ fn projection_search_config(
         frontier_baseline: cfg.frontier_baseline.clone(),
         diverse: None,
         initial_build: cfg.initial_build.clone(),
+        initial_candidate: cfg.initial_candidate.clone(),
         preserve_initial_build: cfg.preserve_initial_build,
         init_budget_seconds: cfg.init_budget_seconds,
         locked_items: cfg.locked_items.clone(),
@@ -4766,6 +4768,7 @@ fn optimize(
         frontier_baseline: None,
         diverse: None,
         initial_build: Some(build.clone()),
+        initial_candidate: None,
         preserve_initial_build: roll_mode == gd_model::rolls::RollMode::Imported,
         init_budget_seconds: None,
         locked_items: Vec::new(),
@@ -5662,6 +5665,7 @@ fn run_improve_with_profile(
         frontier_baseline: use_product_frontier.then_some(build.clone()),
         diverse: None,
         initial_build: Some(build.clone()),
+        initial_candidate: None,
         preserve_initial_build: true,
         init_budget_seconds: Some((seconds as f64 * 0.2).min(60.0)),
         locked_items: Vec::new(),
@@ -6213,6 +6217,62 @@ fn run_tradeoff_improve(
     if gear_mutable && item_pool.is_none() {
         bail!("portfolio improve requires --item-pool whenever gear is mutable");
     }
+    // Resolve the supplied baseline to distinct physical rows before any
+    // owned portfolio chain starts. A path-only match can select the wrong
+    // duplicate copy or silently lose imported rolls, so an incomplete
+    // baseline is rejected at this boundary.
+    let initial_candidate = if let gd_search::search::SearchSource::Owned {
+        items: source_items,
+        source_fingerprints,
+    } = &search_source
+    {
+        let mut selected_rows = std::collections::BTreeMap::new();
+        let mut used_instance_ids = std::collections::BTreeSet::new();
+        for (slot, base) in &build.gear.items {
+            let matches_layer = |actual: &str, expected: Option<&String>| {
+                expected.map_or(actual.is_empty(), |expected| expected == actual)
+            };
+            let row = source_items.iter().find(|row| {
+                row.base_record == *base
+                    && !used_instance_ids.contains(&row.instance_id)
+                    && matches_layer(row.prefix_record.as_str(), build.gear.prefix.get(slot))
+                    && matches_layer(row.suffix_record.as_str(), build.gear.suffix.get(slot))
+                    && matches_layer(
+                        row.component_record.as_str(),
+                        build.gear.component.get(slot),
+                    )
+                    && matches_layer(row.augment_record.as_str(), build.gear.augment.get(slot))
+                    && matches_layer(
+                        row.ascended_affix_record.as_str(),
+                        build.gear.ascended.get(slot),
+                    )
+                    && (*slot != gd_model::items::Slot::Relic
+                        || matches_layer(
+                            row.relic_completion_bonus_record.as_str(),
+                            build.gear.relic_bonus.as_ref(),
+                        ))
+            });
+            let Some(row) = row else {
+                bail!(
+                    "--item-pool has no exact physical baseline row for {} ({})",
+                    slot.name(),
+                    base
+                );
+            };
+            used_instance_ids.insert(row.instance_id.clone());
+            selected_rows.insert(*slot, row.clone());
+        }
+        Some(
+            gd_model::build_spec::CandidateBuild::from_owned_complete(
+                build.clone(),
+                selected_rows,
+                source_fingerprints.clone(),
+            )
+            .map_err(|error| anyhow::anyhow!("invalid owned baseline candidate: {error}"))?,
+        )
+    } else {
+        None
+    };
 
     let rotation = gd_rotation::RotationConfig::for_profile(
         gd_model::execution::ExecutionProfile::preset("practical").unwrap(),
@@ -6356,6 +6416,7 @@ fn run_tradeoff_improve(
         frontier_baseline: None,
         diverse: None,
         initial_build: Some(build.clone()),
+        initial_candidate,
         preserve_initial_build: true,
         init_budget_seconds: Some((seconds as f64 * 0.2).min(60.0)),
         locked_items: Vec::new(),
@@ -7512,6 +7573,7 @@ fn search(
         frontier_baseline,
         diverse: None,
         initial_build,
+        initial_candidate: None,
         preserve_initial_build: false,
         init_budget_seconds: init_budget,
         locked_items: Vec::new(),

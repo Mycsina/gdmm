@@ -1620,6 +1620,7 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
             items: candidate.owned_items.values().cloned().collect(),
             source_fingerprints: expected_source_fingerprints.clone(),
         };
+        config.initial_candidate = Some(candidate.clone());
         self.improve_with_options(config, options)
     }
 
@@ -1776,6 +1777,7 @@ mod tests {
 
     use gd_model::clear::ClearMeta;
     use gd_model::devotions::DevotionDb;
+    use gd_model::inventory::{InventorySource, OwnedItemInstance};
     use gd_model::items::{Classification, Item, ItemDb};
     use gd_model::skills::{ClassTree, Skill};
     use gd_model::vocab::StatVocab;
@@ -2687,13 +2689,12 @@ mod tests {
             "imported roll replacement",
         );
 
-        let improve_config = instance.search_config(std::time::Duration::from_secs(1), 91, false);
-        assert!(matches!(
-            session.improve(improve_config),
-            Err(SessionError::UnsupportedOperation {
-                operation: "improve"
-            })
-        ));
+        let mut improve_config =
+            instance.search_config(std::time::Duration::from_secs(1), 91, false);
+        improve_config.roll_mode = RollMode::Imported;
+        if let Err(error) = session.improve(improve_config) {
+            panic!("imported improve should be supported: {error}");
+        }
     }
 
     #[test]
@@ -3024,7 +3025,9 @@ mod tests {
 
     #[test]
     fn imported_session_improve_uses_candidate_aware_search_boundary() {
-        let instance = gd_search::bench::archive_front_instance();
+        let mut instance = gd_search::bench::archive_front_instance();
+        add_identity_ring(instance.synthetic.as_mut().unwrap());
+        let model = instance.synthetic.as_ref().unwrap();
         let build = Build {
             level: instance.level,
             classes: instance.classes,
@@ -3032,25 +3035,101 @@ mod tests {
             skills: gd_model::build_spec::SkillPoints {
                 points: HashMap::from([(instance.main_skill.clone(), 1)]),
             },
+            gear: gd_model::build_spec::GearChoice {
+                items: HashMap::from([(Slot::Ring1, "fixture_ring".into())]),
+                ..Default::default()
+            },
             main_skill: Some(instance.main_skill.clone()),
             ..Build::default()
+        };
+        let policy = gd_model::build_policy::CompiledBuildPolicy {
+            gear: gd_model::build_policy::CompiledGearPolicy {
+                base: BTreeMap::from([(
+                    Slot::Ring1,
+                    gd_model::build_policy::CompiledSlotBase::Frozen(Some("fixture_ring".into())),
+                )]),
+                ..Default::default()
+            },
+            ..Default::default()
         };
         let mut runtime = EvaluationRuntime::new(instance.evaluator());
         runtime.evaluator.roll_mode = RollMode::Imported;
         let mut session = EvaluationSession::new(
             &mut runtime,
-            build,
+            build.clone(),
             SessionContext {
                 target: instance.target,
                 ..SessionContext::default()
             },
-            None,
+            Some(policy.clone()),
         )
         .unwrap();
         let mut config = instance.search_config(std::time::Duration::from_millis(50), 17, false);
         config.roll_mode = RollMode::Imported;
         config.budget_evals = Some(2);
-        assert!(session.improve(config).is_ok());
+        config.locked_items = vec![gd_model::build_policy::LockSpec {
+            fragment: "fixture_ring".into(),
+            count: 1,
+        }];
+        config.policy = Some(policy);
+        let source = InventorySource::Gdia {
+            db_sha256: "session-source".into(),
+            gdia_id: 17,
+        };
+        let candidate = CandidateBuild::from_owned_complete(
+            build.clone(),
+            BTreeMap::from([(
+                Slot::Ring1,
+                OwnedItemInstance {
+                    instance_id: source.instance_id(),
+                    source,
+                    position: None,
+                    base_record: "fixture_ring".into(),
+                    prefix_record: String::new(),
+                    suffix_record: String::new(),
+                    modifier_record: String::new(),
+                    transmute_record: String::new(),
+                    component_record: String::new(),
+                    relic_completion_bonus_record: String::new(),
+                    augment_record: String::new(),
+                    ascended_affix_record: String::new(),
+                    ascended_affix_2h_record: String::new(),
+                    item_seed: 0x1234,
+                    component_seed: 0x5678,
+                    augment_seed: 0x9abc,
+                    seed_rerolls: 0,
+                    affix_rerolls: 0,
+                    stack_count: 1,
+                },
+            )]),
+            BTreeMap::from([(String::from("gdia"), String::from("session-source"))]),
+        )
+        .unwrap();
+        let outcome = session
+            .improve_candidate(
+                &candidate,
+                config,
+                &BTreeMap::from([(String::from("gdia"), String::from("session-source"))]),
+                ImproveOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(model.items.by_path.get("fixture_ring"), Some(&0));
+        let returned = outcome
+            .candidate_builds_aligned
+            .first()
+            .and_then(Option::as_ref)
+            .expect("improve result retains exact candidate sidecar");
+        assert_eq!(
+            returned.provenance_identity(),
+            candidate.provenance_identity()
+        );
+        assert_eq!(
+            session
+                .current_candidate()
+                .and_then(|candidate| candidate.owned_items.get(&Slot::Ring1))
+                .map(|item| item.instance_id.as_str()),
+            Some("gdia:session-source:17")
+        );
     }
 
     #[test]

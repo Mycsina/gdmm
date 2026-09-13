@@ -1691,6 +1691,7 @@ fn run_chain(
         frontier_cost_weights: base.frontier_cost_weights.clone(),
         frontier_baseline: base.frontier_baseline.clone(),
         initial_build: base.initial_build.clone(),
+        initial_candidate: base.initial_candidate.clone(),
         preserve_initial_build: base.preserve_initial_build,
         init_budget_seconds: diverse.init_budget_seconds,
         locked_items: base.locked_items.clone(),
