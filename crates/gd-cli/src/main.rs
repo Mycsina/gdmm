@@ -142,7 +142,7 @@ pub(crate) fn search_config_for_skeleton(
         init_budget_seconds: None,
         locked_items: Vec::new(),
         item_pool: None,
-        ascended_source: gd_search::search::AscendedSource::Hypothetical,
+        ascended_source: gd_search::search::SearchSource::Hypothetical,
         improve_subsystems: None,
         optimize_replacements_only: false,
         diverse: None,
@@ -4773,7 +4773,7 @@ fn optimize(
         policy: Some(policy),
         improve_subsystems: Some(phase_selected.into_iter().collect()),
         optimize_replacements_only: replacements_only,
-        ascended_source: gd_search::search::AscendedSource::Hypothetical,
+        ascended_source: gd_search::search::SearchSource::Hypothetical,
     };
     let mut engine = SearchEngine::try_new(evaluator, cfg).map_err(anyhow::Error::msg)?;
     print!(
@@ -5666,7 +5666,7 @@ fn run_improve_with_profile(
         init_budget_seconds: Some((seconds as f64 * 0.2).min(60.0)),
         locked_items: Vec::new(),
         item_pool: None,
-        ascended_source: gd_search::search::AscendedSource::Hypothetical,
+        ascended_source: gd_search::search::SearchSource::Hypothetical,
         policy: Some(policy.clone()),
         improve_subsystems: selected.as_ref().map(|set| set.iter().copied().collect()),
         optimize_replacements_only: false,
@@ -6080,9 +6080,11 @@ fn run_tradeoff_improve(
     let (build, _spec_main, target, _char_cfg) =
         parse_build_spec(&raw, &store, &mut vocab, &mut trees, &items, &devotions)?;
     validate_improve_rolls(&raw, &build)?;
-    if !build.rolls.is_empty() {
-        bail!("improve portfolio is unsupported for imported-roll builds");
-    }
+    let roll_mode = if build.rolls.is_empty() {
+        gd_model::rolls::RollMode::Nominal
+    } else {
+        gd_model::rolls::RollMode::Imported
+    };
     let main_skill = build
         .main_skill
         .clone()
@@ -6138,7 +6140,7 @@ fn run_tradeoff_improve(
         None => (
             None,
             serde_json::json!({"paths": [], "entries": 0, "resolved": 0}),
-            gd_search::search::AscendedSource::Hypothetical,
+            gd_search::search::SearchSource::Hypothetical,
         ),
         Some(path) => {
             let pool_raw = std::fs::read_to_string(path)
@@ -6198,7 +6200,7 @@ fn run_tradeoff_improve(
                     "source_wal_sha256": pool_value.get("source_wal_sha256"),
                     "instance_ids": instance_ids,
                 }),
-                gd_search::search::AscendedSource::Owned {
+                gd_search::search::SearchSource::Owned {
                     items: owned_items,
                     source_fingerprints,
                 },
@@ -6223,7 +6225,7 @@ fn run_tradeoff_improve(
         &devotions,
         &vocab,
         fingerprint,
-        gd_model::rolls::RollMode::Nominal,
+        roll_mode,
         &build,
     )
     .map_err(anyhow::Error::msg)?;
@@ -6333,7 +6335,7 @@ fn run_tradeoff_improve(
         timeout: std::time::Duration::from_secs(seconds),
         top_n: top,
         seed: 42,
-        roll_mode: gd_model::rolls::RollMode::Nominal,
+        roll_mode,
         skill_budget: None,
         attribute_budget: None,
         devotion_budget: None,
@@ -6477,18 +6479,23 @@ fn run_tradeoff_improve(
         .map(|row| (row.scenario.clone(), row.score))
         .collect(),
     );
+    let owned_source = matches!(
+        projection_cfg.ascended_source,
+        gd_search::search::SearchSource::Owned { .. }
+    );
     for entry in outcome.compacted.entries().iter().cloned() {
         let candidate_build = projection_engine.normalize_build_for_evaluation(&entry.build);
         let candidate = outcome
             .compacted
-            .candidate_provenance(entry.hash)
-            .cloned()
-            .map(|provenance| {
-                provenance
-                    .into_candidate(candidate_build.clone())
-                    .map_err(anyhow::Error::msg)
-            })
-            .transpose()?
+            .candidate_for_entry(&entry)
+            .map_err(anyhow::Error::msg)?;
+        if owned_source && candidate.is_none() {
+            bail!(
+                "owned portfolio row {:016x} is missing its candidate provenance",
+                entry.hash
+            );
+        }
+        let candidate = candidate
             .unwrap_or_else(|| gd_model::build_spec::CandidateBuild::new(candidate_build.clone()));
         let (candidate, candidate_outcome, hash) = if candidate.is_owned() {
             let evaluated = projection_engine
@@ -6506,6 +6513,8 @@ fn run_tradeoff_improve(
                 entry.hash,
             )
         };
+        let candidate_owned = candidate.is_owned();
+        let candidate_sidecar = candidate.clone();
         let candidate = candidate.build;
         let confidence = gd_evaluator::confidence::ConfidenceReport::new(
             gd_evaluator::confidence::build_confidence_components(
@@ -6564,17 +6573,13 @@ fn run_tradeoff_improve(
                 .map(|row| (row.scenario.clone(), row.score))
                 .collect(),
         );
-        let insertion =
-            if let Some(provenance) = outcome.compacted.candidate_provenance(entry.hash).cloned() {
-                let candidate = provenance
-                    .into_candidate(entry.build.clone())
-                    .map_err(anyhow::Error::msg)?;
-                front
-                    .insert_candidate(entry.hash, candidate, entry.point)
-                    .map_err(|_| ())
-            } else {
-                front.insert(entry.clone()).map_err(|_| ())
-            };
+        let insertion = if candidate_owned {
+            front
+                .insert_candidate(hash, candidate_sidecar, entry.point)
+                .map_err(|_| ())
+        } else {
+            front.insert(entry.clone()).map_err(|_| ())
+        };
         if insertion.is_ok() {
             deltas.insert(hash, comparison);
         }
@@ -7116,7 +7121,7 @@ fn search(
     // source fingerprints beside the path restriction so candidate scoring
     // cannot reconstruct a first matching copy from a bare Build.
     let (item_pool, ascended_source) = match item_pool_path {
-        None => (None, gd_search::search::AscendedSource::Hypothetical),
+        None => (None, gd_search::search::SearchSource::Hypothetical),
         Some(path) => {
             let raw = std::fs::read_to_string(path)
                 .with_context(|| format!("cannot read --item-pool {}", path.display()))?;
@@ -7159,7 +7164,7 @@ fn search(
             let source_fingerprints = pool.source_fingerprints;
             (
                 Some(paths),
-                gd_search::search::AscendedSource::Owned {
+                gd_search::search::SearchSource::Owned {
                     items: pool.items,
                     source_fingerprints,
                 },
@@ -11003,7 +11008,7 @@ fn explain(
         enemy_absorption: target.absorption,
         enemy_freeze_eligible: target.freeze_eligible,
         timeout: std::time::Duration::from_secs(1),
-        ascended_source: gd_search::search::AscendedSource::Hypothetical,
+        ascended_source: gd_search::search::SearchSource::Hypothetical,
         ..Default::default()
     };
     cfg.constraints.difficulty = gd_evaluator::quality::Difficulty::Ascendant;

@@ -1060,7 +1060,7 @@ pub fn check_explain_ablations(
         enemy_absorption: target.absorption,
         enemy_freeze_eligible: target.freeze_eligible,
         timeout: std::time::Duration::from_secs(1),
-        ascended_source: gd_search::search::AscendedSource::Hypothetical,
+        ascended_source: gd_search::search::SearchSource::Hypothetical,
         ..Default::default()
     };
     search_cfg.constraints.difficulty = gd_evaluator::quality::Difficulty::Ascendant;
@@ -1123,7 +1123,7 @@ pub fn check_search_output_validates(
         objective: gd_search::search::Objective::Dps,
         timeout: std::time::Duration::from_secs(seconds),
         seed,
-        ascended_source: gd_search::search::AscendedSource::Hypothetical,
+        ascended_source: gd_search::search::SearchSource::Hypothetical,
         ..Default::default()
     };
     let mut engine = SearchEngine::new(ev, cfg);

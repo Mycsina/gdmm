@@ -486,9 +486,11 @@ pub struct SearchConfig {
     /// craftable). Lock validation becomes pool-aware and fails closed when
     /// a lock matches no owned item. `None` keeps the full game database.
     pub item_pool: Option<std::collections::HashSet<String>>,
-    /// Independent Ascended source. Hypothetical mode derives legal leaves
-    /// from each candidate base; owned mode carries exact physical rows.
-    pub ascended_source: AscendedSource,
+    /// Source universe for every mutable gear layer. Hypothetical mode
+    /// derives legal leaves from each candidate base; owned mode carries
+    /// exact physical rows for base items, affixes, components, augments,
+    /// and ascended/relic layers.
+    pub ascended_source: SearchSource,
     /// Compiled build policy (canonical IDs only, baseline-
     /// anchored). `None` (the default) means unrestricted and behaves
     /// `None` (the default) means unrestricted. The policy is enforced during
@@ -503,7 +505,7 @@ pub struct SearchConfig {
 }
 
 #[derive(Debug, Clone, Default)]
-pub enum AscendedSource {
+pub enum SearchSource {
     #[default]
     Hypothetical,
     Owned {
@@ -511,6 +513,11 @@ pub enum AscendedSource {
         source_fingerprints: BTreeMap<String, String>,
     },
 }
+
+/// Compatibility name for callers compiled against the Stage A API. The
+/// source is now orthogonal to the ascended layer and applies to all mutable
+/// gear layers.
+pub type AscendedSource = SearchSource;
 
 /// One gear-lock requirement (see [`LockSpec`]). The type is the
 /// absorbed policy definition (`gd_model::build_policy::LockSpec`);
@@ -605,7 +612,7 @@ impl Default for SearchConfig {
             init_budget_seconds: None,
             locked_items: Vec::new(),
             item_pool: None,
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             policy: None,
             improve_subsystems: None,
             optimize_replacements_only: false,
@@ -617,7 +624,7 @@ impl SearchConfig {
     /// Validate query-selected metrics before search starts. This keeps an
     /// unavailable practical result from being silently treated as static DPS.
     pub fn validate_frontier(&self) -> Result<(), String> {
-        if let AscendedSource::Owned {
+        if let SearchSource::Owned {
             items,
             source_fingerprints,
         } = &self.ascended_source
@@ -1044,6 +1051,10 @@ pub struct SearchOutcome {
     /// Candidate provenance keyed by the identity hash. Legacy searches keep
     /// this empty; owned candidate paths populate it at the output boundary.
     pub candidate_provenance: BTreeMap<u64, CandidateProvenance>,
+    /// Complete candidate sidecars aligned with `candidate_provenance`. This
+    /// keeps interaction consumers from reconstructing a physical row from a
+    /// returned structural build.
+    pub candidate_builds: BTreeMap<u64, CandidateBuild>,
 }
 
 /// Optimize-mode report: the spec build's baseline evaluation, the final
@@ -3118,7 +3129,7 @@ impl<'a> SearchEngine<'a> {
     /// A changed slot simply has no sidecar row; this preserves provenance for
     /// untouched slots while allowing ordinary hypothetical candidates.
     fn candidate_for_build(&self, build: &Build) -> Result<Option<CandidateBuild>, String> {
-        let AscendedSource::Owned {
+        let SearchSource::Owned {
             items,
             source_fingerprints,
         } = &self.cfg.ascended_source
@@ -3666,7 +3677,7 @@ impl<'a> SearchEngine<'a> {
     /// physical rows before any full evaluation so candidate-local seeds are
     /// part of the build consumed by every downstream cache and rank path.
     fn eval(&self, build: &Build) -> EvalOutcome {
-        if matches!(self.cfg.ascended_source, AscendedSource::Owned { .. }) {
+        if matches!(self.cfg.ascended_source, SearchSource::Owned { .. }) {
             match self.candidate_for_build(build) {
                 Ok(Some(candidate)) => {
                     return self
@@ -3695,11 +3706,11 @@ impl<'a> SearchEngine<'a> {
         candidate.validate()?;
         if candidate.is_owned() {
             let expected = match &self.cfg.ascended_source {
-                AscendedSource::Owned {
+                SearchSource::Owned {
                     source_fingerprints,
                     ..
                 } => source_fingerprints,
-                AscendedSource::Hypothetical => {
+                SearchSource::Hypothetical => {
                     return Err("owned candidate requires an owned SearchConfig source".to_string());
                 }
             };
@@ -4418,7 +4429,7 @@ impl<'a> SearchEngine<'a> {
     }
 
     fn resolved_build_for_evaluation(&self, build: &Build) -> Result<Build, String> {
-        if !matches!(self.cfg.ascended_source, AscendedSource::Owned { .. }) {
+        if !matches!(self.cfg.ascended_source, SearchSource::Owned { .. }) {
             return Ok(build.clone());
         }
         let Some(candidate) = self.candidate_for_build(build)? else {
@@ -4833,6 +4844,7 @@ impl<'a> SearchEngine<'a> {
                 outcome
                     .candidate_provenance
                     .insert(key, candidate.provenance());
+                outcome.candidate_builds.insert(key, candidate);
             }
         };
         for (_, build, _) in &outcome.builds {
@@ -4920,6 +4932,7 @@ impl<'a> SearchEngine<'a> {
                 Default::default()
             },
             candidate_provenance: Default::default(),
+            candidate_builds: Default::default(),
         }
     }
 
@@ -4953,7 +4966,7 @@ impl<'a> SearchEngine<'a> {
             };
             let mut candidates = BTreeSet::new();
             match &self.cfg.ascended_source {
-                AscendedSource::Hypothetical => {
+                SearchSource::Hypothetical => {
                     for affix in items.prefixes.iter().chain(items.suffixes.iter()) {
                         if affix.reqs[0] <= self.cfg.level
                             && items::affix_ascended_tier(items, &affix.path).is_some()
@@ -4963,7 +4976,7 @@ impl<'a> SearchEngine<'a> {
                         }
                     }
                 }
-                AscendedSource::Owned { items: owned, .. } => {
+                SearchSource::Owned { items: owned, .. } => {
                     for row in owned {
                         if row.base_record != base.path
                             || !row.ascended_affix_2h_record.is_empty()
@@ -5110,6 +5123,7 @@ impl<'a> SearchEngine<'a> {
                 policy_report,
                 found_at: Default::default(),
                 candidate_provenance: Default::default(),
+                candidate_builds: Default::default(),
             };
         }
         if debug {
@@ -5410,6 +5424,7 @@ impl<'a> SearchEngine<'a> {
                 policy_report: self.policy_report(&build),
                 found_at: Default::default(),
                 candidate_provenance: Default::default(),
+                candidate_builds: Default::default(),
             };
         }
         let policy_report = self.policy_report(&build);
@@ -5447,6 +5462,7 @@ impl<'a> SearchEngine<'a> {
                 policy_report,
                 found_at: Default::default(),
                 candidate_provenance: Default::default(),
+                candidate_builds: Default::default(),
             };
         }
         if debug {
@@ -5552,6 +5568,7 @@ impl<'a> SearchEngine<'a> {
             policy_report,
             found_at: Default::default(),
             candidate_provenance: Default::default(),
+            candidate_builds: Default::default(),
         }
     }
 
@@ -5886,6 +5903,7 @@ impl<'a> SearchEngine<'a> {
             policy_report,
             found_at,
             candidate_provenance: Default::default(),
+            candidate_builds: Default::default(),
         }
     }
 
@@ -7625,6 +7643,7 @@ impl<'a> SearchEngine<'a> {
             policy_report,
             found_at,
             candidate_provenance: Default::default(),
+            candidate_builds: Default::default(),
         }
     }
 
@@ -12162,7 +12181,7 @@ mod tests {
     #[test]
     fn owned_ascended_source_requires_fingerprint_and_supports_imported_rolls() {
         let mut cfg = SearchConfig::default();
-        cfg.ascended_source = AscendedSource::Owned {
+        cfg.ascended_source = SearchSource::Owned {
             items: Vec::new(),
             source_fingerprints: BTreeMap::new(),
         };
@@ -12171,7 +12190,7 @@ mod tests {
                 .unwrap_err()
                 .contains("fingerprints")
         );
-        cfg.ascended_source = AscendedSource::Owned {
+        cfg.ascended_source = SearchSource::Owned {
             items: Vec::new(),
             source_fingerprints: BTreeMap::from([("stash".to_string(), "sha".to_string())]),
         };
@@ -12256,7 +12275,7 @@ mod tests {
             classes: [1, 2],
             roll_mode: gd_model::rolls::RollMode::Imported,
             constraints: crate::bench::loose_constraints(),
-            ascended_source: AscendedSource::Owned {
+            ascended_source: SearchSource::Owned {
                 items: vec![row_for_cfg.clone(), row2_for_cfg.clone()],
                 source_fingerprints: BTreeMap::from([("gdia".into(), "db".into())]),
             },
@@ -12609,7 +12628,7 @@ mod tests {
         let mut cfg = SearchConfig {
             constraints: crate::bench::loose_constraints(),
             seed: 18,
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..SearchConfig::default()
         };
         cfg.kernel_repair = Some(crate::alns::KernelRepairConfig {
@@ -12917,7 +12936,7 @@ mod tests {
                 main_skill: Some("main".into()),
                 constraints: crate::bench::loose_constraints(),
                 attribute_budget: Some(100),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -12962,7 +12981,7 @@ mod tests {
                     joint_selector: Some(crate::alns::JointActionSelector::Ucb),
                     ..Default::default()
                 }),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -13148,7 +13167,7 @@ mod tests {
                     study_kernel_only: true,
                     ..Default::default()
                 }),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -13193,7 +13212,7 @@ mod tests {
                 study_kernel_only: true,
                 ..Default::default()
             }),
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..Default::default()
         };
         let mut selector_results = Vec::new();
@@ -13376,7 +13395,7 @@ mod tests {
                 preserve_initial_build: true,
                 search_mode: SearchMode::Alns,
                 timeout: Duration::from_millis(10),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -13541,7 +13560,7 @@ mod tests {
                 classes: [0, 1],
                 main_skill: Some("main".into()),
                 constraints,
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -13663,7 +13682,7 @@ mod tests {
             timeout: std::time::Duration::from_secs(180),
             seed: 5,
             search_mode: SearchMode::Alns,
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..SearchConfig::default()
         };
         let mut engine =
@@ -13743,7 +13762,7 @@ mod tests {
                 main_skill: Some("main".to_string()),
                 constraints: noop_constraints(),
                 policy: Some(policy),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -13788,7 +13807,7 @@ mod tests {
         .unwrap();
         let cfg = SearchConfig {
             frontier_schema: Some(schema),
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..SearchConfig::default()
         };
         let error = match SearchEngine::try_new(evaluator(&trees, &vocab, &sets, &db), cfg) {
@@ -13826,7 +13845,7 @@ mod tests {
                 gd_evaluator::ensemble::ExecutionSpec::preset("practical").unwrap(),
             ],
             execution_aggregation: Some(gd_evaluator::ensemble::Aggregation::WeightedAverage),
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..SearchConfig::default()
         };
         let engine = SearchEngine::new(evaluator(&trees, &vocab, &sets, &db), cfg);
@@ -13870,7 +13889,7 @@ mod tests {
             archive: Some(crate::archive::ArchiveConfig::default()),
             timeout: Duration::from_secs(2),
             top_n: 8,
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..Default::default()
         };
         let mut legacy =
@@ -13902,7 +13921,7 @@ mod tests {
             archive: Some(crate::archive::ArchiveConfig::default()),
             timeout: Duration::from_secs(2),
             top_n: 8,
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..Default::default()
         };
         selected_cfg.frontier_baseline = Some(Build {
@@ -13970,7 +13989,7 @@ mod tests {
                 }),
                 frontier_cost_weights: Some(gd_model::build_policy::ChangeCostWeights::default()),
                 timeout: Duration::from_millis(500),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         )
@@ -14015,7 +14034,7 @@ mod tests {
                     bias_dims: None,
                     confidence_gate: false,
                 }),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             };
             cfg.frontier_schema = schema;
@@ -14170,7 +14189,7 @@ mod tests {
                 frontier_baseline: Some(baseline.clone()),
                 frontier_cost_weights: Some(weights),
                 constraints: noop_constraints(),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         )
@@ -14240,7 +14259,7 @@ mod tests {
             evaluator(&trees, &vocab, &sets, &db),
             SearchConfig {
                 constraints: noop_constraints(),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -14465,7 +14484,7 @@ mod tests {
                     .map(|it| it.path.clone())
                     .collect::<std::collections::HashSet<_>>(),
             ),
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..Default::default()
         };
         let engine = SearchEngine::new(evaluator(&trees, &vocab, &db.sets, &db), cfg);
@@ -14630,7 +14649,7 @@ mod tests {
             classes: [0, 1],
             main_skill: Some("main".to_string()),
             constraints,
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..Default::default()
         };
         let engine = SearchEngine::new(evaluator(&trees, &vocab, &db.sets, &db), cfg);
@@ -14698,7 +14717,7 @@ mod tests {
             classes: [0, 1],
             main_skill: Some("main".to_string()),
             constraints,
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..Default::default()
         };
         let engine = SearchEngine::new(evaluator(&trees, &vocab, &db.sets, &db), cfg);
@@ -15136,7 +15155,7 @@ mod tests {
             classes: [0, 0],
             main_skill: Some("main".to_string()),
             beam_width: 2, // narrow: weak pieces must be retained to win.
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..Default::default()
         };
         let mut engine = SearchEngine::new(ev, cfg);
@@ -15239,7 +15258,7 @@ mod tests {
         let cfg = SearchConfig {
             classes: [0, 0],
             main_skill: Some("main".to_string()),
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..Default::default()
         };
         (items, sets, cfg)
@@ -15385,7 +15404,7 @@ mod tests {
             classes: [0, 1],
             main_skill: Some("main".to_string()),
             devotion_budget: Some(9),
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..Default::default()
         };
         let mut engine = SearchEngine::new(ev, cfg);
@@ -15658,7 +15677,7 @@ mod tests {
             main_skill: Some("main".to_string()),
             objective,
             constraints,
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..SearchConfig::default()
         };
         let tanky = Build {
@@ -15804,7 +15823,7 @@ mod tests {
             main_skill: Some("main".to_string()),
             objective: Objective::Survival(Default::default()),
             constraints: noop_constraints(),
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..SearchConfig::default()
         };
         let engine = SearchEngine::new(ev, cfg);
@@ -15969,7 +15988,7 @@ mod tests {
                 search_mode: SearchMode::Optimize,
                 optimize_replacements_only: true,
                 initial_build: Some(initial.clone()),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..SearchConfig::default()
             },
         );
@@ -16107,7 +16126,7 @@ mod tests {
             main_skill: Some("main".to_string()),
             objective,
             baseline,
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..SearchConfig::default()
         };
 
@@ -16176,7 +16195,7 @@ mod tests {
         let cfg = SearchConfig {
             classes: [0, 0],
             main_skill: Some("main".to_string()),
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..SearchConfig::default()
         };
         let mut engine = SearchEngine::new(ev, cfg);
@@ -16269,7 +16288,7 @@ mod tests {
             classes: [0, 0],
             main_skill: Some("main".to_string()),
             beam_width: 8,
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..SearchConfig::default()
         };
         let engine = SearchEngine::new(ev, cfg);
@@ -16369,7 +16388,7 @@ mod tests {
             classes: [0, 1],
             main_skill: Some("main".to_string()),
             constraints,
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..Default::default()
         };
         let mut engine = SearchEngine::new(ev, cfg);
@@ -16499,7 +16518,7 @@ mod tests {
                 classes: [0, 1],
                 main_skill: Some("main".to_string()),
                 policy: Some(policy.clone()),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -16637,7 +16656,7 @@ mod tests {
             classes: [0, 1],
             main_skill: Some("main".to_string()),
             constraints,
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..Default::default()
         };
         let mut engine = SearchEngine::new(ev, cfg);
@@ -16724,7 +16743,7 @@ mod tests {
             SearchConfig {
                 classes: [0, 1],
                 main_skill: Some("main".to_string()),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -16790,7 +16809,7 @@ mod tests {
             SearchConfig {
                 classes: [0, 1],
                 main_skill: Some("main".to_string()),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -16872,7 +16891,7 @@ mod tests {
             classes: [2, 5],
             main_skill: Some("records/skills/playerclass02/grenado1.dbr".to_string()),
             beam_width: 64,
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..Default::default()
         };
         let mut engine = SearchEngine::new(ev, cfg);
@@ -17083,7 +17102,7 @@ mod tests {
             timeout: std::time::Duration::from_secs(45),
             search_mode: SearchMode::Coordinate,
             item_pool: Some(pool.clone()),
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..Default::default()
         };
         let mut engine = SearchEngine::new(ev, cfg);
@@ -17239,7 +17258,7 @@ mod tests {
                     bias_dims: None,
                     confidence_gate: true,
                 }),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         )
@@ -17283,7 +17302,7 @@ mod tests {
                 main_skill: Some("fire".to_string()),
                 objective: Objective::Ensemble(cfg),
                 constraints: noop_constraints(),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -17335,7 +17354,7 @@ mod tests {
             main_skill: Some(main_skill.to_string()),
             objective: Objective::Ensemble(demo_ensemble(floor)),
             constraints: noop_constraints(),
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..Default::default()
         };
         let engine = SearchEngine::new(evaluator(&trees, &vocab, &sets, &db), mk(None, "fire"));
@@ -17435,7 +17454,7 @@ mod tests {
                 main_skill: Some("aoe".to_string()),
                 objective: Objective::Clear(cfg),
                 constraints: noop_constraints(),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -17499,7 +17518,7 @@ mod tests {
                 top_n: 1,
                 beam_width: 2,
                 seed: 7,
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -17546,7 +17565,7 @@ mod tests {
                 timeout: Duration::from_secs(1),
                 top_n: 1,
                 beam_width: 2,
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -17611,7 +17630,7 @@ mod tests {
                     timeout: std::time::Duration::from_millis(1500),
                     top_n: 1,
                     seed,
-                    ascended_source: AscendedSource::Hypothetical,
+                    ascended_source: SearchSource::Hypothetical,
                     ..Default::default()
                 },
             );
@@ -17686,7 +17705,7 @@ mod tests {
                 classes: [0, 0],
                 main_skill: Some("main".to_string()),
                 constraints: noop_constraints(),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -17712,7 +17731,7 @@ mod tests {
                 classes: [0, 0],
                 main_skill: Some("main".to_string()),
                 constraints,
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -17779,7 +17798,7 @@ mod tests {
                 skill_budget: Some(12),
                 attribute_budget: Some(0),
                 devotion_budget: Some(0),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -17864,7 +17883,7 @@ mod tests {
                     skill_budget: Some(8),
                     attribute_budget: Some(0),
                     devotion_budget: Some(0),
-                    ascended_source: AscendedSource::Hypothetical,
+                    ascended_source: SearchSource::Hypothetical,
                     ..Default::default()
                 },
             );
@@ -17891,7 +17910,7 @@ mod tests {
                 classes: [0, 1],
                 main_skill: Some("main".to_string()),
                 constraints: c.clone(),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -17909,7 +17928,7 @@ mod tests {
                 classes: [0, 1],
                 main_skill: Some("main".to_string()),
                 constraints: c,
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -17959,7 +17978,7 @@ mod tests {
                 main_skill: None,
                 constraints: noop_constraints(),
                 locked_items: locks,
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         )
@@ -17992,7 +18011,7 @@ mod tests {
                     },
                     ..Default::default()
                 }),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         )
@@ -18395,7 +18414,7 @@ mod tests {
                 beam_width: 4,
                 seed: 7,
                 skill_budget: Some(8),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -18506,7 +18525,7 @@ mod tests {
                 classes: [0, 1],
                 main_skill: Some("main".to_string()),
                 constraints: noop_constraints(),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -18538,7 +18557,7 @@ mod tests {
                 classes: [0, 1],
                 main_skill: Some("main".to_string()),
                 constraints: noop_constraints(),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -18586,7 +18605,7 @@ mod tests {
                 main_skill: Some("main".to_string()),
                 constraints: noop_constraints(),
                 attribute_budget: Some(50),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -18623,7 +18642,7 @@ mod tests {
                 main_skill: Some("main".to_string()),
                 constraints: noop_constraints(),
                 attribute_budget: Some(50),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -18698,7 +18717,7 @@ mod tests {
                 constraints: noop_constraints(),
                 attribute_budget: Some(50),
                 policy: Some(policy),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -18751,7 +18770,7 @@ mod tests {
                 main_skill: Some("main".to_string()),
                 constraints: noop_constraints(),
                 attribute_budget: Some(50),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -18798,7 +18817,7 @@ mod tests {
                 classes: [0, 1],
                 main_skill: Some("main".to_string()),
                 constraints: noop_constraints(),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -18848,7 +18867,7 @@ mod tests {
             SearchConfig {
                 classes: [0, 1],
                 constraints: noop_constraints(),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -18902,7 +18921,7 @@ mod tests {
                 classes: [0, 1],
                 main_skill: Some("main".to_string()),
                 constraints: noop_constraints(),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -18992,7 +19011,7 @@ mod tests {
                     study_kernel_only: true,
                     ..Default::default()
                 }),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -19069,7 +19088,7 @@ mod tests {
                 main_skill: Some("main".to_string()),
                 constraints: noop_constraints(),
                 policy: Some(policy),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -19147,7 +19166,7 @@ mod tests {
                 main_skill: Some("main".to_string()),
                 constraints: noop_constraints(),
                 attribute_budget: Some(50),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -19192,7 +19211,7 @@ mod tests {
                 main_skill: Some("main".to_string()),
                 constraints: noop_constraints(),
                 attribute_budget: Some(50),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -19240,7 +19259,7 @@ mod tests {
                 constraints: noop_constraints(),
                 skill_budget: Some(1),
                 attribute_budget: Some(0),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -19268,7 +19287,7 @@ mod tests {
                 classes: [0, 1],
                 main_skill: Some("main".to_string()),
                 constraints: noop_constraints(),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -19360,7 +19379,7 @@ mod tests {
             constraints: noop_constraints(),
             search_mode: SearchMode::Alns,
             policy: Some(policy.clone()),
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..Default::default()
         };
         let mut first = SearchEngine::new(evaluator(trees, &vocab, &sets, &db), make_cfg());
@@ -19450,7 +19469,7 @@ mod tests {
                 initial_build: Some(baseline.clone()),
                 preserve_initial_build: true,
                 constraints: noop_constraints(),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -19552,7 +19571,7 @@ mod tests {
                 search_mode: SearchMode::Optimize,
                 initial_build: Some(spec),
                 timeout: Duration::from_secs(30),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         )
@@ -19683,7 +19702,7 @@ mod tests {
                 timeout: Duration::from_millis(150),
                 beam_width: 4,
                 top_n: 1,
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -19741,7 +19760,7 @@ mod tests {
                 timeout: Duration::from_secs(2),
                 beam_width: 4,
                 top_n: 1,
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -19802,7 +19821,7 @@ mod tests {
                 constraints: noop_constraints(),
                 search_mode: SearchMode::Alns,
                 policy: Some(policy.clone()),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -19923,7 +19942,7 @@ mod tests {
                 timeout: Duration::from_secs(3),
                 beam_width: 4,
                 top_n: 2,
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -19998,7 +20017,7 @@ mod tests {
                 policy: Some(policy.clone()),
                 archive: Some(crate::archive::ArchiveConfig::default()),
                 timeout: Duration::from_secs(5),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -20078,7 +20097,7 @@ mod tests {
                 constraints: noop_constraints(),
                 policy: Some(policy.clone()),
                 attribute_budget: Some(50),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -20126,7 +20145,7 @@ mod tests {
                     archive: Some(crate::archive::ArchiveConfig::default()),
                     attribute_budget: Some(50),
                     timeout: Duration::from_secs(2),
-                    ascended_source: AscendedSource::Hypothetical,
+                    ascended_source: SearchSource::Hypothetical,
                     ..Default::default()
                 },
             );
@@ -20186,7 +20205,7 @@ mod tests {
             policy: Some(policy.clone()),
             timeout: Duration::from_secs(2),
             attribute_budget: Some(50),
-            ascended_source: AscendedSource::Hypothetical,
+            ascended_source: SearchSource::Hypothetical,
             ..Default::default()
         };
         let diverse = DiverseConfig {
@@ -20300,7 +20319,7 @@ mod tests {
                     timeout: Duration::from_secs(1),
                     beam_width: 4,
                     top_n: 1,
-                    ascended_source: AscendedSource::Hypothetical,
+                    ascended_source: SearchSource::Hypothetical,
                     ..Default::default()
                 },
             );
@@ -20397,7 +20416,7 @@ mod tests {
                     archive: Some(crate::archive::ArchiveConfig::default()),
                     timeout: Duration::from_secs(1),
                     seed,
-                    ascended_source: AscendedSource::Hypothetical,
+                    ascended_source: SearchSource::Hypothetical,
                     ..Default::default()
                 },
             );
@@ -20452,7 +20471,7 @@ mod tests {
                 search_mode: SearchMode::Optimize,
                 policy: Some(policy),
                 timeout: Duration::from_secs(1),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -20584,7 +20603,7 @@ mod tests {
                 initial_build: Some(spec),
                 policy: Some(policy),
                 timeout: Duration::from_secs(1),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -20630,7 +20649,7 @@ mod tests {
                 constraints: noop_constraints(),
                 timeout: Duration::from_millis(500),
                 archive: Some(crate::archive::ArchiveConfig::default()),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -20677,7 +20696,7 @@ mod tests {
                 constraints: noop_constraints(),
                 timeout: Duration::from_millis(500),
                 archive: Some(crate::archive::ArchiveConfig::default()),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -20731,7 +20750,7 @@ mod tests {
                     bias_dims: None,
                     confidence_gate: false,
                 }),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -20803,7 +20822,7 @@ mod tests {
                     bias_dims: None,
                     confidence_gate: false,
                 }),
-                ascended_source: AscendedSource::Hypothetical,
+                ascended_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
@@ -21236,7 +21255,7 @@ mod tests {
                             skill_budget: Some(1),
                             attribute_budget: Some(100),
                             item_pool: Some(pool_for(topology)),
-                            ascended_source: AscendedSource::Hypothetical,
+                            ascended_source: SearchSource::Hypothetical,
                             ..SearchConfig::default()
                         };
                         cfg.policy = None;

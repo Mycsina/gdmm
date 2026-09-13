@@ -542,6 +542,7 @@ pub struct EvaluationSession<'r, 'a> {
     runtime: &'r mut EvaluationRuntime<'a>,
     baseline: Build,
     current: Build,
+    current_candidate: Option<CandidateBuild>,
     policy: Option<CompiledBuildPolicy>,
     context: SessionContext,
     revisions: RevisionKey,
@@ -627,6 +628,7 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         let session = Self {
             runtime,
             current: baseline.clone(),
+            current_candidate: None,
             baseline,
             policy,
             context,
@@ -653,6 +655,12 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
     }
     pub fn baseline(&self) -> &Build {
         &self.baseline
+    }
+
+    /// The current exact physical candidate, when the session was advanced
+    /// from an owned search result.
+    pub fn current_candidate(&self) -> Option<&CandidateBuild> {
+        self.current_candidate.as_ref()
     }
     pub fn current(&self) -> &Build {
         &self.current
@@ -803,6 +811,7 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
     /// mutator. Imported rolls are a wholesale identity replacement.
     pub fn apply(&mut self, mutation: Mutation) -> Result<Invalidation, SessionError> {
         let old = self.current.clone();
+        let old_candidate = self.current_candidate.clone();
         let candidate = self.apply_to_build(old.clone(), &mutation)?;
         if candidate == old {
             return Ok(Invalidation::default());
@@ -853,6 +862,12 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
                     .map_err(SessionError::Evaluator)?;
             }
         }
+        self.current_candidate = if imported {
+            None
+        } else {
+            old_candidate
+                .and_then(|candidate| candidate.with_mutated_build(self.current.clone()).ok())
+        };
         let mut changed = Invalidation {
             ..Invalidation::default()
         };
@@ -1575,6 +1590,11 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         if let Some((_, build, _)) = outcome.builds.first() {
             self.validate_build(build)?;
             self.current = build.clone();
+            self.current_candidate = outcome
+                .candidate_builds
+                .values()
+                .find(|candidate| candidate.build == *build)
+                .cloned();
             self.commit_invalidation(Invalidation {
                 character: true,
                 gear: true,
@@ -1600,7 +1620,7 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         candidate
             .validate_source_fingerprints(expected_source_fingerprints)
             .map_err(SessionError::Evaluator)?;
-        config.ascended_source = gd_search::search::AscendedSource::Owned {
+        config.ascended_source = gd_search::search::SearchSource::Owned {
             items: candidate.owned_items.values().cloned().collect(),
             source_fingerprints: expected_source_fingerprints.clone(),
         };

@@ -1106,6 +1106,26 @@ impl Archive {
             .map(String::as_str)
     }
 
+    /// Return the exact candidate attached to this archive row. The row is
+    /// the authority for the structural build; a missing sidecar means this
+    /// is a legacy/hypothetical entry and is reported as `None`.
+    ///
+    /// This entry-oriented API keeps projection and persistence callers from
+    /// reconstructing provenance by hash and accidentally attaching it to a
+    /// different structural duplicate.
+    pub fn candidate_for_entry(
+        &self,
+        entry: &ArchiveEntry,
+    ) -> Result<Option<CandidateBuild>, String> {
+        let Some(provenance) = self.candidate_provenance(entry.hash) else {
+            return Ok(None);
+        };
+        provenance
+            .clone()
+            .into_candidate(entry.build.clone())
+            .map(Some)
+    }
+
     /// Insert a build transactionally and report its exact archive delta.
     /// Every rejection leaves the entries and indexes unchanged, including
     /// when a challenger wins its same-cell representative contest but is
