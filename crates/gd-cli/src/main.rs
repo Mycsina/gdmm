@@ -16542,30 +16542,17 @@ mod tests {
     }
 
     #[test]
-    fn imported_improve_writes_outputs_after_candidate_aware_search() {
-        let dir = std::env::temp_dir().join(format!("gdmm-improve-seam-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let save = dir.join("saved.json");
-        let archive = dir.join("front.json");
+    fn imported_improve_requires_exact_owned_source() {
         let mut input = tiny_rolled_spec();
         input["source"] = serde_json::json!({"save": "owner.gdc"});
         input["policy"] = serde_json::json!({"skills": {"frozen_to_baseline": true}});
-        run_improve(
-            input,
-            tiny_loaded_model(false),
-            2,
-            1,
-            None,
-            Some(&save),
-            Some(&archive),
-        )
-        .unwrap();
+        let error = run_improve(input, tiny_loaded_model(false), 2, 1, None, None, None)
+            .expect_err("generic imported improve must require an exact owned source");
         assert!(
-            save.exists(),
-            "imported improve must write the selected save"
+            error
+                .to_string()
+                .contains("operation improve is not supported")
         );
-        assert!(archive.exists(), "imported improve must write the front");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
