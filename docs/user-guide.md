@@ -53,7 +53,12 @@ The gear parts are `base`, `prefix`, `suffix`, `ascended`, and `relic-bonus`.
 Use `part:slot` for one slot, or `part:weapon` for Main Hand and Off Hand.
 The domain selectors `skills`, `devotions`, `attributes`, `components`,
 `augments`, `ascended`, and `gear` remain compatible with existing commands;
-masteries and rotation stay fixed by the current model.
+masteries and rotation stay fixed by the current model. A bare `weapon`
+selector does not unlock the Relic completion bonus; use `relic` or
+`relic-bonus:relic` for that slot. Slot qualifiers are valid for gear,
+components, and augments only. The saved `improve.selectors` array records the
+canonical granular selectors, and tradeoff archives retain the same list in
+their product constraints.
 
 Use `--single-objective` only when you need the older bounded single-objective
 workflow. Its `--only`, `--axes`, and `--change-cost` options remain available

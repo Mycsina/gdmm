@@ -214,6 +214,9 @@ impl MutablePart {
 pub struct OnlySelection {
     pub subsystems: BTreeSet<Subsystem>,
     pub parts: BTreeMap<MutablePart, Option<BTreeSet<Slot>>>,
+    /// Subsystems named directly by the user. `subsystems` also contains
+    /// domains derived from granular part selectors for policy dispatch.
+    explicit_subsystems: BTreeSet<Subsystem>,
 }
 
 impl OnlySelection {
@@ -223,6 +226,28 @@ impl OnlySelection {
             Some(Some(slots)) => slot.is_some_and(|slot| slots.contains(&slot)),
             None => false,
         }
+    }
+
+    /// Return a deterministic, parseable representation of the complete
+    /// granular selection. Derived subsystem entries are omitted because
+    /// their part selectors already carry the authoritative scope.
+    pub fn canonical_selectors(&self) -> Vec<String> {
+        let mut selectors = Subsystem::ALL
+            .iter()
+            .filter(|subsystem| self.explicit_subsystems.contains(subsystem))
+            .map(|subsystem| subsystem.name().to_string())
+            .collect::<Vec<_>>();
+        for (part, slots) in &self.parts {
+            match slots {
+                None => selectors.push(part.name().to_string()),
+                Some(slots) => selectors.extend(
+                    slots
+                        .iter()
+                        .map(|slot| format!("{}:{}", part.name(), slot.name())),
+                ),
+            }
+        }
+        selectors
     }
 }
 
@@ -285,6 +310,7 @@ pub fn parse_only_selectors(input: &str) -> Result<OnlySelection, String> {
             && let Some(subsystem) = Subsystem::parse(selector)
         {
             selection.subsystems.insert(subsystem);
+            selection.explicit_subsystems.insert(subsystem);
             continue;
         }
         if let Some(part) = parse_selector_part(part_name) {
@@ -295,6 +321,12 @@ pub fn parse_only_selectors(input: &str) -> Result<OnlySelection, String> {
             let slots = parse_selector_slot(slot_name).ok_or_else(|| {
                 format!("unknown --only slot {slot_name:?} in selector {selector:?}")
             })?;
+            if matches!(
+                part,
+                MutablePart::Attributes | MutablePart::Devotions | MutablePart::Skills
+            ) {
+                return Err(format!("{} cannot target an equipment slot", part.name()));
+            }
             if part == MutablePart::RelicBonus && slots != [Slot::Relic] {
                 return Err("relic-bonus can only target the relic slot".to_string());
             }
@@ -313,13 +345,13 @@ pub fn parse_only_selectors(input: &str) -> Result<OnlySelection, String> {
         {
             // A bare slot selector is shorthand for unlocking every mutable
             // gear layer in that slot (for example, `weapon`).
-            for part in [
+            let parts = [
                 MutablePart::Base,
                 MutablePart::Prefix,
                 MutablePart::Suffix,
                 MutablePart::Ascended,
-                MutablePart::RelicBonus,
-            ] {
+            ];
+            for part in parts {
                 let entry = selection
                     .parts
                     .entry(part)
@@ -328,6 +360,16 @@ pub fn parse_only_selectors(input: &str) -> Result<OnlySelection, String> {
                     continue;
                 };
                 existing.extend(slots.iter().copied());
+            }
+            if slots.contains(&Slot::Relic) {
+                let entry = selection
+                    .parts
+                    .entry(MutablePart::RelicBonus)
+                    .or_insert_with(|| Some(BTreeSet::new()));
+                let Some(existing) = entry else {
+                    continue;
+                };
+                existing.insert(Slot::Relic);
             }
             continue;
         }
@@ -2757,12 +2799,63 @@ mod tests {
             MutablePart::Prefix,
             MutablePart::Suffix,
             MutablePart::Ascended,
-            MutablePart::RelicBonus,
         ] {
             assert!(selection.has_part(part, Some(Slot::MainHand)));
             assert!(selection.has_part(part, Some(Slot::OffHand)));
             assert!(!selection.has_part(part, Some(Slot::Head)));
         }
+        assert!(!selection.has_part(MutablePart::RelicBonus, Some(Slot::MainHand)));
+        assert!(!selection.has_part(MutablePart::RelicBonus, Some(Slot::OffHand)));
+    }
+
+    #[test]
+    fn only_selector_parser_rejects_slot_qualified_non_slot_domains() {
+        for selector in [
+            "skills:Head",
+            "skill:Head",
+            "mastery:Head",
+            "attributes:Ring1",
+            "devotions:Relic",
+        ] {
+            assert!(
+                parse_only_selectors(selector).is_err(),
+                "selector should be rejected: {selector}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_selector_parser_adds_relic_bonus_only_for_bare_relic() {
+        let relic = parse_only_selectors("relic").unwrap();
+        assert!(relic.has_part(MutablePart::RelicBonus, Some(Slot::Relic)));
+        assert!(!relic.has_part(MutablePart::RelicBonus, Some(Slot::Head)));
+
+        let weapon = parse_only_selectors("weapon").unwrap();
+        assert!(!weapon.has_part(MutablePart::RelicBonus, Some(Slot::Relic)));
+    }
+
+    #[test]
+    fn only_selector_parser_canonicalizes_granular_scopes() {
+        let selection = parse_only_selectors("base:Head,component:Ring1,devotions").unwrap();
+        assert_eq!(
+            selection.canonical_selectors(),
+            vec!["devotions", "base:Head", "components:Ring 1"]
+        );
+
+        let weapon = parse_only_selectors("weapon").unwrap();
+        assert_eq!(
+            weapon.canonical_selectors(),
+            vec![
+                "base:Main Hand",
+                "base:Off Hand",
+                "prefix:Main Hand",
+                "prefix:Off Hand",
+                "suffix:Main Hand",
+                "suffix:Off Hand",
+                "ascended:Main Hand",
+                "ascended:Off Hand",
+            ]
+        );
     }
 
     #[test]

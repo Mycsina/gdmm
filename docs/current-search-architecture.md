@@ -313,13 +313,17 @@ the exact commands and results.
 `gdmm improve <spec> --only <selector>` accepts repeated or comma-separated
 selectors. Legacy domains remain available. Gear parts can be selected
 globally (`base`, `prefix`, `suffix`, `ascended`, `relic-bonus`) or narrowed
-to one slot (`prefix:Head`). The bare `weapon` selector unlocks every mutable
-gear layer for both weapon slots; `component:weapon` narrows components only.
+to one slot (`prefix:Head`). The bare `weapon` selector unlocks base, prefix,
+suffix, and Ascended for both weapon slots; the bare `relic` selector also
+unlocks the Relic completion bonus. `component:weapon` narrows components only.
 Components and augments also accept singular or plural names. Each selector
 unlocks only its named part or slots; omitted mutable parts are compiled as
 baseline freezes in the same BuildPolicy used by hypothetical and owned
-search. Masteries and rotation remain frozen because the current model has no
-mastery or rotation mutation solver.
+search. Slot qualifiers on skills, attributes, devotions, and mastery are
+rejected. Canonical granular selectors are persisted in `improve.selectors`
+and in the tradeoff archive product constraints, alongside legacy coarse
+subsystem names. Masteries and rotation remain frozen because the current
+model has no mastery or rotation mutation solver.
 
 ### M23 C1 improve workflow
 

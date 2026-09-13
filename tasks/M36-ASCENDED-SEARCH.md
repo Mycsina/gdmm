@@ -192,3 +192,15 @@ when Ascended is selected. A five-case compiled-policy matrix covers base,
 component, augment, and Ascended combinations and verifies the selected layer
 stays free while its counterpart remains frozen. The focused CLI and workspace
 gates pass after this correction.
+
+The Stage C persistence and parser correction makes the selector list
+authoritative at replay and reporting boundaries. Parsed selections retain
+explicit domains separately from derived dispatch domains and emit a stable,
+parseable canonical `part:slot` list. Improve saves write this list as
+`improve.selectors`; tradeoff saves and archive products write it under
+`improve.selectors` and `product.constraints.selectors`, while retaining
+`selected_subsystems` for compatibility. Slot-qualified skills, attributes,
+devotions, and mastery are rejected. Bare slot shorthand expands ordinary gear
+layers, with the Relic completion bonus added only for a bare `relic` selector.
+Focused model parser, metadata round-trip, and tradeoff archive tests cover the
+correction.

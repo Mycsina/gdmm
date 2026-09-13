@@ -5781,6 +5781,9 @@ fn run_improve_with_profile(
         .as_ref()
         .map_or(ImproveDispatch::Alns, choose_only_dispatch);
     let selected = selection.as_ref().map(|selection| &selection.subsystems);
+    let canonical_selectors = selection
+        .as_ref()
+        .map(|selection| selection.canonical_selectors());
     let complete_baseline = gd_model::items::SLOTS
         .iter()
         .all(|slot| *slot == gd_model::items::Slot::OffHand || build.gear.items.contains_key(slot));
@@ -6156,6 +6159,7 @@ fn run_improve_with_profile(
             apply_improve_metadata(
                 &mut output,
                 selected,
+                canonical_selectors.as_deref(),
                 candidates.first().and_then(|entry| deltas.get(&entry.hash)),
                 effective_profile,
             );
@@ -6164,7 +6168,13 @@ fn run_improve_with_profile(
         } else {
             let mut output = raw.clone();
             apply_candidate_to_spec(&mut output, &build, &target);
-            apply_improve_metadata(&mut output, selected, None, effective_profile);
+            apply_improve_metadata(
+                &mut output,
+                selected,
+                canonical_selectors.as_deref(),
+                None,
+                effective_profile,
+            );
             std::fs::write(path, serde_json::to_string_pretty(&output)?)?;
             println!(
                 "no improvement exists; saved the unchanged baseline to {}",
@@ -6347,6 +6357,9 @@ fn run_tradeoff_improve(
         .transpose()
         .map_err(anyhow::Error::msg)?;
     let selected = selection.as_ref().map(|selection| &selection.subsystems);
+    let canonical_selectors = selection
+        .as_ref()
+        .map(|selection| selection.canonical_selectors());
     let user_policy = if let Some(selection) = &selection {
         compose_only_policy(&raw, &user_policy, selection, &build)?
     } else {
@@ -6844,8 +6857,17 @@ fn run_tradeoff_improve(
             apply_candidate_to_spec(&mut output, &choice.build, &target);
             apply_improve_metadata(
                 &mut output,
-                None,
+                selected_subsystems,
+                canonical_selectors.as_deref(),
                 deltas.get(&choice.hash),
+                Some("practical"),
+            );
+        } else {
+            apply_improve_metadata(
+                &mut output,
+                selected_subsystems,
+                canonical_selectors.as_deref(),
+                None,
                 Some("practical"),
             );
         }
@@ -6869,7 +6891,7 @@ fn run_tradeoff_improve(
             raw.get("policy").cloned(),
             &deltas,
         );
-        file.product = Some(serde_json::json!({
+        let mut product = serde_json::json!({
             "kind": "damage_survival_tradeoff",
             "status": if selected.is_empty() { "no_improvement" } else { "improvement_found" },
             "preferences": ["damage", "damage-lean", "balanced", "survival-lean", "survival"],
@@ -6955,7 +6977,11 @@ fn run_tradeoff_improve(
                 "semantic_identity": gd_evaluator::hashes::semantics_identity_hash(fingerprint),
             },
             "scenario_diagnostics": diagnostics,
-        }));
+        });
+        if let Some(selectors) = &canonical_selectors {
+            product["constraints"]["selectors"] = serde_json::json!(selectors);
+        }
+        file.product = Some(product);
         gd_search::durable_io::write_json_pretty(path, &file).map_err(anyhow::Error::msg)?;
     }
     Ok(TradeoffRun {
@@ -7186,10 +7212,11 @@ fn apply_candidate_to_spec(
 fn apply_improve_metadata(
     output: &mut serde_json::Value,
     selected: Option<&std::collections::BTreeSet<gd_model::build_policy::Subsystem>>,
+    selectors: Option<&[String]>,
     delta: Option<&gd_search::delta::ActionableDelta>,
     execution_profile: Option<&str>,
 ) {
-    if selected.is_none() && delta.is_none() && execution_profile.is_none() {
+    if selected.is_none() && selectors.is_none() && delta.is_none() && execution_profile.is_none() {
         return;
     }
     let names: Vec<_> = selected
@@ -7205,6 +7232,18 @@ fn apply_improve_metadata(
         let mut improve = serde_json::Map::new();
         if selected.is_some() {
             improve.insert("subsystems".to_string(), serde_json::Value::Array(names));
+        }
+        if let Some(selectors) = selectors {
+            improve.insert(
+                "selectors".to_string(),
+                serde_json::Value::Array(
+                    selectors
+                        .iter()
+                        .cloned()
+                        .map(serde_json::Value::String)
+                        .collect(),
+                ),
+            );
         }
         if let Some(delta) = delta {
             improve.insert(
@@ -15194,6 +15233,38 @@ mod tests {
     }
 
     #[test]
+    fn improve_metadata_round_trips_canonical_granular_selectors() {
+        let selection =
+            gd_model::build_policy::parse_only_selectors("base:Head,components,devotions").unwrap();
+        let selectors = selection.canonical_selectors();
+        let mut output = serde_json::json!({"classes": [1, 2]});
+        apply_improve_metadata(
+            &mut output,
+            Some(&selection.subsystems),
+            Some(&selectors),
+            None,
+            None,
+        );
+        let round_trip: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&output).unwrap()).unwrap();
+        assert_eq!(
+            round_trip["improve"]["selectors"],
+            serde_json::json!(selectors)
+        );
+        let reparsed = gd_model::build_policy::parse_only_selectors(
+            &round_trip["improve"]["selectors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|selector| selector.as_str().unwrap())
+                .collect::<Vec<_>>()
+                .join(","),
+        )
+        .unwrap();
+        assert_eq!(reparsed, selection);
+    }
+
+    #[test]
     fn improve_only_legacy_ascended_and_granular_combo_dispatch_correctly() {
         let legacy = gd_model::build_policy::parse_only_selectors("ascended").unwrap();
         assert!(legacy.parts.is_empty());
@@ -18014,6 +18085,45 @@ mod tests {
         )
         .expect("hypothetical mutable gear does not require an item pool");
         assert!(!run.front.entries().is_empty());
+    }
+
+    #[test]
+    fn tradeoff_save_and_archive_keep_canonical_granular_selectors() {
+        let dir = std::env::temp_dir().join(format!(
+            "gdmm-tradeoff-selector-metadata-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let save = dir.join("saved.json");
+        let archive = dir.join("front.json");
+        let run = run_tradeoff_improve(
+            tiny_spec(),
+            tiny_loaded_model(false),
+            1,
+            1,
+            Some("base:Head,components"),
+            Some(&save),
+            Some(&archive),
+            Some("practical"),
+            &[],
+            &[],
+            None,
+            &[],
+            None,
+            Some(5),
+            false,
+            None,
+        )
+        .unwrap();
+        assert!(!run.front.entries().is_empty());
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&save).unwrap()).unwrap();
+        let archive: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&archive).unwrap()).unwrap();
+        let expected = serde_json::json!(["components", "base:Head"]);
+        assert_eq!(saved["improve"]["selectors"], expected);
+        assert_eq!(archive["product"]["constraints"]["selectors"], expected);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
