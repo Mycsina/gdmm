@@ -28,7 +28,7 @@
 
 use std::collections::HashMap;
 
-use crate::search::{EvalOutcome, RankKey, SearchEngine};
+use crate::search::{EvalOutcome, EvaluationStatus, RankKey, SearchEngine};
 use gd_evaluator::build::{Build, BuildResult, Evaluator};
 use gd_evaluator::delta::BuildDelta;
 use gd_evaluator::quality::BuildConstraints;
@@ -911,6 +911,7 @@ fn best_alternative_for_slot(
     let (rest_base, _, _) = gd_evaluator::build::fold_build_base(ev, &rest, cfg);
     let chosen_path = build.gear.items.get(&slot).cloned().unwrap_or_default();
     let chosen_out = EvalOutcome {
+        status: EvaluationStatus::Valid,
         result: base.clone(),
         static_dps: None,
         ensemble: None,
@@ -937,6 +938,7 @@ fn best_alternative_for_slot(
             }
             let inc = delta.evaluate_target(main_skill, target);
             let out = EvalOutcome {
+                status: EvaluationStatus::Valid,
                 result: inc,
                 static_dps: None,
                 ensemble: None,

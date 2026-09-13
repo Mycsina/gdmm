@@ -1188,6 +1188,10 @@ type TopEntry = (
 
 #[derive(Debug, Clone)]
 pub struct EvalOutcome {
+    /// Whether this outcome is a score or an explicit candidate rejection.
+    /// Rejected candidates must be handled by rank/archive callers and are
+    /// never represented as a hypothetical score.
+    pub status: EvaluationStatus,
     pub result: BuildResult,
     /// Independently evaluated static DPS for a selected static frontier axis.
     pub static_dps: Option<f32>,
@@ -1212,6 +1216,33 @@ pub struct EvalOutcome {
     /// build's gear at evaluation time and folded into the constraint
     /// report as hard violations.
     pub lock_violations: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EvaluationStatus {
+    Valid,
+    CandidateRejected(String),
+}
+
+impl EvalOutcome {
+    fn candidate_rejected(reason: impl Into<String>) -> Self {
+        Self {
+            status: EvaluationStatus::CandidateRejected(reason.into()),
+            result: BuildResult::default(),
+            static_dps: None,
+            ensemble: None,
+            execution_aggregate: None,
+            execution_floor_deficit: None,
+            survival: None,
+            farm: None,
+            hash: None,
+            lock_violations: Vec::new(),
+        }
+    }
+
+    fn is_valid(&self) -> bool {
+        matches!(self.status, EvaluationStatus::Valid)
+    }
 }
 
 /// Evaluation output retaining candidate-local provenance. Structural
@@ -1958,24 +1989,11 @@ impl<'a> SearchEngine<'a> {
         &self,
         candidate: &CandidateBuild,
     ) -> Result<CandidateEvaluation, String> {
-        candidate.validate()?;
-        if candidate.is_owned() {
-            let expected = match &self.cfg.ascended_source {
-                AscendedSource::Owned {
-                    source_fingerprints,
-                    ..
-                } => source_fingerprints,
-                AscendedSource::Hypothetical => {
-                    return Err("owned candidate requires an owned SearchConfig source".to_string());
-                }
-            };
-            candidate.validate_source_fingerprints(expected)?;
-        }
+        let outcome = self.evaluate_candidate_outcome(candidate)?;
         let mut evaluated_candidate = candidate.clone();
         if self.cfg.roll_mode == gd_model::rolls::RollMode::Imported {
             evaluated_candidate.build.rolls = candidate.roll_seeds();
         }
-        let outcome = self.eval_raw(&evaluated_candidate.build);
         let build_hash = self.ev.build_hash(&evaluated_candidate.build);
         let identity = format!("{build_hash:016x}:{}", candidate.provenance_identity());
         let identity_hash = gd_evaluator::hashes::combine(build_hash, candidate.provenance_hash());
@@ -2813,6 +2831,7 @@ impl<'a> SearchEngine<'a> {
         point: crate::archive::ArchivePoint,
         confidence_ok: bool,
     ) -> Result<crate::diverse::InsertResult, String> {
+        let (identity_hash, candidate) = self.candidate_for_admission(hash, &build)?;
         if self
             .cfg
             .diverse
@@ -2826,13 +2845,19 @@ impl<'a> SearchEngine<'a> {
             if !self.policy_is_valid(&build) {
                 return Err("candidate rejected by compiled build policy".to_string());
             }
-            let result = crate::diverse::SharedArchive::submit(shared, chain, hash, build, point);
+            let result = crate::diverse::SharedArchive::submit_candidate(
+                shared,
+                chain,
+                identity_hash,
+                candidate,
+                point,
+            );
             if matches!(
                 result,
                 Ok(crate::diverse::InsertResult::Accepted)
                     | Ok(crate::diverse::InsertResult::AcceptedEvicted)
             ) {
-                self.record_front_improvement(Some(hash));
+                self.record_front_improvement(Some(identity_hash));
             }
             return result;
         }
@@ -2840,15 +2865,19 @@ impl<'a> SearchEngine<'a> {
             return Err("candidate rejected by compiled build policy".to_string());
         }
         let (result, admission_wall_time) =
-            crate::diverse::SharedArchive::submit_with_admission_timing(
-                shared, chain, hash, build, point,
+            crate::diverse::SharedArchive::submit_candidate_with_admission_timing(
+                shared,
+                chain,
+                identity_hash,
+                candidate,
+                point,
             )?;
         self.record_stage_time("archive", admission_wall_time);
         if matches!(
             result,
             crate::diverse::InsertResult::Accepted | crate::diverse::InsertResult::AcceptedEvicted
         ) {
-            self.record_front_improvement(Some(hash));
+            self.record_front_improvement(Some(identity_hash));
         }
         Ok(result)
     }
@@ -2871,20 +2900,42 @@ impl<'a> SearchEngine<'a> {
         {
             return Ok((crate::diverse::InsertResult::Rejected, Duration::ZERO));
         }
+        let (identity_hash, candidate) = self.candidate_for_admission(hash, &build)?;
         if !self.policy_is_valid(&build) {
             return Err("candidate rejected by compiled build policy".to_string());
         }
         let (result, admission_wall_time) =
-            crate::diverse::SharedArchive::submit_with_admission_timing(
-                shared, chain, hash, build, point,
+            crate::diverse::SharedArchive::submit_candidate_with_admission_timing(
+                shared,
+                chain,
+                identity_hash,
+                candidate,
+                point,
             )?;
         if matches!(
             result,
             crate::diverse::InsertResult::Accepted | crate::diverse::InsertResult::AcceptedEvicted
         ) {
-            self.record_front_improvement(Some(hash));
+            self.record_front_improvement(Some(identity_hash));
         }
         Ok((result, admission_wall_time))
+    }
+
+    fn candidate_for_admission(
+        &self,
+        hash: u64,
+        build: &Build,
+    ) -> Result<(u64, CandidateBuild), String> {
+        let candidate = match self.candidate_for_build(build)? {
+            Some(candidate) => candidate,
+            None => CandidateBuild::new(build.clone()),
+        };
+        let identity_hash = if candidate.is_owned() {
+            gd_evaluator::hashes::combine(hash, candidate.provenance_hash())
+        } else {
+            hash
+        };
+        Ok((identity_hash, candidate))
     }
 
     fn confidence_supported_for_product(&self, build: &Build, result: &BuildResult) -> bool {
@@ -3613,16 +3664,50 @@ impl<'a> SearchEngine<'a> {
     /// physical rows before any full evaluation so candidate-local seeds are
     /// part of the build consumed by every downstream cache and rank path.
     fn eval(&self, build: &Build) -> EvalOutcome {
-        if matches!(self.cfg.ascended_source, AscendedSource::Owned { .. })
-            && let Ok(Some(candidate)) = self.candidate_for_build(build)
-        {
-            let mut scored = candidate.build.clone();
-            if self.cfg.roll_mode == gd_model::rolls::RollMode::Imported {
-                scored.rolls = candidate.roll_seeds();
+        if matches!(self.cfg.ascended_source, AscendedSource::Owned { .. }) {
+            match self.candidate_for_build(build) {
+                Ok(Some(candidate)) => {
+                    return self
+                        .evaluate_candidate_outcome(&candidate)
+                        .unwrap_or_else(|error| {
+                            EvalOutcome::candidate_rejected(format!(
+                                "owned source candidate rejected: {error}"
+                            ))
+                        });
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    return EvalOutcome::candidate_rejected(format!(
+                        "owned source candidate rejected: {error}"
+                    ));
+                }
             }
-            return self.eval_raw(&scored);
         }
         self.eval_raw(build)
+    }
+
+    fn evaluate_candidate_outcome(
+        &self,
+        candidate: &CandidateBuild,
+    ) -> Result<EvalOutcome, String> {
+        candidate.validate()?;
+        if candidate.is_owned() {
+            let expected = match &self.cfg.ascended_source {
+                AscendedSource::Owned {
+                    source_fingerprints,
+                    ..
+                } => source_fingerprints,
+                AscendedSource::Hypothetical => {
+                    return Err("owned candidate requires an owned SearchConfig source".to_string());
+                }
+            };
+            candidate.validate_source_fingerprints(expected)?;
+        }
+        let mut scored = candidate.build.clone();
+        if self.cfg.roll_mode == gd_model::rolls::RollMode::Imported {
+            scored.rolls = candidate.roll_seeds();
+        }
+        Ok(self.eval_raw(&scored))
     }
 
     fn eval_raw(&self, build: &Build) -> EvalOutcome {
@@ -3701,6 +3786,7 @@ impl<'a> SearchEngine<'a> {
                 self.cfg.rotation.as_ref(),
             );
             return EvalOutcome {
+                status: EvaluationStatus::Valid,
                 result: primary,
                 static_dps,
                 ensemble: None,
@@ -3756,6 +3842,7 @@ impl<'a> SearchEngine<'a> {
             };
             let execution = self.execution_scores(build, main_skill, &cfg);
             return EvalOutcome {
+                status: EvaluationStatus::Valid,
                 result: primary,
                 static_dps,
                 ensemble,
@@ -3831,6 +3918,7 @@ impl<'a> SearchEngine<'a> {
                     None
                 };
                 return EvalOutcome {
+                    status: EvaluationStatus::Valid,
                     result: primary,
                     static_dps: None,
                     ensemble,
@@ -3843,6 +3931,7 @@ impl<'a> SearchEngine<'a> {
                 };
             }
             return EvalOutcome {
+                status: EvaluationStatus::Valid,
                 result: results.into_iter().next().unwrap(),
                 static_dps: None,
                 ensemble: None,
@@ -3863,6 +3952,7 @@ impl<'a> SearchEngine<'a> {
         let scores =
             gd_evaluator::ensemble::EnsembleScores::compute(ecfg, &profile_dps, &profile_clear);
         EvalOutcome {
+            status: EvaluationStatus::Valid,
             result: primary.clone(),
             static_dps: None,
             ensemble: Some(scores),
@@ -4054,6 +4144,11 @@ impl<'a> SearchEngine<'a> {
         build: &Build,
         out: &EvalOutcome,
     ) -> Result<crate::archive::ArchivePoint, String> {
+        if let EvaluationStatus::CandidateRejected(reason) = &out.status {
+            return Err(format!("cannot archive rejected candidate: {reason}"));
+        }
+        let resolved_build = self.resolved_build_for_evaluation(build)?;
+        let build = &resolved_build;
         let main_skill = build
             .main_skill
             .as_deref()
@@ -4182,6 +4277,11 @@ impl<'a> SearchEngine<'a> {
         build: &Build,
         out: &EvalOutcome,
     ) -> Result<crate::archive::ArchivePoint, String> {
+        if let EvaluationStatus::CandidateRejected(reason) = &out.status {
+            return Err(format!("cannot archive rejected candidate: {reason}"));
+        }
+        let resolved_build = self.resolved_build_for_evaluation(build)?;
+        let build = &resolved_build;
         if let Some(schema) = self.cfg.frontier_schema
             && schema.axes().iter().any(|axis| {
                 matches!(
@@ -4233,6 +4333,11 @@ impl<'a> SearchEngine<'a> {
         build: &Build,
         out: &EvalOutcome,
     ) -> Result<crate::archive::ArchivePoint, String> {
+        if let EvaluationStatus::CandidateRejected(reason) = &out.status {
+            return Err(format!("cannot archive rejected candidate: {reason}"));
+        }
+        let resolved_build = self.resolved_build_for_evaluation(build)?;
+        let build = &resolved_build;
         let main_skill = build
             .main_skill
             .as_deref()
@@ -4310,6 +4415,20 @@ impl<'a> SearchEngine<'a> {
         self.with_frontier_projection(build, point, out)
     }
 
+    fn resolved_build_for_evaluation(&self, build: &Build) -> Result<Build, String> {
+        if !matches!(self.cfg.ascended_source, AscendedSource::Owned { .. }) {
+            return Ok(build.clone());
+        }
+        let Some(candidate) = self.candidate_for_build(build)? else {
+            return Ok(build.clone());
+        };
+        let mut resolved = candidate.build.clone();
+        if self.cfg.roll_mode == gd_model::rolls::RollMode::Imported {
+            resolved.rolls = candidate.roll_seeds();
+        }
+        Ok(resolved)
+    }
+
     /// The constraint report of an evaluated build: the base feasibility
     /// report plus the ensemble robustness deficits (floor, per-profile
     /// minimums, clear floor) folded in as hard violations. Whole-build
@@ -4336,6 +4455,16 @@ impl<'a> SearchEngine<'a> {
     /// The uncached body of [`constraint_report`](Self::constraint_report).
     fn constraint_report_uncached(&self, out: &EvalOutcome) -> ConstraintReport {
         let mut report = self.cfg.constraints.evaluate(&out.result);
+        if let EvaluationStatus::CandidateRejected(reason) = &out.status {
+            report.feasible = false;
+            report.violation_count = report.violation_count.saturating_add(1);
+            report.total_normalized_deficit = report.total_normalized_deficit.max(1.0);
+            report.minimum_normalized_margin = report.minimum_normalized_margin.min(-1.0);
+            report
+                .lock_violations
+                .push(format!("candidate rejected: {reason}"));
+            return report;
+        }
         report = self.execution_floor_constraint_report(out, report);
         // Gear locks fold in as hard violations (one per violated
         // fragment, deficit 1 each — the build simply lacks the piece).
@@ -4495,6 +4624,9 @@ impl<'a> SearchEngine<'a> {
     }
 
     pub(crate) fn rank(&self, out: &EvalOutcome) -> RankKey {
+        if !out.is_valid() {
+            return (0, -1_000_000.0, -1.0, f32::NEG_INFINITY);
+        }
         let report = self.constraint_report(out);
         let policy_ok = if self.effective_policy().is_none() {
             true
@@ -5367,6 +5499,7 @@ impl<'a> SearchEngine<'a> {
         }
         let hash = final_out.hash;
         let out = EvalOutcome {
+            status: EvaluationStatus::Valid,
             result: final_out.result.clone(),
             static_dps: final_out.static_dps,
             ensemble: final_out.ensemble,
@@ -5711,6 +5844,7 @@ impl<'a> SearchEngine<'a> {
                     runner_ups,
                 )| {
                     let out = EvalOutcome {
+                        status: EvaluationStatus::Valid,
                         result: res,
                         static_dps: None,
                         ensemble: ensemble.clone(),
@@ -7449,6 +7583,7 @@ impl<'a> SearchEngine<'a> {
                     runner_ups,
                 )| {
                     let out = EvalOutcome {
+                        status: EvaluationStatus::Valid,
                         result: res,
                         static_dps: None,
                         ensemble: ensemble.clone(),
@@ -12129,6 +12264,11 @@ mod tests {
             .unwrap();
         assert_eq!(matched.provenance(), candidate.provenance());
         let evaluated = engine.evaluate_candidate_once(&candidate).unwrap();
+        let routed = engine.evaluate_once(&candidate.build);
+        assert_eq!(
+            routed.result.sheet.life,
+            evaluated.outcome.result.sheet.life
+        );
         assert_eq!(evaluated.candidate.build.rolls["Ring 1"].item_seed, 0);
         assert_eq!(evaluated.candidate.provenance(), candidate.provenance());
         assert_eq!(
@@ -12163,6 +12303,21 @@ mod tests {
         assert_ne!(
             evaluated.outcome.result.sheet.life, evaluated2.outcome.result.sheet.life,
             "candidate-local seeds must affect the scored result"
+        );
+        let mut incomplete = candidate.build.clone();
+        incomplete.gear.items.insert(Slot::Head, "missing".into());
+        let rejected = engine.evaluate_once(&incomplete);
+        assert!(rejected.hash.is_none());
+        assert!(matches!(
+            &rejected.status,
+            EvaluationStatus::CandidateRejected(message)
+                if message.contains("owned source candidate rejected")
+        ));
+        assert_eq!(engine.rank(&rejected).0, 0);
+        assert!(
+            engine
+                .archive_point_for_build(&incomplete, &rejected)
+                .is_err()
         );
     }
 
@@ -13448,6 +13603,7 @@ mod tests {
     /// ensemble configured).
     fn bundle(result: BuildResult) -> EvalOutcome {
         EvalOutcome {
+            status: EvaluationStatus::Valid,
             result,
             static_dps: None,
             ensemble: None,
@@ -15850,6 +16006,7 @@ mod tests {
         assert!(outcome.survival_scores[0].is_some());
         let (_, _, final_result) = &outcome.builds[0];
         let final_eval = EvalOutcome {
+            status: EvaluationStatus::Valid,
             result: final_result.clone(),
             static_dps: None,
             ensemble: None,

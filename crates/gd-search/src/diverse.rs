@@ -77,6 +77,7 @@ use crate::archive::{
 };
 use crate::search::{DiverseScalar, Objective, SearchConfig, SearchEngine};
 use gd_evaluator::build::{Build, Evaluator};
+use gd_model::build_spec::{CandidateBuild, CandidateProvenance};
 
 /// The default number of chains: the nine canonical scalarizations.
 pub const DEFAULT_CHAINS: usize = 9;
@@ -442,6 +443,8 @@ pub struct SharedArchive {
     /// pool). Same-cell replacements and dominance removals are semantic
     /// archive mutations and never enter this history.
     pub evicted: Vec<ArchiveEntry>,
+    /// Provenance for capacity-evicted entries, keyed by their archive hash.
+    pub evicted_provenance: std::collections::HashMap<u64, CandidateProvenance>,
     pub evicted_cap: usize,
     /// The max entry count of the discovered archive (hard cap).
     pub max_entries: usize,
@@ -521,6 +524,7 @@ impl SharedArchive {
             config: config.clone(),
             archive: Archive::new_with_schema(config, schema),
             evicted: Vec::new(),
+            evicted_provenance: std::collections::HashMap::new(),
             evicted_cap,
             max_entries: max_entries.max(1),
             recent: VecDeque::new(),
@@ -551,11 +555,21 @@ impl SharedArchive {
         build: Build,
         point: ArchivePoint,
     ) -> Result<InsertResult, String> {
-        Self::submit_with_writer(
+        Self::submit_candidate(shared, chain, hash, CandidateBuild::new(build), point)
+    }
+
+    pub(crate) fn submit_candidate(
+        shared: &Arc<Mutex<Self>>,
+        chain: usize,
+        hash: u64,
+        candidate: CandidateBuild,
+        point: ArchivePoint,
+    ) -> Result<InsertResult, String> {
+        Self::submit_candidate_with_writer(
             shared,
             chain,
             hash,
-            build,
+            candidate,
             point,
             crate::durable_io::write_json_pretty,
         )
@@ -572,6 +586,22 @@ impl SharedArchive {
         build: Build,
         point: ArchivePoint,
     ) -> Result<(InsertResult, Duration), String> {
+        Self::submit_candidate_with_admission_timing(
+            shared,
+            chain,
+            hash,
+            CandidateBuild::new(build),
+            point,
+        )
+    }
+
+    pub(crate) fn submit_candidate_with_admission_timing(
+        shared: &Arc<Mutex<Self>>,
+        chain: usize,
+        hash: u64,
+        candidate: CandidateBuild,
+        point: ArchivePoint,
+    ) -> Result<(InsertResult, Duration), String> {
         let (result, admission_wall_time) = {
             let mut archive = shared
                 .lock()
@@ -580,7 +610,7 @@ impl SharedArchive {
                 return Err(error.to_string());
             }
             let started = Instant::now();
-            let result = archive.insert(chain, hash, build, point);
+            let result = archive.insert_candidate(chain, hash, candidate, point);
             (result, started.elapsed())
         };
         if result != InsertResult::Rejected {
@@ -600,6 +630,27 @@ impl SharedArchive {
     where
         F: FnOnce(&std::path::Path, &crate::archive::ArchiveFile) -> Result<(), String>,
     {
+        Self::submit_candidate_with_writer(
+            shared,
+            chain,
+            hash,
+            CandidateBuild::new(build),
+            point,
+            writer,
+        )
+    }
+
+    fn submit_candidate_with_writer<F>(
+        shared: &Arc<Mutex<Self>>,
+        chain: usize,
+        hash: u64,
+        candidate: CandidateBuild,
+        point: ArchivePoint,
+        writer: F,
+    ) -> Result<InsertResult, String>
+    where
+        F: FnOnce(&std::path::Path, &crate::archive::ArchiveFile) -> Result<(), String>,
+    {
         let result = {
             let mut archive = shared
                 .lock()
@@ -607,7 +658,7 @@ impl SharedArchive {
             if let Some(error) = archive.checkpoint_failure() {
                 return Err(error.to_string());
             }
-            archive.insert(chain, hash, build, point)
+            archive.insert_candidate(chain, hash, candidate, point)
         };
         if result != InsertResult::Rejected {
             Self::maybe_checkpoint_with_writer(shared, writer)?;
@@ -747,8 +798,18 @@ impl SharedArchive {
         build: Build,
         point: ArchivePoint,
     ) -> InsertResult {
+        self.insert_candidate(chain, hash, CandidateBuild::new(build), point)
+    }
+
+    pub(crate) fn insert_candidate(
+        &mut self,
+        chain: usize,
+        hash: u64,
+        candidate: CandidateBuild,
+        point: ArchivePoint,
+    ) -> InsertResult {
         self.attempts += 1;
-        let delta = match self.archive.insert_diagnosed(hash, build, point) {
+        let delta = match self.archive.insert_candidate(hash, candidate, point) {
             Ok(delta) => delta,
             Err(reason) => {
                 self.record_rejection(reason);
@@ -762,8 +823,13 @@ impl SharedArchive {
 
         let capacity_evicted = if self.archive.len() > self.max_entries {
             let weakest = self.weakest_entry().expect("over-cap archive is nonempty");
+            let weakest_provenance = self
+                .archive
+                .entries()
+                .get(weakest)
+                .and_then(|entry| self.archive.candidate_provenance(entry.hash).cloned());
             let entry = self.archive.remove_entry(weakest);
-            self.retain_capacity_eviction(entry.clone());
+            self.retain_capacity_eviction(entry.clone(), weakest_provenance);
             self.evictions += 1;
             Some(entry)
         } else {
@@ -820,12 +886,20 @@ impl SharedArchive {
             .map(|(idx, _)| idx)
     }
 
-    fn retain_capacity_eviction(&mut self, entry: ArchiveEntry) {
+    fn retain_capacity_eviction(
+        &mut self,
+        entry: ArchiveEntry,
+        provenance: Option<CandidateProvenance>,
+    ) {
         if self.evicted_cap == 0 {
             return;
         }
         if self.evicted.len() == self.evicted_cap {
-            self.evicted.remove(0);
+            let removed = self.evicted.remove(0);
+            self.evicted_provenance.remove(&removed.hash);
+        }
+        if let Some(provenance) = provenance {
+            self.evicted_provenance.insert(entry.hash, provenance);
         }
         self.evicted.push(entry);
     }
@@ -1018,11 +1092,13 @@ impl SharedArchive {
 
     /// View 1: the archive as the search left it (the discovered front).
     pub fn discovered(&self) -> Result<Archive, String> {
-        Archive::from_entries_with_schema(
-            self.config.clone(),
-            self.archive.schema,
-            self.archive.entries().to_vec(),
-        )
+        let mut archive = Archive::new_with_schema(self.config.clone(), self.archive.schema);
+        for entry in self.archive.entries() {
+            archive
+                .insert_candidate(entry.hash, self.candidate_for_entry(entry)?, entry.point)
+                .map_err(|reason| format!("archive reconstruction rejected {}", reason.name()))?;
+        }
+        Ok(archive)
     }
 
     /// View 2: the offline epsilon-compaction — a fresh pass over the
@@ -1039,7 +1115,30 @@ impl SharedArchive {
         // failures.
         let mut hashes = HashSet::with_capacity(entries.len());
         entries.retain(|entry| hashes.insert(entry.hash));
-        Archive::compact_from_entries(self.config.clone(), self.archive.schema, entries)
+        let mut archive = Archive::new_with_schema(self.config.clone(), self.archive.schema);
+        for entry in entries {
+            let candidate = self.candidate_for_entry(&entry)?;
+            match archive.insert_candidate(entry.hash, candidate, entry.point) {
+                Ok(_)
+                | Err(ArchiveRejection::DuplicateHash)
+                | Err(ArchiveRejection::CellRepresentative)
+                | Err(ArchiveRejection::Dominated) => {}
+                Err(reason) => {
+                    return Err(format!("archive compaction rejected {}", reason.name()));
+                }
+            }
+        }
+        Ok(archive)
+    }
+
+    fn candidate_for_entry(&self, entry: &ArchiveEntry) -> Result<CandidateBuild, String> {
+        if let Some(provenance) = self.archive.candidate_provenance(entry.hash) {
+            return provenance.clone().into_candidate(entry.build.clone());
+        }
+        if let Some(provenance) = self.evicted_provenance.get(&entry.hash) {
+            return provenance.clone().into_candidate(entry.build.clone());
+        }
+        Ok(CandidateBuild::new(entry.build.clone()))
     }
 }
 
@@ -1609,7 +1708,7 @@ fn run_chain(
             bias_dims: diverse.bias_dims,
             confidence_gate,
         }),
-        ascended_source: crate::search::AscendedSource::Hypothetical,
+        ascended_source: base.ascended_source.clone(),
     };
     let mut engine = SearchEngine::try_new(ev2, cfg)?;
     let outcome = rayon::ThreadPoolBuilder::new()
@@ -1683,6 +1782,9 @@ fn fork_evaluator<'a>(ev: &Evaluator<'a>) -> Evaluator<'a> {
 mod tests {
     use super::*;
     use crate::archive::{ArchivePoint, FrontierAxis, FrontierMetric, FrontierSchema};
+    use gd_model::build_spec::{Build, CandidateBuild};
+    use gd_model::inventory::{InventorySource, OwnedItemInstance};
+    use gd_model::items::Slot;
     use std::collections::HashMap;
 
     fn point(v: [f32; 8]) -> ArchivePoint {
@@ -1693,6 +1795,67 @@ mod tests {
         ArchiveConfig {
             epsilons: [10.0, 0.1, 10.0, 0.25, 0.1, 1.0, 10.0, 0.25],
         }
+    }
+
+    fn owned_head(id: i64) -> CandidateBuild {
+        let source = InventorySource::Gdia {
+            db_sha256: "db".into(),
+            gdia_id: id,
+        };
+        let mut build = Build::default();
+        build.gear.items.insert(Slot::Head, "head".into());
+        let row = OwnedItemInstance {
+            instance_id: source.instance_id(),
+            source,
+            position: None,
+            base_record: "head".into(),
+            prefix_record: String::new(),
+            suffix_record: String::new(),
+            modifier_record: String::new(),
+            transmute_record: String::new(),
+            component_record: String::new(),
+            relic_completion_bonus_record: String::new(),
+            augment_record: String::new(),
+            ascended_affix_record: String::new(),
+            ascended_affix_2h_record: String::new(),
+            item_seed: id as u32,
+            component_seed: 0,
+            augment_seed: 0,
+            seed_rerolls: 0,
+            affix_rerolls: 0,
+            stack_count: 1,
+        };
+        CandidateBuild::from_owned(
+            build,
+            std::collections::BTreeMap::from([(Slot::Head, row)]),
+            std::collections::BTreeMap::from([(String::from("gdia"), String::from("db"))]),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn shared_archive_candidate_checkpoint_and_compaction_keep_provenance() {
+        let mut shared = SharedArchive::new(test_config(), 8, 8, 8, None, 1, None);
+        let candidate = owned_head(1);
+        assert_eq!(
+            shared.insert_candidate(
+                0,
+                1,
+                candidate.clone(),
+                point([100.0, 100.0, 100.0, 100.0, 100.0, 1.0, 1.0, 1.0]),
+            ),
+            InsertResult::Accepted
+        );
+        let discovered = shared.discovered().unwrap();
+        assert_eq!(
+            discovered.candidate_provenance(1),
+            Some(&candidate.provenance())
+        );
+        let compacted = shared.compacted().unwrap();
+        assert_eq!(
+            compacted.candidate_provenance(1),
+            Some(&candidate.provenance())
+        );
     }
 
     #[test]

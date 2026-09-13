@@ -6714,7 +6714,7 @@ fn reset_rate_terms(q: f32, cooldown: f32, cast_time: f32) -> (f32, f32) {
     (interval.recip(), 1.0 / (1.0 - q))
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct BuildResult {
     pub sheet: Sheet,
     pub dps: f32,

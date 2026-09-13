@@ -4828,6 +4828,7 @@ fn optimize(
         );
     }
     let out = gd_search::search::EvalOutcome {
+        status: gd_search::search::EvaluationStatus::Valid,
         result: result.clone(),
         static_dps: None,
         ensemble: None,
@@ -7850,6 +7851,7 @@ fn search(
         }
         gd_evaluator::build::print_result(&vocab, result);
         let out = gd_search::search::EvalOutcome {
+            status: gd_search::search::EvaluationStatus::Valid,
             result: result.clone(),
             static_dps: None,
             ensemble: ensemble.clone(),
