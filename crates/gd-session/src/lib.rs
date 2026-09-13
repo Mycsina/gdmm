@@ -1608,18 +1608,67 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
     pub fn improve_candidate(
         &mut self,
         candidate: &CandidateBuild,
-        mut config: gd_search::search::SearchConfig,
+        config: gd_search::search::SearchConfig,
         expected_source_fingerprints: &BTreeMap<String, String>,
         options: ImproveOptions,
     ) -> Result<gd_search::search::SearchOutcome, SessionError> {
+        let source = gd_search::search::SearchSource::Owned {
+            items: candidate.owned_items.values().cloned().collect(),
+            source_fingerprints: expected_source_fingerprints.clone(),
+        };
+        self.improve_candidate_with_source(
+            candidate,
+            config,
+            source,
+            expected_source_fingerprints,
+            options,
+        )
+    }
+
+    /// Run improve from an exact candidate against a complete owned source
+    /// snapshot. The convenience [`Self::improve_candidate`] method uses the
+    /// candidate rows as its source; stash improve callers should use this
+    /// method so alternative physical rows remain searchable.
+    pub fn improve_candidate_with_source(
+        &mut self,
+        candidate: &CandidateBuild,
+        mut config: gd_search::search::SearchConfig,
+        source: gd_search::search::SearchSource,
+        expected_source_fingerprints: &BTreeMap<String, String>,
+        options: ImproveOptions,
+    ) -> Result<gd_search::search::SearchOutcome, SessionError> {
+        if candidate.build != self.current {
+            return Err(SessionError::OperationMismatch {
+                field: "candidate_build",
+            });
+        }
         candidate.validate().map_err(SessionError::Evaluator)?;
         candidate
             .validate_source_fingerprints(expected_source_fingerprints)
             .map_err(SessionError::Evaluator)?;
-        config.search_source = gd_search::search::SearchSource::Owned {
-            items: candidate.owned_items.values().cloned().collect(),
-            source_fingerprints: expected_source_fingerprints.clone(),
+        let gd_search::search::SearchSource::Owned {
+            items,
+            source_fingerprints,
+        } = &source
+        else {
+            return Err(SessionError::Evaluator(
+                "candidate improve requires an owned SearchSource snapshot".into(),
+            ));
         };
+        if source_fingerprints != expected_source_fingerprints {
+            return Err(SessionError::Evaluator(
+                "owned SearchSource fingerprints do not match loaded source".into(),
+            ));
+        }
+        for candidate_item in candidate.owned_items.values() {
+            if !items.iter().any(|item| item == candidate_item) {
+                return Err(SessionError::Evaluator(format!(
+                    "owned SearchSource is missing candidate instance {}",
+                    candidate_item.instance_id
+                )));
+            }
+        }
+        config.search_source = source;
         config.initial_candidate = Some(candidate.clone());
         self.improve_with_options(config, options)
     }
@@ -3105,10 +3154,42 @@ mod tests {
             BTreeMap::from([(String::from("gdia"), String::from("session-source"))]),
         )
         .unwrap();
+        let mut mismatched = candidate.clone();
+        mismatched.build.level += 1;
+        assert!(matches!(
+            session.improve_candidate(
+                &mismatched,
+                gd_search::search::SearchConfig::default(),
+                &BTreeMap::from([(String::from("gdia"), String::from("session-source"))]),
+                ImproveOptions::default(),
+            ),
+            Err(SessionError::OperationMismatch {
+                field: "candidate_build"
+            })
+        ));
+        let source_snapshot = gd_search::search::SearchSource::Owned {
+            items: {
+                let mut items = candidate.owned_items.values().cloned().collect::<Vec<_>>();
+                let mut alternate = items[0].clone();
+                alternate.source = InventorySource::Gdia {
+                    db_sha256: "session-source".into(),
+                    gdia_id: 18,
+                };
+                alternate.instance_id = alternate.source.instance_id();
+                alternate.item_seed += 1;
+                items.push(alternate);
+                items
+            },
+            source_fingerprints: BTreeMap::from([(
+                String::from("gdia"),
+                String::from("session-source"),
+            )]),
+        };
         let outcome = session
-            .improve_candidate(
+            .improve_candidate_with_source(
                 &candidate,
                 config,
+                source_snapshot,
                 &BTreeMap::from([(String::from("gdia"), String::from("session-source"))]),
                 ImproveOptions::default(),
             )
@@ -3120,8 +3201,8 @@ mod tests {
             .and_then(Option::as_ref)
             .expect("improve result retains exact candidate sidecar");
         assert_eq!(
-            returned.provenance_identity(),
-            candidate.provenance_identity()
+            returned.owned_items[&Slot::Ring1].instance_id,
+            candidate.owned_items[&Slot::Ring1].instance_id
         );
         assert_eq!(
             session

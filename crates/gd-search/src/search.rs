@@ -5033,7 +5033,8 @@ impl<'a> SearchEngine<'a> {
             let Some(base) = items.items.get(base_id as usize) else {
                 continue;
             };
-            let mut candidates = BTreeSet::new();
+            let mut candidates: Vec<(String, Option<gd_model::inventory::OwnedItemInstance>)> =
+                Vec::new();
             match &self.cfg.search_source {
                 SearchSource::Hypothetical => {
                     for affix in items.prefixes.iter().chain(items.suffixes.iter()) {
@@ -5041,7 +5042,7 @@ impl<'a> SearchEngine<'a> {
                             && items::affix_ascended_tier(items, &affix.path).is_some()
                             && items::ascended_affix_allowed_on(items, &affix.path, base)
                         {
-                            candidates.insert(affix.path.clone());
+                            candidates.push((affix.path.clone(), None));
                         }
                     }
                 }
@@ -5074,27 +5075,36 @@ impl<'a> SearchEngine<'a> {
                                 base,
                             )
                         {
-                            candidates.insert(row.ascended_affix_record.clone());
+                            candidates.push((row.ascended_affix_record.clone(), Some(row.clone())));
                         }
                     }
                 }
             }
-            candidates.insert(String::new());
+            if matches!(self.cfg.search_source, SearchSource::Hypothetical) {
+                candidates.push((String::new(), None));
+            }
             let original = build.clone();
             let baseline = self.eval(&original);
             *evals += 1;
             let mut best = original;
             let mut best_rank = self.rank(&baseline);
-            for ascended in candidates {
+            for (ascended, owned_row) in candidates {
                 if Instant::now() >= deadline || self.out_of_budget() {
                     break;
                 }
+                let owned_row_present = owned_row.is_some();
                 let mut candidate = best.clone();
+                if let Some(row) = owned_row {
+                    Self::apply_owned_row(&mut candidate, *slot, &row);
+                }
                 if ascended.is_empty() {
                     candidate.gear.ascended.remove(slot);
+                    if !owned_row_present {
+                        candidate.rolls.remove(slot.name());
+                    }
                 } else if candidate.gear.ascended.get(slot) != Some(&ascended) {
                     candidate.gear.ascended.insert(*slot, ascended);
-                } else {
+                } else if !owned_row_present {
                     continue;
                 }
                 if !self.validator_is_valid(&validator, &candidate)
@@ -5115,6 +5125,9 @@ impl<'a> SearchEngine<'a> {
                 }
             }
             *build = best;
+            if matches!(self.cfg.search_source, SearchSource::Owned { .. }) {
+                self.candidate_state = self.candidate_for_build(build).ok().flatten();
+            }
         }
     }
 
@@ -12707,7 +12720,8 @@ mod tests {
     fn candidate_evaluation_carries_exact_row_and_seed_identity() {
         let mut vocab = StatVocab::new();
         let life = vocab.intern("characterLife");
-        let ring = gear_item("ring", Slot::Ring1, false);
+        let mut ring = gear_item("ring", Slot::Ring1, false);
+        ring.type_name = "Armor_Jewelry_Ring".into();
         let mut db = db_with(vec![ring], HashMap::new());
         db.items.push(gear_item("unowned-ring", Slot::Ring1, false));
         db.items[1].id = 1;
@@ -12717,6 +12731,17 @@ mod tests {
         prefix.jitter = 25.0;
         let ascended = stat_item("ascended", Slot::Ring1, vec![(life, 100.0)]);
         db.prefixes.extend([prefix, ascended]);
+        db.affix_by_path.insert("prefix".into(), (0, 0));
+        db.affix_by_path.insert("ascended".into(), (0, 1));
+        db.relic_bonus_tables
+            .insert("asc-table".into(), vec!["ascended".into()]);
+        db.ascended_tables.insert(
+            "asc-table".into(),
+            items::AscendedTableRule {
+                tier: items::AscendedTier::Regular,
+                families: vec![items::AscendedFamily::Accessory],
+            },
+        );
         let trees = vec![
             ClassTree {
                 id: 1,
@@ -12739,6 +12764,16 @@ mod tests {
         build.gear.items.insert(Slot::Ring1, "ring".into());
         build.gear.prefix.insert(Slot::Ring1, "prefix".into());
         build.gear.ascended.insert(Slot::Ring1, "ascended".into());
+        build.rolls.insert(
+            "Ring 1".into(),
+            gd_model::build_spec::SlotRollSeeds {
+                item_seed: 0,
+                component_seed: 12,
+                augment_seed: 13,
+                seed_rerolls: 0,
+                affix_rerolls: 0,
+            },
+        );
         let source = InventorySource::Gdia {
             db_sha256: "db".into(),
             gdia_id: 7,
@@ -12783,16 +12818,17 @@ mod tests {
         let mut cfg = SearchConfig {
             classes: [1, 2],
             roll_mode: gd_model::rolls::RollMode::Imported,
+            objective: Objective::Survival(gd_survival::SurvivalConfig::default()),
             constraints: crate::bench::loose_constraints(),
             search_source: SearchSource::Owned {
-                items: vec![row_for_cfg.clone(), row2_for_cfg.clone()],
+                items: vec![row2_for_cfg.clone(), row_for_cfg.clone()],
                 source_fingerprints: BTreeMap::from([("gdia".into(), "db".into())]),
             },
             ..SearchConfig::default()
         };
         cfg.timeout = Duration::from_secs(1);
         let sets = HashMap::new();
-        let engine = SearchEngine::new(evaluator(&trees, &vocab, &sets, &db), cfg);
+        let mut engine = SearchEngine::new(evaluator(&trees, &vocab, &sets, &db), cfg);
         assert_eq!(
             engine.build_pools(&db).items[slot_index(Slot::Ring1)],
             vec![0],
@@ -12846,6 +12882,31 @@ mod tests {
         assert_ne!(
             evaluated.outcome.result.sheet.life, evaluated2.outcome.result.sheet.life,
             "candidate-local seeds must affect the scored result"
+        );
+        let mut beam_build = candidate.build.clone();
+        let pools = engine.build_pools(&db);
+        let mut beam_evals = 0;
+        engine.gear_beam_with_addon_stage(
+            &mut beam_build,
+            &pools,
+            &mut beam_evals,
+            Instant::now() + Duration::from_secs(1),
+            None,
+        );
+        let beam_candidate = engine
+            .candidate_state
+            .as_ref()
+            .expect("owned gear beam retains exact physical provenance");
+        let expected_instance =
+            if evaluated2.outcome.result.sheet.life > evaluated.outcome.result.sheet.life {
+                &candidate2.owned_items[&Slot::Ring1].instance_id
+            } else {
+                &candidate.owned_items[&Slot::Ring1].instance_id
+            };
+        assert_eq!(
+            &beam_candidate.owned_items[&Slot::Ring1].instance_id,
+            expected_instance,
+            "gear beam selects the higher-scoring duplicate seed"
         );
         let mut incomplete = candidate.build.clone();
         incomplete.gear.items.insert(Slot::Head, "missing".into());

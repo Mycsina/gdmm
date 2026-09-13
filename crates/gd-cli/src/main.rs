@@ -6235,6 +6235,13 @@ fn run_tradeoff_improve(
             let row = source_items.iter().find(|row| {
                 row.base_record == *base
                     && !used_instance_ids.contains(&row.instance_id)
+                    && build.rolls.get(slot.name()).is_none_or(|rolls| {
+                        rolls.item_seed == row.item_seed
+                            && rolls.component_seed == row.component_seed
+                            && rolls.augment_seed == row.augment_seed
+                            && rolls.seed_rerolls == row.seed_rerolls
+                            && rolls.affix_rerolls == row.affix_rerolls
+                    })
                     && matches_layer(row.prefix_record.as_str(), build.gear.prefix.get(slot))
                     && matches_layer(row.suffix_record.as_str(), build.gear.suffix.get(slot))
                     && matches_layer(

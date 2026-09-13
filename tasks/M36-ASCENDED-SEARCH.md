@@ -137,3 +137,15 @@ distinct exact row before chains start and rejects a missing or stale physical
 baseline. Focused candidate, item-pool, CLI improve, session improve, and
 workspace check gates pass; generalized lock CLI and diverse duplicate-row
 end-to-end output remain owner evidence.
+
+The B3 follow-up closes the remaining physical identity gaps. Portfolio
+baseline admission now matches every present `Build.rolls` seed and reroll
+field before choosing an injective source row. Session improve rejects a
+candidate whose canonical build is not the current session build, and a new
+source-aware API accepts the complete owned snapshot so stash alternatives
+remain enumerable. Owned Ascended search carries full rows through its
+candidate list rather than deduplicating equal Ascended paths; a production
+gear-beam fixture proves duplicate seeded copies are scored and the selected
+instance remains attached. Focused search/session gates and workspace check
+pass. Diverse portfolio output and CLI baseline fixture evidence remain
+owner follow-up.
