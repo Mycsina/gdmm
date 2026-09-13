@@ -483,12 +483,10 @@ pub struct SearchConfig {
     /// that lose a locked piece infeasible.
     /// Empty (the default) keeps the search exactly as before.
     pub locked_items: Vec<LockSpec>,
-    /// Loot pool: when set, the per-slot gear candidate pools contain
-    /// only base records owned by the player (record paths from a pool JSON
-    /// written by `scripts/gdia-export.py`; see `crate::item_pool`). Affix
-    /// rolls, components, and augments stay unrestricted (farmable /
-    /// craftable). Lock validation becomes pool-aware and fails closed when
-    /// a lock matches no owned item. `None` keeps the full game database.
+    /// Compatibility base-path restriction for callers that cannot provide
+    /// exact physical rows. New owned searches should use `search_source` so
+    /// every mutable gear layer is constrained by the player's exact rows.
+    /// `None` keeps the full game database for hypothetical searches.
     pub item_pool: Option<std::collections::HashSet<String>>,
     /// Source universe for every mutable gear layer. Hypothetical mode
     /// derives legal leaves from each candidate base; owned mode carries
@@ -12425,9 +12423,10 @@ pub fn validate_locks(
 ///
 /// `augments`/`components` hold indices into the db's own `augments` and
 /// `components` collections (separate from `items`), filtered by each
-/// slot's applicability flags. The loot-pool restriction (`item_pool`)
-/// filters only the base-gear pools to the owned base records; components
-/// and augments are craftable and stay unrestricted.
+/// slot's applicability flags. The compatibility loot-pool restriction
+/// (`item_pool`) filters only the base-gear pools to owned base records.
+/// Exact owned rows supplied through `SearchSource::Owned` constrain the
+/// mutable layers themselves.
 fn build_pools(items: &ItemDb, item_pool: Option<&std::collections::HashSet<String>>) -> Pools {
     let mut pools = Pools {
         items: std::array::from_fn(|_| Vec::new()),

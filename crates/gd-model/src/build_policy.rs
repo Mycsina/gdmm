@@ -228,6 +228,26 @@ impl OnlySelection {
         }
     }
 
+    /// Whether a subsystem selector explicitly unlocks the complete mutable
+    /// domain represented by `part`. Granular selectors are additive, so an
+    /// explicit broad selector must continue to include every slot even when
+    /// a narrower selector for the same domain is also present.
+    pub fn has_global_part(&self, part: MutablePart) -> bool {
+        let subsystem = match part {
+            MutablePart::Base
+            | MutablePart::Prefix
+            | MutablePart::Suffix
+            | MutablePart::RelicBonus => Subsystem::Gear,
+            MutablePart::Ascended => Subsystem::Ascended,
+            MutablePart::Components => Subsystem::Components,
+            MutablePart::Augments => Subsystem::Augments,
+            MutablePart::Attributes => Subsystem::Attributes,
+            MutablePart::Devotions => Subsystem::Devotions,
+            MutablePart::Skills => Subsystem::Skills,
+        };
+        self.explicit_subsystems.contains(&subsystem)
+    }
+
     /// Return a deterministic, parseable representation of the complete
     /// granular selection. Derived subsystem entries are omitted because
     /// their part selectors already carry the authoritative scope.
@@ -751,9 +771,14 @@ pub enum CompiledRotationPolicy {
 }
 
 /// The eight baseline-relative distances used by change budgets.
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeCounts {
     pub gear_base_changes: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub ascended_changes: u32,
     pub component_changes: u32,
     pub augment_changes: u32,

@@ -3,15 +3,17 @@
 //! additionally preserves each owned copy from the JSON written by
 //! `scripts/gdia-export.py` (or any compatible list). Pool entries whose
 //! record path does not resolve in the item
-//! database are reported and dropped (an older stash against a newer ARZ);
-//! a pool that resolves to zero owned base records is a hard error, and an
+//! database are reported as unresolved (an older stash against a newer ARZ);
+//! callers can fail closed rather than silently using a partial source. A
+//! pool that resolves to zero owned base records is a hard error, and an
 //! unparseable file is a hard error too — a silent empty restriction would
 //! run the search over the full game database and report gear the player
 //! does not have.
 //!
-//! The restriction covers the per-slot candidate pools only: affixes
-//! (MI/rare rolls are farmable), components, and augments (craftable) stay
-//! fully searchable.
+//! An exact owned source constrains every mutable layer represented by each
+//! row: base, affix records and seeds, components, augments, relic bonuses,
+//! and Ascended affixes. Unresolved rows are retained in the resolution
+//! result so CLI callers can fail closed instead of silently dropping them.
 
 use gd_model::inventory::{
     INVENTORY_SCHEMA, InventoryEnvelope, InventoryMergeError, InventoryMergeReport,

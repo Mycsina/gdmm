@@ -264,7 +264,7 @@ enum Command {
         /// Minimum practical DPS as a percent of the baseline (0..=100).
         #[arg(long = "practical-dps-floor", alias = "minimum-dps-percent")]
         minimum_dps_percent: Option<f32>,
-        /// Restrict mutable gear to owned base records from this pool.
+        /// Restrict mutable gear to exact owned rows from this pool.
         #[arg(long)]
         item_pool: Option<PathBuf>,
     },
@@ -775,12 +775,9 @@ enum Command {
         /// that fails to parse is a hard error.
         #[arg(long)]
         init_build: Option<PathBuf>,
-        /// Restrict gear candidates to the base records the
-        /// player owns (the JSON written by `scripts/gdia-export.py` from a
-        /// GDIA stash). Affix rolls, components, and augments stay
-        /// unrestricted (farmable/craftable). An empty or unparseable pool
-        /// is a hard error; a gear lock whose matches all lie outside the
-        /// pool fails closed.
+        /// Restrict candidates to exact owned-item rows from a GDIA or
+        /// inventory JSON export. Every resolved mutable layer is constrained
+        /// by those rows; unresolved rows are a hard error.
         #[arg(long)]
         item_pool: Option<PathBuf>,
     },
@@ -4997,11 +4994,10 @@ fn improve(
         && (encounter.is_some()
             || !survival_floor.is_empty()
             || minimum_dps_percent.is_some()
-            || portfolio_candidate_evals.is_some()
-            || item_pool_path.is_some())
+            || portfolio_candidate_evals.is_some())
     {
         bail!(
-            "--encounter, --survival-floor, --practical-dps-floor, --portfolio-candidate-evals, and --item-pool require portfolio improve; remove --single-objective"
+            "--encounter, --survival-floor, --practical-dps-floor, and --portfolio-candidate-evals require portfolio improve; remove --single-objective"
         );
     }
     let model = load_model(game_dir)?;
@@ -5027,9 +5023,6 @@ fn improve(
         print_tradeoff_run(&run, top)?;
         return Ok(());
     }
-    if item_pool_path.is_some() {
-        bail!("--item-pool is only supported by the default tradeoff portfolio");
-    }
     let run = run_improve_with_profile(
         raw,
         model,
@@ -5044,6 +5037,7 @@ fn improve(
             change_cost,
             budget_evals: None,
             no_proc_credit,
+            item_pool_path,
         },
     )?;
     print_improve_run(&run, top)?;
@@ -5225,6 +5219,7 @@ struct ImproveOptions<'a> {
     /// disable the score-path trigger-stream proc credit (scores fall
     /// back to the pre-credit pipeline bit-for-bit).
     no_proc_credit: bool,
+    item_pool_path: Option<&'a std::path::Path>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5356,12 +5351,8 @@ fn compose_only_policy(
             };
             for (field, part) in fields {
                 if slot_policy.get(field).and_then(serde_json::Value::as_str) == Some("free")
+                    && !selection.has_global_part(part)
                     && !selection.has_part(part, Some(slot))
-                    && !(part == MutablePart::Ascended
-                        && selection
-                            .subsystems
-                            .contains(&gd_model::build_policy::Subsystem::Ascended)
-                        && !selection.parts.contains_key(&MutablePart::Ascended))
                 {
                     bail!("policy gear {field:?} for {slot_name:?} conflicts with --only");
                 }
@@ -5386,18 +5377,14 @@ fn compose_only_policy(
                 .slots
                 .entry(slot.name().to_string())
                 .or_default();
-            if !selection.has_part(MutablePart::Base, Some(*slot)) {
+            if !selection.has_global_part(MutablePart::Base)
+                && !selection.has_part(MutablePart::Base, Some(*slot))
+            {
                 // `Frozen` is a whole-slot freeze in BuildPolicy and also
                 // pins addons. Preserve independent component/augment (and
                 // relic-bonus) selectors with the narrower base state.
-                let components_global = selection
-                    .subsystems
-                    .contains(&gd_model::build_policy::Subsystem::Components)
-                    && !selection.parts.contains_key(&MutablePart::Components);
-                let augments_global = selection
-                    .subsystems
-                    .contains(&gd_model::build_policy::Subsystem::Augments)
-                    && !selection.parts.contains_key(&MutablePart::Augments);
+                let components_global = selection.has_global_part(MutablePart::Components);
+                let augments_global = selection.has_global_part(MutablePart::Augments);
                 let addons_mutable = components_global
                     || augments_global
                     || selection.has_part(MutablePart::Components, Some(*slot))
@@ -5409,21 +5396,24 @@ fn compose_only_policy(
                     SlotBaseState::Frozen
                 };
             }
-            if !selection.has_part(MutablePart::Prefix, Some(*slot)) {
+            if !selection.has_global_part(MutablePart::Prefix)
+                && !selection.has_part(MutablePart::Prefix, Some(*slot))
+            {
                 slot_policy.prefix = SlotPartState::Frozen;
             }
-            if !selection.has_part(MutablePart::Suffix, Some(*slot)) {
+            if !selection.has_global_part(MutablePart::Suffix)
+                && !selection.has_part(MutablePart::Suffix, Some(*slot))
+            {
                 slot_policy.suffix = SlotPartState::Frozen;
             }
-            let ascended_selected = selection.has_part(MutablePart::Ascended, Some(*slot))
-                || (selection
-                    .subsystems
-                    .contains(&gd_model::build_policy::Subsystem::Ascended)
-                    && !selection.parts.contains_key(&MutablePart::Ascended));
+            let ascended_selected = selection.has_global_part(MutablePart::Ascended)
+                || selection.has_part(MutablePart::Ascended, Some(*slot));
             if !ascended_selected {
                 slot_policy.ascended = SlotPartState::Frozen;
             }
-            if !selection.has_part(MutablePart::RelicBonus, Some(*slot)) {
+            if !selection.has_global_part(MutablePart::RelicBonus)
+                && !selection.has_part(MutablePart::RelicBonus, Some(*slot))
+            {
                 slot_policy.relic_bonus = SlotPartState::Frozen;
             }
         }
@@ -5432,14 +5422,8 @@ fn compose_only_policy(
     // addon policy. Explicitly anchor every omitted addon layer here so a
     // selected base/affix/Ascended layer cannot accidentally reopen it.
     for slot in gd_model::items::SLOTS {
-        let components_global = selection
-            .subsystems
-            .contains(&gd_model::build_policy::Subsystem::Components)
-            && !selection.parts.contains_key(&MutablePart::Components);
-        let augments_global = selection
-            .subsystems
-            .contains(&gd_model::build_policy::Subsystem::Augments)
-            && !selection.parts.contains_key(&MutablePart::Augments);
+        let components_global = selection.has_global_part(MutablePart::Components);
+        let augments_global = selection.has_global_part(MutablePart::Augments);
         if !(components_global || selection.has_part(MutablePart::Components, Some(*slot))) {
             policy.components.frozen.push(slot.name().to_string());
         }
@@ -5696,6 +5680,7 @@ fn run_improve(
             change_cost: &[],
             budget_evals: None,
             no_proc_credit: false,
+            item_pool_path: None,
         },
     )
 }
@@ -5720,6 +5705,7 @@ fn run_improve_with_profile(
         change_cost,
         budget_evals,
         no_proc_credit,
+        item_pool_path,
     } = options;
     if seconds == 0 {
         bail!("improve budget must be at least one second");
@@ -5815,6 +5801,59 @@ fn run_improve_with_profile(
     )
     .map_err(|error| anyhow::anyhow!("invalid top-level policy: {error}"))?;
 
+    // An owned improve uses the same exact physical source as portfolio
+    // improve. Resolve it before constructing the engine so its baseline row
+    // identity, rolls, and all mutable layers remain attached to the search.
+    let (item_pool, search_source, initial_candidate) = match item_pool_path {
+        None => (None, gd_search::search::SearchSource::Hypothetical, None),
+        Some(path) => {
+            let pool_raw = std::fs::read_to_string(path)
+                .with_context(|| format!("cannot read --item-pool {}", path.display()))?;
+            let physical = gd_search::item_pool::resolve_physical_pool(&pool_raw, &items)
+                .map_err(anyhow::Error::msg)?;
+            if physical.source_fingerprints.is_empty()
+                || physical.items.iter().any(|item| !item.is_exact_physical())
+            {
+                bail!(
+                    "--item-pool requires exact physical rows with source fingerprints; use a GDIA or inventory envelope"
+                );
+            }
+            if !physical.unresolved.is_empty() {
+                bail!(
+                    "--item-pool contains {} unresolved owned row(s); refusing a partial source",
+                    physical.unresolved.len()
+                );
+            }
+            let paths: std::collections::HashSet<_> = physical
+                .items
+                .iter()
+                .map(|item| item.base_record.clone())
+                .collect();
+            if paths.is_empty() {
+                bail!("--item-pool resolves to zero owned base records; refusing empty pool");
+            }
+            let initial_candidate = resolve_owned_baseline_candidate(
+                &build,
+                &physical.items,
+                &physical.source_fingerprints,
+            )?;
+            println!(
+                "item pool {}: {} entries, {} owned base records resolved",
+                path.display(),
+                physical.entries,
+                physical.resolved
+            );
+            (
+                Some(paths),
+                gd_search::search::SearchSource::Owned {
+                    items: physical.items,
+                    source_fingerprints: physical.source_fingerprints,
+                },
+                Some(initial_candidate),
+            )
+        }
+    };
+
     let roll_mode = if build.rolls.is_empty() {
         gd_model::rolls::RollMode::Nominal
     } else {
@@ -5895,12 +5934,12 @@ fn run_improve_with_profile(
         frontier_baseline: use_product_frontier.then_some(build.clone()),
         diverse: None,
         initial_build: Some(build.clone()),
-        initial_candidate: None,
+        initial_candidate,
         preserve_initial_build: true,
         init_budget_seconds: Some((seconds as f64 * 0.2).min(60.0)),
         locked_items: Vec::new(),
-        item_pool: None,
-        search_source: gd_search::search::SearchSource::Hypothetical,
+        item_pool,
+        search_source,
         policy: Some(policy.clone()),
         improve_subsystems: selected.as_ref().map(|set| set.iter().copied().collect()),
         optimize_replacements_only: false,
@@ -6405,17 +6444,9 @@ fn run_tradeoff_improve(
                 .map(|item| item.instance_id.clone())
                 .collect();
             instance_ids.sort();
-            if selection.as_ref().is_some_and(|selection| {
-                selection
-                    .subsystems
-                    .contains(&gd_model::build_policy::Subsystem::Ascended)
-                    || selection
-                        .parts
-                        .contains_key(&gd_model::build_policy::MutablePart::Ascended)
-            }) && (source_fingerprints.is_empty() || unresolved != 0)
-            {
+            if source_fingerprints.is_empty() || unresolved != 0 {
                 bail!(
-                    "owned Ascended search requires complete source fingerprints and zero unresolved inventory rows"
+                    "owned search requires complete source fingerprints and zero unresolved inventory rows"
                 );
             }
             let paths_set: std::collections::HashSet<_> = physical
@@ -7424,6 +7455,12 @@ fn search(
                     "--item-pool requires exact physical rows with source fingerprints; use a GDIA or inventory envelope"
                 );
             }
+            if !pool.unresolved.is_empty() {
+                bail!(
+                    "--item-pool contains {} unresolved owned row(s); refusing a partial source",
+                    pool.unresolved.len()
+                );
+            }
             let paths: std::collections::HashSet<_> = pool
                 .items
                 .iter()
@@ -7436,18 +7473,6 @@ fn search(
                 pool.resolved,
                 pool.unresolved.len()
             );
-            for skipped in pool.unresolved.iter().take(10) {
-                eprintln!(
-                    "item pool: no game-database record for {} (dropped)",
-                    skipped.base_record
-                );
-            }
-            if pool.unresolved.len() > 10 {
-                eprintln!(
-                    "item pool: ... and {} more dropped",
-                    pool.unresolved.len() - 10
-                );
-            }
             if paths.is_empty() {
                 bail!("--item-pool resolves to zero owned base records; refusing empty pool");
             }
@@ -15203,6 +15228,79 @@ mod tests {
     }
 
     #[test]
+    fn broad_and_granular_selectors_form_a_union() {
+        let baseline = gd_model::build_spec::Build {
+            classes: [1, 2],
+            main_skill: Some("skill/main".to_string()),
+            ..Default::default()
+        };
+        let model = tiny_loaded_model(false);
+        for (selector, expect_all_components, expect_all_augments) in [
+            ("components,component:Head", true, false),
+            ("augments,augment:Head", false, true),
+            ("gear,component:Head", false, false),
+            ("gear,base:Head", false, false),
+        ] {
+            let selection = gd_model::build_policy::parse_only_selectors(selector).unwrap();
+            let policy = compose_only_policy(
+                &serde_json::json!({}),
+                &gd_model::build_policy::UserPolicy::default(),
+                &selection,
+                &baseline,
+            )
+            .unwrap();
+            let compiled = gd_model::build_policy::compile(
+                &policy,
+                &gd_model::build_policy::PolicyCompile {
+                    baseline: Some(&baseline),
+                    trees: &model.trees,
+                    items: &model.items,
+                    devotions: &model.devotions,
+                },
+            )
+            .unwrap();
+            let all_components_free = gd_model::items::SLOTS
+                .iter()
+                .all(|slot| !compiled.components.frozen.contains_key(slot));
+            let all_augments_free = gd_model::items::SLOTS
+                .iter()
+                .all(|slot| !compiled.augments.frozen.contains_key(slot));
+            assert_eq!(all_components_free, expect_all_components, "{selector}");
+            assert_eq!(all_augments_free, expect_all_augments, "{selector}");
+            if selector == "gear,component:Head" {
+                assert!(
+                    !compiled
+                        .components
+                        .frozen
+                        .contains_key(&gd_model::items::Slot::Head)
+                );
+                assert!(
+                    compiled
+                        .components
+                        .frozen
+                        .contains_key(&gd_model::items::Slot::Feet)
+                );
+                assert!(
+                    compiled.gear.base.values().all(|state| matches!(
+                        state,
+                        gd_model::build_policy::CompiledSlotBase::Free
+                    ))
+                );
+            }
+            if selector == "gear,base:Head" {
+                assert!(
+                    compiled.gear.base.values().all(|state| matches!(
+                        state,
+                        gd_model::build_policy::CompiledSlotBase::Free
+                    ))
+                );
+                assert!(compiled.gear.prefix.values().all(Option::is_none));
+                assert!(compiled.gear.suffix.values().all(Option::is_none));
+            }
+        }
+    }
+
+    #[test]
     fn improve_only_accepts_repeated_cli_values() {
         let cli = parse_cli([
             "gdmm",
@@ -15571,6 +15669,7 @@ mod tests {
                 change_cost: &[],
                 budget_evals: None,
                 no_proc_credit: false,
+                item_pool_path: None,
             },
         )
         .unwrap();
@@ -15626,6 +15725,7 @@ mod tests {
                 change_cost: &overrides,
                 budget_evals: None,
                 no_proc_credit: false,
+                item_pool_path: None,
             },
         )
         .unwrap();
@@ -15713,6 +15813,7 @@ mod tests {
                 change_cost: &[],
                 budget_evals: None,
                 no_proc_credit: false,
+                item_pool_path: None,
             },
         )
         .unwrap();
@@ -16258,6 +16359,7 @@ mod tests {
                 change_cost: &[],
                 budget_evals: None,
                 no_proc_credit: false,
+                item_pool_path: None,
             },
         )
         .unwrap();
@@ -16302,6 +16404,7 @@ mod tests {
                 change_cost: &[],
                 budget_evals: None,
                 no_proc_credit: false,
+                item_pool_path: None,
             },
         )
         .unwrap();

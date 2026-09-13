@@ -1634,6 +1634,10 @@ impl Default for CandidateSourceMode {
     }
 }
 
+fn is_hypothetical_source(mode: &CandidateSourceMode) -> bool {
+    *mode == CandidateSourceMode::Hypothetical
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArchiveFile {
     pub format: String,
@@ -1695,7 +1699,7 @@ pub struct ArchiveBuildJson {
     /// Whether this row came from the hypothetical game universe or an
     /// exact owned physical source.  This is explicit so replay cannot
     /// silently treat a missing owned sidecar as a valid candidate.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_hypothetical_source")]
     pub source_mode: CandidateSourceMode,
     /// Exact physical candidate sidecar, when this entry came from an owned
     /// candidate. Legacy archives omit it and remain readable.

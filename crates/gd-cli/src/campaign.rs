@@ -247,6 +247,7 @@ fn run_cell(
             change_cost: &[],
             budget_evals: None,
             no_proc_credit: false,
+            item_pool_path: None,
         },
     )?;
     Ok(report_from_run(build, mode, config.seconds, &run))
@@ -358,6 +359,7 @@ pub(crate) fn run_ulzuin_comparison(config: &CampaignConfig) -> Result<Vec<Ulzui
                 change_cost: &[],
                 budget_evals: None,
                 no_proc_credit: false,
+                item_pool_path: None,
             },
         )?;
         let candidates = run.front.ordered_candidates();
