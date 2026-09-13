@@ -13198,6 +13198,243 @@ mod tests {
         assert_eq!(selected_score.outcome.result.sheet.life, expected_score);
     }
 
+    #[test]
+    fn hypothetical_ascended_exact_enumerates_tiers_and_respects_locks() {
+        let mut vocab = StatVocab::new();
+        let life = vocab.intern("characterLife");
+        let mut rare = gear_item("rare-ring", Slot::Ring1, false);
+        rare.classification = Classification::Rare;
+        let mut common = gear_item("common-ring", Slot::Ring2, false);
+        common.classification = Classification::Common;
+        let mut regular = gear_item("regular-amulet", Slot::Amulet, false);
+        regular.classification = Classification::Magical;
+        let mut db = db_with(vec![rare, common, regular], HashMap::new());
+        let mut tier1 = stat_item(
+            "records/prefix/ascended/tier1",
+            Slot::Ring1,
+            vec![(life, 1_000.0)],
+        );
+        tier1.reqs[0] = 100;
+        let mut tier2 = stat_item(
+            "records/prefix/ascended/tier2",
+            Slot::Ring2,
+            vec![(life, 900.0)],
+        );
+        tier2.reqs[0] = 100;
+        let mut regular_affix = stat_item(
+            "records/prefix/ascended/regular",
+            Slot::Amulet,
+            vec![(life, 800.0)],
+        );
+        regular_affix.reqs[0] = 100;
+        let mut too_high = stat_item(
+            "records/prefix/ascended/too-high",
+            Slot::Amulet,
+            vec![(life, 2_000.0)],
+        );
+        too_high.reqs[0] = 101;
+        let wrong_family = stat_item(
+            "records/prefix/ascended/wrong-family",
+            Slot::Amulet,
+            vec![(life, 2_000.0)],
+        );
+        db.prefixes = vec![tier1, tier2, regular_affix, too_high, wrong_family];
+        db.relic_bonus_tables.extend([
+            (
+                "tier1-table".into(),
+                vec!["records/prefix/ascended/tier1".into()],
+            ),
+            (
+                "tier2-table".into(),
+                vec!["records/prefix/ascended/tier2".into()],
+            ),
+            (
+                "regular-table".into(),
+                vec!["records/prefix/ascended/regular".into()],
+            ),
+            (
+                "too-high-table".into(),
+                vec!["records/prefix/ascended/too-high".into()],
+            ),
+            (
+                "wrong-family-table".into(),
+                vec!["records/prefix/ascended/wrong-family".into()],
+            ),
+        ]);
+        db.ascended_tables.extend([
+            (
+                "tier1-table".into(),
+                items::AscendedTableRule {
+                    tier: items::AscendedTier::RareEpicLegendary,
+                    families: vec![items::AscendedFamily::Accessory],
+                },
+            ),
+            (
+                "tier2-table".into(),
+                items::AscendedTableRule {
+                    tier: items::AscendedTier::Common,
+                    families: vec![items::AscendedFamily::Accessory],
+                },
+            ),
+            (
+                "regular-table".into(),
+                items::AscendedTableRule {
+                    tier: items::AscendedTier::Regular,
+                    families: vec![items::AscendedFamily::Accessory],
+                },
+            ),
+            (
+                "too-high-table".into(),
+                items::AscendedTableRule {
+                    tier: items::AscendedTier::Regular,
+                    families: vec![items::AscendedFamily::Accessory],
+                },
+            ),
+            (
+                "wrong-family-table".into(),
+                items::AscendedTableRule {
+                    tier: items::AscendedTier::Regular,
+                    families: vec![items::AscendedFamily::Armor],
+                },
+            ),
+        ]);
+        let trees = vec![
+            ClassTree {
+                id: 1,
+                name: "one".into(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+            ClassTree {
+                id: 2,
+                name: "two".into(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let mut baseline = Build {
+            level: 100,
+            classes: [1, 2],
+            ..Build::default()
+        };
+        baseline.gear.items.extend([
+            (Slot::Ring1, "rare-ring".into()),
+            (Slot::Ring2, "common-ring".into()),
+            (Slot::Amulet, "regular-amulet".into()),
+        ]);
+        let sets = HashMap::new();
+        let make_engine = |policy| {
+            let cfg = SearchConfig {
+                classes: [1, 2],
+                level: 100,
+                objective: Objective::Survival(gd_survival::SurvivalConfig::default()),
+                constraints: crate::bench::loose_constraints(),
+                policy,
+                ..SearchConfig::default()
+            };
+            SearchEngine::new(evaluator(&trees, &vocab, &sets, &db), cfg)
+        };
+        let mut unlocked = make_engine(None);
+        let mut unlocked_build = baseline.clone();
+        let mut unlocked_evals = 0;
+        unlocked.ascended_exact(
+            &mut unlocked_build,
+            &db,
+            &mut unlocked_evals,
+            Instant::now() + Duration::from_secs(1),
+        );
+        assert_eq!(
+            unlocked_evals, 12,
+            "three legal tier-local scans plus baselines"
+        );
+        assert_eq!(
+            unlocked_build.gear.ascended.get(&Slot::Ring1),
+            Some(&"records/prefix/ascended/tier1".into())
+        );
+        assert_eq!(
+            unlocked_build.gear.ascended.get(&Slot::Ring2),
+            Some(&"records/prefix/ascended/tier2".into())
+        );
+        assert_eq!(
+            unlocked_build.gear.ascended.get(&Slot::Amulet),
+            Some(&"records/prefix/ascended/tier2".into())
+        );
+        assert_eq!(
+            items::affix_ascended_tier(&db, "records/prefix/ascended/tier1"),
+            Some(items::AscendedTier::RareEpicLegendary)
+        );
+        assert_eq!(
+            items::affix_ascended_tier(&db, "records/prefix/ascended/tier2"),
+            Some(items::AscendedTier::Common)
+        );
+        assert_eq!(
+            items::affix_ascended_tier(&db, "records/prefix/ascended/regular"),
+            Some(items::AscendedTier::Regular)
+        );
+        assert!(!items::ascended_affix_allowed_on(
+            &db,
+            "records/prefix/ascended/tier1",
+            db.items
+                .iter()
+                .find(|item| item.path == "common-ring")
+                .unwrap()
+        ));
+        assert!(!items::ascended_affix_allowed_on(
+            &db,
+            "records/prefix/ascended/tier2",
+            &db.items[0]
+        ));
+        assert!(!items::ascended_affix_allowed_on(
+            &db,
+            "records/prefix/ascended/wrong-family",
+            db.items
+                .iter()
+                .find(|item| item.path == "regular-amulet")
+                .unwrap()
+        ));
+        let wrong_slot = gear_item("wrong-slot", Slot::Head, false);
+        assert!(!items::ascended_affix_allowed_on(
+            &db,
+            "records/prefix/ascended/regular",
+            &wrong_slot
+        ));
+        assert!(
+            db.prefixes
+                .iter()
+                .find(|affix| affix.path.ends_with("too-high"))
+                .unwrap()
+                .reqs[0]
+                > 100
+        );
+
+        let policy = gd_model::build_policy::CompiledBuildPolicy {
+            gear: gd_model::build_policy::CompiledGearPolicy {
+                ascended: BTreeMap::from([(Slot::Ring1, None)]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut locked = make_engine(Some(policy));
+        let mut locked_build = baseline;
+        let mut locked_evals = 0;
+        locked.ascended_exact(
+            &mut locked_build,
+            &db,
+            &mut locked_evals,
+            Instant::now() + Duration::from_secs(1),
+        );
+        assert_eq!(locked_evals, 8, "a locked Ascended slot is never touched");
+        assert!(!locked_build.gear.ascended.contains_key(&Slot::Ring1));
+        assert_eq!(
+            locked_build.gear.ascended.get(&Slot::Ring2),
+            Some(&"records/prefix/ascended/tier2".into())
+        );
+        assert_eq!(
+            locked_build.gear.ascended.get(&Slot::Amulet),
+            Some(&"records/prefix/ascended/tier2".into())
+        );
+    }
+
     fn gear_item(path: &str, slot: Slot, two_hand: bool) -> Item {
         Item {
             id: 0,

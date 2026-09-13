@@ -1783,10 +1783,12 @@ fn fork_evaluator<'a>(ev: &Evaluator<'a>) -> Evaluator<'a> {
 mod tests {
     use super::*;
     use crate::archive::{ArchivePoint, FrontierAxis, FrontierMetric, FrontierSchema};
+    use crate::search::SearchSource;
     use gd_model::build_spec::{Build, CandidateBuild};
+    use gd_model::damage::TargetProfile;
     use gd_model::inventory::{InventorySource, OwnedItemInstance};
     use gd_model::items::Slot;
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, HashMap};
 
     fn point(v: [f32; 8]) -> ArchivePoint {
         ArchivePoint::new(v)
@@ -1856,6 +1858,173 @@ mod tests {
         assert_eq!(
             compacted.candidate_provenance(1),
             Some(&candidate.provenance())
+        );
+    }
+
+    #[test]
+    fn diverse_owned_exact_source_keeps_selected_duplicate_through_output_round_trip() {
+        let inst = farm_bias_instance();
+        let items = &inst.synthetic.as_ref().expect("synthetic").items;
+        let mut build = Build {
+            level: 100,
+            classes: [1, 2],
+            main_skill: Some("main".into()),
+            ..Build::default()
+        };
+        build.gear.items.insert(Slot::Amulet, "amulet_base".into());
+        build
+            .gear
+            .prefix
+            .insert(Slot::Amulet, "records/prefix/prefix_cheap.dbr".into());
+        let row_for = |id: i64, seed: u32| OwnedItemInstance {
+            instance_id: format!("gdia:db:{id}"),
+            source: InventorySource::Gdia {
+                db_sha256: "db".into(),
+                gdia_id: id,
+            },
+            position: None,
+            base_record: "amulet_base".into(),
+            prefix_record: "records/prefix/prefix_cheap.dbr".into(),
+            suffix_record: String::new(),
+            modifier_record: String::new(),
+            transmute_record: String::new(),
+            component_record: String::new(),
+            relic_completion_bonus_record: String::new(),
+            augment_record: String::new(),
+            ascended_affix_record: String::new(),
+            ascended_affix_2h_record: String::new(),
+            item_seed: seed,
+            component_seed: 0,
+            augment_seed: 0,
+            seed_rerolls: 0,
+            affix_rerolls: 0,
+            stack_count: 1,
+        };
+        let row1 = row_for(31, 1);
+        let row2 = row_for(32, 2);
+        let candidate1 = CandidateBuild::from_owned(
+            build.clone(),
+            BTreeMap::from([(Slot::Amulet, row1.clone())]),
+            BTreeMap::from([(String::from("gdia"), String::from("db"))]),
+        )
+        .unwrap();
+        let candidate2 = CandidateBuild::from_owned(
+            build.clone(),
+            BTreeMap::from([(Slot::Amulet, row2.clone())]),
+            BTreeMap::from([(String::from("gdia"), String::from("db"))]),
+        )
+        .unwrap();
+        let mut base = inst.search_config(Duration::from_millis(100), 42, false);
+        base.budget_evals = Some(20);
+        base.roll_mode = gd_model::rolls::RollMode::Imported;
+        base.initial_candidate = Some(candidate1.clone());
+        base.search_source = SearchSource::Owned {
+            items: vec![row1, row2],
+            source_fingerprints: BTreeMap::from([(String::from("gdia"), String::from("db"))]),
+        };
+        let diverse = DiverseConfig {
+            chain_count: 1,
+            workers: 1,
+            archive: test_config(),
+            repair_interval: 0,
+            ..DiverseConfig::default()
+        };
+        let outcome = run_diverse_search(&base, &inst.evaluator(), items, &diverse)
+            .expect("bounded owned diverse search");
+        let entry = outcome
+            .compacted
+            .entries()
+            .first()
+            .expect("owned run produces an archive entry");
+        let selected = outcome
+            .compacted
+            .candidate_for_entry(entry)
+            .expect("compacted output retains the selected physical row")
+            .expect("owned provenance sidecar");
+        assert!(selected.is_owned());
+        let discovered_entry = outcome
+            .discovered
+            .entries()
+            .iter()
+            .find(|candidate_entry| candidate_entry.build == entry.build)
+            .expect("shared discovered archive retains the same build");
+        let discovered_candidate = outcome
+            .discovered
+            .candidate_for_entry(discovered_entry)
+            .expect("discovered provenance")
+            .expect("discovered owned sidecar");
+        assert_eq!(discovered_candidate.provenance(), selected.provenance());
+        assert!(matches!(
+            selected.owned_items[&Slot::Amulet].item_seed,
+            1 | 2
+        ));
+        let mut replay_ev = inst.evaluator();
+        replay_ev.roll_mode = gd_model::rolls::RollMode::Imported;
+        let mut replay_cfg = inst.search_config(Duration::ZERO, 42, false);
+        replay_cfg.roll_mode = gd_model::rolls::RollMode::Imported;
+        replay_cfg.search_source = SearchSource::Owned {
+            items: vec![
+                selected.owned_items[&Slot::Amulet].clone(),
+                row_for(31, 1),
+                row_for(32, 2),
+            ],
+            source_fingerprints: BTreeMap::from([(String::from("gdia"), String::from("db"))]),
+        };
+        let replay_engine = SearchEngine::new(replay_ev, replay_cfg);
+        let score1 = replay_engine
+            .evaluate_candidate_once(&candidate1)
+            .expect("first duplicate remains scoreable");
+        let score2 = replay_engine
+            .evaluate_candidate_once(&candidate2)
+            .expect("second duplicate remains scoreable");
+        assert_ne!(
+            score1.outcome.result.dps_total(),
+            score2.outcome.result.dps_total(),
+            "duplicate rows retain candidate-local seeded scores"
+        );
+        let replayed = replay_engine
+            .evaluate_candidate_once(&selected)
+            .expect("selected row remains scoreable");
+        let replay_point = replay_engine
+            .archive_point_for_build(&selected.build, &replayed.outcome)
+            .expect("selected result maps to an archive point");
+        assert_eq!(entry.point, replay_point);
+
+        let file = crate::archive::ArchiveFile::from_archive(
+            &outcome.compacted,
+            &TargetProfile::default(),
+            "test".into(),
+        );
+        let restored: crate::archive::ArchiveFile =
+            serde_json::from_str(&serde_json::to_string(&file).unwrap()).unwrap();
+        let source = BTreeMap::from([(String::from("gdia"), String::from("db"))]);
+        let owned_rows = restored
+            .builds
+            .iter()
+            .filter(|entry| entry.source_mode == crate::archive::CandidateSourceMode::Owned)
+            .collect::<Vec<_>>();
+        assert!(!owned_rows.is_empty());
+        assert!(owned_rows.iter().all(|entry| {
+            entry
+                .candidate_against(&source)
+                .expect("matching source")
+                .is_some()
+        }));
+        let replayed_archive = restored
+            .reconstruct_archive(&source)
+            .expect("matching source reconstruct");
+        assert_eq!(
+            replayed_archive
+                .entries()
+                .iter()
+                .filter(|entry| replayed_archive.candidate_provenance(entry.hash).is_some())
+                .count(),
+            owned_rows.len()
+        );
+        let stale = BTreeMap::from([(String::from("gdia"), String::from("stale"))]);
+        assert!(
+            restored.reconstruct_archive(&stale).is_err(),
+            "stale owned source must fail closed"
         );
     }
 
