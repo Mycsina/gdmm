@@ -149,3 +149,15 @@ gear-beam fixture proves duplicate seeded copies are scored and the selected
 instance remains attached. Focused search/session gates and workspace check
 pass. Diverse portfolio output and CLI baseline fixture evidence remain
 owner follow-up.
+
+The follow-up roll audit closes the stale-sidecar path: a mutation that only
+changes a selected slot's seed or reroll metadata drops that slot's physical
+row while preserving the new roll table for exact source re-resolution.
+Owned gear-beam choice scoring and beam trimming now use the centralized
+candidate-aware evaluator, so imported seeds affect rank before retention.
+The direct Ascended duplicate-row fixture proves both physical copies are
+evaluated, the selected instance and roll seed are retained, and the selected
+candidate's score matches its exact row. Nine model candidate tests, the
+search gear and Ascended regressions, two session imported tests, two CLI
+imported tests, formatting, workspace check, and diff checks pass. Diverse
+portfolio output and CLI baseline fixture evidence remain owner follow-up.

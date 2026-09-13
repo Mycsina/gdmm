@@ -10474,20 +10474,28 @@ impl<'a> SearchEngine<'a> {
                     }
                     eval_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     self.ev.cache.record_allocator_probe();
-                    let results = ev.score_targets_with_sets(
-                        &scratch,
-                        &[],
-                        score_build,
-                        &targets,
-                        ext,
-                        &mut eval_scratch,
-                    );
-                    let out = self.bundle_results(
-                        results,
-                        None,
-                        &score_build.gear.items,
-                        Some(score_build),
-                    );
+                    let out = if matches!(self.cfg.search_source, SearchSource::Owned { .. }) {
+                        // The static projection has no imported-roll input.
+                        // Owned rows therefore use the centralized evaluator
+                        // so each physical copy's candidate-local seeds drive
+                        // the beam rank as well as the final score.
+                        self.eval(score_build)
+                    } else {
+                        let results = ev.score_targets_with_sets(
+                            &scratch,
+                            &[],
+                            score_build,
+                            &targets,
+                            ext,
+                            &mut eval_scratch,
+                        );
+                        self.bundle_results(
+                            results,
+                            None,
+                            &score_build.gear.items,
+                            Some(score_build),
+                        )
+                    };
                     scored.push((
                         self.rank(&out),
                         *item_id,
@@ -10655,20 +10663,24 @@ impl<'a> SearchEngine<'a> {
                 .map(|st| {
                     let mut score_base = st.1.clone();
                     fold_set_tiers(&mut score_base, &st.2, self.ev.sets);
-                    let results = self.ev.score_targets_with_sets(
-                        &score_base,
-                        &[],
-                        &st.0,
-                        &targets,
-                        &st.4,
-                        &mut trim_scratch,
-                    );
-                    let rank = self.rank(&self.bundle_results(
-                        results,
-                        None,
-                        &st.0.gear.items,
-                        Some(&st.0),
-                    ));
+                    let rank = if matches!(self.cfg.search_source, SearchSource::Owned { .. }) {
+                        self.rank(&self.eval(&st.0))
+                    } else {
+                        let results = self.ev.score_targets_with_sets(
+                            &score_base,
+                            &[],
+                            &st.0,
+                            &targets,
+                            &st.4,
+                            &mut trim_scratch,
+                        );
+                        self.rank(&self.bundle_results(
+                            results,
+                            None,
+                            &st.0.gear.items,
+                            Some(&st.0),
+                        ))
+                    };
                     (rank, st)
                 })
                 .collect();
@@ -12908,6 +12920,7 @@ mod tests {
             expected_instance,
             "gear beam selects the higher-scoring duplicate seed"
         );
+
         let mut incomplete = candidate.build.clone();
         incomplete.gear.items.insert(Slot::Head, "missing".into());
         let rejected = engine.evaluate_once(&incomplete);
@@ -12923,6 +12936,147 @@ mod tests {
                 .archive_point_for_build(&incomplete, &rejected)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn owned_ascended_exact_preserves_duplicate_rows_and_seeded_score() {
+        let mut vocab = StatVocab::new();
+        let life = vocab.intern("characterLife");
+        let ring = gear_item("ring", Slot::Ring1, false);
+        let mut db = db_with(vec![ring], HashMap::new());
+        let mut prefix = stat_item("records/prefix/owned", Slot::Ring1, vec![(life, 400.0)]);
+        prefix.jitter = 25.0;
+        let mut ascended = stat_item("records/ascended/owned", Slot::Ring1, vec![(life, 100.0)]);
+        ascended.jitter = 50.0;
+        db.prefixes.extend([prefix, ascended]);
+        db.relic_bonus_tables
+            .insert("jewelry_prefix".into(), vec!["records/prefix/owned".into()]);
+        db.relic_bonus_tables
+            .insert("asc-table".into(), vec!["records/ascended/owned".into()]);
+        db.ascended_tables.insert(
+            "asc-table".into(),
+            items::AscendedTableRule {
+                tier: items::AscendedTier::Regular,
+                families: vec![items::AscendedFamily::Accessory],
+            },
+        );
+        let trees = vec![
+            ClassTree {
+                id: 1,
+                name: "one".into(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+            ClassTree {
+                id: 2,
+                name: "two".into(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let mut build = Build {
+            level: 100,
+            classes: [1, 2],
+            ..Build::default()
+        };
+        build.gear.items.insert(Slot::Ring1, "ring".into());
+        build
+            .gear
+            .prefix
+            .insert(Slot::Ring1, "records/prefix/owned".into());
+        build
+            .gear
+            .ascended
+            .insert(Slot::Ring1, "records/ascended/owned".into());
+
+        let row_for = |gdia_id: i64, seed: u32| OwnedItemInstance {
+            instance_id: format!("gdia:db:{gdia_id}"),
+            source: InventorySource::Gdia {
+                db_sha256: "db".into(),
+                gdia_id,
+            },
+            position: None,
+            base_record: "ring".into(),
+            prefix_record: "records/prefix/owned".into(),
+            suffix_record: String::new(),
+            modifier_record: String::new(),
+            transmute_record: String::new(),
+            component_record: String::new(),
+            relic_completion_bonus_record: String::new(),
+            augment_record: String::new(),
+            ascended_affix_record: "records/ascended/owned".into(),
+            ascended_affix_2h_record: String::new(),
+            item_seed: seed,
+            component_seed: 0,
+            augment_seed: 0,
+            seed_rerolls: 0,
+            affix_rerolls: 0,
+            stack_count: 1,
+        };
+        let row1 = row_for(21, 0);
+        let mut row2 = row_for(22, 1);
+        row2.affix_rerolls = 1;
+        let candidate1 = CandidateBuild::from_owned(
+            build.clone(),
+            BTreeMap::from([(Slot::Ring1, row1.clone())]),
+            BTreeMap::from([(String::from("gdia"), String::from("db"))]),
+        )
+        .unwrap();
+        let candidate2 = CandidateBuild::from_owned(
+            build.clone(),
+            BTreeMap::from([(Slot::Ring1, row2.clone())]),
+            BTreeMap::from([(String::from("gdia"), String::from("db"))]),
+        )
+        .unwrap();
+        let cfg = SearchConfig {
+            classes: [1, 2],
+            objective: Objective::Survival(gd_survival::SurvivalConfig::default()),
+            constraints: crate::bench::loose_constraints(),
+            roll_mode: gd_model::rolls::RollMode::Imported,
+            search_source: SearchSource::Owned {
+                items: vec![row2.clone(), row1.clone()],
+                source_fingerprints: BTreeMap::from([(String::from("gdia"), String::from("db"))]),
+            },
+            ..SearchConfig::default()
+        };
+        let sets = HashMap::new();
+        let mut engine = SearchEngine::new(evaluator(&trees, &vocab, &sets, &db), cfg);
+        let scored1 = engine.evaluate_candidate_once(&candidate1).unwrap();
+        let scored2 = engine.evaluate_candidate_once(&candidate2).unwrap();
+        assert_ne!(
+            scored1.outcome.result.sheet.life, scored2.outcome.result.sheet.life,
+            "duplicate Ascended rows must retain candidate-local seeded scores"
+        );
+        engine.candidate_state = Some(candidate1.clone());
+        let mut ascended_build = build;
+        let mut evals = 0;
+        engine.ascended_exact(
+            &mut ascended_build,
+            &db,
+            &mut evals,
+            Instant::now() + Duration::from_secs(1),
+        );
+        assert_eq!(evals, 3, "Ascended scan evaluates baseline and both copies");
+        let selected = engine
+            .candidate_state
+            .as_ref()
+            .expect("owned Ascended scan retains exact physical provenance");
+        let (expected, expected_score) =
+            if scored2.outcome.result.sheet.life > scored1.outcome.result.sheet.life {
+                (&row2, scored2.outcome.result.sheet.life)
+            } else {
+                (&row1, scored1.outcome.result.sheet.life)
+            };
+        assert_eq!(
+            selected.owned_items[&Slot::Ring1].instance_id,
+            expected.instance_id
+        );
+        assert_eq!(
+            selected.roll_seeds()["Ring 1"].item_seed,
+            expected.item_seed
+        );
+        let selected_score = engine.evaluate_candidate_once(selected).unwrap();
+        assert_eq!(selected_score.outcome.result.sheet.life, expected_score);
     }
 
     fn gear_item(path: &str, slot: Slot, two_hand: bool) -> Item {

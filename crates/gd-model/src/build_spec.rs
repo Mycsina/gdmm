@@ -319,20 +319,23 @@ impl CandidateBuild {
     pub fn with_mutated_build(&self, build: Build) -> Result<Self, String> {
         let mut candidate = self.clone();
         for slot in crate::items::SLOTS {
-            let gear_changed = self.build.gear.items.get(slot) != build.gear.items.get(slot)
+            let physical_gear_changed = self.build.gear.items.get(slot)
+                != build.gear.items.get(slot)
                 || self.build.gear.prefix.get(slot) != build.gear.prefix.get(slot)
                 || self.build.gear.suffix.get(slot) != build.gear.suffix.get(slot)
                 || self.build.gear.ascended.get(slot) != build.gear.ascended.get(slot)
                 || self.build.gear.component.get(slot) != build.gear.component.get(slot)
                 || self.build.gear.augment.get(slot) != build.gear.augment.get(slot)
                 || (self.build.gear.relic_bonus != build.gear.relic_bonus && *slot == Slot::Relic);
-            if gear_changed {
+            let roll_changed = self.owned_items.contains_key(slot)
+                && self.build.rolls.get(slot.name()) != build.rolls.get(slot.name());
+            if physical_gear_changed || roll_changed {
                 candidate.owned_items.remove(slot);
             }
         }
         candidate.build = build;
         for slot in crate::items::SLOTS {
-            let gear_changed = self.build.gear.items.get(slot)
+            let physical_gear_changed = self.build.gear.items.get(slot)
                 != candidate.build.gear.items.get(slot)
                 || self.build.gear.prefix.get(slot) != candidate.build.gear.prefix.get(slot)
                 || self.build.gear.suffix.get(slot) != candidate.build.gear.suffix.get(slot)
@@ -341,7 +344,7 @@ impl CandidateBuild {
                 || self.build.gear.augment.get(slot) != candidate.build.gear.augment.get(slot)
                 || (self.build.gear.relic_bonus != candidate.build.gear.relic_bonus
                     && *slot == Slot::Relic);
-            if gear_changed {
+            if physical_gear_changed {
                 candidate
                     .build
                     .rolls
@@ -726,6 +729,18 @@ mod candidate_tests {
         non_gear.attributes[0] = 1;
         let retained = candidate.with_mutated_build(non_gear).unwrap();
         assert!(retained.owned_items.contains_key(&Slot::Head));
+
+        let mut rerolled = build.clone();
+        rerolled.rolls.insert(
+            "Head".into(),
+            SlotRollSeeds {
+                item_seed: 78,
+                ..Default::default()
+            },
+        );
+        let rerolled = candidate.with_mutated_build(rerolled).unwrap();
+        assert!(rerolled.owned_items.is_empty());
+        assert_eq!(rerolled.build.rolls["Head"].item_seed, 78);
 
         let mut gear = build;
         gear.gear.items.insert(Slot::Head, "other".into());
