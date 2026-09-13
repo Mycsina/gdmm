@@ -3068,13 +3068,14 @@ impl<'a> Evaluator<'a> {
         }
         let (sig, build_hash) = self.build_sig_and_hash(build);
         let identity = self.eval_identity();
+        let roll = self.roll_cache_key(build, &identity);
         let key = crate::cache::ScoreKey {
             build: build_hash,
             combat: crate::hashes::hash_sparse(1, combat_stats),
             target: crate::hashes::hash_target(target),
             flag: false,
             proc_credit: self.cache.proc_credit_enabled(),
-            roll: identity.roll_key(),
+            roll,
             semantics: identity.semantics_key(),
         };
         let results = self
@@ -3124,13 +3125,14 @@ impl<'a> Evaluator<'a> {
         }
         let (sig, build_hash) = self.build_sig_and_hash(build);
         let identity = self.eval_identity();
+        let roll = self.roll_cache_key(build, &identity);
         let key = crate::cache::ScoreKey {
             build: build_hash,
             combat: crate::hashes::hash_sparse(1, combat_stats),
             target: crate::hashes::hash_target(target),
             flag: true,
             proc_credit: self.cache.proc_credit_enabled(),
-            roll: identity.roll_key(),
+            roll,
             semantics: identity.semantics_key(),
         };
         let results = self
@@ -3185,13 +3187,14 @@ impl<'a> Evaluator<'a> {
         }
         let (sig, build_hash) = self.build_sig_and_hash(build);
         let identity = self.eval_identity();
+        let roll = self.roll_cache_key(build, &identity);
         let key = crate::cache::ScoreKey {
             build: build_hash,
             combat: crate::hashes::hash_sparse(1, combat_stats),
             target: crate::hashes::hash_targets(targets),
             flag: true,
             proc_credit: self.cache.proc_credit_enabled(),
-            roll: identity.roll_key(),
+            roll,
             semantics: identity.semantics_key(),
         };
         let results = self
@@ -3491,18 +3494,33 @@ impl<'a> Evaluator<'a> {
         }
         let (sig, build_hash) = self.build_sig_and_hash(build);
         let identity = self.eval_identity();
+        let roll = self.roll_cache_key(build, &identity);
         let key = crate::cache::FoldKey {
             build: build_hash,
             main_skill: self.main_skill_hash(main_skill),
             target: crate::hashes::hash_targets(targets),
             cfg: self.cfg_hash(cfg),
-            roll: identity.roll_key(),
+            roll,
             semantics: identity.semantics_key(),
         };
         let results = self.cache.fold_get_or(&key, &identity, &sig, || {
             Arc::new(self.evaluate_targets_fold(build, main_skill, targets, cfg))
         });
         (*results).clone()
+    }
+
+    /// Imported candidate rows carry their seeds on the Build sidecar. Fold
+    /// and score cache keys must include those resolved rolls even when the
+    /// long-lived evaluator identity still represents the session baseline.
+    fn roll_cache_key(&self, build: &Build, identity: &crate::cache::EvalIdentity) -> u64 {
+        if self.roll_mode == gd_model::rolls::RollMode::Imported && !build.rolls.is_empty() {
+            if let Ok(rolls) =
+                gd_model::build_spec::imported_slot_rolls(self.items, self.vocab, build)
+            {
+                return crate::hashes::roll_identity_hash(self.roll_mode, &rolls);
+            }
+        }
+        identity.roll_key()
     }
 
     /// The uncached body of [`evaluate_targets`](Self::evaluate_targets):

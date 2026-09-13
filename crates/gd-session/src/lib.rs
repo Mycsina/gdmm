@@ -1249,8 +1249,12 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
     pub fn evaluate_candidate(
         &mut self,
         candidate: &CandidateBuild,
+        expected_source_fingerprints: &BTreeMap<String, String>,
     ) -> Result<BuildResult, SessionError> {
         candidate.validate().map_err(SessionError::Evaluator)?;
+        candidate
+            .validate_source_fingerprints(expected_source_fingerprints)
+            .map_err(SessionError::Evaluator)?;
         self.validate_build(&candidate.build)?;
         let original = self.runtime.evaluator.imported_slot_rolls.clone();
         if self.runtime.evaluator.roll_mode == RollMode::Imported {
@@ -1356,8 +1360,12 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         &mut self,
         name: impl Into<String>,
         candidate: &CandidateBuild,
+        expected_source_fingerprints: &BTreeMap<String, String>,
     ) -> Result<&NamedComparison, SessionError> {
         candidate.validate().map_err(SessionError::Evaluator)?;
+        candidate
+            .validate_source_fingerprints(expected_source_fingerprints)
+            .map_err(SessionError::Evaluator)?;
         let mut build = candidate.build.clone();
         if self.runtime.evaluator.roll_mode == RollMode::Imported {
             build.rolls = candidate.roll_seeds();
@@ -2940,6 +2948,46 @@ mod tests {
             assert_eq!(build_a, build_b);
             assert_complete_result_identity(result_b, result_a, "improve delegation");
         }
+    }
+
+    #[test]
+    fn candidate_session_evaluation_rejects_stale_source_fingerprint() {
+        let instance = gd_search::bench::archive_front_instance();
+        let build = Build {
+            level: instance.level,
+            classes: instance.classes,
+            mastery: [3, 0],
+            skills: gd_model::build_spec::SkillPoints {
+                points: HashMap::from([(instance.main_skill.clone(), 1)]),
+            },
+            main_skill: Some(instance.main_skill.clone()),
+            ..Build::default()
+        };
+        let mut runtime = EvaluationRuntime::new(instance.evaluator());
+        let mut session = EvaluationSession::new(
+            &mut runtime,
+            build.clone(),
+            SessionContext {
+                target: instance.target,
+                ..SessionContext::default()
+            },
+            None,
+        )
+        .unwrap();
+        let candidate = CandidateBuild {
+            build,
+            owned_items: BTreeMap::new(),
+            source_fingerprints: BTreeMap::from([(String::from("gdia"), String::from("fresh"))]),
+        };
+        let error = session
+            .evaluate_candidate(
+                &candidate,
+                &BTreeMap::from([(String::from("gdia"), String::from("stale"))]),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(error, SessionError::Evaluator(message) if message.contains("fingerprint"))
+        );
     }
 
     #[test]

@@ -1975,7 +1975,7 @@ impl<'a> SearchEngine<'a> {
         if self.cfg.roll_mode == gd_model::rolls::RollMode::Imported {
             evaluated_candidate.build.rolls = candidate.roll_seeds();
         }
-        let outcome = self.eval(&evaluated_candidate.build);
+        let outcome = self.eval_raw(&evaluated_candidate.build);
         let build_hash = self.ev.build_hash(&evaluated_candidate.build);
         let identity = format!("{build_hash:016x}:{}", candidate.provenance_identity());
         let identity_hash = gd_evaluator::hashes::combine(build_hash, candidate.provenance_hash());
@@ -3072,15 +3072,16 @@ impl<'a> SearchEngine<'a> {
     /// prove every represented gear layer came from one exact physical copy.
     /// A changed slot simply has no sidecar row; this preserves provenance for
     /// untouched slots while allowing ordinary hypothetical candidates.
-    fn candidate_for_build(&self, build: &Build) -> Option<CandidateBuild> {
+    fn candidate_for_build(&self, build: &Build) -> Result<Option<CandidateBuild>, String> {
         let AscendedSource::Owned {
             items,
             source_fingerprints,
         } = &self.cfg.ascended_source
         else {
-            return None;
+            return Ok(None);
         };
         let mut owned = BTreeMap::new();
+        let mut used_instance_ids = std::collections::BTreeSet::new();
         for slot in SLOTS {
             let base = build.gear.items.get(slot).map(String::as_str).unwrap_or("");
             if base.is_empty() {
@@ -3129,12 +3130,18 @@ impl<'a> SearchEngine<'a> {
                     && row.augment_record == augment
                     && row.ascended_affix_record == ascended
                     && row.relic_completion_bonus_record == relic_bonus
+                    && !used_instance_ids.contains(&row.instance_id)
             }) else {
-                continue;
+                return Err(format!(
+                    "owned source has no distinct physical row for {}",
+                    slot.name()
+                ));
             };
+            used_instance_ids.insert(row.instance_id.clone());
             owned.insert(*slot, row.clone());
         }
-        CandidateBuild::from_owned(build.clone(), owned, source_fingerprints.clone()).ok()
+        CandidateBuild::from_owned_complete(build.clone(), owned, source_fingerprints.clone())
+            .map(Some)
     }
 
     fn insert_valid_archive_candidate_timed(
@@ -3150,9 +3157,11 @@ impl<'a> SearchEngine<'a> {
             return (false, Duration::ZERO);
         }
         let archive_start = measure_admission.then(Instant::now);
-        let candidate = self
-            .candidate_for_build(&build)
-            .unwrap_or_else(|| CandidateBuild::new(build));
+        let candidate = match self.candidate_for_build(&build) {
+            Ok(Some(candidate)) => candidate,
+            Ok(None) => CandidateBuild::new(build),
+            Err(_) => return (false, Duration::ZERO),
+        };
         let identity_hash = if candidate.is_owned() {
             gd_evaluator::hashes::combine(hash, candidate.provenance_hash())
         } else {
@@ -3600,7 +3609,23 @@ impl<'a> SearchEngine<'a> {
     /// the action stream replaces the static per-skill rate model. The
     /// stream is deterministic per build, so the cache hash
     /// covers both arms.
+    /// Shared scoring entry. In owned mode, attach and project the exact
+    /// physical rows before any full evaluation so candidate-local seeds are
+    /// part of the build consumed by every downstream cache and rank path.
     fn eval(&self, build: &Build) -> EvalOutcome {
+        if matches!(self.cfg.ascended_source, AscendedSource::Owned { .. })
+            && let Ok(Some(candidate)) = self.candidate_for_build(build)
+        {
+            let mut scored = candidate.build.clone();
+            if self.cfg.roll_mode == gd_model::rolls::RollMode::Imported {
+                scored.rolls = candidate.roll_seeds();
+            }
+            return self.eval_raw(&scored);
+        }
+        self.eval_raw(build)
+    }
+
+    fn eval_raw(&self, build: &Build) -> EvalOutcome {
         self.evals_used
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let normalized = self
@@ -4667,7 +4692,7 @@ impl<'a> SearchEngine<'a> {
 
     fn attach_candidate_provenance(&self, outcome: &mut SearchOutcome) {
         let mut attach = |build: &Build, key: u64| {
-            let Some(candidate) = self.candidate_for_build(build) else {
+            let Ok(Some(candidate)) = self.candidate_for_build(build) else {
                 return;
             };
             if candidate.is_owned() {
@@ -4680,6 +4705,8 @@ impl<'a> SearchEngine<'a> {
             let hash = self.ev.build_hash(build);
             let key = self
                 .candidate_for_build(build)
+                .ok()
+                .flatten()
                 .filter(|candidate| candidate.is_owned())
                 .map_or(hash, |candidate| {
                     gd_evaluator::hashes::combine(hash, candidate.provenance_hash())
@@ -12021,7 +12048,14 @@ mod tests {
 
     #[test]
     fn candidate_evaluation_carries_exact_row_and_seed_identity() {
-        let db = db_with(vec![gear_item("head", Slot::Head, false)], HashMap::new());
+        let mut vocab = StatVocab::new();
+        let life = vocab.intern("characterLife");
+        let ring = gear_item("ring", Slot::Ring1, false);
+        let mut db = db_with(vec![ring], HashMap::new());
+        let mut prefix = stat_item("prefix", Slot::Ring1, vec![(life, 400.0)]);
+        prefix.jitter = 25.0;
+        let ascended = stat_item("ascended", Slot::Ring1, vec![(life, 100.0)]);
+        db.prefixes.extend([prefix, ascended]);
         let trees = vec![
             ClassTree {
                 id: 1,
@@ -12041,7 +12075,9 @@ mod tests {
             classes: [1, 2],
             ..Build::default()
         };
-        build.gear.items.insert(Slot::Head, "head".into());
+        build.gear.items.insert(Slot::Ring1, "ring".into());
+        build.gear.prefix.insert(Slot::Ring1, "prefix".into());
+        build.gear.ascended.insert(Slot::Ring1, "ascended".into());
         let source = InventorySource::Gdia {
             db_sha256: "db".into(),
             gdia_id: 7,
@@ -12050,17 +12086,17 @@ mod tests {
             instance_id: source.instance_id(),
             source,
             position: None,
-            base_record: "head".into(),
-            prefix_record: String::new(),
+            base_record: "ring".into(),
+            prefix_record: "prefix".into(),
             suffix_record: String::new(),
             modifier_record: String::new(),
             transmute_record: String::new(),
             component_record: String::new(),
             relic_completion_bonus_record: String::new(),
             augment_record: String::new(),
-            ascended_affix_record: String::new(),
+            ascended_affix_record: "ascended".into(),
             ascended_affix_2h_record: String::new(),
-            item_seed: 11,
+            item_seed: 0,
             component_seed: 12,
             augment_seed: 13,
             seed_rerolls: 0,
@@ -12070,7 +12106,7 @@ mod tests {
         let row_for_cfg = row.clone();
         let candidate = CandidateBuild::from_owned(
             build,
-            BTreeMap::from([(Slot::Head, row)]),
+            BTreeMap::from([(Slot::Ring1, row)]),
             BTreeMap::from([(String::from("gdia"), String::from("db"))]),
         )
         .unwrap();
@@ -12079,17 +12115,21 @@ mod tests {
             roll_mode: gd_model::rolls::RollMode::Imported,
             constraints: crate::bench::loose_constraints(),
             ascended_source: AscendedSource::Owned {
-                items: vec![row_for_cfg],
+                items: vec![row_for_cfg.clone()],
                 source_fingerprints: BTreeMap::from([("gdia".into(), "db".into())]),
             },
             ..SearchConfig::default()
         };
         cfg.timeout = Duration::from_secs(1);
-        let vocab = StatVocab::new();
         let sets = HashMap::new();
         let engine = SearchEngine::new(evaluator(&trees, &vocab, &sets, &db), cfg);
+        let matched = engine
+            .candidate_for_build(&candidate.build)
+            .unwrap()
+            .unwrap();
+        assert_eq!(matched.provenance(), candidate.provenance());
         let evaluated = engine.evaluate_candidate_once(&candidate).unwrap();
-        assert_eq!(evaluated.candidate.build.rolls["Head"].item_seed, 11);
+        assert_eq!(evaluated.candidate.build.rolls["Ring 1"].item_seed, 0);
         assert_eq!(evaluated.candidate.provenance(), candidate.provenance());
         assert_eq!(
             evaluated.identity_hash,
@@ -12102,6 +12142,27 @@ mod tests {
             evaluated
                 .identity
                 .contains(&candidate.provenance_identity())
+        );
+
+        let mut row2 = row_for_cfg;
+        let source2 = InventorySource::Gdia {
+            db_sha256: "db".into(),
+            gdia_id: 8,
+        };
+        row2.source = source2.clone();
+        row2.instance_id = source2.instance_id();
+        row2.item_seed = 1;
+        row2.affix_rerolls = 1;
+        let candidate2 = CandidateBuild::from_owned(
+            candidate.build.clone(),
+            BTreeMap::from([(Slot::Ring1, row2)]),
+            BTreeMap::from([(String::from("gdia"), String::from("db"))]),
+        )
+        .unwrap();
+        let evaluated2 = engine.evaluate_candidate_once(&candidate2).unwrap();
+        assert_ne!(
+            evaluated.outcome.result.sheet.life, evaluated2.outcome.result.sheet.life,
+            "candidate-local seeds must affect the scored result"
         );
     }
 

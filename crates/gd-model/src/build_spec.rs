@@ -141,6 +141,27 @@ impl CandidateBuild {
         Ok(candidate)
     }
 
+    /// Build an owned candidate for a source-constrained search. Every
+    /// equipped base slot must have one distinct physical row; callers may
+    /// use [`from_owned`] for partial provenance while transporting a
+    /// mutation, but a source-constrained score must use this complete form.
+    pub fn from_owned_complete(
+        build: Build,
+        owned_items: BTreeMap<Slot, crate::inventory::OwnedItemInstance>,
+        source_fingerprints: BTreeMap<String, String>,
+    ) -> Result<Self, String> {
+        let candidate = Self::from_owned(build.clone(), owned_items, source_fingerprints)?;
+        for slot in crate::items::SLOTS {
+            if build.gear.items.contains_key(slot) && !candidate.owned_items.contains_key(slot) {
+                return Err(format!(
+                    "owned candidate is missing a physical row for {}",
+                    slot.name()
+                ));
+            }
+        }
+        Ok(candidate)
+    }
+
     /// Validate source identity and the physical row's complete equipped
     /// layer.  Empty rows are valid for slots with no equipped base.
     pub fn validate(&self) -> Result<(), String> {
@@ -604,6 +625,42 @@ mod candidate_tests {
         )
         .unwrap_err();
         assert!(error.contains("reuses physical instance"));
+    }
+
+    #[test]
+    fn complete_owned_candidate_allocates_identical_rows_to_distinct_slots() {
+        let mut build = Build::default();
+        build.gear.items.insert(Slot::Head, "head".into());
+        build.gear.items.insert(Slot::Shoulders, "head".into());
+        let first = owned("head", 1);
+        let second = owned("head", 2);
+        let candidate = CandidateBuild::from_owned_complete(
+            build,
+            BTreeMap::from([
+                (Slot::Head, first.clone()),
+                (Slot::Shoulders, second.clone()),
+            ]),
+            BTreeMap::from([(String::from("gdia"), String::from("db"))]),
+        )
+        .unwrap();
+        assert_ne!(
+            candidate.owned_items[&Slot::Head].instance_id,
+            candidate.owned_items[&Slot::Shoulders].instance_id
+        );
+    }
+
+    #[test]
+    fn complete_owned_candidate_rejects_missing_equipped_row() {
+        let mut build = Build::default();
+        build.gear.items.insert(Slot::Head, "head".into());
+        build.gear.items.insert(Slot::Shoulders, "shoulders".into());
+        let error = CandidateBuild::from_owned_complete(
+            build,
+            BTreeMap::from([(Slot::Head, owned("head", 1))]),
+            BTreeMap::from([(String::from("gdia"), String::from("db"))]),
+        )
+        .unwrap_err();
+        assert!(error.contains("Shoulders"));
     }
 
     #[test]
