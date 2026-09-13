@@ -14216,8 +14216,8 @@ mod tests {
     }
 
     #[test]
-    fn imported_improve_returns_the_session_unsupported_operation() {
-        let error = run_improve(
+    fn imported_improve_uses_candidate_aware_session_boundary() {
+        let run = run_improve(
             tiny_rolled_spec(),
             tiny_loaded_model(false),
             1,
@@ -14226,12 +14226,8 @@ mod tests {
             None,
             None,
         )
-        .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("session operation improve is not supported")
-        );
+        .unwrap();
+        assert_eq!(run.telemetry.dispatch_path.as_deref(), Some("alns"));
     }
 
     #[test]
@@ -15524,7 +15520,7 @@ mod tests {
     }
 
     #[test]
-    fn imported_improve_rejects_before_search_and_does_not_write_outputs() {
+    fn imported_improve_writes_outputs_after_candidate_aware_search() {
         let dir = std::env::temp_dir().join(format!("gdmm-improve-seam-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let save = dir.join("saved.json");
@@ -15532,7 +15528,7 @@ mod tests {
         let mut input = tiny_rolled_spec();
         input["source"] = serde_json::json!({"save": "owner.gdc"});
         input["policy"] = serde_json::json!({"skills": {"frozen_to_baseline": true}});
-        let error = run_improve(
+        run_improve(
             input,
             tiny_loaded_model(false),
             2,
@@ -15541,17 +15537,12 @@ mod tests {
             Some(&save),
             Some(&archive),
         )
-        .unwrap_err();
+        .unwrap();
         assert!(
-            error
-                .to_string()
-                .contains("session operation improve is not supported")
+            save.exists(),
+            "imported improve must write the selected save"
         );
-        assert!(!save.exists(), "unsupported improve must not write a save");
-        assert!(
-            !archive.exists(),
-            "unsupported improve must not write an archive"
-        );
+        assert!(archive.exists(), "imported improve must write the front");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

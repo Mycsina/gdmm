@@ -12237,6 +12237,15 @@ mod tests {
             stack_count: 1,
         };
         let row_for_cfg = row.clone();
+        let mut row2_for_cfg = row_for_cfg.clone();
+        let source2 = InventorySource::Gdia {
+            db_sha256: "db".into(),
+            gdia_id: 8,
+        };
+        row2_for_cfg.source = source2.clone();
+        row2_for_cfg.instance_id = source2.instance_id();
+        row2_for_cfg.item_seed = 1;
+        row2_for_cfg.affix_rerolls = 1;
         let candidate = CandidateBuild::from_owned(
             build,
             BTreeMap::from([(Slot::Ring1, row)]),
@@ -12248,7 +12257,7 @@ mod tests {
             roll_mode: gd_model::rolls::RollMode::Imported,
             constraints: crate::bench::loose_constraints(),
             ascended_source: AscendedSource::Owned {
-                items: vec![row_for_cfg.clone()],
+                items: vec![row_for_cfg.clone(), row2_for_cfg.clone()],
                 source_fingerprints: BTreeMap::from([("gdia".into(), "db".into())]),
             },
             ..SearchConfig::default()
@@ -12282,15 +12291,7 @@ mod tests {
                 .contains(&candidate.provenance_identity())
         );
 
-        let mut row2 = row_for_cfg;
-        let source2 = InventorySource::Gdia {
-            db_sha256: "db".into(),
-            gdia_id: 8,
-        };
-        row2.source = source2.clone();
-        row2.instance_id = source2.instance_id();
-        row2.item_seed = 1;
-        row2.affix_rerolls = 1;
+        let row2 = row2_for_cfg;
         let candidate2 = CandidateBuild::from_owned(
             candidate.build.clone(),
             BTreeMap::from([(Slot::Ring1, row2)]),

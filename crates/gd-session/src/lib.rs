@@ -1546,18 +1546,13 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
     }
 
     /// Run improve with optional action-level observations forwarded from the
-    /// existing search engine. Imported improve is intentionally unsupported
-    /// until search can preserve candidate-local roll identity directly.
+    /// existing search engine. Candidate-local imported rolls are preserved by
+    /// the source-aware search evaluator.
     pub fn improve_with_options(
         &mut self,
         mut config: gd_search::search::SearchConfig,
         options: ImproveOptions,
     ) -> Result<gd_search::search::SearchOutcome, SessionError> {
-        if self.runtime.evaluator.roll_mode == RollMode::Imported {
-            return Err(SessionError::UnsupportedOperation {
-                operation: "improve",
-            });
-        }
         self.validate_search_context(&config)?;
         config.classes = self.current.classes;
         config.level = self.current.level;
@@ -1589,6 +1584,27 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
             });
         }
         Ok(outcome)
+    }
+
+    /// Run improve from an exact physical candidate. The candidate rows and
+    /// source fingerprints become the operation's owned source, so search
+    /// mutations can retain their row identity and imported roll seeds.
+    pub fn improve_candidate(
+        &mut self,
+        candidate: &CandidateBuild,
+        mut config: gd_search::search::SearchConfig,
+        expected_source_fingerprints: &BTreeMap<String, String>,
+        options: ImproveOptions,
+    ) -> Result<gd_search::search::SearchOutcome, SessionError> {
+        candidate.validate().map_err(SessionError::Evaluator)?;
+        candidate
+            .validate_source_fingerprints(expected_source_fingerprints)
+            .map_err(SessionError::Evaluator)?;
+        config.ascended_source = gd_search::search::AscendedSource::Owned {
+            items: candidate.owned_items.values().cloned().collect(),
+            source_fingerprints: expected_source_fingerprints.clone(),
+        };
+        self.improve_with_options(config, options)
     }
 
     /// Delegate discovery to the existing diverse-search operation.
@@ -2988,6 +3004,37 @@ mod tests {
         assert!(
             matches!(error, SessionError::Evaluator(message) if message.contains("fingerprint"))
         );
+    }
+
+    #[test]
+    fn imported_session_improve_uses_candidate_aware_search_boundary() {
+        let instance = gd_search::bench::archive_front_instance();
+        let build = Build {
+            level: instance.level,
+            classes: instance.classes,
+            mastery: [3, 0],
+            skills: gd_model::build_spec::SkillPoints {
+                points: HashMap::from([(instance.main_skill.clone(), 1)]),
+            },
+            main_skill: Some(instance.main_skill.clone()),
+            ..Build::default()
+        };
+        let mut runtime = EvaluationRuntime::new(instance.evaluator());
+        runtime.evaluator.roll_mode = RollMode::Imported;
+        let mut session = EvaluationSession::new(
+            &mut runtime,
+            build,
+            SessionContext {
+                target: instance.target,
+                ..SessionContext::default()
+            },
+            None,
+        )
+        .unwrap();
+        let mut config = instance.search_config(std::time::Duration::from_millis(50), 17, false);
+        config.roll_mode = RollMode::Imported;
+        config.budget_evals = Some(2);
+        assert!(session.improve(config).is_ok());
     }
 
     #[test]
