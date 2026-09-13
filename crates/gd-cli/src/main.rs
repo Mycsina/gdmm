@@ -5428,21 +5428,29 @@ fn compose_only_policy(
             }
         }
     }
-    for (part, frozen) in [
-        (MutablePart::Components, &mut policy.components.frozen),
-        (MutablePart::Augments, &mut policy.augments.frozen),
-    ] {
-        if selection.parts.contains_key(&part) {
-            frozen.extend(
-                gd_model::items::SLOTS
-                    .iter()
-                    .filter(|slot| !selection.has_part(part, Some(**slot)))
-                    .map(|slot| slot.name().to_string()),
-            );
-            frozen.sort();
-            frozen.dedup();
+    // BuildPolicy's whole-slot base freeze is deliberately independent from
+    // addon policy. Explicitly anchor every omitted addon layer here so a
+    // selected base/affix/Ascended layer cannot accidentally reopen it.
+    for slot in gd_model::items::SLOTS {
+        let components_global = selection
+            .subsystems
+            .contains(&gd_model::build_policy::Subsystem::Components)
+            && !selection.parts.contains_key(&MutablePart::Components);
+        let augments_global = selection
+            .subsystems
+            .contains(&gd_model::build_policy::Subsystem::Augments)
+            && !selection.parts.contains_key(&MutablePart::Augments);
+        if !(components_global || selection.has_part(MutablePart::Components, Some(*slot))) {
+            policy.components.frozen.push(slot.name().to_string());
+        }
+        if !(augments_global || selection.has_part(MutablePart::Augments, Some(*slot))) {
+            policy.augments.frozen.push(slot.name().to_string());
         }
     }
+    policy.components.frozen.sort();
+    policy.components.frozen.dedup();
+    policy.augments.frozen.sort();
+    policy.augments.frozen.dedup();
     Ok(policy)
 }
 
@@ -15101,6 +15109,58 @@ mod tests {
             SlotBaseState::Free
         );
         assert_eq!(weapon_policy.gear.slots["Head"].base, SlotBaseState::Frozen);
+    }
+
+    #[test]
+    fn granular_selectors_compile_selected_addon_and_freeze_its_counterpart() {
+        let baseline = gd_model::build_spec::Build {
+            classes: [1, 2],
+            main_skill: Some("skill/main".to_string()),
+            ..Default::default()
+        };
+        let model = tiny_loaded_model(false);
+        for (selector, component_frozen, augment_frozen) in [
+            ("base:Head", true, true),
+            ("base:Head,component:Head", false, true),
+            ("base:Head,augment:Head", true, false),
+            ("ascended:Head,component:Head", false, true),
+            ("ascended:Head,components", false, true),
+        ] {
+            let selection = gd_model::build_policy::parse_only_selectors(selector).unwrap();
+            let policy = compose_only_policy(
+                &serde_json::json!({}),
+                &gd_model::build_policy::UserPolicy::default(),
+                &selection,
+                &baseline,
+            )
+            .unwrap();
+            let compiled = gd_model::build_policy::compile(
+                &policy,
+                &gd_model::build_policy::PolicyCompile {
+                    baseline: Some(&baseline),
+                    trees: &model.trees,
+                    items: &model.items,
+                    devotions: &model.devotions,
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                compiled
+                    .components
+                    .frozen
+                    .contains_key(&gd_model::items::Slot::Head),
+                component_frozen,
+                "component lock mismatch for {selector}"
+            );
+            assert_eq!(
+                compiled
+                    .augments
+                    .frozen
+                    .contains_key(&gd_model::items::Slot::Head),
+                augment_frozen,
+                "augment lock mismatch for {selector}"
+            );
+        }
     }
 
     #[test]

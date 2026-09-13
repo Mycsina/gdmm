@@ -184,3 +184,11 @@ Ascended/component fixture proves the Ascended phase remains in the selected
 pipeline while non-selected slots stay frozen. README and user-guide examples
 document the syntax. Existing shared-archive provenance tests remain the
 diverse/portfolio evidence; no new live-data run is claimed here.
+
+The Stage C policy audit added an explicit per-slot addon admission pass.
+Every omitted component and augment layer is now anchored to the baseline,
+including when the base is free, when only the other addon is selected, and
+when Ascended is selected. A five-case compiled-policy matrix covers base,
+component, augment, and Ascended combinations and verifies the selected layer
+stays free while its counterpart remains frozen. The focused CLI and workspace
+gates pass after this correction.
