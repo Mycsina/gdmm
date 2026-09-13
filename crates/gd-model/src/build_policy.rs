@@ -176,6 +176,203 @@ pub fn parse_subsystems(input: &str) -> Result<BTreeSet<Subsystem>, String> {
     Ok(selected)
 }
 
+/// One independently mutable part accepted by the improve `--only` list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MutablePart {
+    Base,
+    Prefix,
+    Suffix,
+    Ascended,
+    Components,
+    Augments,
+    RelicBonus,
+    Attributes,
+    Devotions,
+    Skills,
+}
+
+impl MutablePart {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Base => "base",
+            Self::Prefix => "prefix",
+            Self::Suffix => "suffix",
+            Self::Ascended => "ascended",
+            Self::Components => "components",
+            Self::Augments => "augments",
+            Self::RelicBonus => "relic-bonus",
+            Self::Attributes => "attributes",
+            Self::Devotions => "devotions",
+            Self::Skills => "skills",
+        }
+    }
+}
+
+/// Parsed composable `--only` selectors. A slot set of `None` means every
+/// equipment slot; a present set narrows that part to those slots.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OnlySelection {
+    pub subsystems: BTreeSet<Subsystem>,
+    pub parts: BTreeMap<MutablePart, Option<BTreeSet<Slot>>>,
+}
+
+impl OnlySelection {
+    pub fn has_part(&self, part: MutablePart, slot: Option<Slot>) -> bool {
+        match self.parts.get(&part) {
+            Some(None) => true,
+            Some(Some(slots)) => slot.is_some_and(|slot| slots.contains(&slot)),
+            None => false,
+        }
+    }
+}
+
+fn parse_selector_part(name: &str) -> Option<MutablePart> {
+    match name.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+        "base" => Some(MutablePart::Base),
+        "prefix" => Some(MutablePart::Prefix),
+        "suffix" => Some(MutablePart::Suffix),
+        "ascended" => Some(MutablePart::Ascended),
+        "component" | "components" => Some(MutablePart::Components),
+        "augment" | "augments" => Some(MutablePart::Augments),
+        "relic-bonus" | "relicbonus" => Some(MutablePart::RelicBonus),
+        "attribute" | "attributes" => Some(MutablePart::Attributes),
+        "devotion" | "devotions" => Some(MutablePart::Devotions),
+        "skill" | "skills" => Some(MutablePart::Skills),
+        _ => None,
+    }
+}
+
+fn parse_selector_slot(name: &str) -> Option<Vec<Slot>> {
+    match name
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['_', '-', ' '], "")
+        .as_str()
+    {
+        "weapon" | "weapons" => Some(vec![Slot::MainHand, Slot::OffHand]),
+        "head" => Some(vec![Slot::Head]),
+        "shoulders" | "shoulder" => Some(vec![Slot::Shoulders]),
+        "chest" => Some(vec![Slot::Chest]),
+        "hands" | "hand" => Some(vec![Slot::Hands]),
+        "legs" | "leg" => Some(vec![Slot::Legs]),
+        "waist" => Some(vec![Slot::Waist]),
+        "feet" | "foot" => Some(vec![Slot::Feet]),
+        "amulet" => Some(vec![Slot::Amulet]),
+        "medal" => Some(vec![Slot::Medal]),
+        "ring1" => Some(vec![Slot::Ring1]),
+        "ring2" => Some(vec![Slot::Ring2]),
+        "mainhand" => Some(vec![Slot::MainHand]),
+        "offhand" => Some(vec![Slot::OffHand]),
+        "relic" => Some(vec![Slot::Relic]),
+        _ => None,
+    }
+}
+
+/// Parse legacy subsystem names and composable part or part:slot selectors.
+/// Repeated selectors are a union; duplicate selectors are harmless.
+pub fn parse_only_selectors(input: &str) -> Result<OnlySelection, String> {
+    if input.trim().is_empty() {
+        return Err("--only must name at least one selector".to_string());
+    }
+    let mut selection = OnlySelection::default();
+    for raw in input.split(',') {
+        let selector = raw.trim();
+        if selector.is_empty() {
+            return Err("--only contains an empty selector".to_string());
+        }
+        let (part_name, slot_name) = selector.split_once(':').unwrap_or((selector, ""));
+        if slot_name.is_empty()
+            && let Some(subsystem) = Subsystem::parse(selector)
+        {
+            selection.subsystems.insert(subsystem);
+            continue;
+        }
+        if let Some(part) = parse_selector_part(part_name) {
+            if slot_name.is_empty() {
+                selection.parts.insert(part, None);
+                continue;
+            }
+            let slots = parse_selector_slot(slot_name).ok_or_else(|| {
+                format!("unknown --only slot {slot_name:?} in selector {selector:?}")
+            })?;
+            if part == MutablePart::RelicBonus && slots != [Slot::Relic] {
+                return Err("relic-bonus can only target the relic slot".to_string());
+            }
+            let entry = selection
+                .parts
+                .entry(part)
+                .or_insert_with(|| Some(BTreeSet::new()));
+            let Some(existing) = entry else {
+                continue;
+            };
+            existing.extend(slots);
+            continue;
+        }
+        if slot_name.is_empty()
+            && let Some(slots) = parse_selector_slot(selector)
+        {
+            // A bare slot selector is shorthand for unlocking every mutable
+            // gear layer in that slot (for example, `weapon`).
+            for part in [
+                MutablePart::Base,
+                MutablePart::Prefix,
+                MutablePart::Suffix,
+                MutablePart::Ascended,
+                MutablePart::RelicBonus,
+            ] {
+                let entry = selection
+                    .parts
+                    .entry(part)
+                    .or_insert_with(|| Some(BTreeSet::new()));
+                let Some(existing) = entry else {
+                    continue;
+                };
+                existing.extend(slots.iter().copied());
+            }
+            continue;
+        }
+        let subsystem = Subsystem::parse(selector).ok_or_else(|| {
+            format!("unknown --only selector {selector:?}; expected subsystem, part, or part:slot")
+        })?;
+        selection.subsystems.insert(subsystem);
+    }
+    for part in selection.parts.keys().copied().collect::<Vec<_>>() {
+        match part {
+            MutablePart::Base
+            | MutablePart::Prefix
+            | MutablePart::Suffix
+            | MutablePart::RelicBonus => {
+                selection.subsystems.insert(Subsystem::Gear);
+            }
+            MutablePart::Ascended => {
+                // Ascended is a distinct search phase.  A qualified selector
+                // still narrows its gear slot, but must not be folded into
+                // ordinary gear dispatch or the phase would never run.
+                selection.subsystems.insert(Subsystem::Ascended);
+            }
+            MutablePart::Components => {
+                selection.subsystems.insert(Subsystem::Components);
+            }
+            MutablePart::Augments => {
+                selection.subsystems.insert(Subsystem::Augments);
+            }
+            MutablePart::Attributes => {
+                selection.subsystems.insert(Subsystem::Attributes);
+            }
+            MutablePart::Devotions => {
+                selection.subsystems.insert(Subsystem::Devotions);
+            }
+            MutablePart::Skills => {
+                selection.subsystems.insert(Subsystem::Skills);
+            }
+        }
+    }
+    if selection.subsystems.is_empty() && selection.parts.is_empty() {
+        return Err("--only must name at least one selector".to_string());
+    }
+    Ok(selection)
+}
+
 /// Build the fail-closed policy preset for selected subsystems.
 pub fn subsystem_preset(selected: &BTreeSet<Subsystem>, baseline: &Build) -> UserPolicy {
     let mut policy = UserPolicy {
@@ -2089,9 +2286,7 @@ fn compile_gear(
                     slot_policy.base,
                     SlotBaseState::BaseAndAffixesFrozen
                         | SlotBaseState::BaseAndOrdinaryAffixesFrozen
-                ) || slot_policy.prefix == SlotPartState::Frozen
-                    || slot_policy.suffix == SlotPartState::Frozen
-                {
+                ) {
                     frozen_prefix.insert(slot, baseline.gear.prefix.get(&slot).cloned());
                     frozen_suffix.insert(slot, baseline.gear.suffix.get(&slot).cloned());
                     if slot_policy.base == SlotBaseState::BaseAndAffixesFrozen
@@ -2521,6 +2716,53 @@ mod tests {
                 .contains("duplicate")
         );
         assert!(parse_subsystems("loot").unwrap_err().contains("unknown"));
+    }
+
+    #[test]
+    fn only_selector_parser_unions_parts_and_slot_groups() {
+        let selection = parse_only_selectors(
+            "base:head,prefix:weapon,ascended:Head,component:Ring1,augment:weapon,devotions,base:chest",
+        )
+        .unwrap();
+        assert!(selection.subsystems.contains(&Subsystem::Gear));
+        assert!(selection.subsystems.contains(&Subsystem::Ascended));
+        assert!(selection.subsystems.contains(&Subsystem::Components));
+        assert!(selection.subsystems.contains(&Subsystem::Augments));
+        assert!(selection.subsystems.contains(&Subsystem::Devotions));
+        assert!(selection.has_part(MutablePart::Base, Some(Slot::Head)));
+        assert!(selection.has_part(MutablePart::Base, Some(Slot::Chest)));
+        assert!(selection.has_part(MutablePart::Prefix, Some(Slot::MainHand)));
+        assert!(selection.has_part(MutablePart::Prefix, Some(Slot::OffHand)));
+        assert!(!selection.has_part(MutablePart::Prefix, Some(Slot::Head)));
+        assert!(selection.has_part(MutablePart::Augments, Some(Slot::MainHand)));
+        assert!(selection.has_part(MutablePart::Components, Some(Slot::Ring1)));
+    }
+
+    #[test]
+    fn only_selector_parser_accepts_repeated_and_legacy_domains() {
+        let selection = parse_only_selectors("skills,skills,gear").unwrap();
+        assert!(selection.parts.is_empty());
+        assert!(selection.subsystems.contains(&Subsystem::Skills));
+        assert!(selection.subsystems.contains(&Subsystem::Gear));
+        assert!(parse_only_selectors("base:no-such-slot").is_err());
+        assert!(parse_only_selectors("loot").is_err());
+    }
+
+    #[test]
+    fn only_selector_parser_expands_bare_weapon_to_all_gear_layers() {
+        let selection = parse_only_selectors("weapon").unwrap();
+        assert!(selection.subsystems.contains(&Subsystem::Gear));
+        for part in [
+            MutablePart::Base,
+            MutablePart::Prefix,
+            MutablePart::Suffix,
+            MutablePart::Ascended,
+            MutablePart::RelicBonus,
+        ] {
+            assert!(selection.has_part(part, Some(Slot::MainHand)));
+            assert!(selection.has_part(part, Some(Slot::OffHand)));
+            assert!(!selection.has_part(part, Some(Slot::Head)));
+        }
     }
 
     #[test]

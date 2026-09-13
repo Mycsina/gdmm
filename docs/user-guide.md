@@ -32,9 +32,28 @@ individual scenario results remain in the front JSON for inspection.
 Set the build spec's `difficulty` field to `normal`, `elite`, `ultimate`, or
 `ascendant` to select the player resistance penalties and survival model.
 
-Because the default portfolio may change gear, pass an owned base-record pool:
+By default, mutable gear uses hypothetical legal items. To restrict every
+mutable gear layer to exact physical stash rows and imported rolls, pass an
+owned item pool:
 
     gdmm improve build.json --item-pool pool.json --encounter sustained-boss --survival-floor celestial=1.5 --save build-improved.json --front improve-front.json
+
+Use `--only` to unlock exactly the mutable parts you want. Selectors may be
+comma-separated or repeated; omitted parts remain locked to the baseline.
+Examples:
+
+    gdmm improve build.json --only ascended
+    gdmm improve build.json --only component
+    gdmm improve build.json --only augment
+    gdmm improve build.json --only weapon
+    gdmm improve build.json --only prefix:weapon --only component:Ring1
+    gdmm improve build.json --only devotions
+
+The gear parts are `base`, `prefix`, `suffix`, `ascended`, and `relic-bonus`.
+Use `part:slot` for one slot, or `part:weapon` for Main Hand and Off Hand.
+The domain selectors `skills`, `devotions`, `attributes`, `components`,
+`augments`, `ascended`, and `gear` remain compatible with existing commands;
+masteries and rotation stay fixed by the current model.
 
 Use `--single-objective` only when you need the older bounded single-objective
 workflow. Its `--only`, `--axes`, and `--change-cost` options remain available
@@ -45,9 +64,9 @@ target; saved output reports actual use and the overrun.
 Use `--practical-dps-floor P` to set a baseline-relative practical DPS floor
 for retained candidates.
 
-Portfolio improve currently accepts nominal builds only. Imported-roll improve
-is deferred because the five-chain portfolio does not yet carry imported roll
-identity through its shared search state.
+Owned item-pool improve carries complete physical rows and imported roll
+identity through the shared search state. Missing or stale source rows fail
+closed before a portfolio chain starts.
 
 First, import the save. Find your `player.gdc` under
 `.../Grim Dawn/Save/main/_<character>/player.gdc` (on Windows:

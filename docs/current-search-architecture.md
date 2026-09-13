@@ -308,6 +308,19 @@ The C2 correction pass used focused tests. It did not claim a full live CLI
 suite while the strict audit gate remained red. See the C2 evidence file for
 the exact commands and results.
 
+### M36 composable improve selectors
+
+`gdmm improve <spec> --only <selector>` accepts repeated or comma-separated
+selectors. Legacy domains remain available. Gear parts can be selected
+globally (`base`, `prefix`, `suffix`, `ascended`, `relic-bonus`) or narrowed
+to one slot (`prefix:Head`). The bare `weapon` selector unlocks every mutable
+gear layer for both weapon slots; `component:weapon` narrows components only.
+Components and augments also accept singular or plural names. Each selector
+unlocks only its named part or slots; omitted mutable parts are compiled as
+baseline freezes in the same BuildPolicy used by hypothetical and owned
+search. Masteries and rotation remain frozen because the current model has no
+mastery or rotation mutation solver.
+
 ### M23 C1 improve workflow
 
 `gdmm improve <spec>` uses one ALNS run with the imported build as its first

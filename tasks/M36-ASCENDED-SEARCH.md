@@ -161,3 +161,26 @@ candidate's score matches its exact row. Nine model candidate tests, the
 search gear and Ascended regressions, two session imported tests, two CLI
 imported tests, formatting, workspace check, and diff checks pass. Diverse
 portfolio output and CLI baseline fixture evidence remain owner follow-up.
+
+## Stage C — composable lock policy and source dispatch
+
+The improve CLI now accepts repeated or comma-separated legacy domains and
+composable mutable-part selectors. Gear selectors support global parts,
+`part:slot`, and the bare `weapon` slot group; component and augment selectors
+retain their per-slot forms. Bare legacy `ascended` remains the dedicated
+Ascended subsystem, while qualified `ascended:slot` selectors retain that
+subsystem identity so the Ascended phase executes. Mixed qualified Ascended
+and addon selections use the optimize phase pipeline and keep omitted gear
+layers frozen. Granular selectors reject contradictory inline `free` policy
+entries and reject invalid relic-bonus targets.
+
+Focused proof covers selector union, legacy parsing, and bare weapon expansion
+(3 selector model tests), plus the full 72-test BuildPolicy suite. CLI tests
+cover legacy and qualified dispatch, independent compiled policy composition,
+repeated flags, contradiction rejection, hypothetical mutable gear without an
+item pool, fail-closed owned Ascended source metadata, and exact duplicate
+baseline resolution across all roll seed and reroll fields. The mixed qualified
+Ascended/component fixture proves the Ascended phase remains in the selected
+pipeline while non-selected slots stay frozen. README and user-guide examples
+document the syntax. Existing shared-archive provenance tests remain the
+diverse/portfolio evidence; no new live-data run is claimed here.

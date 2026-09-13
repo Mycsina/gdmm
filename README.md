@@ -383,9 +383,13 @@ This changes the search objective only; the `ArchivePoint` shape stays the
 same.
 
 `gdmm improve` uses the practical execution profile and the five-chain
-damage/survival portfolio by default. It requires `--item-pool` whenever gear
-is mutable. The two product axes are practical DPS and selected-encounter
-survival. Use `--single-objective` for the bounded legacy workflow.
+damage/survival portfolio by default. Without `--item-pool`, mutable gear is
+searched hypothetically. With `--item-pool`, every mutable gear layer is
+restricted to the exact owned physical rows in that source. The two product
+axes are practical DPS and selected-encounter survival. Use `--single-objective`
+for the bounded legacy workflow. `--only` accepts legacy domains or composable
+parts such as `ascended:Head`, `component`, `augment:weapon`, and
+`devotions`; repeat the option or comma-separate selectors to combine them.
 `--portfolio-candidate-evals` is a soft full-evaluator request target divided
 across the five chains; an atomic search step can overshoot it. Saved output
 records the actual request count and the overrun.
