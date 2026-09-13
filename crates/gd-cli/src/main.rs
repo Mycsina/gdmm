@@ -7279,10 +7279,38 @@ fn apply_candidate_to_spec(
         }
     }
     if !candidate.rolls.is_empty() {
-        out.insert(
-            "rolls".to_string(),
-            serde_json::to_value(&candidate.rolls).expect("roll seeds serialize"),
-        );
+        let mut rolls = out
+            .remove("rolls")
+            .and_then(|value| value.as_object().cloned())
+            .unwrap_or_default();
+        rolls.retain(|slot, _| {
+            candidate
+                .rolls
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case(slot))
+        });
+        for (slot, seeds) in &candidate.rolls {
+            let key = rolls
+                .keys()
+                .find(|name| name.eq_ignore_ascii_case(slot))
+                .cloned()
+                .unwrap_or_else(|| slot.clone());
+            let mut object = rolls
+                .remove(&key)
+                .and_then(|value| value.as_object().cloned())
+                .unwrap_or_default();
+            object.insert("item_seed".to_string(), serde_json::json!(seeds.item_seed));
+            object.insert(
+                "seed_rerolls".to_string(),
+                serde_json::json!(seeds.seed_rerolls),
+            );
+            object.insert(
+                "affix_rerolls".to_string(),
+                serde_json::json!(seeds.affix_rerolls),
+            );
+            rolls.insert(key, serde_json::Value::Object(object));
+        }
+        out.insert("rolls".to_string(), serde_json::Value::Object(rolls));
     } else if let Some(rolls) = out.get_mut("rolls").and_then(|v| v.as_object_mut()) {
         rolls.retain(|slot, _| {
             candidate
@@ -14591,7 +14619,7 @@ mod tests {
 
     #[test]
     fn imported_improve_uses_candidate_aware_session_boundary() {
-        let run = run_improve(
+        let error = run_improve(
             tiny_rolled_spec(),
             tiny_loaded_model(false),
             1,
@@ -14600,8 +14628,12 @@ mod tests {
             None,
             None,
         )
-        .unwrap();
-        assert_eq!(run.telemetry.dispatch_path.as_deref(), Some("alns"));
+        .expect_err("generic imported improve must require an exact owned source");
+        assert!(
+            error
+                .to_string()
+                .contains("operation improve is not supported")
+        );
     }
 
     #[test]
@@ -16454,6 +16486,59 @@ mod tests {
         assert_eq!(output["rolls"]["Head"]["valid"], true);
         assert_eq!(output["level"], 77);
         assert_eq!(output["main_skill"], "skill/new");
+    }
+
+    #[test]
+    fn apply_candidate_to_spec_overlays_rolls_and_adds_new_slots() {
+        let mut output = serde_json::json!({
+            "rolls": {
+                "Head": {
+                    "item_seed": 4,
+                    "seed_rerolls": 1,
+                    "valid": true,
+                    "unknown_metadata": "keep"
+                }
+            }
+        });
+        let candidate = gd_model::build_spec::Build {
+            rolls: std::collections::BTreeMap::from([
+                (
+                    "Head".to_string(),
+                    gd_model::build_spec::SlotRollSeeds {
+                        item_seed: 9,
+                        seed_rerolls: 2,
+                        affix_rerolls: 3,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "Chest".to_string(),
+                    gd_model::build_spec::SlotRollSeeds {
+                        item_seed: 17,
+                        seed_rerolls: 4,
+                        affix_rerolls: 5,
+                        ..Default::default()
+                    },
+                ),
+            ]),
+            ..Default::default()
+        };
+
+        apply_candidate_to_spec(
+            &mut output,
+            &candidate,
+            &gd_model::damage::TargetProfile::default(),
+        );
+
+        assert_eq!(output["rolls"]["Head"]["item_seed"], 9);
+        assert_eq!(output["rolls"]["Head"]["seed_rerolls"], 2);
+        assert_eq!(output["rolls"]["Head"]["affix_rerolls"], 3);
+        assert_eq!(output["rolls"]["Head"]["valid"], true);
+        assert_eq!(output["rolls"]["Head"]["unknown_metadata"], "keep");
+        assert_eq!(output["rolls"]["Chest"]["item_seed"], 17);
+        assert_eq!(output["rolls"]["Chest"]["seed_rerolls"], 4);
+        assert_eq!(output["rolls"]["Chest"]["affix_rerolls"], 5);
+        assert!(output["rolls"]["Chest"].get("valid").is_none());
     }
 
     #[test]

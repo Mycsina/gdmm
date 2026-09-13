@@ -108,7 +108,7 @@ The configuration of one search run. It lives at
 - `init_budget_seconds` — the warm-up budget cap.
 - `locked_items: Vec<LockSpec>` — the gear locks.
 - `item_pool: Option<HashSet<String>>` — the legacy owned-base restriction.
-- `ascended_source` is orthogonal: hypothetical mode derives legal Ascended
+- `search_source` is orthogonal: hypothetical mode derives legal Ascended
   leaves from each candidate base, while owned mode carries exact inventory
   rows, source fingerprints, and instance IDs.
 - `policy: Option<CompiledBuildPolicy>` — M23 B1: the compiled build
