@@ -162,7 +162,8 @@ interactive import, improve, plot, inspection, and save acceptance remains
 pending because the macOS console was locked, preventing reliable final
 control interaction after the responsive-import fix. This is the only current
 interactive acceptance limitation; the prior synchronous import defect is
-fixed in code. The report and screenshots are retained at
+fixed in code. The tracked evidence report is `evidence/m37/gui-v1.md`. Its
+raw report and screenshots are retained at
 `target/m37-gui-acceptance-20260915/acceptance-report.md`; generated target
 artifacts are not part of the control-plane commit.
 

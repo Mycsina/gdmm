@@ -103,7 +103,7 @@ reported 1,257 passed and 68 skipped; workspace format/check and doc gates
 passed, with strict Clippy limited to pre-existing `gd-model` diagnostics.
 Post-fix targeted checks report 12 `gd-gui` tests and 10 `gd-app` tests passed,
 plus format, check, Clippy, and diff checks. Live launch and path-entry
-evidence is retained in
+evidence is retained in `evidence/m37/gui-v1.md`; its raw report is in
 `target/m37-gui-acceptance-20260915/acceptance-report.md`. Full interactive
 import-to-plot acceptance is still pending because the macOS console was
 locked during the final interaction pass; no additional code blocker is known.

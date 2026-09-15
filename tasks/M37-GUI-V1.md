@@ -281,7 +281,8 @@ Do not run long search gates concurrently with GUI compilation.
 
 ## Evidence output
 
-The implementation acceptance artifact is retained at
+The tracked implementation evidence report is `evidence/m37/gui-v1.md`. The
+raw acceptance artifact is retained at
 `target/m37-gui-acceptance-20260915/acceptance-report.md`, with screenshots in
 the same directory. Those generated files are evidence inputs only and are not
 part of the control-plane commit. The report separates the observed launch and
@@ -302,7 +303,8 @@ calibration claim is made.
   integration.
 - Version/fingerprint disposition: no evaluator semantic or game-data
   fingerprint change expected.
-- Evidence: `target/m37-gui-acceptance-20260915/acceptance-report.md` and its
+- Evidence: `evidence/m37/gui-v1.md`, plus
+  `target/m37-gui-acceptance-20260915/acceptance-report.md` and its
   screenshots; generated artifacts remain outside Git.
 - Limitations: bounded improve remains best-known; owner calibration and full
   discovery remain out of scope; final interactive acceptance is blocked only
