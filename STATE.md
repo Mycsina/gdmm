@@ -126,6 +126,16 @@ named target presets and survival scenarios use percentage points. The M32
 diagnostic records the historical M27 target's literal `0.7` without
 normalizing it.
 
+M37 is now active by explicit user instruction: implement the first native GUI
+for improving an existing character. The GUI scope is import character and
+owned inventory, configure encounter assumptions and locks/allowed changes,
+run baseline-relative improve, plot practical damage against selected-encounter
+survival, and inspect burst/recovery/required-change/confidence details. The
+technology decision is native Rust `eframe`/`egui` with `egui_plot` and `rfd`,
+with a thin shared application adapter if the current CLI-only seams require
+extraction. This supersedes the prior UI non-goal in `ROADMAP.md`; it does not
+authorize discovery UI, save-file writing, or semantic duplication.
+
 ## Installed data identity
 
 The operational identity is Steam build `24825149` with data fingerprint
@@ -158,8 +168,10 @@ recorded in `tasks/M33-ASCENDED-SURVIVAL-SEMANTICS.md`,
   This does not establish Onslaught itself as the cause of any unsupported
   result. The live owner grant acceptance now runs the complete build-spec
   inverse through the production rotation binder and passes with 11 grants.
-- The next product milestone is narrow Bloody Pox finalization-path correctness.
-  Keep live-sheet and improve-topology evidence separate from it.
+- The next product milestone is M37 GUI v1; its task brief is
+  `tasks/M37-GUI-V1.md`.
+- Bloody Pox finalization-path correctness remains queued after M37.
+- Keep live-sheet and improve-topology evidence separate from both.
 
 These evidence gaps do not block unrelated session or discover work.
 

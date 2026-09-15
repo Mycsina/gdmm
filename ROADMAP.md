@@ -87,6 +87,12 @@ The earlier target absorption correction remains current: named target presets
 and survival scenarios use percentage points. The M32 diagnostic keeps the
 historical M27 target's literal `0.7` as source context.
 
+M37 GUI v1 is active by explicit user instruction. It supersedes the earlier
+UI non-goal and selects native Rust `eframe`/`egui` with `egui_plot` and `rfd`
+for the first baseline-relative improve workflow. The GUI must compose the
+existing session/search/evaluator contracts and keep assumptions, provenance,
+confidence, and bounded-search language visible.
+
 ## Current data identity
 
 The operational data identity is Steam build `24825149` with fingerprint
@@ -98,9 +104,10 @@ semantic regression. The current Arcane Missile path is
 
 ## Next work and evidence debt
 
-1. Implement narrow Bloody Pox finalization-path correctness.
-2. Obtain the exact three-state live-sheet capture for sheet reconciliation.
-3. Revisit global improve topology only with genuine A/B inputs and a realistic,
+1. Complete M37 GUI v1 (`tasks/M37-GUI-V1.md`).
+2. Implement narrow Bloody Pox finalization-path correctness after M37.
+3. Obtain the exact three-state live-sheet capture for sheet reconciliation.
+4. Revisit global improve topology only with genuine A/B inputs and a realistic,
    affordable work budget.
 
 Owner tooltip and roll captures are absent. Do not infer their values from
@@ -111,8 +118,8 @@ unrelated session or discover work.
 
 Do not begin adaptive ALNS/UCB research, GA search, macro or hierarchical
 improve, broad mechanics sweeps, general CP-SAT, full survival encounter
-simulation, save writing, or UI work from architectural preference. Revisit
-those only when current evidence requires them.
+simulation, save writing, or discovery UI. M37 is the explicit exception for
+the narrow baseline-improve GUI described in its active task brief.
 
 ## Stable control-plane documents
 
