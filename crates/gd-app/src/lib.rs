@@ -14,8 +14,14 @@ use anyhow::{Context, Result, bail};
 
 pub mod import;
 pub mod parser;
+pub mod product;
 pub use import::{character_spec, import_save_spec};
 pub use parser::parse_build_spec;
+pub use product::{
+    OwnedSources, ProductAlternative, ProductImproveRequest, ProductImproveResult,
+    ProductInspection, ProductOperationHandle, ProductPlotMetrics, ProductRunStatus,
+    ProductTelemetry,
+};
 
 /// One loaded typed game model. The owner retains the store because its
 /// provenance is the source of the evaluator data identity.
@@ -282,12 +288,14 @@ impl OperationHandle {
 
 pub struct Application {
     model: Arc<LoadedModel>,
+    busy: Arc<AtomicBool>,
 }
 
 impl Application {
     pub fn new(model: LoadedModel) -> Self {
         Self {
             model: Arc::new(model),
+            busy: Arc::new(AtomicBool::new(false)),
         }
     }
     pub fn model(&self) -> &LoadedModel {
@@ -295,18 +303,47 @@ impl Application {
     }
 
     pub fn improve(&self, request: ImproveRequest) -> Result<ImproveResult> {
-        self.improve_with_control(request, Arc::new(AtomicBool::new(false)), None)
+        let busy = Arc::clone(&self.busy);
+        if busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(anyhow::anyhow!("an improve operation is already running"));
+        }
+        let result = self.improve_with_control(request, Arc::new(AtomicBool::new(false)), None);
+        busy.store(false, Ordering::Release);
+        result
     }
 
     pub fn start_improve(&self, request: ImproveRequest) -> OperationHandle {
+        let busy = Arc::clone(&self.busy);
         let cancel = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(Mutex::new(None));
+        if busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            let join = std::thread::spawn(|| {
+                Err(anyhow::anyhow!("an improve operation is already running"))
+            });
+            return OperationHandle {
+                cancel,
+                progress,
+                join: Some(join),
+            };
+        }
         let worker_cancel = Arc::clone(&cancel);
         let worker_progress = Arc::clone(&progress);
         let model = Arc::clone(&self.model);
         let join = std::thread::spawn(move || {
-            let application = Application { model };
-            application.improve_with_control(request, worker_cancel, Some(worker_progress))
+            let application = Application {
+                model,
+                busy: Arc::new(AtomicBool::new(false)),
+            };
+            let result =
+                application.improve_with_control(request, worker_cancel, Some(worker_progress));
+            busy.store(false, Ordering::Release);
+            result
         });
         OperationHandle {
             cancel,

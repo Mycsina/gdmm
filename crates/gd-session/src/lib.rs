@@ -1792,19 +1792,37 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         diverse: &gd_search::diverse::DiverseConfig,
         chains: Vec<gd_search::diverse::ChainSpec>,
     ) -> Result<gd_search::diverse::DiverseOutcome, SessionError> {
+        self.discover_with_chains_control(
+            config,
+            diverse,
+            chains,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        )
+    }
+
+    /// Discover with an application-owned stop signal. Search and archive
+    /// validation remain the same as the ordinary session operation.
+    pub fn discover_with_chains_control(
+        &self,
+        config: &gd_search::search::SearchConfig,
+        diverse: &gd_search::diverse::DiverseConfig,
+        chains: Vec<gd_search::diverse::ChainSpec>,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<gd_search::diverse::DiverseOutcome, SessionError> {
         self.validate_search_context(config)?;
         let ev = self.runtime.fork_evaluator();
         let items = ev.items;
         let policy_override = (config.policy.is_none())
             .then_some(self.policy.as_ref())
             .flatten();
-        let outcome = gd_search::diverse::run_diverse_search_with_policy_and_chains(
+        let outcome = gd_search::diverse::run_diverse_search_with_policy_and_chains_and_stop(
             config,
             &ev,
             items,
             diverse,
             Some(chains),
             policy_override,
+            stop,
         )
         .map_err(SessionError::Evaluator)?;
         for entry in outcome

@@ -1,0 +1,991 @@
+//! Product-level improve orchestration for GUI and other application clients.
+//!
+//! This is the typed owner of the existing M35 tradeoff workflow. It builds
+//! the search configuration, compiles selectors and locks, resolves physical
+//! sources, and postprocesses only completed fronts. Numerical semantics stay
+//! in gd-model, gd-evaluator, gd-survival, and gd-search.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use std::thread::JoinHandle;
+
+use anyhow::{Context, Result, bail};
+
+use crate::{Application, LoadedModel};
+use gd_model::build_policy::{
+    self, MutablePart, OnlySelection, PolicyCompile, SlotBaseState, SlotPartState, Subsystem,
+    UserPolicy,
+};
+use gd_model::build_spec::{Build, CandidateBuild, CandidateProvenance};
+use gd_model::charsheet::CharConfig;
+use gd_model::damage::TargetProfile;
+use gd_model::inventory::InventorySnapshot;
+use gd_model::items::Slot;
+use gd_model::rolls::RollMode;
+use gd_search::alns::SearchMode;
+use gd_search::archive::{
+    ArchiveConfig, ArchiveEntry, FrontierAxis, FrontierMetric, FrontierSchema, ImprovementFront,
+};
+use gd_search::diverse::{ChainOutcome, DiverseConfig};
+use gd_search::search::{DiverseScalar, SearchConfig, SearchEngine, SearchSource};
+use gd_session::{EvaluationSession, SessionContext};
+
+/// All physical sources accepted by the product operation.
+#[derive(Debug, Clone, Default)]
+pub struct OwnedSources {
+    pub envelope: Option<String>,
+    pub player: Option<PathBuf>,
+    pub transfers: Vec<PathBuf>,
+    pub gdia: Option<PathBuf>,
+}
+
+impl OwnedSources {
+    fn resolve(&self, model: &LoadedModel) -> Result<InventorySnapshot> {
+        let mut merged = InventorySnapshot::default();
+        let mut any = false;
+        if let Some(raw) = &self.envelope {
+            merged = gd_search::item_pool::resolve_physical_pool(raw, &model.items)
+                .map_err(anyhow::Error::msg)?
+                .into_inventory_snapshot();
+            any = true;
+        }
+        if self.player.is_some() || !self.transfers.is_empty() || self.gdia.is_some() {
+            let (snapshot, _) = crate::collect_inventory(
+                self.player.as_deref(),
+                &self.transfers,
+                self.gdia.as_deref(),
+                Some(&model.items),
+            )?;
+            merged
+                .try_extend(&snapshot)
+                .map_err(|error| anyhow::anyhow!("merging owned sources: {error}"))?;
+            any = true;
+        }
+        if !any {
+            bail!(
+                "owned improve requires an inventory envelope, save, transfer stash, or GDIA source"
+            );
+        }
+        if merged.items.is_empty() {
+            bail!("owned improve source has no resolved physical items");
+        }
+        if !merged.unresolved.is_empty() {
+            bail!(
+                "owned improve source has {} unresolved items",
+                merged.unresolved.len()
+            );
+        }
+        if merged.source_fingerprints.is_empty() {
+            bail!("owned improve source has no source fingerprints");
+        }
+        Ok(merged)
+    }
+}
+
+/// Typed request for the product improve workflow. GUI callers never build a
+/// raw SearchConfig or CompiledBuildPolicy.
+#[derive(Debug, Clone)]
+pub struct ProductImproveRequest {
+    pub build: Build,
+    pub roll_mode: RollMode,
+    pub context: SessionContext,
+    pub policy: UserPolicy,
+    pub only: Option<String>,
+    pub survival: gd_survival::SurvivalConfig,
+    /// Selected encounter used for the plot and primary survival score.
+    pub selected_encounter: Option<String>,
+    pub owned: Option<OwnedSources>,
+    pub budget_evals: Option<u64>,
+    pub timeout: std::time::Duration,
+    pub top_n: usize,
+    pub seed: u64,
+    pub minimum_practical_dps_percent: Option<f32>,
+    pub no_proc_credit: bool,
+}
+
+impl Default for ProductImproveRequest {
+    fn default() -> Self {
+        Self {
+            build: Build::default(),
+            roll_mode: RollMode::Nominal,
+            context: SessionContext::default(),
+            policy: UserPolicy::default(),
+            only: None,
+            survival: gd_survival::SurvivalConfig::default(),
+            selected_encounter: None,
+            owned: None,
+            budget_evals: Some(500),
+            timeout: std::time::Duration::from_secs(60),
+            top_n: 20,
+            seed: 42,
+            minimum_practical_dps_percent: None,
+            no_proc_credit: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProductRunStatus {
+    Completed,
+    Canceled,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProductPlotMetrics {
+    pub practical_dps: f32,
+    pub selected_encounter_survival: f32,
+}
+
+/// Inspectable build record. Candidate and provenance are always present;
+/// hypothetical builds carry an empty provenance sidecar.
+#[derive(Debug, Clone)]
+pub struct ProductInspection {
+    pub build: Build,
+    pub result: gd_evaluator::build::BuildResult,
+    pub survival: gd_survival::SurvivalScores,
+    pub constraint: gd_evaluator::quality::ConstraintReport,
+    pub confidence: gd_evaluator::confidence::ConfidenceReport,
+    pub candidate: CandidateBuild,
+    pub provenance: CandidateProvenance,
+    pub metrics: ProductPlotMetrics,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProductAlternative {
+    pub objective: f32,
+    pub inspection: ProductInspection,
+    pub delta: gd_search::delta::ActionableDelta,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProductTelemetry {
+    pub phase: String,
+    pub evals: u64,
+    pub chains_completed: usize,
+    pub chains_total: usize,
+}
+
+/// Canceled runs retain only the baseline and telemetry, so a partial front
+/// cannot appear as a completed result.
+pub struct ProductImproveResult {
+    pub status: ProductRunStatus,
+    pub baseline: ProductInspection,
+    pub alternatives: Vec<ProductAlternative>,
+    pub chains: Vec<ChainOutcome>,
+    pub telemetry: ProductTelemetry,
+    pub assumptions: gd_session::SessionAssumptions,
+}
+
+pub struct ProductOperationHandle {
+    cancel: Arc<AtomicBool>,
+    progress: Arc<Mutex<Option<ProductTelemetry>>>,
+    join: Option<JoinHandle<Result<ProductImproveResult>>>,
+}
+
+impl ProductOperationHandle {
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
+    }
+    pub fn progress(&self) -> Option<ProductTelemetry> {
+        self.progress.lock().ok().and_then(|v| v.clone())
+    }
+    pub fn try_join(&mut self) -> Option<Result<ProductImproveResult>> {
+        if self.join.as_ref().is_some_and(JoinHandle::is_finished) {
+            return self.join.take().map(|j| {
+                j.join()
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("product improve worker panicked")))
+            });
+        }
+        None
+    }
+    pub fn join(mut self) -> Result<ProductImproveResult> {
+        self.join
+            .take()
+            .expect("operation already joined")
+            .join()
+            .map_err(|_| anyhow::anyhow!("product improve worker panicked"))?
+    }
+}
+
+impl Application {
+    /// Run the existing M35 baseline-relative five-chain tradeoff portfolio.
+    pub fn improve_product(&self, request: ProductImproveRequest) -> Result<ProductImproveResult> {
+        let busy = Arc::clone(self.product_busy());
+        if busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            bail!("an improve operation is already running");
+        }
+        let result = self.run_product(request, Arc::new(AtomicBool::new(false)), None);
+        busy.store(false, Ordering::Release);
+        result
+    }
+
+    pub fn start_product_improve(
+        &self,
+        request: ProductImproveRequest,
+    ) -> Result<ProductOperationHandle> {
+        let busy = Arc::clone(self.product_busy());
+        if busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            bail!("an improve operation is already running");
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(Mutex::new(None));
+        let model = Arc::clone(&self.model);
+        let worker_cancel = Arc::clone(&cancel);
+        let worker_progress = Arc::clone(&progress);
+        let join = std::thread::spawn(move || {
+            let app = Application {
+                model,
+                busy: Arc::new(AtomicBool::new(false)),
+            };
+            let result = app.run_product(request, worker_cancel, Some(worker_progress));
+            busy.store(false, Ordering::Release);
+            result
+        });
+        Ok(ProductOperationHandle {
+            cancel,
+            progress,
+            join: Some(join),
+        })
+    }
+
+    fn product_busy(&self) -> &Arc<AtomicBool> {
+        &self.busy
+    }
+
+    fn run_product(
+        &self,
+        request: ProductImproveRequest,
+        cancel: Arc<AtomicBool>,
+        progress: Option<Arc<Mutex<Option<ProductTelemetry>>>>,
+    ) -> Result<ProductImproveResult> {
+        let update = |phase: &str, evals: u64, done: usize, total: usize| {
+            if let Some(progress) = &progress
+                && let Ok(mut value) = progress.lock()
+            {
+                *value = Some(ProductTelemetry {
+                    phase: phase.to_string(),
+                    evals,
+                    chains_completed: done,
+                    chains_total: total,
+                });
+            }
+        };
+        update("preparing", 0, 0, 5);
+        let source = request
+            .owned
+            .as_ref()
+            .map(|sources| sources.resolve(&self.model))
+            .transpose()?;
+        let candidate = source
+            .as_ref()
+            .map(|snapshot| {
+                resolve_owned_baseline_candidate(
+                    &request.build,
+                    &snapshot.items,
+                    &snapshot.source_fingerprints,
+                )
+            })
+            .transpose()?;
+        let policy = compile_product_policy(
+            &request.policy,
+            request.only.as_deref(),
+            &request.build,
+            &self.model,
+        )?;
+        let mut survival = request.survival.clone();
+        survival.scenarios = gd_survival::default_scenarios();
+        if let Some(primary) = request.selected_encounter.clone() {
+            survival.primary = Some(primary);
+        }
+        let selected_encounter = survival
+            .primary
+            .clone()
+            .or_else(|| survival.scenarios.first().map(|s| s.name.to_string()))
+            .ok_or_else(|| anyhow::anyhow!("survival requires a selected encounter"))?;
+        if survival.index_of(&selected_encounter).is_none() {
+            bail!(
+                "selected encounter {selected_encounter:?} is not one of the six supported scenarios"
+            );
+        }
+        let main_skill = request
+            .build
+            .main_skill
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("product improve requires build.main_skill"))?;
+        let practical = request.context.rotation.clone().or_else(|| {
+            request
+                .context
+                .execution
+                .clone()
+                .map(gd_rotation::RotationConfig::for_profile)
+        });
+        let execution_profiles = if request.context.execution_profiles.is_empty() {
+            vec![
+                gd_evaluator::ensemble::ExecutionSpec::preset("practical")
+                    .context("practical execution profile")?,
+            ]
+        } else {
+            request.context.execution_profiles.clone()
+        };
+        let execution_aggregation = request
+            .context
+            .execution_aggregation
+            .or(Some(gd_evaluator::ensemble::Aggregation::WeightedAverage));
+        let mut operation_context = request.context.clone();
+        operation_context.execution_profiles = execution_profiles.clone();
+        operation_context.execution_aggregation = execution_aggregation;
+        let schema = FrontierSchema::new(vec![
+            FrontierAxis::new(FrontierMetric::PracticalDps, true, 500.0)
+                .map_err(anyhow::Error::msg)?,
+            FrontierAxis::new(FrontierMetric::Survival, true, 3.0).map_err(anyhow::Error::msg)?,
+        ])
+        .map_err(anyhow::Error::msg)?;
+        let target = request.context.target;
+        let search_source = source
+            .as_ref()
+            .map_or(SearchSource::Hypothetical, |snapshot| SearchSource::Owned {
+                items: snapshot.items.clone(),
+                source_fingerprints: snapshot.source_fingerprints.clone(),
+            });
+        let cfg = product_config(
+            &request,
+            &survival,
+            &main_skill,
+            practical.clone(),
+            execution_profiles,
+            execution_aggregation,
+            schema,
+            policy.clone(),
+            candidate.clone(),
+            search_source,
+            target,
+        )?;
+        let projection_cfg = product_config(
+            &request,
+            &survival,
+            &main_skill,
+            practical.clone(),
+            cfg.execution_profiles.clone(),
+            cfg.execution_aggregation,
+            schema,
+            policy.clone(),
+            candidate.clone(),
+            cfg.search_source.clone(),
+            target,
+        )?;
+        let mut runtime = gd_session::EvaluationRuntime::from_model(
+            &self.model.trees,
+            &self.model.items,
+            &self.model.devotions,
+            &self.model.vocab,
+            self.model.data_fingerprint(),
+            request.roll_mode,
+            &request.build,
+        )
+        .map_err(anyhow::Error::msg)?;
+        runtime.set_proc_credit_enabled(!request.no_proc_credit);
+        let projection = SearchEngine::try_new(runtime.fork_evaluator(), projection_cfg)
+            .map_err(anyhow::Error::msg)?;
+        let mut session = EvaluationSession::new(
+            &mut runtime,
+            request.build.clone(),
+            operation_context,
+            Some(policy.clone()),
+        )
+        .map_err(anyhow::Error::msg)?;
+        let _session_baseline = session.evaluate().map_err(anyhow::Error::msg)?;
+        let assumptions = session.assumptions().clone();
+        let baseline_eval = if let Some(candidate) = &candidate {
+            projection
+                .evaluate_candidate_once(candidate)
+                .map_err(anyhow::Error::msg)?
+        } else {
+            gd_search::search::CandidateEvaluation {
+                candidate: CandidateBuild::new(request.build.clone()),
+                outcome: projection.evaluate_once(&request.build),
+                identity: String::new(),
+                identity_hash: 0,
+            }
+        };
+        let baseline = make_inspection(
+            &projection,
+            &baseline_eval.candidate,
+            &baseline_eval.outcome,
+            &survival,
+            &selected_encounter,
+            practical.as_ref(),
+            &main_skill,
+        )?;
+        if baseline.confidence.components().iter().any(|c| {
+            c.relevance == gd_evaluator::confidence::Relevance::Headline
+                && c.confidence == gd_evaluator::confidence::Confidence::Unsupported
+        }) {
+            bail!("baseline headline confidence is unsupported; product result is withheld");
+        }
+        let base_point = projection
+            .archive_point_for_build(&baseline_eval.candidate.build, &baseline_eval.outcome)
+            .map_err(anyhow::Error::msg)?;
+        update("searching", 0, 0, 5);
+        let diverse = DiverseConfig {
+            seed: request.seed,
+            ..DiverseConfig::default()
+        };
+        let archive_config = ArchiveConfig::default();
+        let chains = gd_search::diverse::tradeoff_chains_with_scales(
+            survival.clone(),
+            [
+                archive_config.epsilons[0]
+                    / baseline
+                        .metrics
+                        .practical_dps
+                        .abs()
+                        .max(archive_config.epsilons[0]),
+                archive_config.epsilons[2]
+                    / baseline
+                        .survival
+                        .aggregate
+                        .abs()
+                        .max(archive_config.epsilons[2]),
+            ],
+        );
+        let outcome = session
+            .discover_with_chains_control(&cfg, &diverse, chains, cancel.clone())
+            .map_err(anyhow::Error::msg)?;
+        let evals: u64 = outcome.chains.iter().map(|c| c.evals).sum();
+        let chain_count = outcome.chains.len();
+        update(
+            "postprocessing",
+            evals,
+            outcome.chains.len(),
+            outcome.chains.len(),
+        );
+        let canceled = cancel.load(Ordering::Acquire);
+        if canceled {
+            return Ok(ProductImproveResult {
+                status: ProductRunStatus::Canceled,
+                baseline,
+                alternatives: Vec::new(),
+                chains: outcome.chains,
+                telemetry: ProductTelemetry {
+                    phase: "canceled".into(),
+                    evals,
+                    chains_completed: chain_count,
+                    chains_total: chain_count,
+                },
+                assumptions,
+            });
+        }
+        let mut front = ImprovementFront::new_with_practical_dps_floor(
+            archive_config,
+            ArchiveEntry {
+                hash: projection.ev.build_hash(&baseline_eval.candidate.build),
+                build: baseline_eval.candidate.build.clone(),
+                point: base_point,
+            },
+            request
+                .minimum_practical_dps_percent
+                .map(|percent| baseline.metrics.practical_dps * (percent / 100.0)),
+        );
+        let mut alternatives = Vec::new();
+        for entry in outcome.compacted.entries() {
+            if cancel.load(Ordering::Acquire) {
+                return Ok(ProductImproveResult {
+                    status: ProductRunStatus::Canceled,
+                    baseline,
+                    alternatives: Vec::new(),
+                    chains: outcome.chains,
+                    telemetry: ProductTelemetry {
+                        phase: "canceled".into(),
+                        evals,
+                        chains_completed: chain_count,
+                        chains_total: chain_count,
+                    },
+                    assumptions,
+                });
+            }
+            let candidate = outcome
+                .compacted
+                .candidate_provenance(entry.hash)
+                .map_or_else(
+                    || Ok(CandidateBuild::new(entry.build.clone())),
+                    |p| p.clone().into_candidate(entry.build.clone()),
+                )
+                .map_err(anyhow::Error::msg)?;
+            let evaluated = projection
+                .evaluate_candidate_once(&candidate)
+                .map_err(anyhow::Error::msg)?;
+            let point = projection
+                .archive_point_for_build(&evaluated.candidate.build, &evaluated.outcome)
+                .map_err(anyhow::Error::msg)?;
+            if front
+                .insert(ArchiveEntry {
+                    hash: entry.hash,
+                    build: evaluated.candidate.build.clone(),
+                    point,
+                })
+                .is_err()
+            {
+                continue;
+            }
+            let inspection = make_inspection(
+                &projection,
+                &evaluated.candidate,
+                &evaluated.outcome,
+                &survival,
+                &selected_encounter,
+                practical.as_ref(),
+                &main_skill,
+            )?;
+            let delta = projection.actionable_delta(
+                &baseline_eval.candidate.build,
+                &baseline_eval.outcome,
+                base_point,
+                &evaluated.candidate.build,
+                &evaluated.outcome,
+                point,
+                practical.as_ref(),
+                practical.as_ref(),
+            );
+            alternatives.push(ProductAlternative {
+                objective: practical_dps(&point),
+                inspection,
+                delta,
+            });
+        }
+        Ok(ProductImproveResult {
+            status: ProductRunStatus::Completed,
+            baseline,
+            alternatives,
+            chains: outcome.chains,
+            telemetry: ProductTelemetry {
+                phase: "completed".into(),
+                evals,
+                chains_completed: chain_count,
+                chains_total: chain_count,
+            },
+            assumptions,
+        })
+    }
+}
+
+fn compile_product_policy(
+    inline: &UserPolicy,
+    only: Option<&str>,
+    baseline: &Build,
+    model: &LoadedModel,
+) -> Result<gd_model::build_policy::CompiledBuildPolicy> {
+    let user = if let Some(raw) = only {
+        let selection = build_policy::parse_only_selectors(raw).map_err(anyhow::Error::msg)?;
+        compose_selector_policy(inline, &selection, baseline)?
+    } else {
+        inline.clone()
+    };
+    build_policy::compile(
+        &user,
+        &PolicyCompile {
+            baseline: Some(baseline),
+            trees: &model.trees,
+            items: &model.items,
+            devotions: &model.devotions,
+        },
+    )
+    .map_err(|error| anyhow::Error::msg(error.to_string()))
+}
+
+fn compose_selector_policy(
+    inline: &UserPolicy,
+    selection: &OnlySelection,
+    baseline: &Build,
+) -> Result<UserPolicy> {
+    if selection.parts.is_empty() {
+        let mut p = build_policy::subsystem_preset(&selection.subsystems, baseline);
+        if selection.subsystems.contains(&Subsystem::Skills) {
+            p.skills = inline.skills.clone();
+        }
+        if selection.subsystems.contains(&Subsystem::Devotions) {
+            p.devotions = inline.devotions.clone();
+        }
+        if selection.subsystems.contains(&Subsystem::Attributes) {
+            p.attributes = inline.attributes;
+        }
+        if selection.subsystems.contains(&Subsystem::Components) {
+            p.components = inline.components.clone();
+        }
+        if selection.subsystems.contains(&Subsystem::Augments) {
+            p.augments = inline.augments.clone();
+        }
+        if selection.subsystems.contains(&Subsystem::Gear) {
+            p.gear = inline.gear.clone();
+        }
+        if selection.subsystems.contains(&Subsystem::Ascended)
+            && !selection.subsystems.contains(&Subsystem::Gear)
+        {
+            for (slot, requested) in &inline.gear.slots {
+                if let Some(target) = p.gear.slots.get_mut(slot) {
+                    target.ascended = requested.ascended;
+                }
+            }
+        }
+        p.change_budgets = inline.change_budgets.clone();
+        return Ok(p);
+    }
+    let mut p = UserPolicy::default();
+    p.change_budgets = inline.change_budgets.clone();
+    if selection.has_global_part(MutablePart::Skills) {
+        p.skills = inline.skills.clone();
+    }
+    if selection.has_global_part(MutablePart::Devotions) {
+        p.devotions = inline.devotions.clone();
+    }
+    if selection.has_global_part(MutablePart::Attributes) {
+        p.attributes = inline.attributes;
+    }
+    if selection.has_global_part(MutablePart::Components) {
+        p.components = inline.components.clone();
+    }
+    if selection.has_global_part(MutablePart::Augments) {
+        p.augments = inline.augments.clone();
+    }
+    for slot in gd_model::items::SLOTS {
+        let mut target = gd_model::build_policy::SlotGearPolicy {
+            base: SlotBaseState::Frozen,
+            prefix: SlotPartState::Frozen,
+            suffix: SlotPartState::Frozen,
+            ascended: SlotPartState::Frozen,
+            relic_bonus: SlotPartState::Frozen,
+            required: None,
+        };
+        for (part, selected) in [
+            (
+                MutablePart::Base,
+                selection.has_global_part(MutablePart::Base)
+                    || selection.has_part(MutablePart::Base, Some(*slot)),
+            ),
+            (
+                MutablePart::Prefix,
+                selection.has_global_part(MutablePart::Prefix)
+                    || selection.has_part(MutablePart::Prefix, Some(*slot)),
+            ),
+            (
+                MutablePart::Suffix,
+                selection.has_global_part(MutablePart::Suffix)
+                    || selection.has_part(MutablePart::Suffix, Some(*slot)),
+            ),
+            (
+                MutablePart::Ascended,
+                selection.has_global_part(MutablePart::Ascended)
+                    || selection.has_part(MutablePart::Ascended, Some(*slot)),
+            ),
+            (
+                MutablePart::RelicBonus,
+                selection.has_global_part(MutablePart::RelicBonus)
+                    || selection.has_part(MutablePart::RelicBonus, Some(*slot)),
+            ),
+        ] {
+            if selected {
+                match part {
+                    MutablePart::Base => target.base = SlotBaseState::Free,
+                    MutablePart::Prefix => target.prefix = SlotPartState::Free,
+                    MutablePart::Suffix => target.suffix = SlotPartState::Free,
+                    MutablePart::Ascended => target.ascended = SlotPartState::Free,
+                    MutablePart::RelicBonus => target.relic_bonus = SlotPartState::Free,
+                    _ => {}
+                }
+            }
+        }
+        if let Some(requested) = inline.gear.slots.get(slot.name()) {
+            if target.base != SlotBaseState::Free
+                && (requested.base != SlotBaseState::Free || requested.required.is_some())
+            {
+                bail!("policy gear base for {:?} is frozen by --only", slot.name());
+            }
+            if target.prefix == SlotPartState::Frozen && requested.prefix != SlotPartState::Free {
+                bail!(
+                    "policy gear prefix for {:?} is frozen by --only",
+                    slot.name()
+                );
+            }
+            if target.suffix == SlotPartState::Frozen && requested.suffix != SlotPartState::Free {
+                bail!(
+                    "policy gear suffix for {:?} is frozen by --only",
+                    slot.name()
+                );
+            }
+            if target.ascended == SlotPartState::Frozen && requested.ascended != SlotPartState::Free
+            {
+                bail!(
+                    "policy gear ascended for {:?} is frozen by --only",
+                    slot.name()
+                );
+            }
+            if target.relic_bonus == SlotPartState::Frozen
+                && requested.relic_bonus != SlotPartState::Free
+            {
+                bail!(
+                    "policy gear relic bonus for {:?} is frozen by --only",
+                    slot.name()
+                );
+            }
+            if target.base == SlotBaseState::Free {
+                target.required = requested.required.clone();
+            }
+        }
+        p.gear.slots.insert(slot.name().to_string(), target);
+    }
+    for slot in gd_model::items::SLOTS {
+        if !(selection.has_global_part(MutablePart::Components)
+            || selection.has_part(MutablePart::Components, Some(*slot)))
+        {
+            p.components.frozen.push(slot.name().to_string());
+        }
+        if !(selection.has_global_part(MutablePart::Augments)
+            || selection.has_part(MutablePart::Augments, Some(*slot)))
+        {
+            p.augments.frozen.push(slot.name().to_string());
+        }
+    }
+    p.gear.legacy_locks = inline.gear.legacy_locks.clone();
+    Ok(p)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn product_config(
+    request: &ProductImproveRequest,
+    survival: &gd_survival::SurvivalConfig,
+    main_skill: &str,
+    rotation: Option<gd_rotation::RotationConfig>,
+    execution_profiles: Vec<gd_evaluator::ensemble::ExecutionSpec>,
+    execution_aggregation: Option<gd_evaluator::ensemble::Aggregation>,
+    schema: FrontierSchema,
+    policy: gd_model::build_policy::CompiledBuildPolicy,
+    candidate: Option<CandidateBuild>,
+    source: SearchSource,
+    target: TargetProfile,
+) -> Result<SearchConfig> {
+    let diverse = DiverseScalar {
+        weights: [0.5, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
+        epsilons: ArchiveConfig::default().epsilons,
+        reference: DiverseConfig::default().reference,
+        survival_floor: None,
+        clear_floor: None,
+        max_buttons: None,
+        max_apm: None,
+        max_farm: None,
+        survival_config: Some(survival.clone()),
+    };
+    let complete = gd_model::items::SLOTS
+        .iter()
+        .all(|slot| *slot == Slot::OffHand || request.build.gear.items.contains_key(slot));
+    Ok(SearchConfig {
+        classes: request.build.classes,
+        main_skill: Some(main_skill.to_string()),
+        budget_evals: request.budget_evals,
+        objective: gd_search::search::Objective::Diverse(diverse),
+        baseline: Default::default(),
+        constraints: gd_evaluator::quality::BuildConstraints {
+            difficulty: survival.difficulty,
+            ..Default::default()
+        },
+        level: request.build.level.max(1),
+        enemy_resist: target.resists,
+        enemy_da: target.da,
+        enemy_armor: target.armor,
+        enemy_absorption: target.absorption,
+        enemy_freeze_eligible: target.freeze_eligible,
+        enemy_pack_size: target.pack_size,
+        enemy_pack_radius: target.pack_radius,
+        beam_width: 64,
+        timeout: request.timeout,
+        top_n: request.top_n,
+        seed: request.seed,
+        roll_mode: request.roll_mode,
+        skill_budget: None,
+        attribute_budget: None,
+        devotion_budget: None,
+        rotation,
+        execution_profiles,
+        execution_aggregation,
+        execution_primary_target: request.context.execution_primary_target.clone(),
+        execution_primary: request.context.execution_primary.clone(),
+        execution_floor: request.context.execution_floor,
+        search_mode: SearchMode::Alns,
+        kernel_repair: complete.then_some(gd_search::alns::KernelRepairConfig {
+            joint_actions: true,
+            joint_selector: Some(gd_search::alns::JointActionSelector::Uniform),
+            ..Default::default()
+        }),
+        archive: None,
+        frontier_schema: Some(schema),
+        frontier_cost_weights: None,
+        frontier_baseline: None,
+        diverse: None,
+        initial_build: Some(request.build.clone()),
+        initial_candidate: candidate,
+        preserve_initial_build: true,
+        init_budget_seconds: Some((request.timeout.as_secs_f64() * 0.2).min(60.0)),
+        locked_items: Vec::new(),
+        item_pool: None,
+        search_source: source,
+        policy: Some(policy),
+        improve_subsystems: None,
+        optimize_replacements_only: false,
+    })
+}
+
+fn resolve_owned_baseline_candidate(
+    build: &Build,
+    source_items: &[gd_model::inventory::OwnedItemInstance],
+    source_fingerprints: &BTreeMap<String, String>,
+) -> Result<CandidateBuild> {
+    let mut selected = BTreeMap::new();
+    let mut used = BTreeSet::new();
+    for (slot, base) in &build.gear.items {
+        let layer = |actual: &str, expected: Option<&String>| {
+            expected.map_or(actual.is_empty(), |expected| expected == actual)
+        };
+        let row = source_items.iter().find(|row| {
+            row.base_record == *base
+                && !used.contains(&row.instance_id)
+                && build.rolls.get(slot.name()).is_none_or(|rolls| {
+                    rolls.item_seed == row.item_seed
+                        && rolls.component_seed == row.component_seed
+                        && rolls.augment_seed == row.augment_seed
+                        && rolls.seed_rerolls == row.seed_rerolls
+                        && rolls.affix_rerolls == row.affix_rerolls
+                })
+                && layer(&row.prefix_record, build.gear.prefix.get(slot))
+                && layer(&row.suffix_record, build.gear.suffix.get(slot))
+                && layer(&row.component_record, build.gear.component.get(slot))
+                && layer(&row.augment_record, build.gear.augment.get(slot))
+                && layer(&row.ascended_affix_record, build.gear.ascended.get(slot))
+                && (*slot != Slot::Relic
+                    || layer(
+                        &row.relic_completion_bonus_record,
+                        build.gear.relic_bonus.as_ref(),
+                    ))
+        });
+        let row = row.ok_or_else(|| {
+            anyhow::anyhow!(
+                "owned source has no exact baseline row for {} ({})",
+                slot.name(),
+                base
+            )
+        })?;
+        used.insert(row.instance_id.clone());
+        selected.insert(*slot, row.clone());
+    }
+    CandidateBuild::from_owned(build.clone(), selected, source_fingerprints.clone())
+        .map_err(anyhow::Error::msg)
+}
+
+fn practical_dps(point: &gd_search::archive::ArchivePoint) -> f32 {
+    point
+        .frontier
+        .and_then(|p| {
+            p.schema
+                .axes()
+                .iter()
+                .position(|a| a.metric == FrontierMetric::PracticalDps)
+                .map(|i| p.values[i])
+        })
+        .unwrap_or_else(|| point.dps())
+}
+
+fn make_inspection(
+    engine: &SearchEngine<'_>,
+    candidate: &CandidateBuild,
+    outcome: &gd_search::search::EvalOutcome,
+    survival: &gd_survival::SurvivalConfig,
+    selected: &str,
+    rotation: Option<&gd_rotation::RotationConfig>,
+    main_skill: &str,
+) -> Result<ProductInspection> {
+    let point = engine
+        .archive_point_for_build(&candidate.build, outcome)
+        .map_err(anyhow::Error::msg)?;
+    let char_cfg = CharConfig::from_allocations(
+        candidate.build.level,
+        candidate.build.attributes,
+        candidate.build.mastery,
+    );
+    let scores = gd_survival::evaluate_survival(
+        &engine.ev,
+        &candidate.build,
+        Some(main_skill),
+        &char_cfg,
+        survival,
+        rotation,
+    )
+    .scores;
+    let selected_encounter_survival = survival
+        .index_of(selected)
+        .and_then(|i| scores.outcomes.get(i))
+        .map(|o| o.score)
+        .unwrap_or(0.0);
+    let constraint = engine.constraint_report(outcome);
+    let confidence = gd_evaluator::confidence::ConfidenceReport::new(
+        gd_evaluator::confidence::build_confidence_components(
+            &engine.ev,
+            &candidate.build,
+            Some(main_skill),
+            &outcome.result,
+        ),
+    );
+    Ok(ProductInspection {
+        build: candidate.build.clone(),
+        result: outcome.result.clone(),
+        survival: scores,
+        constraint,
+        confidence,
+        candidate: candidate.clone(),
+        provenance: candidate.provenance(),
+        metrics: ProductPlotMetrics {
+            practical_dps: practical_dps(&point),
+            selected_encounter_survival,
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selector_policy_freezes_every_unselected_slot() {
+        let selection = build_policy::parse_only_selectors("base:head").unwrap();
+        let policy =
+            compose_selector_policy(&UserPolicy::default(), &selection, &Build::default()).unwrap();
+        assert_eq!(policy.gear.slots["Head"].base, SlotBaseState::Free);
+        assert_eq!(policy.gear.slots["Chest"].base, SlotBaseState::Frozen);
+        assert!(policy.components.frozen.iter().any(|slot| slot == "Chest"));
+    }
+
+    #[test]
+    fn product_survival_always_exposes_the_six_default_scenarios() {
+        let names = gd_survival::default_scenarios()
+            .into_iter()
+            .map(|scenario| scenario.name)
+            .collect::<Vec<_>>();
+        assert_eq!(names.len(), 6);
+        assert!(names.contains(&"celestial"));
+        assert!(names.contains(&"trash-aoe"));
+    }
+
+    #[test]
+    fn canceled_status_is_distinct_from_completed() {
+        assert_ne!(ProductRunStatus::Canceled, ProductRunStatus::Completed);
+    }
+}

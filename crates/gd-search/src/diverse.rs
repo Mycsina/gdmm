@@ -1459,6 +1459,28 @@ pub fn run_diverse_search_with_policy_and_chains(
     custom_chains: Option<Vec<ChainSpec>>,
     policy_override: Option<&gd_model::build_policy::CompiledBuildPolicy>,
 ) -> Result<DiverseOutcome, String> {
+    run_diverse_search_with_policy_and_chains_and_stop(
+        base,
+        ev,
+        items,
+        diverse,
+        custom_chains,
+        policy_override,
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    )
+}
+
+/// Explicit-stop variant for application workers. The ordinary entry point
+/// above keeps its historical behavior and owns a fresh never-set signal.
+pub fn run_diverse_search_with_policy_and_chains_and_stop(
+    base: &SearchConfig,
+    ev: &Evaluator,
+    items: &gd_model::items::ItemDb,
+    diverse: &DiverseConfig,
+    custom_chains: Option<Vec<ChainSpec>>,
+    policy_override: Option<&gd_model::build_policy::CompiledBuildPolicy>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+) -> Result<DiverseOutcome, String> {
     use rayon::prelude::*;
     validate_hv_dims(&diverse.hv_dims)?;
     let custom_budget = custom_chains.is_some();
@@ -1481,8 +1503,6 @@ pub fn run_diverse_search_with_policy_and_chains(
         chains.len(),
         checkpoint,
     )));
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-
     let workers = diverse.workers.max(1);
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(workers)
