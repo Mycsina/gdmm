@@ -1191,52 +1191,43 @@ fn compose_selector_policy(
             }
         }
         if let Some(requested) = inline.gear.slots.get(slot.name()) {
-            if target.base != SlotBaseState::Free
-                && (requested.base != SlotBaseState::Free || requested.required.is_some())
-            {
-                bail!("policy gear base for {:?} is frozen by --only", slot.name());
+            // `--only` describes the upper bound of what may vary.  A
+            // caller's explicit freeze is a stricter bound and must survive
+            // composition, even when that layer is selected by `--only`.
+            if target.base == SlotBaseState::Free && requested.base != SlotBaseState::Free {
+                target.base = requested.base;
             }
-            if target.prefix == SlotPartState::Frozen && requested.prefix != SlotPartState::Free {
-                bail!(
-                    "policy gear prefix for {:?} is frozen by --only",
-                    slot.name()
-                );
+            if requested.prefix == SlotPartState::Frozen {
+                target.prefix = SlotPartState::Frozen;
             }
-            if target.suffix == SlotPartState::Frozen && requested.suffix != SlotPartState::Free {
-                bail!(
-                    "policy gear suffix for {:?} is frozen by --only",
-                    slot.name()
-                );
+            if requested.suffix == SlotPartState::Frozen {
+                target.suffix = SlotPartState::Frozen;
             }
-            if target.ascended == SlotPartState::Frozen && requested.ascended != SlotPartState::Free
-            {
-                bail!(
-                    "policy gear ascended for {:?} is frozen by --only",
-                    slot.name()
-                );
+            if requested.ascended == SlotPartState::Frozen {
+                target.ascended = SlotPartState::Frozen;
             }
-            if target.relic_bonus == SlotPartState::Frozen
-                && requested.relic_bonus != SlotPartState::Free
-            {
-                bail!(
-                    "policy gear relic bonus for {:?} is frozen by --only",
-                    slot.name()
-                );
+            if requested.relic_bonus == SlotPartState::Frozen {
+                target.relic_bonus = SlotPartState::Frozen;
             }
-            if target.base == SlotBaseState::Free {
-                target.required = requested.required.clone();
-            }
+            target.required = requested.required.clone();
         }
         p.gear.slots.insert(slot.name().to_string(), target);
     }
     for slot in gd_model::items::SLOTS {
-        if !(selection.has_global_part(MutablePart::Components)
-            || selection.has_part(MutablePart::Components, Some(*slot)))
+        let whole_slot_frozen = inline
+            .gear
+            .slots
+            .get(slot.name())
+            .is_some_and(|requested| requested.base == SlotBaseState::Frozen);
+        if whole_slot_frozen
+            || !(selection.has_global_part(MutablePart::Components)
+                || selection.has_part(MutablePart::Components, Some(*slot)))
         {
             p.components.frozen.push(slot.name().to_string());
         }
-        if !(selection.has_global_part(MutablePart::Augments)
-            || selection.has_part(MutablePart::Augments, Some(*slot)))
+        if whole_slot_frozen
+            || !(selection.has_global_part(MutablePart::Augments)
+                || selection.has_part(MutablePart::Augments, Some(*slot)))
         {
             p.augments.frozen.push(slot.name().to_string());
         }
@@ -1710,6 +1701,55 @@ mod tests {
         assert_eq!(policy.gear.slots["Head"].base, SlotBaseState::Free);
         assert_eq!(policy.gear.slots["Chest"].base, SlotBaseState::Frozen);
         assert!(policy.components.frozen.iter().any(|slot| slot == "Chest"));
+    }
+
+    #[test]
+    fn selector_policy_preserves_whole_slot_freeze_for_each_selected_layer() {
+        let mut inline = UserPolicy::default();
+        inline.gear.slots.insert(
+            "Head".to_string(),
+            gd_model::build_policy::SlotGearPolicy {
+                base: SlotBaseState::Frozen,
+                ..Default::default()
+            },
+        );
+
+        for selector in ["base:Head", "component:Head", "ascended:Head"] {
+            let selection = build_policy::parse_only_selectors(selector).unwrap();
+            let policy = compose_selector_policy(&inline, &selection, &Build::default()).unwrap();
+            let head = &policy.gear.slots["Head"];
+            assert_eq!(head.base, SlotBaseState::Frozen, "selector {selector}");
+            assert!(
+                policy.components.frozen.iter().any(|slot| slot == "Head"),
+                "selector {selector}"
+            );
+            assert!(
+                policy.augments.frozen.iter().any(|slot| slot == "Head"),
+                "selector {selector}"
+            );
+        }
+    }
+
+    #[test]
+    fn selector_policy_preserves_granular_layer_freezes() {
+        let mut inline = UserPolicy::default();
+        inline.gear.slots.insert(
+            "Head".to_string(),
+            gd_model::build_policy::SlotGearPolicy {
+                prefix: SlotPartState::Frozen,
+                ascended: SlotPartState::Frozen,
+                ..Default::default()
+            },
+        );
+        let selection =
+            build_policy::parse_only_selectors("base:Head,prefix:Head,ascended:Head").unwrap();
+        let policy = compose_selector_policy(&inline, &selection, &Build::default()).unwrap();
+        let head = &policy.gear.slots["Head"];
+        assert_eq!(head.base, SlotBaseState::Free);
+        assert_eq!(head.prefix, SlotPartState::Frozen);
+        assert_eq!(head.ascended, SlotPartState::Frozen);
+        assert_eq!(head.suffix, SlotPartState::Frozen);
+        assert_eq!(head.relic_bonus, SlotPartState::Frozen);
     }
 
     #[test]
