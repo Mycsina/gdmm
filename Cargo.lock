@@ -310,6 +310,7 @@ dependencies = [
  "gd-search",
  "gd-session",
  "gd-survival",
+ "serde",
  "serde_json",
 ]
 
