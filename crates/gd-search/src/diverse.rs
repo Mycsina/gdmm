@@ -398,14 +398,15 @@ pub struct DiverseConfig {
     pub init_budget_seconds: Option<f64>,
 }
 
-/// Coarse live progress for a product portfolio. Counts are snapshots from
-/// completed chain reports and therefore never describe a published partial
-/// front.
+/// Coarse live progress for a product portfolio. Evaluation counts are read
+/// from the active chain's real telemetry; the product publishes no front
+/// until all postprocessing completes.
 #[derive(Debug, Clone, Default)]
 pub struct PortfolioProgress {
     pub chains_completed: usize,
     pub chains_total: usize,
     pub evals: u64,
+    pub active_chain: Option<usize>,
 }
 
 impl Default for DiverseConfig {
@@ -1571,6 +1572,8 @@ pub fn run_diverse_search_with_policy_and_chains_and_stop_progress(
                 let remainder = budget % count;
                 quotient + u64::from((i as u64) < remainder)
             }),
+            progress.clone(),
+            chains.len(),
         )
     };
     // Product portfolios deliberately run in chain order. The canonical
@@ -1585,6 +1588,7 @@ pub fn run_diverse_search_with_policy_and_chains_and_stop_progress(
                 *snapshot = Some(PortfolioProgress {
                     chains_completed: index + 1,
                     chains_total: chains.len(),
+                    active_chain: None,
                     evals: results
                         .iter()
                         .filter_map(|result: &Result<ChainOutcome, String>| result.as_ref().ok())
@@ -1714,6 +1718,8 @@ fn run_chain(
     confidence_gate: bool,
     timeout: Duration,
     budget_evals: Option<u64>,
+    progress: Option<Arc<Mutex<Option<PortfolioProgress>>>>,
+    chains_total: usize,
 ) -> Result<ChainOutcome, String> {
     let ev2 = fork_evaluator(ev);
     let mut weights = spec.weights;
@@ -1784,11 +1790,35 @@ fn run_chain(
         search_source: base.search_source.clone(),
     };
     let mut engine = SearchEngine::try_new(ev2, cfg)?;
+    let monitor_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let monitor = progress.map(|progress| {
+        let telemetry = Arc::clone(&engine.telemetry);
+        let done = Arc::clone(&monitor_done);
+        std::thread::spawn(move || {
+            while !done.load(std::sync::atomic::Ordering::Acquire) {
+                if let Ok(current) = telemetry.lock()
+                    && let Ok(mut snapshot) = progress.lock()
+                {
+                    *snapshot = Some(PortfolioProgress {
+                        chains_completed: index,
+                        chains_total,
+                        evals: current.evaluation_requests,
+                        active_chain: Some(index),
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        })
+    });
     let outcome = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build()
         .expect("chain pool")
         .install(|| engine.run(items));
+    monitor_done.store(true, std::sync::atomic::Ordering::Release);
+    if let Some(monitor) = monitor {
+        let _ = monitor.join();
+    }
     if let Some(error) = SharedArchive::checkpoint_error(&shared)? {
         return Err(format!("diverse checkpoint failed: {error}"));
     }

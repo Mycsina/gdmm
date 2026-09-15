@@ -6126,6 +6126,7 @@ fn tradeoff_survival_config(
     Ok(config)
 }
 
+#[cfg(test)]
 fn practical_dps(point: &gd_search::archive::ArchivePoint) -> f32 {
     point
         .frontier
@@ -6140,6 +6141,7 @@ fn practical_dps(point: &gd_search::archive::ArchivePoint) -> f32 {
         .unwrap_or_else(|| point.dps())
 }
 
+#[cfg(test)]
 fn tradeoff_dps_floor(
     baseline: &gd_search::archive::ArchivePoint,
     minimum_percent: Option<f32>,
@@ -6169,13 +6171,6 @@ fn run_tradeoff_improve(
     no_proc_credit: bool,
     item_pool_path: Option<&std::path::Path>,
 ) -> Result<TradeoffRun> {
-    use gd_model::build_policy::{PolicyCompile, UserPolicy, compile, parse_only_selectors};
-    use gd_search::archive::{
-        ArchiveConfig, ArchiveEntry, FrontierAxis, FrontierMetric, FrontierSchema, ImprovementFile,
-        ImprovementFront,
-    };
-    use gd_search::search::{DiverseScalar, Objective, SearchConfig, SearchEngine};
-
     if seconds == 0 {
         bail!("improve budget must be at least one second");
     }
@@ -6198,7 +6193,9 @@ fn run_tradeoff_improve(
     }
     let encounter = encounter.unwrap_or("sustained-boss");
     let difficulty = build_spec_difficulty(&raw)?;
-    let survival_config = tradeoff_survival_config(encounter, floor_specs, difficulty)?;
+    let mut survival = tradeoff_survival_config(encounter, floor_specs, difficulty)?;
+    survival.scenarios = gd_survival::default_scenarios();
+
     let LoadedModel {
         store,
         mut vocab,
@@ -6207,525 +6204,121 @@ fn run_tradeoff_improve(
         devotions,
     } = model;
     let (build, _spec_main, target, _char_cfg) =
-        parse_build_spec(&raw, &store, &mut vocab, &mut trees, &items, &devotions)?;
+        gd_app::parse_build_spec(&raw, &store, &mut vocab, &mut trees, &items, &devotions)?;
     validate_improve_rolls(&raw, &build)?;
     let roll_mode = if item_pool_path.is_some() || !build.rolls.is_empty() {
         gd_model::rolls::RollMode::Imported
     } else {
         gd_model::rolls::RollMode::Nominal
     };
-    let main_skill = build
-        .main_skill
-        .clone()
-        .ok_or_else(|| anyhow::anyhow!("improve requires a top-level main_skill"))?;
-
-    let devotion_rules = gd_model::devotions::DevotionRules::new(
-        &devotions.constellations,
-        &devotions.affinity,
-        &devotions.names,
-    );
-    let validator = gd_model::validation::BuildValidator::new(&trees, &items, devotion_rules);
-    let errors: Vec<String> = validator
-        .validate(&build)
-        .into_iter()
-        .filter(|v| v.severity == gd_model::validation::Severity::Error)
-        .map(|v| v.to_string())
-        .collect();
-    if !errors.is_empty() {
-        bail!("invalid improve baseline:\n  {}", errors.join("\n  "));
-    }
-    let user_policy: UserPolicy = raw
+    let user_policy: gd_model::build_policy::UserPolicy = raw
         .get("policy")
         .map(|value| serde_json::from_value(value.clone()))
         .transpose()
         .context("invalid top-level policy")?
         .unwrap_or_default();
     let selection = only
-        .map(parse_only_selectors)
+        .map(gd_model::build_policy::parse_only_selectors)
         .transpose()
         .map_err(anyhow::Error::msg)?;
-    let selected = selection.as_ref().map(|selection| &selection.subsystems);
     let canonical_selectors = selection
         .as_ref()
         .map(|selection| selection.canonical_selectors());
-    let user_policy = if let Some(selection) = &selection {
+    let policy = if let Some(selection) = &selection {
         compose_only_policy(&raw, &user_policy, selection, &build)?
     } else {
         user_policy
     };
-    let policy_trees: Vec<_> = trees
-        .iter()
-        .filter(|tree| tree.id == build.classes[0] || tree.id == build.classes[1])
-        .cloned()
-        .collect();
-    let policy = compile(
-        &user_policy,
-        &PolicyCompile {
-            baseline: Some(&build),
-            trees: &policy_trees,
-            items: &items,
-            devotions: &devotions,
-        },
-    )
-    .map_err(|error| anyhow::anyhow!("invalid top-level policy: {error}"))?;
-
-    let (item_pool, item_pool_identity, search_source) = match item_pool_path {
-        None => (
-            None,
-            serde_json::json!({"paths": [], "entries": 0, "resolved": 0}),
-            gd_search::search::SearchSource::Hypothetical,
-        ),
-        Some(path) => {
-            let pool_raw = std::fs::read_to_string(path)
-                .with_context(|| format!("cannot read --item-pool {}", path.display()))?;
-            let pool_value: serde_json::Value = serde_json::from_str(&pool_raw)
-                .with_context(|| format!("bad --item-pool JSON {}", path.display()))?;
-            let physical = gd_search::item_pool::resolve_physical_pool(&pool_raw, &items)
+    let owned = item_pool_path
+        .map(|path| {
+            std::fs::read_to_string(path)
+                .with_context(|| format!("cannot read --item-pool {}", path.display()))
+        })
+        .transpose()?;
+    let item_pool_identity =
+        if let (Some(path), Some(envelope)) = (item_pool_path, owned.as_deref()) {
+            let physical = gd_search::item_pool::resolve_physical_pool(envelope, &items)
                 .map_err(anyhow::Error::msg)?;
-            let entries = physical.entries;
-            let resolved = physical.resolved;
-            let unresolved = physical.unresolved.len();
-            let source_fingerprints = physical.source_fingerprints.clone();
-            let owned_items = physical.items.clone();
-            let mut instance_ids: Vec<_> = physical
-                .items
-                .iter()
-                .map(|item| item.instance_id.clone())
-                .collect();
-            instance_ids.sort();
-            if source_fingerprints.is_empty() || unresolved != 0 {
-                bail!(
-                    "owned search requires complete source fingerprints and zero unresolved inventory rows"
-                );
-            }
-            let paths_set: std::collections::HashSet<_> = physical
-                .items
-                .iter()
-                .map(|item| item.base_record.clone())
-                .collect();
-            if paths_set.is_empty() {
-                bail!("--item-pool resolves to zero owned base records; refusing empty pool");
-            }
-            let mut paths: Vec<_> = paths_set.iter().cloned().collect();
-            paths.sort();
             println!(
                 "item pool {}: {} entries, {} owned base records resolved ({} dropped)",
                 path.display(),
-                entries,
-                resolved,
-                unresolved
+                physical.entries,
+                physical.resolved,
+                physical.unresolved.len()
             );
-            (
-                Some(paths_set),
-                serde_json::json!({
-                    "path": path,
-                    "content_sha256": gd_data::provenance::sha256_hex(pool_raw.as_bytes()),
-                    "paths": paths,
-                    "entries": entries,
-                    "resolved": resolved,
-                    "unresolved": unresolved,
-                    "source_fingerprints": source_fingerprints,
-                    "source_db_sha256": pool_value.get("source_db_sha256"),
-                    "source_wal_sha256": pool_value.get("source_wal_sha256"),
-                    "instance_ids": instance_ids,
-                }),
-                gd_search::search::SearchSource::Owned {
-                    items: owned_items,
-                    source_fingerprints,
-                },
-            )
-        }
-    };
-    // Resolve the supplied baseline to distinct physical rows before any
-    // owned portfolio chain starts. A path-only match can select the wrong
-    // duplicate copy or silently lose imported rolls, so an incomplete
-    // baseline is rejected at this boundary.
-    let initial_candidate = match &search_source {
-        gd_search::search::SearchSource::Owned {
-            items: source_items,
-            source_fingerprints,
-        } => Some(resolve_owned_baseline_candidate(
-            &build,
-            source_items,
-            source_fingerprints,
-        )?),
-        gd_search::search::SearchSource::Hypothetical => None,
-    };
-
-    let rotation = gd_rotation::RotationConfig::for_profile(
-        gd_model::execution::ExecutionProfile::preset("practical").unwrap(),
-    );
-    let archive_config = ArchiveConfig::default();
-    let fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
-    let mut runtime = EvaluationRuntime::from_model(
-        &trees,
-        &items,
-        &devotions,
-        &vocab,
-        fingerprint,
-        roll_mode,
-        &build,
-    )
-    .map_err(anyhow::Error::msg)?;
-    runtime.set_proc_credit_enabled(!no_proc_credit);
-    let baseline_cfg = gd_model::charsheet::CharConfig::from_allocations(
-        build.level,
-        build.attributes,
-        build.mastery,
-    );
-    let baseline_result = gd_rotation::evaluate_rotation_targets(
-        runtime.evaluator(),
-        &build,
-        Some(main_skill.as_str()),
-        &[target],
-        &baseline_cfg,
-        &rotation,
-    )
-    .into_iter()
-    .next()
-    .expect("one practical baseline target");
-    let baseline_confidence = gd_evaluator::confidence::ConfidenceReport::new(
-        gd_evaluator::confidence::build_confidence_components(
-            runtime.evaluator(),
-            &build,
-            Some(main_skill.as_str()),
-            &baseline_result,
-        ),
-    );
-    if baseline_confidence.absolute().is_blocking() {
-        bail!(
-            "tradeoff improve baseline has unsupported headline mechanics; refusing archive and recommendation"
-        );
-    }
-    let baseline_survival_result = gd_survival::evaluate_survival(
-        runtime.evaluator(),
-        &build,
-        Some(main_skill.as_str()),
-        &baseline_cfg,
-        &survival_config,
-        Some(&rotation),
-    );
-    for (scenario, floor) in &survival_config.floors {
-        let score = baseline_survival_result
-            .scores
-            .outcomes
-            .iter()
-            .find(|outcome| outcome.scenario == *scenario)
-            .map(|outcome| outcome.score)
-            .unwrap_or(0.0);
-        if score < *floor {
-            bail!("baseline violates --survival-floor {scenario}={floor}: {score:.3}");
-        }
-    }
-    let baseline_survival = baseline_survival_result.scores.aggregate;
-    let dps_scale = archive_config.epsilons[0]
-        / baseline_result
-            .dps_total()
-            .abs()
-            .max(archive_config.epsilons[0]);
-    let survival_scale =
-        archive_config.epsilons[2] / baseline_survival.abs().max(archive_config.epsilons[2]);
-    let frontier_schema = FrontierSchema::new(vec![
-        FrontierAxis::new(FrontierMetric::PracticalDps, true, 500.0).map_err(anyhow::Error::msg)?,
-        FrontierAxis::new(FrontierMetric::Survival, true, 3.0).map_err(anyhow::Error::msg)?,
-    ])
-    .map_err(anyhow::Error::msg)?;
-    let diverse_defaults = gd_search::diverse::DiverseConfig::default();
-    let base_scalar = DiverseScalar {
-        weights: [0.5, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
-        epsilons: archive_config.epsilons,
-        reference: diverse_defaults.reference,
-        survival_floor: None,
-        clear_floor: None,
-        max_buttons: None,
-        max_apm: None,
-        max_farm: None,
-        survival_config: Some(survival_config.clone()),
-    };
-    let complete_baseline = gd_model::items::SLOTS
-        .iter()
-        .all(|slot| *slot == gd_model::items::Slot::OffHand || build.gear.items.contains_key(slot));
-    let kernel_repair = complete_baseline.then_some(gd_search::alns::KernelRepairConfig {
-        joint_actions: true,
-        joint_selector: Some(gd_search::alns::JointActionSelector::Uniform),
-        ..Default::default()
-    });
-    let constraints = gd_evaluator::quality::BuildConstraints {
-        difficulty,
-        ..Default::default()
-    };
-    let cfg = SearchConfig {
-        classes: build.classes,
-        main_skill: Some(main_skill.clone()),
-        budget_evals: portfolio_evals,
-        objective: Objective::Diverse(base_scalar),
-        baseline: Default::default(),
-        constraints,
-        level: build.level.max(1),
-        enemy_resist: target.resists,
-        enemy_da: target.da,
-        enemy_armor: target.armor,
-        enemy_absorption: target.absorption,
-        enemy_freeze_eligible: target.freeze_eligible,
-        enemy_pack_size: target.pack_size,
-        enemy_pack_radius: target.pack_radius,
-        beam_width: 64,
-        timeout: std::time::Duration::from_secs(seconds),
-        top_n: top,
-        seed: 42,
-        roll_mode,
-        skill_budget: None,
-        attribute_budget: None,
-        devotion_budget: None,
-        rotation: Some(rotation.clone()),
-        execution_profiles: vec![
-            gd_evaluator::ensemble::ExecutionSpec::preset("practical")
-                .expect("built-in practical execution profile"),
-        ],
-        execution_aggregation: Some(gd_evaluator::ensemble::Aggregation::WeightedAverage),
-        execution_primary_target: None,
-        execution_primary: None,
-        execution_floor: None,
-        search_mode: gd_search::alns::SearchMode::Alns,
-        kernel_repair,
-        archive: None,
-        frontier_schema: Some(frontier_schema),
-        frontier_cost_weights: None,
-        frontier_baseline: None,
-        diverse: None,
-        initial_build: Some(build.clone()),
-        initial_candidate,
-        preserve_initial_build: true,
-        init_budget_seconds: Some((seconds as f64 * 0.2).min(60.0)),
-        locked_items: Vec::new(),
-        item_pool: item_pool.clone(),
-        search_source,
-        policy: Some(policy.clone()),
-        improve_subsystems: selected.as_ref().map(|set| set.iter().copied().collect()),
-        optimize_replacements_only: false,
-    };
-    cfg.validate_frontier().map_err(anyhow::Error::msg)?;
-    let chains = gd_search::diverse::tradeoff_chains_with_scales(
-        survival_config.clone(),
-        [dps_scale, survival_scale],
-    );
-    let chain_count = chains.len();
-    if portfolio_evals.is_some_and(|budget| budget < chains.len() as u64) {
-        bail!(
-            "--portfolio-evals must allow at least one warm evaluation for each of the {} chains",
-            chains.len()
-        );
-    }
-    let chain_identity: Vec<_> = chains
-        .iter()
-        .map(|chain| {
+            let mut paths = physical
+                .items
+                .iter()
+                .map(|item| item.base_record.clone())
+                .collect::<Vec<_>>();
+            paths.sort();
             serde_json::json!({
-                "name": chain.name,
-                "weights": chain.weights,
-                "survival_floor": chain.survival_floor,
-                "clear_floor": chain.clear_floor,
-                "max_buttons": chain.max_buttons,
-                "max_apm": chain.max_apm,
-                "max_farm": chain.max_farm,
+                "path": path,
+                "content_sha256": gd_data::provenance::sha256_hex(envelope.as_bytes()),
+                "paths": paths,
+                "entries": physical.entries,
+                "resolved": physical.resolved,
+                "unresolved": physical.unresolved.len(),
+                "source_fingerprints": physical.source_fingerprints,
             })
-        })
-        .collect();
-    let scenario_identity: Vec<_> = survival_config
-        .scenarios
-        .iter()
-        .map(|scenario| serde_json::json!({"name": scenario.name, "weight": scenario.weight}))
-        .collect();
-    let per_chain_evals = portfolio_evals.map(|budget| {
-        let count = chains.len() as u64;
-        let quotient = budget / count;
-        let remainder = budget % count;
-        chains
-            .iter()
-            .enumerate()
-            .map(|(index, _)| quotient + u64::from((index as u64) < remainder))
-            .collect::<Vec<_>>()
+        } else {
+            serde_json::json!({"paths": [], "entries": 0, "resolved": 0})
+        };
+    let app = gd_app::Application::new(LoadedModel {
+        store,
+        vocab,
+        trees,
+        items,
+        devotions,
     });
     let context = gd_session::SessionContext {
         target,
-        rotation: Some(rotation.clone()),
-        execution_profiles: cfg.execution_profiles.clone(),
-        execution_aggregation: cfg.execution_aggregation,
+        execution: None,
         ..Default::default()
     };
-    let outcome = {
-        let session =
-            EvaluationSession::new(&mut runtime, build.clone(), context, Some(policy.clone()))
-                .map_err(anyhow::Error::msg)?;
-        session
-            .discover_with_chains(&cfg, &diverse_defaults, chains)
-            .map_err(anyhow::Error::msg)?
+    let request = gd_app::ProductImproveRequest {
+        build,
+        roll_mode,
+        context,
+        policy,
+        only: None,
+        survival,
+        selected_encounter: Some(encounter.to_string()),
+        owned: owned.map(|envelope| gd_app::OwnedSources {
+            envelope: Some(envelope),
+            ..Default::default()
+        }),
+        budget_evals: portfolio_evals,
+        timeout: std::time::Duration::from_secs(seconds),
+        top_n: top,
+        seed: 42,
+        minimum_practical_dps_percent: minimum_dps_percent,
+        no_proc_credit,
     };
-    let actual_candidate_evals: u64 = outcome.chains.iter().map(|chain| chain.evals).sum();
-    let chain_work = outcome
-        .chains
+    let result = app.improve_product(request)?;
+    let front = result.front;
+    let selected = select_tradeoff_choices(&front.ordered_candidates());
+    let deltas = result
+        .alternatives
         .iter()
-        .map(|chain| {
-            serde_json::json!({
-                "name": chain.name,
-                "evals": chain.evals,
-                "work": chain.work,
-                "timeout_seconds": seconds as f64 / chain_count as f64,
-            })
+        .map(|alternative| (alternative.identity_hash, alternative.delta.clone()))
+        .collect::<std::collections::HashMap<_, _>>();
+    let diagnostics = result
+        .alternatives
+        .iter()
+        .map(|alternative| {
+            (
+                format!("{:016x}", alternative.identity_hash),
+                alternative
+                    .inspection
+                    .survival
+                    .outcomes
+                    .iter()
+                    .map(|outcome| (outcome.scenario.clone(), outcome.score))
+                    .collect(),
+            )
         })
-        .collect::<Vec<_>>();
-    let candidate_eval_overrun =
-        portfolio_evals.map(|target| actual_candidate_evals.saturating_sub(target));
-    let projection_cfg = projection_search_config(&cfg)?;
-    let owned_source = matches!(
-        projection_cfg.search_source,
-        gd_search::search::SearchSource::Owned { .. }
-    );
-    let projection_engine = SearchEngine::try_new(runtime.fork_evaluator(), projection_cfg)
-        .map_err(anyhow::Error::msg)?;
-    let build = projection_engine.normalize_build_for_evaluation(&build);
-    let baseline_outcome = projection_engine.evaluate_once(&build);
-    let baseline_point = projection_engine
-        .archive_point_for_build(&build, &baseline_outcome)
-        .map_err(anyhow::Error::msg)?;
-    let baseline_hash = baseline_outcome
-        .hash
-        .unwrap_or_else(|| projection_engine.ev.build_hash(&build));
-    let baseline_entry = ArchiveEntry {
-        hash: baseline_hash,
-        build: build.clone(),
-        point: baseline_point,
-    };
-    let mut front = ImprovementFront::new_with_practical_dps_floor(
-        archive_config,
-        baseline_entry,
-        tradeoff_dps_floor(&baseline_point, minimum_dps_percent),
-    );
-    let mut deltas = std::collections::HashMap::new();
-    let mut diagnostics = std::collections::BTreeMap::new();
-    diagnostics.insert(
-        format!("{baseline_hash:016x}"),
-        gd_survival::evaluate_survival(
-            &projection_engine.ev,
-            &build,
-            Some(main_skill.as_str()),
-            &gd_model::charsheet::CharConfig::from_allocations(
-                build.level,
-                build.attributes,
-                build.mastery,
-            ),
-            &survival_config,
-            Some(&rotation),
-        )
-        .scores
-        .outcomes
-        .iter()
-        .map(|row| (row.scenario.clone(), row.score))
-        .collect(),
-    );
-    for entry in outcome.compacted.entries().iter().cloned() {
-        let candidate_build = projection_engine.normalize_build_for_evaluation(&entry.build);
-        let candidate = outcome
-            .compacted
-            .candidate_for_entry(&entry)
-            .map_err(anyhow::Error::msg)?;
-        if owned_source && candidate.is_none() {
-            bail!(
-                "owned portfolio row {:016x} is missing its candidate provenance",
-                entry.hash
-            );
-        }
-        let candidate = candidate
-            .unwrap_or_else(|| gd_model::build_spec::CandidateBuild::new(candidate_build.clone()));
-        let (candidate, candidate_outcome, hash) = if candidate.is_owned() {
-            let evaluated = projection_engine
-                .evaluate_candidate_once(&candidate)
-                .map_err(anyhow::Error::msg)?;
-            (
-                evaluated.candidate,
-                evaluated.outcome,
-                evaluated.identity_hash,
-            )
-        } else {
-            (
-                candidate,
-                projection_engine.evaluate_once(&candidate_build),
-                entry.hash,
-            )
-        };
-        let candidate_owned = candidate.is_owned();
-        let candidate_sidecar = candidate.clone();
-        let candidate = candidate.build;
-        let confidence = gd_evaluator::confidence::ConfidenceReport::new(
-            gd_evaluator::confidence::build_confidence_components(
-                &projection_engine.ev,
-                &candidate,
-                candidate
-                    .main_skill
-                    .as_deref()
-                    .or(Some(main_skill.as_str())),
-                &candidate_outcome.result,
-            ),
-        );
-        if confidence.absolute().is_blocking() {
-            eprintln!("tradeoff candidate {hash:016x} rejected: unsupported headline mechanic");
-            continue;
-        }
-        let point = projection_engine
-            .archive_point_for_build(&candidate, &candidate_outcome)
-            .map_err(anyhow::Error::msg)?;
-        let comparison = gd_search::delta::ActionableDelta::from_evaluated(
-            &projection_engine.ev,
-            &build,
-            &baseline_outcome.result,
-            baseline_point,
-            &candidate,
-            &candidate_outcome.result,
-            point,
-            Some(&rotation),
-            Some(&rotation),
-            Some(main_skill.as_str()),
-            entry.build.main_skill.as_deref(),
-        );
-        let entry = ArchiveEntry {
-            hash,
-            build: candidate,
-            point,
-        };
-        let scenario = gd_survival::evaluate_survival(
-            &projection_engine.ev,
-            &entry.build,
-            entry.build.main_skill.as_deref(),
-            &gd_model::charsheet::CharConfig::from_allocations(
-                entry.build.level,
-                entry.build.attributes,
-                entry.build.mastery,
-            ),
-            &survival_config,
-            Some(&rotation),
-        );
-        diagnostics.insert(
-            format!("{hash:016x}"),
-            scenario
-                .scores
-                .outcomes
-                .iter()
-                .map(|row| (row.scenario.clone(), row.score))
-                .collect(),
-        );
-        let insertion = if candidate_owned {
-            front
-                .insert_candidate(hash, candidate_sidecar, entry.point)
-                .map_err(|_| ())
-        } else {
-            front.insert(entry.clone()).map_err(|_| ())
-        };
-        if insertion.is_ok() {
-            deltas.insert(hash, comparison);
-        }
-    }
-    let candidates = front.ordered_candidates();
-    let selected_subsystems = selected.clone();
-    let selected = select_tradeoff_choices(&candidates);
+        .collect();
     if let Some(path) = save {
         let choice = selected
             .iter()
@@ -6737,7 +6330,7 @@ fn run_tradeoff_improve(
             apply_candidate_to_spec(&mut output, &choice.build, &target);
             apply_improve_metadata(
                 &mut output,
-                selected_subsystems,
+                selection.as_ref().map(|selection| &selection.subsystems),
                 canonical_selectors.as_deref(),
                 deltas.get(&choice.hash),
                 Some("practical"),
@@ -6745,7 +6338,7 @@ fn run_tradeoff_improve(
         } else {
             apply_improve_metadata(
                 &mut output,
-                selected_subsystems,
+                selection.as_ref().map(|selection| &selection.subsystems),
                 canonical_selectors.as_deref(),
                 None,
                 Some("practical"),
@@ -6754,7 +6347,7 @@ fn run_tradeoff_improve(
         apply_tradeoff_save_metadata(
             &mut output,
             selected.is_empty(),
-            baseline_hash,
+            front.baseline.hash,
             difficulty,
             encounter,
             &diagnostics,
@@ -6762,106 +6355,39 @@ fn run_tradeoff_improve(
         std::fs::write(path, serde_json::to_string_pretty(&output)?)?;
     }
     if let Some(path) = archive_path {
-        let mut file = ImprovementFile::from_front_with_deltas(
-            &front,
-            &target,
-            today_string(),
-            None,
-            raw.get("source").cloned(),
-            raw.get("policy").cloned(),
-            &deltas,
-        );
-        let mut product = serde_json::json!({
-            "kind": "damage_survival_tradeoff",
-            "status": if selected.is_empty() { "no_improvement" } else { "improvement_found" },
-            "preferences": ["damage", "damage-lean", "balanced", "survival-lean", "survival"],
-            "selected": selected.iter().map(|(name, entry)| serde_json::json!({
+        let mut file = result
+            .file
+            .ok_or_else(|| anyhow::anyhow!("completed portfolio has no improvement file"))?;
+        file.source = raw.get("source").cloned();
+        file.policy = raw.get("policy").cloned();
+        let product = file.product.get_or_insert_with(|| serde_json::json!({}));
+        product["kind"] = serde_json::json!("damage_survival_tradeoff");
+        product["status"] = serde_json::json!(if selected.is_empty() {
+            "no_improvement"
+        } else {
+            "improvement_found"
+        });
+        product["selected"] = serde_json::json!(selected
+            .iter()
+            .map(|(name, entry)| serde_json::json!({
                 "name": name,
                 "hash": format!("{:016x}", entry.hash),
                 "cell": entry.point.frontier.map(|projection| projection.schema.cell(&projection)),
-            })).collect::<Vec<_>>(),
-            "recommendation": if selected.is_empty() { "none" } else { "balanced" },
-            "baseline": {
-                "hash": format!("{baseline_hash:016x}"),
-                "confidence": {
-                    "absolute": baseline_confidence.absolute().label(),
-                    "relative": baseline_confidence.relative().label(),
-                    "flags": baseline_confidence.policy_flags(),
-                },
-                "practical_dps": baseline_point
-                    .frontier
-                    .and_then(|projection| {
-                        projection
-                            .schema
-                            .axes()
-                            .iter()
-                            .position(|axis| axis.metric == FrontierMetric::PracticalDps)
-                            .map(|index| projection.values[index])
-                    }),
-                "survival": baseline_survival,
-            },
-            "encounter": encounter,
-            "survival": {
-                "scenarios": scenario_identity,
-                "aggregation": survival_config.aggregation.name(),
-                "primary": survival_config.primary.clone(),
-                "floors": survival_config.floors.clone(),
-                "difficulty": format!("{:?}", survival_config.difficulty),
-            },
-            "execution": {
-                "profile": "practical",
-                "rotation": {
-                    "duration_seconds": rotation.duration_seconds,
-                    "max_actions_per_minute": rotation.max_actions_per_minute,
-                    "movement_uptime_loss": rotation.movement_uptime_loss,
-                    "use_filler": rotation.use_filler,
-                },
-                "aggregation": "weighted_average",
-            },
-            "constraints": {
-                "difficulty": format!("{:?}", difficulty),
-                "survival_floors": survival_config.floors.clone(),
-                "policy": raw.get("policy").cloned().unwrap_or(serde_json::Value::Null),
-                "selected_subsystems": selected_subsystems.as_ref().map(|set| {
-                    gd_model::build_policy::Subsystem::ALL
-                        .iter()
-                        .filter(|subsystem| set.contains(subsystem))
-                        .map(|subsystem| subsystem.name())
-                        .collect::<Vec<_>>()
-                }),
-            },
-            "ownership": {
-                "item_pool": item_pool_identity,
-                "source_mode": if item_pool_path.is_some() {
-                    "owned"
-                } else {
-                    "hypothetical"
-                },
-                "mutable_gear_requires_pool": false,
-            },
-            "seed": 42,
-            "timeout_seconds": seconds,
-            "minimum_dps_percent": minimum_dps_percent,
-            "portfolio_evals": portfolio_evals,
-            "actual_candidate_evals": actual_candidate_evals,
-            "candidate_eval_overrun": candidate_eval_overrun,
-            "chain_work": chain_work,
-            "per_chain_evals": per_chain_evals,
-            "normalization": {"dps_scale": dps_scale, "survival_scale": survival_scale},
-            "frontier_schema": frontier_schema,
-            "chains": chain_identity,
-            "evaluator": {
-                "data_fingerprint": store.provenance.fingerprint(),
-                "data_fingerprint_hash": fingerprint,
-                "semantic_version": gd_evaluator::hashes::EVALUATOR_SEMANTIC_VERSION,
-                "semantic_identity": gd_evaluator::hashes::semantics_identity_hash(fingerprint),
-            },
-            "scenario_diagnostics": diagnostics,
+            }))
+            .collect::<Vec<_>>());
+        product["recommendation"] = serde_json::json!(if selected.is_empty() {
+            "none"
+        } else {
+            "balanced"
         });
-        if let Some(selectors) = &canonical_selectors {
-            product["constraints"]["selectors"] = serde_json::json!(selectors);
+        if let Some(selectors) = canonical_selectors {
+            product["constraints"] = serde_json::json!({"selectors": selectors});
         }
-        file.product = Some(product);
+        product["ownership"] = serde_json::json!({
+            "item_pool": item_pool_identity,
+            "source_mode": if item_pool_path.is_some() { "owned" } else { "hypothetical" },
+            "mutable_gear_requires_pool": false,
+        });
         gd_search::durable_io::write_json_pretty(path, &file).map_err(anyhow::Error::msg)?;
     }
     Ok(TradeoffRun {

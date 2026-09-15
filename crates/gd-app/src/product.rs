@@ -47,9 +47,21 @@ impl OwnedSources {
         let mut merged = InventorySnapshot::default();
         let mut any = false;
         if let Some(raw) = &self.envelope {
-            merged = gd_search::item_pool::resolve_physical_pool(raw, &model.items)
-                .map_err(anyhow::Error::msg)?
-                .into_inventory_snapshot();
+            let physical = gd_search::item_pool::resolve_physical_pool(raw, &model.items)
+                .map_err(anyhow::Error::msg)?;
+            if physical.source_fingerprints.is_empty() || !physical.unresolved.is_empty() {
+                bail!(
+                    "owned search requires complete source fingerprints and zero unresolved inventory rows"
+                );
+            }
+            if physical
+                .items
+                .iter()
+                .all(|item| item.base_record.is_empty())
+            {
+                bail!("--item-pool resolves to zero owned base records; refusing empty pool");
+            }
+            merged = physical.into_inventory_snapshot();
             any = true;
         }
         if self.player.is_some() || !self.transfers.is_empty() || self.gdia.is_some() {
@@ -158,6 +170,7 @@ pub struct ProductInspection {
 
 #[derive(Debug, Clone)]
 pub struct ProductAlternative {
+    pub identity_hash: u64,
     pub objective: f32,
     pub inspection: ProductInspection,
     pub delta: gd_search::delta::ActionableDelta,
@@ -185,7 +198,7 @@ pub struct ProductAssumptions {
 #[derive(Clone, Copy)]
 enum ProductObjective {
     Dps,
-    Survival,
+    Projection,
 }
 
 /// Canceled runs retain only the baseline and telemetry, so a partial front
@@ -442,7 +455,7 @@ impl Application {
             candidate.clone(),
             cfg.search_source.clone(),
             target,
-            ProductObjective::Survival,
+            ProductObjective::Projection,
         )?;
         let mut runtime = gd_session::EvaluationRuntime::from_model(
             &self.model.trees,
@@ -499,7 +512,7 @@ impl Application {
                 .map(|outcome| outcome.score)
                 .unwrap_or(0.0);
             if score < *floor {
-                bail!("baseline violates survival floor {scenario}={floor}: {score:.3}");
+                bail!("baseline violates --survival-floor {scenario}={floor}: {score:.3}");
             }
         }
         update("searching", 0, 0, 5);
@@ -510,7 +523,7 @@ impl Application {
         let mut front = ImprovementFront::new_with_practical_dps_floor(
             archive_config.clone(),
             ArchiveEntry {
-                hash: projection.ev.build_hash(&baseline_eval.candidate.build),
+                hash: baseline_eval.identity_hash,
                 build: baseline_eval.candidate.build.clone(),
                 point: base_point,
             },
@@ -518,6 +531,9 @@ impl Application {
                 .minimum_practical_dps_percent
                 .map(|percent| baseline.metrics.practical_dps * (percent / 100.0)),
         );
+        front
+            .set_baseline_candidate(baseline_eval.candidate.clone())
+            .map_err(|error| anyhow::anyhow!("cannot retain baseline provenance: {error:?}"))?;
         let baseline_values = gd_search::search::Baseline {
             dps: baseline.result.dps_total(),
             life: baseline.result.sheet.life,
@@ -707,6 +723,7 @@ impl Application {
             );
             deltas.insert(evaluated.identity_hash, delta.clone());
             alternatives.push(ProductAlternative {
+                identity_hash: evaluated.identity_hash,
                 objective: evaluated.outcome.result.dps_total(),
                 inspection,
                 delta,
@@ -771,11 +788,17 @@ fn compile_product_policy(
     } else {
         inline.clone()
     };
+    let policy_trees = model
+        .trees
+        .iter()
+        .filter(|tree| tree.id == baseline.classes[0] || tree.id == baseline.classes[1])
+        .cloned()
+        .collect::<Vec<_>>();
     build_policy::compile(
         &user,
         &PolicyCompile {
             baseline: Some(baseline),
-            trees: &model.trees,
+            trees: &policy_trees,
             items: &model.items,
             devotions: &model.devotions,
         },
@@ -957,11 +980,29 @@ fn product_config(
 ) -> Result<SearchConfig> {
     let objective = match objective {
         ProductObjective::Dps => gd_search::search::Objective::Dps,
-        ProductObjective::Survival => gd_search::search::Objective::Survival(survival.clone()),
+        ProductObjective::Projection => {
+            gd_search::search::Objective::Diverse(gd_search::search::DiverseScalar {
+                weights: [0.0; 8],
+                epsilons: ArchiveConfig::default().epsilons,
+                reference: gd_search::diverse::default_reference(),
+                survival_floor: None,
+                clear_floor: None,
+                max_buttons: None,
+                max_apm: None,
+                max_farm: None,
+                survival_config: Some(survival.clone()),
+            })
+        }
     };
     let complete = gd_model::items::SLOTS
         .iter()
         .all(|slot| *slot == Slot::OffHand || request.build.gear.items.contains_key(slot));
+    let item_pool = match &source {
+        SearchSource::Owned { items, .. } => {
+            Some(items.iter().map(|item| item.base_record.clone()).collect())
+        }
+        SearchSource::Hypothetical => None,
+    };
     Ok(SearchConfig {
         classes: request.build.classes,
         main_skill: Some(main_skill.to_string()),
@@ -1010,7 +1051,7 @@ fn product_config(
         preserve_initial_build: true,
         init_budget_seconds: Some((request.timeout.as_secs_f64() * 0.2).min(60.0)),
         locked_items: Vec::new(),
-        item_pool: None,
+        item_pool,
         search_source: source,
         policy: Some(policy),
         improve_subsystems: None,
