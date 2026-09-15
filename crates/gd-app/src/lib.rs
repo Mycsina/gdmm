@@ -4,11 +4,7 @@
 //! legality, confidence, and search remain in their existing crates.
 
 use std::path::{Path, PathBuf};
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
-};
-use std::thread::JoinHandle;
+use std::sync::{Arc, atomic::AtomicBool};
 
 use anyhow::{Context, Result, bail};
 
@@ -18,9 +14,9 @@ pub mod product;
 pub use import::{character_spec, import_save_spec};
 pub use parser::parse_build_spec;
 pub use product::{
-    OwnedSources, ProductAlternative, ProductImproveRequest, ProductImproveResult,
-    ProductInspection, ProductOperationHandle, ProductPlotMetrics, ProductRunStatus,
-    ProductTelemetry,
+    OwnedSources, ProductAlternative, ProductAssumptions, ProductImproveRequest,
+    ProductImproveResult, ProductInspection, ProductOperationHandle, ProductPlotMetrics,
+    ProductRunStatus, ProductTelemetry,
 };
 
 /// One loaded typed game model. The owner retains the store because its
@@ -215,77 +211,6 @@ pub fn collect_inventory(
     ))
 }
 
-/// A typed improve request. The caller supplies the already compiled policy
-/// and search configuration, so this boundary cannot invent policy semantics.
-pub struct ImproveRequest {
-    pub build: gd_model::build_spec::Build,
-    pub roll_mode: gd_model::rolls::RollMode,
-    pub context: gd_session::SessionContext,
-    pub policy: Option<gd_model::build_policy::CompiledBuildPolicy>,
-    pub config: gd_search::search::SearchConfig,
-    pub options: gd_session::ImproveOptions,
-}
-
-pub struct ImproveResult {
-    pub baseline: gd_evaluator::build::BuildResult,
-    pub baseline_confidence: gd_evaluator::confidence::ConfidenceReport,
-    pub assumptions: gd_session::SessionAssumptions,
-    pub outcome: gd_search::search::SearchOutcome,
-    pub alternatives: Vec<ImprovementAlternative>,
-    pub cancelled: bool,
-}
-
-/// One retained search result with the existing detail needed by a GUI.
-/// Candidate provenance is present only when the owned search path produced
-/// an exact physical sidecar; structural builds remain valid hypothetical
-/// alternatives.
-pub struct ImprovementAlternative {
-    pub objective: f32,
-    pub build: gd_model::build_spec::Build,
-    pub result: gd_evaluator::build::BuildResult,
-    pub survival: Option<gd_survival::SurvivalScores>,
-    pub delta: gd_search::delta::ActionableDelta,
-    pub confidence: gd_evaluator::confidence::ConfidenceReport,
-    pub candidate: Option<gd_model::build_spec::CandidateBuild>,
-    pub provenance: Option<gd_model::build_spec::CandidateProvenance>,
-}
-
-/// A standard-library worker for GUI callers. It owns the model and session
-/// for the operation, while the handle owns only control and observations.
-pub struct OperationHandle {
-    cancel: Arc<AtomicBool>,
-    progress: Arc<Mutex<Option<gd_search::search::SearchTelemetry>>>,
-    join: Option<JoinHandle<Result<ImproveResult>>>,
-}
-
-impl OperationHandle {
-    pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::Release);
-    }
-    pub fn is_cancelled(&self) -> bool {
-        self.cancel.load(Ordering::Acquire)
-    }
-    pub fn progress(&self) -> Option<gd_search::search::SearchTelemetry> {
-        self.progress.lock().ok().and_then(|value| value.clone())
-    }
-    pub fn try_join(&mut self) -> Option<Result<ImproveResult>> {
-        if self.join.as_ref().is_some_and(|join| join.is_finished()) {
-            return self.join.take().map(|join| {
-                join.join()
-                    .unwrap_or_else(|_| Err(anyhow::anyhow!("improve worker panicked")))
-            });
-        }
-        None
-    }
-    pub fn join(mut self) -> Result<ImproveResult> {
-        self.join
-            .take()
-            .expect("operation already joined")
-            .join()
-            .map_err(|_| anyhow::anyhow!("improve worker panicked"))?
-    }
-}
-
 pub struct Application {
     model: Arc<LoadedModel>,
     busy: Arc<AtomicBool>,
@@ -301,175 +226,11 @@ impl Application {
     pub fn model(&self) -> &LoadedModel {
         &self.model
     }
-
-    pub fn improve(&self, request: ImproveRequest) -> Result<ImproveResult> {
-        let busy = Arc::clone(&self.busy);
-        if busy
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return Err(anyhow::anyhow!("an improve operation is already running"));
-        }
-        let result = self.improve_with_control(request, Arc::new(AtomicBool::new(false)), None);
-        busy.store(false, Ordering::Release);
-        result
-    }
-
-    pub fn start_improve(&self, request: ImproveRequest) -> OperationHandle {
-        let busy = Arc::clone(&self.busy);
-        let cancel = Arc::new(AtomicBool::new(false));
-        let progress = Arc::new(Mutex::new(None));
-        if busy
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            let join = std::thread::spawn(|| {
-                Err(anyhow::anyhow!("an improve operation is already running"))
-            });
-            return OperationHandle {
-                cancel,
-                progress,
-                join: Some(join),
-            };
-        }
-        let worker_cancel = Arc::clone(&cancel);
-        let worker_progress = Arc::clone(&progress);
-        let model = Arc::clone(&self.model);
-        let join = std::thread::spawn(move || {
-            let application = Application {
-                model,
-                busy: Arc::new(AtomicBool::new(false)),
-            };
-            let result =
-                application.improve_with_control(request, worker_cancel, Some(worker_progress));
-            busy.store(false, Ordering::Release);
-            result
-        });
-        OperationHandle {
-            cancel,
-            progress,
-            join: Some(join),
-        }
-    }
-
-    fn improve_with_control(
-        &self,
-        request: ImproveRequest,
-        cancel: Arc<AtomicBool>,
-        progress: Option<Arc<Mutex<Option<gd_search::search::SearchTelemetry>>>>,
-    ) -> Result<ImproveResult> {
-        let mut runtime = gd_session::EvaluationRuntime::from_model(
-            &self.model.trees,
-            &self.model.items,
-            &self.model.devotions,
-            &self.model.vocab,
-            self.model.data_fingerprint(),
-            request.roll_mode,
-            &request.build,
-        )
-        .map_err(anyhow::Error::msg)?;
-        let mut session = gd_session::EvaluationSession::new(
-            &mut runtime,
-            request.build,
-            request.context,
-            request.policy,
-        )
-        .map_err(anyhow::Error::msg)?;
-        let baseline = session.evaluate().map_err(anyhow::Error::msg)?;
-        let baseline_confidence = gd_evaluator::confidence::ConfidenceReport::new(
-            gd_evaluator::confidence::build_confidence_components(
-                session.runtime().evaluator(),
-                session.baseline(),
-                session.baseline().main_skill.as_deref(),
-                &baseline,
-            ),
-        );
-        let assumptions = session.assumptions().clone();
-        let outcome = session
-            .improve_with_control(
-                request.config,
-                request.options,
-                cancel.clone(),
-                progress.clone(),
-            )
-            .map_err(anyhow::Error::msg)?;
-        let baseline_build = session.baseline().clone();
-        let baseline_point = session.archive_point_for_result(&baseline_build, &baseline);
-        let alternatives = outcome
-            .builds
-            .iter()
-            .enumerate()
-            .map(|(index, (objective, build, result))| {
-                let point = session.archive_point_for_result(build, result);
-                let confidence = gd_evaluator::confidence::ConfidenceReport::new(
-                    gd_evaluator::confidence::build_confidence_components(
-                        session.runtime().evaluator(),
-                        build,
-                        build.main_skill.as_deref(),
-                        result,
-                    ),
-                );
-                let delta = gd_search::delta::ActionableDelta::from_evaluated(
-                    session.runtime().evaluator(),
-                    &baseline_build,
-                    &baseline,
-                    baseline_point,
-                    build,
-                    result,
-                    point,
-                    assumptions.rotation.as_ref(),
-                    assumptions.rotation.as_ref(),
-                    baseline_build.main_skill.as_deref(),
-                    build.main_skill.as_deref(),
-                );
-                let candidate = outcome
-                    .candidate_builds_aligned
-                    .get(index)
-                    .cloned()
-                    .flatten();
-                let provenance = candidate.as_ref().map(|candidate| candidate.provenance());
-                ImprovementAlternative {
-                    objective: *objective,
-                    build: build.clone(),
-                    result: result.clone(),
-                    survival: outcome.survival_scores.get(index).cloned().flatten(),
-                    delta,
-                    confidence,
-                    candidate,
-                    provenance,
-                }
-            })
-            .collect();
-        Ok(ImproveResult {
-            baseline,
-            baseline_confidence,
-            assumptions,
-            outcome,
-            alternatives,
-            cancelled: cancel.load(Ordering::Acquire),
-        })
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn operation_handle_cancel_is_observable_without_joining_worker() {
-        let cancel = Arc::new(AtomicBool::new(false));
-        let progress = Arc::new(Mutex::new(None));
-        let join = std::thread::spawn(|| Err(anyhow::anyhow!("synthetic stop")));
-        let handle = OperationHandle {
-            cancel,
-            progress,
-            join: Some(join),
-        };
-        assert!(!handle.is_cancelled());
-        handle.cancel();
-        assert!(handle.is_cancelled());
-        assert!(handle.join().is_err());
-    }
 
     #[test]
     fn inventory_rejects_an_empty_source_request() {
