@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use anyhow::{Context, Result, bail};
 use eframe::egui;
@@ -25,11 +26,25 @@ const SCENARIOS: [&str; 6] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RunState {
     Empty,
+    Loading,
     Ready,
     Running,
     Complete,
     Canceled,
     Error,
+}
+
+struct ImportedCharacter {
+    character_name: String,
+    game_version: String,
+    source_metadata: serde_json::Value,
+    build: Build,
+    main_skill: String,
+}
+
+enum BackgroundTask {
+    Loading(Receiver<anyhow::Result<gd_app::LoadedModel>>),
+    Importing(Receiver<anyhow::Result<ImportedCharacter>>),
 }
 
 impl Default for RunState {
@@ -72,6 +87,7 @@ struct Gui {
     budget: String,
     timeout: String,
     operation: Option<ProductOperationHandle>,
+    background: Option<BackgroundTask>,
     progress: Option<gd_app::ProductTelemetry>,
     result: Option<ProductImproveResult>,
     selected: Option<usize>,
@@ -127,6 +143,7 @@ impl Gui {
             budget: String::new(),
             timeout: String::new(),
             operation: None,
+            background: None,
             progress: None,
             result: None,
             selected: None,
@@ -162,7 +179,7 @@ impl Gui {
     }
 
     fn load_model(&mut self) {
-        if self.operation.is_some() {
+        if self.operation.is_some() || self.background.is_some() {
             self.set_error(
                 "Cancel the active search and wait for it to finish before loading data again."
                     .into(),
@@ -171,18 +188,20 @@ impl Gui {
         }
         self.app = None;
         self.invalidate_context();
-        match gd_app::load_model(Path::new(self.game_dir.trim())) {
-            Ok(model) => {
-                self.app = Some(Application::new(model));
-                self.status = "Game data loaded. Import a player save.".into();
-                self.error = None;
-            }
-            Err(error) => self.set_error(format!("Could not load game data: {error:#}")),
-        }
+        let game_dir = PathBuf::from(self.game_dir.trim());
+        let (sender, receiver) = mpsc::channel();
+        self.background = Some(BackgroundTask::Loading(receiver));
+        self.state = RunState::Loading;
+        self.error = None;
+        self.status = "Loading game data in the background…".into();
+        std::thread::spawn(move || {
+            let result = gd_app::load_model(&game_dir);
+            let _ = sender.send(result);
+        });
     }
 
     fn import_character(&mut self) {
-        if self.operation.is_some() {
+        if self.operation.is_some() || self.background.is_some() {
             self.set_error("Cancel the active search and wait for it to finish before importing another character.".into());
             return;
         }
@@ -191,49 +210,70 @@ impl Gui {
             return;
         }
         self.invalidate_context();
-        let app = self.app.as_ref().expect("checked above");
-        let path = Path::new(self.save_path.trim());
-        let data = match std::fs::read(path) {
-            Ok(data) => data,
-            Err(error) => {
-                self.set_error(format!("Could not read player save: {error}"));
-                return;
-            }
-        };
-        let main_skill = (!self.main_skill.trim().is_empty()).then_some(self.main_skill.trim());
-        let imported = match gd_app::import_save_spec(app.model(), &data, path, main_skill) {
-            Ok(imported) => imported,
-            Err(error) => {
-                self.set_error(format!("Could not import player save: {error:#}"));
-                return;
-            }
-        };
-        let mut vocab = gd_model::vocab::StatVocab::new();
-        let mut trees = app.model().trees.clone();
-        let (build, parsed_skill, _, _) = match gd_app::parse_build_spec(
-            &imported.spec,
-            &app.model().store,
-            &mut vocab,
-            &mut trees,
-            &app.model().items,
-            &app.model().devotions,
-        ) {
-            Ok(parsed) => parsed,
-            Err(error) => {
-                self.set_error(format!("Imported save is not a usable build: {error:#}"));
-                return;
-            }
-        };
-        self.character_name = imported.character.name.clone();
-        self.main_skill = parsed_skill.unwrap_or_default();
-        self.source_metadata = imported.spec.get("source").cloned();
-        self.build = Some(build);
-        self.state = RunState::Ready;
+        let model = self.app.as_ref().expect("checked above").model_handle();
+        let save_path = PathBuf::from(self.save_path.trim());
+        let main_skill = self.main_skill.trim().to_string();
+        let (sender, receiver) = mpsc::channel();
+        self.background = Some(BackgroundTask::Importing(receiver));
+        self.state = RunState::Loading;
         self.error = None;
-        self.status = format!(
-            "Imported {} (game data {}).",
-            self.character_name, imported.game_version
-        );
+        self.status = "Importing the character in the background…".into();
+        std::thread::spawn(move || {
+            let result = import_character_with_model(
+                &model,
+                &save_path,
+                (!main_skill.is_empty()).then_some(main_skill.as_str()),
+            );
+            let _ = sender.send(result);
+        });
+    }
+
+    fn poll_background(&mut self) {
+        let Some(task) = self.background.take() else {
+            return;
+        };
+        match task {
+            BackgroundTask::Loading(receiver) => match receiver.try_recv() {
+                Ok(Ok(model)) => {
+                    self.app = Some(Application::new(model));
+                    self.state = RunState::Empty;
+                    self.error = None;
+                    self.status = "Game data loaded. Import a player save.".into();
+                }
+                Ok(Err(error)) => {
+                    self.set_error(format!("Could not load game data: {error:#}"));
+                }
+                Err(TryRecvError::Empty) => {
+                    self.background = Some(BackgroundTask::Loading(receiver));
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.set_error("Game-data loader stopped before returning a result.".into());
+                }
+            },
+            BackgroundTask::Importing(receiver) => match receiver.try_recv() {
+                Ok(Ok(imported)) => {
+                    self.character_name = imported.character_name;
+                    self.main_skill = imported.main_skill;
+                    self.source_metadata = Some(imported.source_metadata);
+                    self.build = Some(imported.build);
+                    self.state = RunState::Ready;
+                    self.error = None;
+                    self.status = format!(
+                        "Imported {} (game data {}).",
+                        self.character_name, imported.game_version
+                    );
+                }
+                Ok(Err(error)) => {
+                    self.set_error(format!("Could not import player save: {error:#}"));
+                }
+                Err(TryRecvError::Empty) => {
+                    self.background = Some(BackgroundTask::Importing(receiver));
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.set_error("Character importer stopped before returning a result.".into());
+                }
+            },
+        }
     }
 
     fn request(&self) -> Result<ProductImproveRequest> {
@@ -534,7 +574,15 @@ impl Gui {
     }
 
     fn draw_import(&mut self, ui: &mut egui::Ui) {
-        let idle = self.operation.is_none();
+        let idle = self.operation.is_none() && self.background.is_none();
+        if self.background.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(&self.status);
+            });
+        } else if let Some(error) = &self.error {
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        }
         ui.add_enabled_ui(idle, |ui| self.draw_import_fields(ui));
         if !idle {
             ui.small("Import and request controls are locked while the search is running.");
@@ -791,7 +839,7 @@ impl Gui {
                     self.status =
                         "Cancellation requested; finishing the current search boundary…".into();
                 }
-            } else if ui.button("Run improvement search").clicked() {
+            } else if self.background.is_none() && ui.button("Run improvement search").clicked() {
                 self.start();
             }
             if let Some(progress) = &self.progress {
@@ -1090,6 +1138,7 @@ impl Gui {
 
 impl eframe::App for Gui {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_background();
         self.poll_operation();
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("gdmm — improve an existing character");
@@ -1104,10 +1153,42 @@ impl eframe::App for Gui {
             ui.separator();
             self.draw_results(ui);
         });
-        if self.operation.is_some() {
+        if self.operation.is_some() || self.background.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
+}
+
+fn import_character_with_model(
+    model: &gd_app::LoadedModel,
+    save_path: &Path,
+    main_skill: Option<&str>,
+) -> anyhow::Result<ImportedCharacter> {
+    let data = std::fs::read(save_path)
+        .with_context(|| format!("reading player save {}", save_path.display()))?;
+    let imported = gd_app::import_save_spec(model, &data, save_path, main_skill)?;
+    let mut vocab = gd_model::vocab::StatVocab::new();
+    let mut trees = model.trees.clone();
+    let (build, parsed_skill, _, _) = gd_app::parse_build_spec(
+        &imported.spec,
+        &model.store,
+        &mut vocab,
+        &mut trees,
+        &model.items,
+        &model.devotions,
+    )
+    .context("parsing imported save as a usable build")?;
+    Ok(ImportedCharacter {
+        character_name: imported.character.name,
+        game_version: imported.game_version,
+        source_metadata: imported
+            .spec
+            .get("source")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null),
+        build,
+        main_skill: parsed_skill.unwrap_or_default(),
+    })
 }
 
 fn parse_u64(value: &str, label: &str) -> Result<u64> {
@@ -1269,8 +1350,59 @@ mod tests {
     fn initial_state_requires_import_and_progress_is_empty() {
         let gui = Gui::default();
         assert_eq!(gui.state, RunState::Empty);
+        assert!(gui.background.is_none());
         assert!(gui.operation.is_none());
         assert!(gui.result.is_none());
+    }
+
+    #[test]
+    fn background_import_completion_preserves_paths_and_applies_result() {
+        let (sender, receiver) = mpsc::channel();
+        sender
+            .send(Ok(ImportedCharacter {
+                character_name: "Carlos".into(),
+                game_version: "test".into(),
+                source_metadata: serde_json::json!({"save": "fixture"}),
+                build: Build::default(),
+                main_skill: "records/skills/grenado.dbr".into(),
+            }))
+            .unwrap();
+        let mut gui = Gui::default();
+        gui.save_path = "/owned/player.gdc".into();
+        gui.main_skill = "grenado".into();
+        gui.background = Some(BackgroundTask::Importing(receiver));
+        gui.state = RunState::Loading;
+
+        gui.poll_background();
+
+        assert!(gui.background.is_none());
+        assert_eq!(gui.state, RunState::Ready);
+        assert_eq!(gui.save_path, "/owned/player.gdc");
+        assert_eq!(gui.main_skill, "records/skills/grenado.dbr");
+        assert_eq!(gui.character_name, "Carlos");
+        assert!(gui.build.is_some());
+        assert!(gui.status.contains("Imported Carlos"));
+    }
+
+    #[test]
+    fn background_import_error_is_visible_without_losing_input_paths() {
+        let (sender, receiver) = mpsc::channel();
+        sender
+            .send(Err(anyhow::anyhow!("bad player save")))
+            .unwrap();
+        let mut gui = Gui::default();
+        gui.save_path = "/owned/player.gdc".into();
+        gui.main_skill = "grenado".into();
+        gui.background = Some(BackgroundTask::Importing(receiver));
+        gui.state = RunState::Loading;
+
+        gui.poll_background();
+
+        assert!(gui.background.is_none());
+        assert_eq!(gui.state, RunState::Error);
+        assert_eq!(gui.save_path, "/owned/player.gdc");
+        assert_eq!(gui.main_skill, "grenado");
+        assert!(gui.error.as_deref().unwrap().contains("bad player save"));
     }
 
     #[test]

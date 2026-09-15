@@ -226,6 +226,11 @@ impl Application {
     pub fn model(&self) -> &LoadedModel {
         &self.model
     }
+
+    /// Return the immutable model handle for front-end background work.
+    pub fn model_handle(&self) -> Arc<LoadedModel> {
+        Arc::clone(&self.model)
+    }
 }
 
 #[cfg(test)]
