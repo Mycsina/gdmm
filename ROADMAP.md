@@ -91,7 +91,23 @@ M37 GUI v1 is active by explicit user instruction. It supersedes the earlier
 UI non-goal and selects native Rust `eframe`/`egui` with `egui_plot` and `rfd`
 for the first baseline-relative improve workflow. The GUI must compose the
 existing session/search/evaluator contracts and keep assumptions, provenance,
-confidence, and bounded-search language visible.
+confidence, and bounded-search language visible. The implementation is
+integrated through `aac53ec`, including the native `gd-gui`, shared `gd-app`
+product boundary, and background model-load/save-import workers. The old
+synchronous import callback was reproduced at 27.6 seconds with a warm cache;
+the fix keeps egui responsive, preserves the entered paths and main skill, and
+shows progress or errors.
+
+M37 engineering proof is complete: the pre-fix fast workspace nextest run
+reported 1,257 passed and 68 skipped; workspace format/check and doc gates
+passed, with strict Clippy limited to pre-existing `gd-model` diagnostics.
+Post-fix targeted checks report 12 `gd-gui` tests and 10 `gd-app` tests passed,
+plus format, check, Clippy, and diff checks. Live launch and path-entry
+evidence is retained in
+`target/m37-gui-acceptance-20260915/acceptance-report.md`. Full interactive
+import-to-plot acceptance is still pending because the macOS console was
+locked during the final interaction pass; no additional code blocker is known.
+Do not mark M37 complete until that retest succeeds with the console unlocked.
 
 ## Current data identity
 
@@ -104,7 +120,8 @@ semantic regression. The current Arcane Missile path is
 
 ## Next work and evidence debt
 
-1. Complete M37 GUI v1 (`tasks/M37-GUI-V1.md`).
+1. Finish the unlocked macOS interactive acceptance for M37 GUI v1
+   (`tasks/M37-GUI-V1.md`).
 2. Implement narrow Bloody Pox finalization-path correctness after M37.
 3. Obtain the exact three-state live-sheet capture for sheet reconciliation.
 4. Revisit global improve topology only with genuine A/B inputs and a realistic,

@@ -126,15 +126,45 @@ named target presets and survival scenarios use percentage points. The M32
 diagnostic records the historical M27 target's literal `0.7` without
 normalizing it.
 
-M37 is now active by explicit user instruction: implement the first native GUI
-for improving an existing character. The GUI scope is import character and
-owned inventory, configure encounter assumptions and locks/allowed changes,
-run baseline-relative improve, plot practical damage against selected-encounter
-survival, and inspect burst/recovery/required-change/confidence details. The
-technology decision is native Rust `eframe`/`egui` with `egui_plot` and `rfd`,
-with a thin shared application adapter if the current CLI-only seams require
-extraction. This supersedes the prior UI non-goal in `ROADMAP.md`; it does not
-authorize discovery UI, save-file writing, or semantic duplication.
+M37 is active by explicit user instruction and its first native GUI is
+integrated. The GUI imports a character and owned inventory sources, exposes
+encounter assumptions and locks/allowed changes, runs baseline-relative
+improve, plots practical damage against selected-encounter survival, and
+shows burst/recovery/required-change/confidence details. Native Rust
+`eframe`/`egui` with `egui_plot` and `rfd` remains the technology decision,
+with the shared `gd-app` adapter owning typed model/import/product seams. This
+supersedes the prior UI non-goal in `ROADMAP.md`; it does not authorize
+discovery UI, save-file writing, or semantic duplication.
+
+The implementation is integrated through `aac53ec` and the cumulative M37
+GUI/application history: `993f68e` (shared application layer), `2de9e7a`
+(product identity and cancellation), `6642f97` (native GUI), `6548299`
+(context/provenance), `e4567c8` (selector freeze policy), `d67d426`
+(immutable requests and plot selection), and `aac53ec` (responsive model
+loading and character import). The final import fix moves both expensive
+model loading and save/build parsing off the egui thread, polls completion,
+keeps entered paths and main-skill text, and shows progress or errors in the
+import panel. Direct reproduction of the old path took 27.6 seconds with a
+warm cache, which explains the unchanged live form while the synchronous
+callback was blocked.
+
+M37 engineering gates passed: before the import fix,
+`cargo nextest run --release --profile fast --workspace --all-targets`
+reported 1,257 passed and 68 skipped; format, workspace check, focused tests,
+and doc tests passed. Strict workspace Clippy remains blocked only by
+pre-existing `gd-model` type-complexity diagnostics; GUI Clippy exits
+successfully with existing style warnings. After `aac53ec`, `gd-gui` tests
+reported 12 passed, `gd-app` tests reported 10 passed, targeted format/check
+and diff checks passed, and GUI Clippy still had no errors.
+
+Live launch evidence shows the native window and responsive path entry. Full
+interactive import, improve, plot, inspection, and save acceptance remains
+pending because the macOS console was locked, preventing reliable final
+control interaction after the responsive-import fix. This is the only current
+interactive acceptance limitation; the prior synchronous import defect is
+fixed in code. The report and screenshots are retained at
+`target/m37-gui-acceptance-20260915/acceptance-report.md`; generated target
+artifacts are not part of the control-plane commit.
 
 ## Installed data identity
 
@@ -168,8 +198,10 @@ recorded in `tasks/M33-ASCENDED-SURVIVAL-SEMANTICS.md`,
   This does not establish Onslaught itself as the cause of any unsupported
   result. The live owner grant acceptance now runs the complete build-spec
   inverse through the production rotation binder and passes with 11 grants.
-- The next product milestone is M37 GUI v1; its task brief is
-  `tasks/M37-GUI-V1.md`.
+- M37 GUI v1 is implementation-complete but remains `ACCEPTANCE-PENDING`;
+  its task brief is `tasks/M37-GUI-V1.md`. Re-run the final interactive
+  macOS acceptance when the console is unlocked before marking the milestone
+  complete.
 - Bloody Pox finalization-path correctness remains queued after M37.
 - Keep live-sheet and improve-topology evidence separate from both.
 
