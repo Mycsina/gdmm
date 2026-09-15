@@ -185,10 +185,6 @@ pub struct ProductAssumptions {
 #[derive(Clone, Copy)]
 enum ProductObjective {
     Dps,
-    Balanced {
-        dps_weight: f32,
-        survival_weight: f32,
-    },
     Survival,
 }
 
@@ -198,9 +194,12 @@ pub struct ProductImproveResult {
     pub status: ProductRunStatus,
     pub baseline: ProductInspection,
     pub alternatives: Vec<ProductAlternative>,
+    pub named_recommendations: Vec<(String, ProductAlternative)>,
     pub front: ImprovementFront,
     pub file: Option<gd_search::archive::ImprovementFile>,
     pub runs: Vec<gd_search::search::SearchOutcome>,
+    /// Reports from the existing M35 five-preference portfolio.
+    pub chains: Vec<gd_search::diverse::ChainOutcome>,
     pub telemetry: ProductTelemetry,
     pub assumptions: gd_session::SessionAssumptions,
     pub product_assumptions: ProductAssumptions,
@@ -443,7 +442,7 @@ impl Application {
             candidate.clone(),
             cfg.search_source.clone(),
             target,
-            ProductObjective::Dps,
+            ProductObjective::Survival,
         )?;
         let mut runtime = gd_session::EvaluationRuntime::from_model(
             &self.model.trees,
@@ -526,113 +525,112 @@ impl Application {
             armor: baseline.result.sheet.armor,
             absorption: baseline.result.sheet.absorption,
         };
-        let run_count = 5u64;
-        let per_run_budget = request
-            .budget_evals
-            .map(|budget| (budget / run_count).max(1));
-        let objectives = [
+        let dps_scale = archive_config.epsilons[0]
+            / baseline
+                .result
+                .dps_total()
+                .abs()
+                .max(archive_config.epsilons[0]);
+        let survival_scale = archive_config.epsilons[2]
+            / baseline
+                .survival
+                .aggregate
+                .abs()
+                .max(archive_config.epsilons[2]);
+        let mut run_cfg = product_config(
+            &request,
+            &survival,
+            &main_skill,
+            practical.clone(),
+            cfg.execution_profiles.clone(),
+            cfg.execution_aggregation,
+            schema,
+            policy.clone(),
+            candidate.clone(),
+            cfg.search_source.clone(),
+            target,
             ProductObjective::Dps,
-            ProductObjective::Balanced {
-                dps_weight: 2.0,
-                survival_weight: 1.0,
-            },
-            ProductObjective::Balanced {
-                dps_weight: 1.0,
-                survival_weight: 1.0,
-            },
-            ProductObjective::Balanced {
-                dps_weight: 1.0,
-                survival_weight: 2.0,
-            },
-            ProductObjective::Survival,
-        ];
-        let mut runs = Vec::new();
-        let mut total_evals = 0u64;
-        for (index, objective) in objectives.into_iter().enumerate() {
-            if cancel.load(Ordering::Acquire) {
-                break;
-            }
-            let mut run_request = request.clone();
-            run_request.budget_evals = per_run_budget;
-            let mut run_cfg = product_config(
-                &run_request,
-                &survival,
-                &main_skill,
-                practical.clone(),
-                cfg.execution_profiles.clone(),
-                cfg.execution_aggregation,
-                schema,
-                policy.clone(),
-                candidate.clone(),
-                cfg.search_source.clone(),
-                target,
-                objective,
-            )?;
-            run_cfg.baseline = baseline_values;
-            let search_progress = Arc::new(Mutex::new(None::<gd_search::search::SearchTelemetry>));
-            let monitor_done = Arc::new(AtomicBool::new(false));
-            let monitor = progress.as_ref().map(|sink| {
-                let source_progress = Arc::clone(&search_progress);
-                let done = Arc::clone(&monitor_done);
-                let sink = Arc::clone(sink);
-                std::thread::spawn(move || {
-                    while !done.load(Ordering::Acquire) {
-                        if let Ok(value) = source_progress.lock() {
-                            if let Some(telemetry) = value.as_ref() {
-                                if let Ok(mut output) = sink.lock() {
-                                    *output = Some(ProductTelemetry {
-                                        phase: format!("search:{}", index + 1),
-                                        evals: telemetry.evaluation_requests,
-                                        chains_completed: index,
-                                        chains_total: 5,
-                                    });
-                                }
-                            }
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(25));
-                    }
-                })
-            });
-            let mut run_session = EvaluationSession::new(
-                &mut runtime,
-                request.build.clone(),
-                operation_context.clone(),
-                Some(policy.clone()),
-            )
-            .map_err(anyhow::Error::msg)?;
-            let result = run_session
-                .improve_with_control(
-                    run_cfg,
-                    gd_session::ImproveOptions::default(),
-                    cancel.clone(),
-                    Some(search_progress.clone()),
-                )
-                .map_err(anyhow::Error::msg)?;
-            monitor_done.store(true, Ordering::Release);
-            if let Some(monitor) = monitor {
-                let _ = monitor.join();
-            }
-            let telemetry = run_session
-                .last_improve_telemetry()
-                .cloned()
-                .unwrap_or_default();
-            total_evals = total_evals.saturating_add(telemetry.evaluation_requests);
-            runs.push(result);
-            update("searching", total_evals, index + 1, 5);
+        )?;
+        run_cfg.baseline = baseline_values;
+        run_cfg.timeout = request.timeout;
+        run_cfg.init_budget_seconds = Some((request.timeout.as_secs_f64() * 0.2).min(60.0));
+        let mut diverse = gd_search::diverse::DiverseConfig::default();
+        diverse.seed = request.seed;
+        diverse.archive = archive_config.clone();
+        diverse.init_budget_seconds = Some((run_cfg.timeout.as_secs_f64() * 0.2).min(60.0));
+        let chains = gd_search::diverse::tradeoff_chains_with_scales(
+            survival.clone(),
+            [dps_scale, survival_scale],
+        );
+        if request
+            .budget_evals
+            .is_some_and(|budget| budget < chains.len() as u64)
+        {
+            bail!(
+                "product improve budget must allow at least one evaluation for each of the {} preferences",
+                chains.len()
+            );
         }
+        let run_session = EvaluationSession::new(
+            &mut runtime,
+            request.build.clone(),
+            operation_context.clone(),
+            Some(policy.clone()),
+        )
+        .map_err(anyhow::Error::msg)?;
+        let portfolio_progress =
+            Arc::new(Mutex::new(None::<gd_search::diverse::PortfolioProgress>));
+        let progress_done = Arc::new(AtomicBool::new(false));
+        let monitor = progress.as_ref().map(|sink| {
+            let source = Arc::clone(&portfolio_progress);
+            let done = Arc::clone(&progress_done);
+            let sink = Arc::clone(sink);
+            std::thread::spawn(move || {
+                while !done.load(Ordering::Acquire) {
+                    if let Ok(snapshot) = source.lock()
+                        && let Some(snapshot) = snapshot.as_ref()
+                        && let Ok(mut output) = sink.lock()
+                    {
+                        *output = Some(ProductTelemetry {
+                            phase: "search".into(),
+                            evals: snapshot.evals,
+                            chains_completed: snapshot.chains_completed,
+                            chains_total: snapshot.chains_total,
+                        });
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            })
+        });
+        let search_result = run_session.discover_with_chains_control_and_progress(
+            &run_cfg,
+            &diverse,
+            chains,
+            cancel.clone(),
+            Some(portfolio_progress),
+        );
+        progress_done.store(true, Ordering::Release);
+        if let Some(monitor) = monitor {
+            let _ = monitor.join();
+        }
+        let diverse_outcome = search_result.map_err(anyhow::Error::msg)?;
+        let total_evals = diverse_outcome.chains.iter().map(|chain| chain.evals).sum();
+        let chain_count = diverse_outcome.chains.len();
+        update("searching", total_evals, chain_count, 5);
         if cancel.load(Ordering::Acquire) {
-            let completed_runs = runs.len();
             return Ok(ProductImproveResult {
                 status: ProductRunStatus::Canceled,
                 baseline,
                 alternatives: Vec::new(),
+                named_recommendations: Vec::new(),
                 front,
                 file: None,
-                runs,
+                runs: Vec::new(),
+                chains: diverse_outcome.chains,
                 telemetry: ProductTelemetry {
                     phase: "canceled".into(),
                     evals: total_evals,
-                    chains_completed: completed_runs,
+                    chains_completed: chain_count,
                     chains_total: 5,
                 },
                 assumptions,
@@ -640,74 +638,79 @@ impl Application {
             });
         }
         let mut alternatives = Vec::new();
-        for outcome in &runs {
-            for (index, (objective, build, _result)) in outcome.builds.iter().enumerate() {
-                if cancel.load(Ordering::Acquire) {
-                    return Ok(ProductImproveResult {
-                        status: ProductRunStatus::Canceled,
-                        baseline,
-                        alternatives: Vec::new(),
-                        front,
-                        file: None,
-                        runs: Vec::new(),
-                        telemetry: ProductTelemetry {
-                            phase: "canceled".into(),
-                            evals: total_evals,
-                            chains_completed: 5,
-                            chains_total: 5,
-                        },
-                        assumptions,
-                        product_assumptions: product_assumptions.clone(),
-                    });
-                }
-                let candidate = outcome
-                    .candidate_builds_aligned
-                    .get(index)
-                    .cloned()
-                    .flatten()
-                    .or_else(|| Some(CandidateBuild::new(build.clone())))
-                    .unwrap();
-                let evaluated = projection
-                    .evaluate_candidate_once(&candidate)
-                    .map_err(anyhow::Error::msg)?;
-                let point = projection
-                    .archive_point_for_build(&evaluated.candidate.build, &evaluated.outcome)
-                    .map_err(anyhow::Error::msg)?;
-                if front
-                    .insert(ArchiveEntry {
-                        hash: evaluated.identity_hash,
-                        build: evaluated.candidate.build.clone(),
-                        point,
-                    })
-                    .is_err()
-                {
-                    continue;
-                }
-                let inspection = make_inspection(
-                    &projection,
-                    &evaluated.candidate,
-                    &evaluated.outcome,
-                    &survival,
-                    &selected_encounter,
-                    practical.as_ref(),
-                    &main_skill,
-                )?;
-                let delta = projection.actionable_delta(
-                    &baseline_eval.candidate.build,
-                    &baseline_eval.outcome,
-                    base_point,
-                    &evaluated.candidate.build,
-                    &evaluated.outcome,
-                    point,
-                    practical.as_ref(),
-                    practical.as_ref(),
-                );
-                alternatives.push(ProductAlternative {
-                    objective: *objective,
-                    inspection,
-                    delta,
+        let mut deltas = std::collections::HashMap::new();
+        for entry in diverse_outcome.compacted.entries() {
+            if cancel.load(Ordering::Acquire) {
+                return Ok(ProductImproveResult {
+                    status: ProductRunStatus::Canceled,
+                    baseline,
+                    alternatives: Vec::new(),
+                    named_recommendations: Vec::new(),
+                    front,
+                    file: None,
+                    runs: Vec::new(),
+                    chains: diverse_outcome.chains,
+                    telemetry: ProductTelemetry {
+                        phase: "canceled".into(),
+                        evals: total_evals,
+                        chains_completed: chain_count,
+                        chains_total: 5,
+                    },
+                    assumptions,
+                    product_assumptions: product_assumptions.clone(),
                 });
             }
+            let candidate = diverse_outcome
+                .compacted
+                .candidate_for_entry(&entry)
+                .map_err(anyhow::Error::msg)?;
+            let candidate = match candidate {
+                Some(candidate) => candidate,
+                None if source.is_none() => CandidateBuild::new(entry.build.clone()),
+                None => {
+                    bail!(
+                        "owned portfolio row {:016x} is missing candidate provenance",
+                        entry.hash
+                    )
+                }
+            };
+            let evaluated = projection
+                .evaluate_candidate_once(&candidate)
+                .map_err(anyhow::Error::msg)?;
+            let point = projection
+                .archive_point_for_build(&evaluated.candidate.build, &evaluated.outcome)
+                .map_err(anyhow::Error::msg)?;
+            if front
+                .insert_candidate(evaluated.identity_hash, evaluated.candidate.clone(), point)
+                .is_err()
+            {
+                continue;
+            }
+            let inspection = make_inspection(
+                &projection,
+                &evaluated.candidate,
+                &evaluated.outcome,
+                &survival,
+                &selected_encounter,
+                practical.as_ref(),
+                &main_skill,
+            )?;
+            let delta = projection.actionable_delta(
+                &baseline_eval.candidate.build,
+                &baseline_eval.outcome,
+                base_point,
+                &evaluated.candidate.build,
+                &evaluated.outcome,
+                point,
+                practical.as_ref(),
+                practical.as_ref(),
+            );
+            deltas.insert(evaluated.identity_hash, delta.clone());
+            alternatives.push(ProductAlternative {
+                objective: evaluated.outcome.result.dps_total(),
+                inspection,
+                delta,
+            });
         }
         alternatives.sort_by(|a, b| {
             b.inspection
@@ -715,25 +718,39 @@ impl Application {
                 .practical_dps
                 .total_cmp(&a.inspection.metrics.practical_dps)
         });
-        let file = Some(gd_search::archive::ImprovementFile::from_front(
+        let named_recommendations = named_recommendations(&alternatives);
+        let mut file = gd_search::archive::ImprovementFile::from_front_with_deltas(
             &front,
             &target,
             String::new(),
             None,
             None,
             None,
-        ));
+            &deltas,
+        );
+        file.product = Some(serde_json::json!({
+            "encounter": product_assumptions.encounter,
+            "scenarios": product_assumptions.scenarios,
+            "floors": product_assumptions.floors,
+            "aggregation": format!("{:?}", product_assumptions.aggregation),
+            "difficulty": format!("{:?}", product_assumptions.difficulty),
+            "portfolio": ["damage", "damage-lean", "balanced", "survival-lean", "survival"],
+            "normalization": {"dps_scale": dps_scale, "survival_scale": survival_scale},
+        }));
+        let file = Some(file);
         Ok(ProductImproveResult {
             status: ProductRunStatus::Completed,
             baseline,
             alternatives,
+            named_recommendations,
             front,
             file,
-            runs,
+            runs: Vec::new(),
+            chains: diverse_outcome.chains,
             telemetry: ProductTelemetry {
                 phase: "completed".into(),
                 evals: total_evals,
-                chains_completed: 5,
+                chains_completed: chain_count,
                 chains_total: 5,
             },
             assumptions,
@@ -940,13 +957,6 @@ fn product_config(
 ) -> Result<SearchConfig> {
     let objective = match objective {
         ProductObjective::Dps => gd_search::search::Objective::Dps,
-        ProductObjective::Balanced {
-            dps_weight,
-            survival_weight,
-        } => gd_search::search::Objective::Balanced {
-            dps_weight,
-            survival_weight,
-        },
         ProductObjective::Survival => gd_search::search::Objective::Survival(survival.clone()),
     };
     let complete = gd_model::items::SLOTS
@@ -1067,6 +1077,73 @@ fn practical_dps(point: &gd_search::archive::ArchivePoint) -> f32 {
         .unwrap_or_else(|| point.dps())
 }
 
+#[cfg(test)]
+fn split_budget(budget: Option<u64>, runs: usize) -> Option<Vec<u64>> {
+    budget.map(|budget| {
+        let runs = runs.max(1) as u64;
+        let quotient = budget / runs;
+        let remainder = budget % runs;
+        (0..runs)
+            .map(|index| quotient + u64::from(index < remainder))
+            .collect()
+    })
+}
+
+fn named_recommendations(alternatives: &[ProductAlternative]) -> Vec<(String, ProductAlternative)> {
+    let Some(damage) = alternatives.iter().max_by(|a, b| {
+        a.inspection
+            .metrics
+            .practical_dps
+            .total_cmp(&b.inspection.metrics.practical_dps)
+    }) else {
+        return Vec::new();
+    };
+    let survival = alternatives.iter().max_by(|a, b| {
+        a.inspection
+            .metrics
+            .selected_encounter_survival
+            .total_cmp(&b.inspection.metrics.selected_encounter_survival)
+    });
+    let max_dps = alternatives
+        .iter()
+        .map(|a| a.inspection.metrics.practical_dps)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let max_survival = alternatives
+        .iter()
+        .map(|a| a.inspection.metrics.selected_encounter_survival)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let balanced = alternatives.iter().max_by(|a, b| {
+        let score = |candidate: &ProductAlternative| {
+            let dps = if max_dps > 0.0 {
+                candidate.inspection.metrics.practical_dps / max_dps
+            } else {
+                0.0
+            };
+            let survival = if max_survival > 0.0 {
+                candidate.inspection.metrics.selected_encounter_survival / max_survival
+            } else {
+                0.0
+            };
+            dps + survival
+        };
+        score(a).total_cmp(&score(b))
+    });
+    let mut output = vec![("damage".to_string(), damage.clone())];
+    if let Some(survival) = survival
+        && survival.inspection.build != damage.inspection.build
+    {
+        output.push(("survival".to_string(), survival.clone()));
+    }
+    if let Some(balanced) = balanced
+        && !output
+            .iter()
+            .any(|(_, current)| current.inspection.build == balanced.inspection.build)
+    {
+        output.push(("balanced".to_string(), balanced.clone()));
+    }
+    output
+}
+
 fn make_inspection(
     engine: &SearchEngine<'_>,
     candidate: &CandidateBuild,
@@ -1150,5 +1227,20 @@ mod tests {
     #[test]
     fn canceled_status_is_distinct_from_completed() {
         assert_ne!(ProductRunStatus::Canceled, ProductRunStatus::Completed);
+    }
+
+    #[test]
+    fn global_budget_split_preserves_every_evaluation() {
+        let split = split_budget(Some(101), 5).unwrap();
+        assert_eq!(split, vec![21, 20, 20, 20, 20]);
+        assert_eq!(split.iter().sum::<u64>(), 101);
+    }
+
+    #[test]
+    fn candidate_provenance_round_trips_for_product_selection() {
+        let candidate = CandidateBuild::new(Build::default());
+        let encoded = serde_json::to_string(&candidate.provenance()).unwrap();
+        let decoded: CandidateProvenance = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, candidate.provenance());
     }
 }

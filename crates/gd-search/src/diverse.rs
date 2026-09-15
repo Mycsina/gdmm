@@ -398,6 +398,16 @@ pub struct DiverseConfig {
     pub init_budget_seconds: Option<f64>,
 }
 
+/// Coarse live progress for a product portfolio. Counts are snapshots from
+/// completed chain reports and therefore never describe a published partial
+/// front.
+#[derive(Debug, Clone, Default)]
+pub struct PortfolioProgress {
+    pub chains_completed: usize,
+    pub chains_total: usize,
+    pub evals: u64,
+}
+
 impl Default for DiverseConfig {
     fn default() -> Self {
         Self {
@@ -1481,6 +1491,29 @@ pub fn run_diverse_search_with_policy_and_chains_and_stop(
     policy_override: Option<&gd_model::build_policy::CompiledBuildPolicy>,
     stop: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<DiverseOutcome, String> {
+    run_diverse_search_with_policy_and_chains_and_stop_progress(
+        base,
+        ev,
+        items,
+        diverse,
+        custom_chains,
+        policy_override,
+        stop,
+        None,
+    )
+}
+
+/// Explicit-stop portfolio runner with optional product progress snapshots.
+pub fn run_diverse_search_with_policy_and_chains_and_stop_progress(
+    base: &SearchConfig,
+    ev: &Evaluator,
+    items: &gd_model::items::ItemDb,
+    diverse: &DiverseConfig,
+    custom_chains: Option<Vec<ChainSpec>>,
+    policy_override: Option<&gd_model::build_policy::CompiledBuildPolicy>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    progress: Option<Arc<Mutex<Option<PortfolioProgress>>>>,
+) -> Result<DiverseOutcome, String> {
     use rayon::prelude::*;
     validate_hv_dims(&diverse.hv_dims)?;
     let custom_budget = custom_chains.is_some();
@@ -1543,7 +1576,26 @@ pub fn run_diverse_search_with_policy_and_chains_and_stop(
     // Product portfolios deliberately run in chain order. The canonical
     // diverse route retains its legacy parallel worker behavior.
     let results: Vec<Result<ChainOutcome, String>> = if custom_budget {
-        chains.iter().enumerate().map(run).collect()
+        let mut results = Vec::with_capacity(chains.len());
+        for (index, chain) in chains.iter().enumerate() {
+            let result = run((index, chain));
+            if let (Some(progress), Ok(report)) = (&progress, &result)
+                && let Ok(mut snapshot) = progress.lock()
+            {
+                *snapshot = Some(PortfolioProgress {
+                    chains_completed: index + 1,
+                    chains_total: chains.len(),
+                    evals: results
+                        .iter()
+                        .filter_map(|result: &Result<ChainOutcome, String>| result.as_ref().ok())
+                        .map(|report| report.evals)
+                        .sum::<u64>()
+                        + report.evals,
+                });
+            }
+            results.push(result);
+        }
+        results
     } else {
         pool.install(|| chains.par_iter().enumerate().map(run).collect())
     };
