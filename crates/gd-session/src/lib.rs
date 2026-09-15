@@ -560,6 +560,11 @@ pub struct ImproveOptions {
     pub action_observations: bool,
 }
 
+/// Optional live search observation sink for application front ends. The
+/// search engine remains the source of these counters; this is only a polling
+/// transport and does not affect search decisions.
+pub type ImproveProgress = Arc<std::sync::Mutex<Option<gd_search::search::SearchTelemetry>>>;
+
 /// Structured assumptions for presentation and export. This is deliberately
 /// data-only: formatting and confidence interpretation remain owned by the
 /// existing command/result layers.
@@ -1566,8 +1571,27 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
     /// the source-aware search evaluator.
     pub fn improve_with_options(
         &mut self,
+        config: gd_search::search::SearchConfig,
+        options: ImproveOptions,
+    ) -> Result<gd_search::search::SearchOutcome, SessionError> {
+        self.improve_with_control(
+            config,
+            options,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            None,
+        )
+    }
+
+    /// Run improve with a caller-owned stop signal and an optional live
+    /// telemetry sink. Cancellation is observed at the existing search
+    /// budget/deadline checkpoints and therefore never aborts evaluator work
+    /// in the middle of a semantic operation.
+    pub fn improve_with_control(
+        &mut self,
         mut config: gd_search::search::SearchConfig,
         options: ImproveOptions,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+        progress: Option<ImproveProgress>,
     ) -> Result<gd_search::search::SearchOutcome, SessionError> {
         self.validate_search_context(&config)?;
         // Imported improve is only meaningful when the search boundary owns
@@ -1615,11 +1639,32 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         let items = ev.items;
         let mut engine = gd_search::search::SearchEngine::try_new(ev, config)
             .map_err(SessionError::Evaluator)?;
+        engine = engine.with_stop(stop);
         engine.enable_result_timing();
         if options.action_observations {
             engine.enable_action_observations();
         }
+        let monitor_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let monitor = progress.map(|sink| {
+            let telemetry = Arc::clone(&engine.telemetry);
+            let done = Arc::clone(&monitor_done);
+            std::thread::spawn(move || {
+                while !done.load(std::sync::atomic::Ordering::Acquire) {
+                    if let Ok(mut current) = sink.lock() {
+                        *current = Some(telemetry.lock().unwrap().clone());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                if let Ok(mut current) = sink.lock() {
+                    *current = Some(telemetry.lock().unwrap().clone());
+                }
+            })
+        });
         let outcome = engine.run(items);
+        monitor_done.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(monitor) = monitor {
+            let _ = monitor.join();
+        }
         self.last_improve_telemetry = Some(engine.telemetry_snapshot());
         if let Some((_, build, _)) = outcome.builds.first() {
             self.validate_build(build)?;
