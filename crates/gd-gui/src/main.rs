@@ -5,7 +5,7 @@ use eframe::egui;
 use egui_plot::{Legend, Plot, Points};
 use gd_app::{Application, ProductImproveRequest, ProductImproveResult, ProductOperationHandle};
 use gd_model::build_policy::{
-    LockSpec, SlotBaseState, SlotGearPolicy, SlotPartState, Subsystem, UserPolicy,
+    LockSpec, MutablePart, SlotBaseState, SlotGearPolicy, SlotPartState, Subsystem, UserPolicy,
     parse_only_selectors,
 };
 use gd_model::build_spec::Build;
@@ -148,13 +148,17 @@ impl Gui {
         self.build = None;
         self.character_name.clear();
         self.source_metadata = None;
+        self.clear_result_context();
+        self.error = None;
+        self.state = RunState::Empty;
+        self.status.clear();
+    }
+
+    fn clear_result_context(&mut self) {
         self.last_request_metadata = None;
         self.progress = None;
         self.result = None;
         self.selected = None;
-        self.error = None;
-        self.state = RunState::Empty;
-        self.status.clear();
     }
 
     fn load_model(&mut self) {
@@ -437,6 +441,7 @@ impl Gui {
     }
 
     fn start(&mut self) {
+        self.clear_result_context();
         let Some(app) = &self.app else {
             self.set_error("Load game data first.".into());
             return;
@@ -482,7 +487,10 @@ impl Gui {
                 self.error = None;
                 self.status = "Searching the five bounded preferences…".into();
             }
-            Err(error) => self.set_error(format!("Could not start search: {error:#}")),
+            Err(error) => {
+                self.clear_result_context();
+                self.set_error(format!("Could not start search: {error:#}"));
+            }
         }
     }
 
@@ -526,32 +534,36 @@ impl Gui {
     }
 
     fn draw_import(&mut self, ui: &mut egui::Ui) {
-        ui.heading("1. Import character and data");
         let idle = self.operation.is_none();
+        ui.add_enabled_ui(idle, |ui| self.draw_import_fields(ui));
+        if !idle {
+            ui.small("Import and request controls are locked while the search is running.");
+        }
+    }
+
+    fn draw_import_fields(&mut self, ui: &mut egui::Ui) {
+        ui.heading("1. Import character and data");
         ui.horizontal(|ui| {
             ui.label("Game data directory");
             ui.text_edit_singleline(&mut self.game_dir);
-            if ui.add_enabled(idle, egui::Button::new("Choose…")).clicked() {
+            if ui.button("Choose…").clicked() {
                 if let Some(path) = rfd::FileDialog::new().pick_folder() {
                     self.game_dir = path.display().to_string();
                 }
             }
-            if ui
-                .add_enabled(idle, egui::Button::new("Load data"))
-                .clicked()
-            {
+            if ui.button("Load data").clicked() {
                 self.load_model();
             }
         });
         ui.horizontal(|ui| {
             ui.label("player.gdc");
             ui.text_edit_singleline(&mut self.save_path);
-            if ui.add_enabled(idle, egui::Button::new("Choose…")).clicked() {
+            if ui.button("Choose…").clicked() {
                 if let Some(path) = Self::browse_file(&self.save_path, "gdc") {
                     self.save_path = path;
                 }
             }
-            if ui.add_enabled(idle, egui::Button::new("Import")).clicked() {
+            if ui.button("Import").clicked() {
                 self.import_character();
             }
         });
@@ -642,6 +654,16 @@ impl Gui {
     }
 
     fn draw_assumptions(&mut self, ui: &mut egui::Ui) {
+        let idle = self.operation.is_none();
+        ui.add_enabled_ui(idle, |ui| self.draw_assumptions_fields(ui));
+        if !idle {
+            ui.small(
+                "Encounter and allowed-change controls are locked while the search is running.",
+            );
+        }
+    }
+
+    fn draw_assumptions_fields(&mut self, ui: &mut egui::Ui) {
         ui.heading("2. Encounter and allowed changes");
         self.ensure_scenario();
         egui::ComboBox::from_label("Selected encounter")
@@ -705,6 +727,12 @@ impl Gui {
         ui.small(
             "Examples: base:Head,component:Ring1,skills. Leave empty to use the domain checkboxes.",
         );
+        if let Ok(Some(warning)) = frozen_selector_warning(
+            (!self.selector_text.trim().is_empty()).then_some(self.selector_text.trim()),
+            &self.locked_slots,
+        ) {
+            ui.colored_label(egui::Color32::YELLOW, warning);
+        }
         ui.label("Freeze individual slots");
         ui.horizontal_wrapped(|ui| {
             for slot in SLOTS {
@@ -858,7 +886,7 @@ impl Gui {
         .name("Baseline")
         .color(egui::Color32::WHITE)
         .radius(7.0);
-        Plot::new("damage-survival")
+        let plot_response = Plot::new("damage-survival")
             .legend(Legend::default())
             .x_axis_label("Practical DPS")
             .y_axis_label("Selected-encounter survival (seconds)")
@@ -878,6 +906,7 @@ impl Gui {
                         ]])
                         .name(format!("Alternative {}", index + 1))
                         .color(color)
+                        .highlight(self.selected == Some(index))
                         .radius(if self.selected == Some(index) {
                             7.0
                         } else {
@@ -885,7 +914,14 @@ impl Gui {
                         }),
                     );
                 }
+                plot_ui.pointer_coordinate()
             });
+        if plot_response.response.clicked()
+            && let Some(pointer) = plot_response.inner
+            && let Some(index) = nearest_alternative(&result.alternatives, pointer.x, pointer.y)
+        {
+            self.selected = Some(index);
+        }
         ui.label("Select an alternative");
         for (index, alternative) in result.alternatives.iter().enumerate() {
             let label = format!(
@@ -909,9 +945,6 @@ impl Gui {
         ui.horizontal(|ui| {
             if ui.button("Save selected build JSON…").clicked() {
                 self.save_selected_build();
-            }
-            if ui.button("Save exact candidate JSON…").clicked() {
-                self.save_selected_candidate();
             }
             if ui.button("Save complete front JSON…").clicked() {
                 self.save_front();
@@ -1053,68 +1086,6 @@ impl Gui {
             Err(error) => self.set_error(format!("Could not save build: {error}")),
         }
     }
-
-    fn save_selected_candidate(&mut self) {
-        let Some(result) = &self.result else { return };
-        let Some(index) = self.selected else {
-            self.set_error("Select an alternative before saving an exact candidate.".into());
-            return;
-        };
-        let Some(alternative) = result.alternatives.get(index) else {
-            return;
-        };
-        if !alternative.inspection.candidate.is_owned() {
-            self.set_error(
-                "This hypothetical alternative has no physical provenance; use Save selected build JSON instead."
-                    .into(),
-            );
-            return;
-        }
-        let mut build = gd_search::archive::build_spec_json(
-            &alternative.inspection.build,
-            &result.assumptions.target,
-        );
-        if !alternative.inspection.build.rolls.is_empty()
-            && let Some(object) = build.as_object_mut()
-        {
-            object.insert(
-                "rolls".into(),
-                serde_json::to_value(&alternative.inspection.build.rolls).unwrap_or_default(),
-            );
-        }
-        let entry = gd_search::archive::ArchiveBuildJson {
-            hash: format!("{:016x}", alternative.identity_hash),
-            build,
-            scores: [
-                (
-                    "dps".to_string(),
-                    alternative.inspection.metrics.practical_dps,
-                ),
-                (
-                    "selected_encounter_survival".to_string(),
-                    alternative.inspection.metrics.selected_encounter_survival,
-                ),
-            ]
-            .into_iter()
-            .collect(),
-            source_mode: gd_search::archive::CandidateSourceMode::Owned,
-            provenance: Some(alternative.inspection.provenance.clone()),
-            delta: Some(alternative.delta.clone()),
-            frontier: None,
-        };
-        let Some(path) = rfd::FileDialog::new()
-            .set_file_name("gdmm-selected-candidate.json")
-            .save_file()
-        else {
-            return;
-        };
-        match serde_json::to_string_pretty(&entry)
-            .and_then(|json| std::fs::write(&path, json).map_err(serde_json::Error::io))
-        {
-            Ok(()) => self.status = format!("Saved exact candidate to {}", path.display()),
-            Err(error) => self.set_error(format!("Could not save candidate: {error}")),
-        }
-    }
 }
 
 impl eframe::App for Gui {
@@ -1202,8 +1173,77 @@ fn selector_subsystems(only: Option<&str>) -> Result<Option<Vec<Subsystem>>> {
         .map(|selection| selection.map(|selection| selection.subsystems.into_iter().collect()))
 }
 
+fn frozen_selector_warning(only: Option<&str>, locked_slots: &[String]) -> Result<Option<String>> {
+    let Some(raw) = only else { return Ok(None) };
+    let selection = parse_only_selectors(raw).map_err(|error| anyhow::anyhow!(error))?;
+    let parts = [
+        (MutablePart::Base, Subsystem::Gear),
+        (MutablePart::Prefix, Subsystem::Gear),
+        (MutablePart::Suffix, Subsystem::Gear),
+        (MutablePart::Ascended, Subsystem::Ascended),
+        (MutablePart::RelicBonus, Subsystem::Gear),
+        (MutablePart::Components, Subsystem::Components),
+        (MutablePart::Augments, Subsystem::Augments),
+    ];
+    let conflicts = locked_slots
+        .iter()
+        .filter_map(|locked| {
+            SLOTS.iter().find(|slot| {
+                slot.name().eq_ignore_ascii_case(locked)
+                    && parts.iter().any(|(part, subsystem)| {
+                        selection.subsystems.contains(subsystem)
+                            && (selection.has_part(*part, Some(**slot))
+                                || selection.has_global_part(*part))
+                    })
+            })
+        })
+        .map(|slot| slot.name())
+        .collect::<Vec<_>>();
+    if conflicts.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(format!(
+            "Selector includes frozen slot(s) {}. Frozen locks win; those layers stay unchanged.",
+            conflicts.join(", ")
+        )))
+    }
+}
+
 fn roll_mode_matches_sources(owned_sources: bool, imported_rolls: bool) -> bool {
     owned_sources == imported_rolls
+}
+
+fn nearest_alternative(
+    alternatives: &[gd_app::ProductAlternative],
+    x: f64,
+    y: f64,
+) -> Option<usize> {
+    let points = alternatives
+        .iter()
+        .map(|alternative| {
+            (
+                alternative.inspection.metrics.practical_dps as f64,
+                alternative.inspection.metrics.selected_encounter_survival as f64,
+            )
+        })
+        .collect::<Vec<_>>();
+    nearest_plot_point(&points, x, y)
+}
+
+fn nearest_plot_point(points: &[(f64, f64)], x: f64, y: f64) -> Option<usize> {
+    let x_tolerance = (x.abs() * 0.03).max(25.0);
+    let y_tolerance = (y.abs() * 0.08).max(2.0);
+    points
+        .iter()
+        .enumerate()
+        .map(|(index, (point_x, point_y))| {
+            let dx = (point_x - x) / x_tolerance;
+            let dy = (point_y - y) / y_tolerance;
+            (index, dx * dx + dy * dy)
+        })
+        .filter(|(_, distance)| *distance <= 1.0)
+        .min_by(|(_, left), (_, right)| left.total_cmp(right))
+        .map(|(index, _)| index)
 }
 
 fn budget_row(ui: &mut egui::Ui, label: &str, value: &mut String) {
@@ -1312,29 +1352,152 @@ mod tests {
     }
 
     #[test]
-    fn owned_export_round_trips_through_archive_candidate_contract() {
-        let candidate = gd_model::build_spec::CandidateBuild::from_owned(
-            Build::default(),
-            std::collections::BTreeMap::new(),
-            std::collections::BTreeMap::from([(String::from("player"), String::from("sha"))]),
-        )
+    fn plot_point_tolerance_rejects_distant_clicks() {
+        let points = [(100.0, 10.0), (200.0, 20.0)];
+        assert_eq!(nearest_plot_point(&points, 101.0, 10.1), Some(0));
+        assert!(nearest_plot_point(&points, 160.0, 16.0).is_none());
+    }
+
+    fn fixture_gui() -> Gui {
+        use gd_data::record::{Field, FieldValue, Record};
+        use gd_model::devotions::DevotionDb;
+        use gd_model::skills::ClassTree;
+        use gd_model::store::Store;
+
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/acceptance/m33-ascended-live-baseline.json"
+        ))
         .unwrap();
-        let entry = gd_search::archive::ArchiveBuildJson {
-            hash: "0000000000000001".into(),
-            build: gd_search::archive::build_spec_json(&candidate.build, &Default::default()),
-            scores: std::collections::BTreeMap::new(),
-            source_mode: gd_search::archive::CandidateSourceMode::Owned,
-            provenance: Some(candidate.provenance()),
-            delta: None,
-            frontier: None,
+        let skill_path = fixture["main_skill"].as_str().unwrap().to_string();
+        let mut vocab = gd_model::vocab::StatVocab::new();
+        let store = Store {
+            records: std::collections::HashMap::new(),
+            tags: std::collections::HashMap::new(),
+            anim_durations: std::collections::HashMap::new(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
         };
-        let decoded: gd_search::archive::ArchiveBuildJson =
-            serde_json::from_str(&serde_json::to_string(&entry).unwrap()).unwrap();
-        let restored = decoded.candidate().unwrap().unwrap();
-        assert_eq!(restored.provenance(), candidate.provenance());
+        let record = Record {
+            path: skill_path.clone(),
+            type_name: "Skill_AttackSpell".into(),
+            fields: vec![
+                Field {
+                    name: "skillMaxLevel".into(),
+                    values: vec![FieldValue::Float(16.0)],
+                },
+                Field {
+                    name: "skillUltimateLevel".into(),
+                    values: vec![FieldValue::Float(20.0)],
+                },
+                Field {
+                    name: "offensivePhysicalMin".into(),
+                    values: vec![FieldValue::Float(10.0)],
+                },
+                Field {
+                    name: "offensivePhysicalMax".into(),
+                    values: vec![FieldValue::Float(20.0)],
+                },
+            ],
+        };
+        let skill = gd_model::skills::parse_skill(&record, &store, &mut vocab);
+        let model = gd_app::LoadedModel {
+            store,
+            vocab,
+            trees: vec![
+                ClassTree {
+                    id: 2,
+                    name: "Fixture class".into(),
+                    mastery: skill.clone(),
+                    skills: vec![skill.clone()],
+                },
+                ClassTree {
+                    id: 5,
+                    name: "Fixture class two".into(),
+                    mastery: skill,
+                    skills: Vec::new(),
+                },
+            ],
+            items: Default::default(),
+            devotions: DevotionDb {
+                constellations: Default::default(),
+                names: Default::default(),
+                star_stats: Default::default(),
+                affinity: Default::default(),
+                procs: Default::default(),
+            },
+        };
+        let mut build = Build::default();
+        build.level = fixture["level"].as_u64().unwrap() as u32;
+        build.classes = [
+            fixture["classes"][0].as_u64().unwrap() as u8,
+            fixture["classes"][1].as_u64().unwrap() as u8,
+        ];
+        build.main_skill = Some(skill_path.clone());
+        let mut gui = Gui::default();
+        gui.app = Some(Application::new(model));
+        gui.build = Some(build);
+        gui.main_skill = skill_path;
+        gui.selector_text = "base:Head,component:Ring1".into();
+        gui.locked_slots = vec!["Head".into()];
+        gui.budget_gear = "2".into();
+        gui.budget_ascended = "3".into();
+        gui.budget_constellations = "4".into();
+        gui.budget_buttons = "5".into();
+        gui
+    }
+
+    #[test]
+    fn fixture_request_preserves_shared_policy_mapping() {
+        let gui = fixture_gui();
+        let request = gui.request().unwrap();
+        assert_eq!(request.only.as_deref(), Some("base:Head,component:Ring1"));
+        let subsystems = request.improve_subsystems.unwrap();
+        assert!(subsystems.contains(&Subsystem::Gear));
+        assert!(subsystems.contains(&Subsystem::Components));
+        assert_eq!(request.policy.change_budgets.max_gear_base_changes, Some(2));
+        assert_eq!(request.policy.change_budgets.max_ascended_changes, Some(3));
         assert_eq!(
-            decoded.source_mode,
-            gd_search::archive::CandidateSourceMode::Owned
+            request.policy.change_budgets.max_constellations_different,
+            Some(4)
         );
+        assert_eq!(request.policy.change_budgets.max_added_buttons, Some(5));
+        let slot = request.policy.gear.slots.get("Head").unwrap();
+        assert_eq!(slot.base, SlotBaseState::Frozen);
+        assert_eq!(request.policy.components.frozen, vec!["Head"]);
+        assert_eq!(request.policy.augments.frozen, vec!["Head"]);
+    }
+
+    #[test]
+    fn selector_warning_explains_that_frozen_locks_win() {
+        let warning = frozen_selector_warning(Some("base:Head,component:Ring1"), &["Head".into()])
+            .unwrap()
+            .unwrap();
+        assert!(warning.contains("Frozen locks win"));
+    }
+
+    #[test]
+    fn start_and_poll_cancellation_keeps_only_verified_baseline_state() {
+        let mut gui = fixture_gui();
+        gui.selector_text.clear();
+        gui.locked_slots.clear();
+        gui.budget = "100".into();
+        gui.timeout = "5".into();
+        gui.start();
+        assert_eq!(gui.state, RunState::Running);
+        if let Some(operation) = &gui.operation {
+            operation.cancel();
+        }
+        while gui.operation.is_some() {
+            gui.poll_operation();
+            std::thread::yield_now();
+        }
+        assert_eq!(gui.state, RunState::Canceled);
+        assert!(
+            gui.result
+                .as_ref()
+                .is_some_and(|result| { result.alternatives.is_empty() && result.file.is_none() })
+        );
+        assert!(gui.selected.is_none());
     }
 }
