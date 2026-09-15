@@ -708,6 +708,8 @@ pub struct SearchEngine<'a> {
     /// at construction; hot paths borrow this value and never clone it.
     compiled_policy: Option<gd_model::build_policy::CompiledBuildPolicy>,
     pub rng: StdRng,
+    /// Optional caller-owned stop signal observed at existing search gates.
+    stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Next gear slot visited by the bounded ALNS gear repair. Each repair
     /// scans one slot's complete eligible pool, so later slots are reachable
     /// even when a full multi-slot beam cannot finish before the deadline.
@@ -1774,6 +1776,7 @@ impl<'a> SearchEngine<'a> {
             joint_work_budget: None,
             compiled_policy,
             rng: StdRng::seed_from_u64(0),
+            stop: None,
             gear_swap_cursor: 0,
             approx_weights,
             set_members,
@@ -4854,14 +4857,25 @@ impl<'a> SearchEngine<'a> {
     /// True when `budget_evals` is set and reached. Wall-clock deadlines
     /// stay independent; both limits apply.
     fn out_of_budget(&self) -> bool {
-        self.cfg
-            .budget_evals
-            .is_some_and(|b| self.evals_used() >= b)
+        self.stop
+            .as_ref()
+            .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
+            || self
+                .cfg
+                .budget_evals
+                .is_some_and(|b| self.evals_used() >= b)
             || self.joint_work_cap.is_some_and(|cap| {
                 let work = self.work_snapshot();
                 work.full_evaluator_requests >= cap.full_evaluator_limit
                     || work.allocator_probes >= cap.allocator_probe_limit
             })
+    }
+
+    /// Attach a caller-owned cancellation signal. Existing callers keep the
+    /// uncancellable default, preserving their trajectory and result shape.
+    pub fn with_stop(mut self, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.stop = Some(stop);
+        self
     }
 
     /// Remaining per-candidate allowance for a legacy specialist invoked as
@@ -14770,6 +14784,16 @@ mod tests {
             search_source: SearchSource::Hypothetical,
             ..SearchConfig::default()
         };
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let mut stopped = SearchEngine::try_new(
+            evaluator(&trees, &vocab, &sets, &items),
+            SearchConfig::default(),
+        )
+        .unwrap()
+        .with_stop(stop);
+        let stopped_outcome = stopped.run(&items);
+        assert_eq!(stopped.evals_used(), 0);
+        assert!(stopped_outcome.builds.is_empty());
         let mut engine =
             SearchEngine::try_new(evaluator(&trees, &vocab, &sets, &items), cfg).unwrap();
         let started = Instant::now();

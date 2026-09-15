@@ -299,12 +299,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d45db016d36b838f563236e9193d0ee6ce38f3f68b6c94e914b4929c96bbb890"
 
 [[package]]
+name = "gd-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gd-data",
+ "gd-evaluator",
+ "gd-model",
+ "gd-rotation",
+ "gd-search",
+ "gd-session",
+ "gd-survival",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "gd-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
  "clap_complete",
+ "gd-app",
  "gd-constraints",
  "gd-data",
  "gd-evaluator",

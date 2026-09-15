@@ -708,6 +708,7 @@ pub enum ImprovementRejection {
 pub struct ImprovementFront {
     pub baseline: ArchiveEntry,
     archive: Archive,
+    baseline_candidate: Option<CandidateBuild>,
     /// Legacy improve retains one primary epsilon step around the baseline.
     /// Product tradeoff fronts opt out so a real survival gain may spend a
     /// material amount of DPS; explicit policy floors remain the caller's
@@ -737,6 +738,22 @@ impl ImprovementFront {
         Self::with_primary_retention(config, baseline, false, practical_dps_floor)
     }
 
+    /// Attach the exact candidate identity for the visible baseline row.
+    /// Owned product results use this to keep the baseline's physical roll
+    /// provenance alongside every retained alternative.
+    pub fn set_baseline_candidate(
+        &mut self,
+        candidate: CandidateBuild,
+    ) -> Result<(), ImprovementRejection> {
+        if candidate.build != self.baseline.build || candidate.validate().is_err() {
+            return Err(ImprovementRejection::Archive(
+                ArchiveRejection::InvalidCandidateProvenance,
+            ));
+        }
+        self.baseline_candidate = Some(candidate);
+        Ok(())
+    }
+
     fn with_primary_retention(
         config: ArchiveConfig,
         baseline: ArchiveEntry,
@@ -747,6 +764,7 @@ impl ImprovementFront {
         Self {
             baseline,
             archive: Archive::new_with_schema(config, schema),
+            baseline_candidate: None,
             retain_primary_epsilon,
             practical_dps_floor,
         }
@@ -1850,6 +1868,19 @@ impl ImprovementFile {
                     serde_json::to_value(&entry.build.rolls).expect("roll seeds serialize"),
                 );
             }
+            let owned_candidate = if entry.hash == front.baseline.hash {
+                front
+                    .baseline_candidate
+                    .as_ref()
+                    .filter(|candidate| candidate.is_owned())
+            } else {
+                None
+            };
+            let provenance = if let Some(candidate) = owned_candidate {
+                Some(candidate.provenance())
+            } else {
+                front.archive.candidate_provenance(entry.hash).cloned()
+            };
             ArchiveBuildJson {
                 hash: format!("{:016x}", entry.hash),
                 build,
@@ -1860,12 +1891,12 @@ impl ImprovementFile {
                     .zip(DIMENSIONS)
                     .map(|(v, dim)| (dim.name().to_string(), *v))
                     .collect(),
-                source_mode: if front.archive.candidate_provenance(entry.hash).is_some() {
+                source_mode: if provenance.is_some() {
                     CandidateSourceMode::Owned
                 } else {
                     CandidateSourceMode::Hypothetical
                 },
-                provenance: front.archive.candidate_provenance(entry.hash).cloned(),
+                provenance,
                 delta: deltas.get(&entry.hash).cloned(),
                 frontier: entry.point.frontier,
             }

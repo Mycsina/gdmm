@@ -20,6 +20,7 @@ gd-search = { path = "../gd-search" }
 gd-rotation = { path = "../gd-rotation" }
 gd-survival = { path = "../gd-survival" }
 gd-session = { path = "../gd-session" }
+gd-app = { path = "../gd-app" }
 signal-hook = "0.3"
 
 [dev-dependencies]

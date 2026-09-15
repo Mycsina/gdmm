@@ -10,6 +10,14 @@ use gd_data::{arc, arz, tags};
 use gd_search::ablation::{DevotionAblation, MasteryAblation, SkillAblation, SlotAblation};
 use gd_session::{EvaluationRuntime, EvaluationSession, SessionAssumptions, SessionContext};
 
+pub(crate) use gd_app::LoadedModel;
+pub(crate) use gd_app::import::character_spec;
+pub(crate) use gd_app::parser::parse_build_spec;
+#[allow(unused_imports)]
+pub(crate) use gd_app::parser::{
+    optional_f32, parse_attributes, parse_class, parse_classes, parse_mastery,
+};
+
 mod archetypes;
 pub(crate) mod campaign;
 pub(crate) mod discover;
@@ -1511,16 +1519,6 @@ fn resolve_game_dir(cli: Option<PathBuf>) -> Result<PathBuf> {
         .ok_or_else(|| anyhow::anyhow!("could not auto-discover Grim Dawn; pass --game-dir"))
 }
 
-/// The typed model: the loaded store, the stat vocabulary, and the three
-/// model databases (class trees, items, devotions).
-struct LoadedModel {
-    store: gd_model::store::Store,
-    vocab: gd_model::vocab::StatVocab,
-    trees: Vec<gd_model::skills::ClassTree>,
-    items: gd_model::items::ItemDb,
-    devotions: gd_model::devotions::DevotionDb,
-}
-
 /// Run one loaded build workflow through the shared session contract.
 ///
 /// The closure is deliberately the only presentation seam: model ownership
@@ -1800,79 +1798,17 @@ pub(crate) fn load_model_with_cache(
     cache: &gd_model::store_cache::CacheConfig,
 ) -> Result<LoadedModel> {
     let t = std::time::Instant::now();
-    let store = gd_model::store::load_store_cfg(game_dir, true, cache)?;
-    print!("{}", store.provenance.render());
-    let mut vocab = gd_model::vocab::StatVocab::new();
-    let trees = gd_model::skills::class_trees(&store, &mut vocab);
-    let items = gd_model::items::build_item_db(&store, &mut vocab);
-    let devotions = gd_model::devotions::build_devotion_db(&store, &mut vocab);
+    let model = gd_app::load_model_with_cache(game_dir, cache)?;
+    print!("{}", model.store.provenance.render());
     println!(
         "model built in {:.1}s (vocab {})",
         t.elapsed().as_secs_f64(),
-        vocab.len()
+        model.vocab.len()
     );
-    #[cfg(debug_assertions)]
-    gd_model::audit::reject_unknown(&store).map_err(anyhow::Error::msg)?;
-    // The release-mode field audit is a dev-audit report (the same data the
-    // `coverage` command prints), not a product-load step; opt in with
-    // GDMM_AUDIT_FIELDS.
-    #[cfg(not(debug_assertions))]
-    if std::env::var("GDMM_AUDIT_FIELDS").is_ok() {
-        warn_unknown_fields(&store);
-    }
-    Ok(LoadedModel {
-        store,
-        vocab,
-        trees,
-        items,
-        devotions,
-    })
+    Ok(model)
 }
 
 /// Release-mode warnings for fields with no disposition: one line per unique
-/// field with its record count and example paths, covering both the
-/// explicitly-unsupported debt fields and the unclassified fields. The full
-/// per-record enumeration is available from the `coverage` command.
-#[cfg(not(debug_assertions))]
-fn warn_unknown_fields(store: &gd_model::store::Store) {
-    let audit = gd_model::audit::audit_fields(store);
-    let mut warned = 0usize;
-    for (field, (support, records, _template)) in &audit.fields {
-        if !matches!(
-            support,
-            gd_data::coverage::FieldSupport::Unsupported
-                | gd_data::coverage::FieldSupport::Unclassified
-        ) {
-            continue;
-        }
-        warned += 1;
-        if warned > 100 {
-            continue;
-        }
-        let pairs = if *support == gd_data::coverage::FieldSupport::Unsupported {
-            &audit.debt_records
-        } else {
-            &audit.unknown_records
-        };
-        eprintln!(
-            "warning: unknown field {field} on {records} records, e.g. [{}]",
-            pairs
-                .iter()
-                .filter(|(_, f)| f == field)
-                .take(3)
-                .map(|(path, _)| path.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-    }
-    if warned > 100 {
-        eprintln!(
-            "warning: ... and {} more unknown fields (see `gdmm coverage`)",
-            warned - 100
-        );
-    }
-}
-
 /// The `gdmm fixtures repin` implementation: regenerate every locked
 /// live-data fixture against the installed game build and apply the changes
 /// only after writing the diff.
@@ -3552,129 +3488,6 @@ pub(crate) fn parse_roll_mode(mode: Option<&str>) -> Result<gd_model::rolls::Rol
                 gd_model::rolls::RollMode::ALL.join(", ")
             )
         }),
-    }
-}
-
-fn parse_class(store: &gd_model::store::Store, arg: &str) -> Result<u8> {
-    if let Ok(id) = arg.parse::<u8>()
-        && (1..=10).contains(&id)
-    {
-        return Ok(id);
-    }
-    let lower = arg.to_ascii_lowercase();
-    for id in 1..=10u8 {
-        let tag = format!("tagSkillClassName{id:02}");
-        if let Some(name) = store.display_name(&tag)
-            && (name.to_ascii_lowercase() == lower || name.to_ascii_lowercase().starts_with(&lower))
-        {
-            return Ok(id);
-        }
-    }
-    bail!("unknown class {arg:?} (use 1-10 or a name like Soldier)")
-}
-
-/// Parse a build spec's `classes` field: exactly two entries, each a valid
-/// class name or id. Fails instead of silently falling back to a default class
-/// or panicking on a short/empty array.
-fn parse_classes(spec: &serde_json::Value, store: &gd_model::store::Store) -> Result<[u8; 2]> {
-    if spec.get("classes").is_none() {
-        return Ok([2, 5]);
-    }
-    let arr = spec["classes"].as_array().ok_or_else(|| {
-        anyhow::anyhow!("build spec \"classes\" must be an array of exactly 2 class names or ids")
-    })?;
-    if arr.len() != 2 {
-        bail!(
-            "build spec \"classes\" must have exactly 2 entries, got {}",
-            arr.len()
-        );
-    }
-    let mut out = [0u8; 2];
-    for (i, v) in arr.iter().enumerate() {
-        let arg = match v {
-            serde_json::Value::String(s) => s.clone(),
-            serde_json::Value::Number(n) => n.to_string(),
-            _ => bail!("classes[{i}] must be a class name or id, got {v}"),
-        };
-        out[i] =
-            parse_class(store, &arg).with_context(|| format!("bad build spec classes[{i}]"))?;
-    }
-    if out[0] == out[1] {
-        bail!("build spec classes must be two distinct masteries");
-    }
-    Ok(out)
-}
-
-/// Parse a build spec's `mastery` field: exactly 2 integers in 0-50.
-fn parse_mastery(spec: &serde_json::Value) -> Result<[u16; 2]> {
-    if spec.get("mastery").is_none() {
-        return Ok([50, 50]);
-    }
-    let arr = spec["mastery"].as_array().ok_or_else(|| {
-        anyhow::anyhow!("build spec \"mastery\" must be an array of 2 mastery points")
-    })?;
-    if arr.len() != 2 {
-        bail!(
-            "build spec \"mastery\" must have exactly 2 entries, got {}",
-            arr.len()
-        );
-    }
-    let mut out = [0u16; 2];
-    for (i, v) in arr.iter().enumerate() {
-        let n = v
-            .as_f64()
-            .ok_or_else(|| anyhow::anyhow!("mastery[{i}] must be a number, got {v}"))?;
-        if n.fract() != 0.0 || !(0.0..=50.0).contains(&n) {
-            bail!("mastery[{i}] = {n} must be an integer in 0-50");
-        }
-        out[i] = n as u16;
-    }
-    Ok(out)
-}
-
-/// Parse a build spec's `attributes` field: exactly 3 non-negative integers
-/// whose sum fits the attribute budget at the build's level.
-fn parse_attributes(spec: &serde_json::Value) -> Result<[u16; 3]> {
-    if spec.get("attributes").is_none() {
-        return Ok([0, 0, 0]);
-    }
-    let arr = spec["attributes"].as_array().ok_or_else(|| {
-        anyhow::anyhow!("build spec \"attributes\" must be an array of 3 attribute points")
-    })?;
-    if arr.len() != 3 {
-        bail!(
-            "build spec \"attributes\" must have exactly 3 entries, got {}",
-            arr.len()
-        );
-    }
-    let mut out = [0u16; 3];
-    let mut total = 0u64;
-    for (i, v) in arr.iter().enumerate() {
-        let n = v
-            .as_f64()
-            .ok_or_else(|| anyhow::anyhow!("attributes[{i}] must be a number, got {v}"))?;
-        if n.fract() != 0.0 || n < 0.0 {
-            bail!("attributes[{i}] = {n} must be a non-negative integer");
-        }
-        out[i] = n as u16;
-        total += n as u64;
-    }
-    let budget = gd_model::charsheet::attribute_points_total(100) as u64;
-    if total > budget {
-        bail!(
-            "build spec \"attributes\" sum {total} exceeds the {budget} attribute points available at level 100"
-        );
-    }
-    Ok(out)
-}
-
-fn optional_f32(spec: &serde_json::Value, key: &str) -> Result<f32> {
-    match spec.get(key) {
-        None => Ok(0.0),
-        Some(value) => value
-            .as_f64()
-            .map(|number| number as f32)
-            .ok_or_else(|| anyhow::anyhow!("build spec {key} must be a number")),
     }
 }
 
@@ -6313,6 +6126,7 @@ fn tradeoff_survival_config(
     Ok(config)
 }
 
+#[cfg(test)]
 fn practical_dps(point: &gd_search::archive::ArchivePoint) -> f32 {
     point
         .frontier
@@ -6327,6 +6141,7 @@ fn practical_dps(point: &gd_search::archive::ArchivePoint) -> f32 {
         .unwrap_or_else(|| point.dps())
 }
 
+#[cfg(test)]
 fn tradeoff_dps_floor(
     baseline: &gd_search::archive::ArchivePoint,
     minimum_percent: Option<f32>,
@@ -6356,13 +6171,6 @@ fn run_tradeoff_improve(
     no_proc_credit: bool,
     item_pool_path: Option<&std::path::Path>,
 ) -> Result<TradeoffRun> {
-    use gd_model::build_policy::{PolicyCompile, UserPolicy, compile, parse_only_selectors};
-    use gd_search::archive::{
-        ArchiveConfig, ArchiveEntry, FrontierAxis, FrontierMetric, FrontierSchema, ImprovementFile,
-        ImprovementFront,
-    };
-    use gd_search::search::{DiverseScalar, Objective, SearchConfig, SearchEngine};
-
     if seconds == 0 {
         bail!("improve budget must be at least one second");
     }
@@ -6385,7 +6193,9 @@ fn run_tradeoff_improve(
     }
     let encounter = encounter.unwrap_or("sustained-boss");
     let difficulty = build_spec_difficulty(&raw)?;
-    let survival_config = tradeoff_survival_config(encounter, floor_specs, difficulty)?;
+    let mut survival = tradeoff_survival_config(encounter, floor_specs, difficulty)?;
+    survival.scenarios = gd_survival::default_scenarios();
+
     let LoadedModel {
         store,
         mut vocab,
@@ -6394,525 +6204,126 @@ fn run_tradeoff_improve(
         devotions,
     } = model;
     let (build, _spec_main, target, _char_cfg) =
-        parse_build_spec(&raw, &store, &mut vocab, &mut trees, &items, &devotions)?;
+        gd_app::parse_build_spec(&raw, &store, &mut vocab, &mut trees, &items, &devotions)?;
     validate_improve_rolls(&raw, &build)?;
     let roll_mode = if item_pool_path.is_some() || !build.rolls.is_empty() {
         gd_model::rolls::RollMode::Imported
     } else {
         gd_model::rolls::RollMode::Nominal
     };
-    let main_skill = build
-        .main_skill
-        .clone()
-        .ok_or_else(|| anyhow::anyhow!("improve requires a top-level main_skill"))?;
-
-    let devotion_rules = gd_model::devotions::DevotionRules::new(
-        &devotions.constellations,
-        &devotions.affinity,
-        &devotions.names,
-    );
-    let validator = gd_model::validation::BuildValidator::new(&trees, &items, devotion_rules);
-    let errors: Vec<String> = validator
-        .validate(&build)
-        .into_iter()
-        .filter(|v| v.severity == gd_model::validation::Severity::Error)
-        .map(|v| v.to_string())
-        .collect();
-    if !errors.is_empty() {
-        bail!("invalid improve baseline:\n  {}", errors.join("\n  "));
-    }
-    let user_policy: UserPolicy = raw
+    let user_policy: gd_model::build_policy::UserPolicy = raw
         .get("policy")
         .map(|value| serde_json::from_value(value.clone()))
         .transpose()
         .context("invalid top-level policy")?
         .unwrap_or_default();
     let selection = only
-        .map(parse_only_selectors)
+        .map(gd_model::build_policy::parse_only_selectors)
         .transpose()
         .map_err(anyhow::Error::msg)?;
-    let selected = selection.as_ref().map(|selection| &selection.subsystems);
     let canonical_selectors = selection
         .as_ref()
         .map(|selection| selection.canonical_selectors());
-    let user_policy = if let Some(selection) = &selection {
+    let policy = if let Some(selection) = &selection {
         compose_only_policy(&raw, &user_policy, selection, &build)?
     } else {
         user_policy
     };
-    let policy_trees: Vec<_> = trees
-        .iter()
-        .filter(|tree| tree.id == build.classes[0] || tree.id == build.classes[1])
-        .cloned()
-        .collect();
-    let policy = compile(
-        &user_policy,
-        &PolicyCompile {
-            baseline: Some(&build),
-            trees: &policy_trees,
-            items: &items,
-            devotions: &devotions,
-        },
-    )
-    .map_err(|error| anyhow::anyhow!("invalid top-level policy: {error}"))?;
-
-    let (item_pool, item_pool_identity, search_source) = match item_pool_path {
-        None => (
-            None,
-            serde_json::json!({"paths": [], "entries": 0, "resolved": 0}),
-            gd_search::search::SearchSource::Hypothetical,
-        ),
-        Some(path) => {
-            let pool_raw = std::fs::read_to_string(path)
-                .with_context(|| format!("cannot read --item-pool {}", path.display()))?;
-            let pool_value: serde_json::Value = serde_json::from_str(&pool_raw)
-                .with_context(|| format!("bad --item-pool JSON {}", path.display()))?;
-            let physical = gd_search::item_pool::resolve_physical_pool(&pool_raw, &items)
+    let owned = item_pool_path
+        .map(|path| {
+            std::fs::read_to_string(path)
+                .with_context(|| format!("cannot read --item-pool {}", path.display()))
+        })
+        .transpose()?;
+    let item_pool_identity =
+        if let (Some(path), Some(envelope)) = (item_pool_path, owned.as_deref()) {
+            let physical = gd_search::item_pool::resolve_physical_pool(envelope, &items)
                 .map_err(anyhow::Error::msg)?;
-            let entries = physical.entries;
-            let resolved = physical.resolved;
-            let unresolved = physical.unresolved.len();
-            let source_fingerprints = physical.source_fingerprints.clone();
-            let owned_items = physical.items.clone();
-            let mut instance_ids: Vec<_> = physical
-                .items
-                .iter()
-                .map(|item| item.instance_id.clone())
-                .collect();
-            instance_ids.sort();
-            if source_fingerprints.is_empty() || unresolved != 0 {
-                bail!(
-                    "owned search requires complete source fingerprints and zero unresolved inventory rows"
-                );
-            }
-            let paths_set: std::collections::HashSet<_> = physical
-                .items
-                .iter()
-                .map(|item| item.base_record.clone())
-                .collect();
-            if paths_set.is_empty() {
-                bail!("--item-pool resolves to zero owned base records; refusing empty pool");
-            }
-            let mut paths: Vec<_> = paths_set.iter().cloned().collect();
-            paths.sort();
             println!(
                 "item pool {}: {} entries, {} owned base records resolved ({} dropped)",
                 path.display(),
-                entries,
-                resolved,
-                unresolved
+                physical.entries,
+                physical.resolved,
+                physical.unresolved.len()
             );
-            (
-                Some(paths_set),
-                serde_json::json!({
-                    "path": path,
-                    "content_sha256": gd_data::provenance::sha256_hex(pool_raw.as_bytes()),
-                    "paths": paths,
-                    "entries": entries,
-                    "resolved": resolved,
-                    "unresolved": unresolved,
-                    "source_fingerprints": source_fingerprints,
-                    "source_db_sha256": pool_value.get("source_db_sha256"),
-                    "source_wal_sha256": pool_value.get("source_wal_sha256"),
-                    "instance_ids": instance_ids,
-                }),
-                gd_search::search::SearchSource::Owned {
-                    items: owned_items,
-                    source_fingerprints,
-                },
-            )
-        }
-    };
-    // Resolve the supplied baseline to distinct physical rows before any
-    // owned portfolio chain starts. A path-only match can select the wrong
-    // duplicate copy or silently lose imported rolls, so an incomplete
-    // baseline is rejected at this boundary.
-    let initial_candidate = match &search_source {
-        gd_search::search::SearchSource::Owned {
-            items: source_items,
-            source_fingerprints,
-        } => Some(resolve_owned_baseline_candidate(
-            &build,
-            source_items,
-            source_fingerprints,
-        )?),
-        gd_search::search::SearchSource::Hypothetical => None,
-    };
-
-    let rotation = gd_rotation::RotationConfig::for_profile(
-        gd_model::execution::ExecutionProfile::preset("practical").unwrap(),
-    );
-    let archive_config = ArchiveConfig::default();
-    let fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
-    let mut runtime = EvaluationRuntime::from_model(
-        &trees,
-        &items,
-        &devotions,
-        &vocab,
-        fingerprint,
-        roll_mode,
-        &build,
-    )
-    .map_err(anyhow::Error::msg)?;
-    runtime.set_proc_credit_enabled(!no_proc_credit);
-    let baseline_cfg = gd_model::charsheet::CharConfig::from_allocations(
-        build.level,
-        build.attributes,
-        build.mastery,
-    );
-    let baseline_result = gd_rotation::evaluate_rotation_targets(
-        runtime.evaluator(),
-        &build,
-        Some(main_skill.as_str()),
-        &[target],
-        &baseline_cfg,
-        &rotation,
-    )
-    .into_iter()
-    .next()
-    .expect("one practical baseline target");
-    let baseline_confidence = gd_evaluator::confidence::ConfidenceReport::new(
-        gd_evaluator::confidence::build_confidence_components(
-            runtime.evaluator(),
-            &build,
-            Some(main_skill.as_str()),
-            &baseline_result,
-        ),
-    );
-    if baseline_confidence.absolute().is_blocking() {
-        bail!(
-            "tradeoff improve baseline has unsupported headline mechanics; refusing archive and recommendation"
-        );
-    }
-    let baseline_survival_result = gd_survival::evaluate_survival(
-        runtime.evaluator(),
-        &build,
-        Some(main_skill.as_str()),
-        &baseline_cfg,
-        &survival_config,
-        Some(&rotation),
-    );
-    for (scenario, floor) in &survival_config.floors {
-        let score = baseline_survival_result
-            .scores
-            .outcomes
-            .iter()
-            .find(|outcome| outcome.scenario == *scenario)
-            .map(|outcome| outcome.score)
-            .unwrap_or(0.0);
-        if score < *floor {
-            bail!("baseline violates --survival-floor {scenario}={floor}: {score:.3}");
-        }
-    }
-    let baseline_survival = baseline_survival_result.scores.aggregate;
-    let dps_scale = archive_config.epsilons[0]
-        / baseline_result
-            .dps_total()
-            .abs()
-            .max(archive_config.epsilons[0]);
-    let survival_scale =
-        archive_config.epsilons[2] / baseline_survival.abs().max(archive_config.epsilons[2]);
-    let frontier_schema = FrontierSchema::new(vec![
-        FrontierAxis::new(FrontierMetric::PracticalDps, true, 500.0).map_err(anyhow::Error::msg)?,
-        FrontierAxis::new(FrontierMetric::Survival, true, 3.0).map_err(anyhow::Error::msg)?,
-    ])
-    .map_err(anyhow::Error::msg)?;
-    let diverse_defaults = gd_search::diverse::DiverseConfig::default();
-    let base_scalar = DiverseScalar {
-        weights: [0.5, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
-        epsilons: archive_config.epsilons,
-        reference: diverse_defaults.reference,
-        survival_floor: None,
-        clear_floor: None,
-        max_buttons: None,
-        max_apm: None,
-        max_farm: None,
-        survival_config: Some(survival_config.clone()),
-    };
-    let complete_baseline = gd_model::items::SLOTS
-        .iter()
-        .all(|slot| *slot == gd_model::items::Slot::OffHand || build.gear.items.contains_key(slot));
-    let kernel_repair = complete_baseline.then_some(gd_search::alns::KernelRepairConfig {
-        joint_actions: true,
-        joint_selector: Some(gd_search::alns::JointActionSelector::Uniform),
-        ..Default::default()
-    });
-    let constraints = gd_evaluator::quality::BuildConstraints {
-        difficulty,
-        ..Default::default()
-    };
-    let cfg = SearchConfig {
-        classes: build.classes,
-        main_skill: Some(main_skill.clone()),
-        budget_evals: portfolio_evals,
-        objective: Objective::Diverse(base_scalar),
-        baseline: Default::default(),
-        constraints,
-        level: build.level.max(1),
-        enemy_resist: target.resists,
-        enemy_da: target.da,
-        enemy_armor: target.armor,
-        enemy_absorption: target.absorption,
-        enemy_freeze_eligible: target.freeze_eligible,
-        enemy_pack_size: target.pack_size,
-        enemy_pack_radius: target.pack_radius,
-        beam_width: 64,
-        timeout: std::time::Duration::from_secs(seconds),
-        top_n: top,
-        seed: 42,
-        roll_mode,
-        skill_budget: None,
-        attribute_budget: None,
-        devotion_budget: None,
-        rotation: Some(rotation.clone()),
-        execution_profiles: vec![
-            gd_evaluator::ensemble::ExecutionSpec::preset("practical")
-                .expect("built-in practical execution profile"),
-        ],
-        execution_aggregation: Some(gd_evaluator::ensemble::Aggregation::WeightedAverage),
-        execution_primary_target: None,
-        execution_primary: None,
-        execution_floor: None,
-        search_mode: gd_search::alns::SearchMode::Alns,
-        kernel_repair,
-        archive: None,
-        frontier_schema: Some(frontier_schema),
-        frontier_cost_weights: None,
-        frontier_baseline: None,
-        diverse: None,
-        initial_build: Some(build.clone()),
-        initial_candidate,
-        preserve_initial_build: true,
-        init_budget_seconds: Some((seconds as f64 * 0.2).min(60.0)),
-        locked_items: Vec::new(),
-        item_pool: item_pool.clone(),
-        search_source,
-        policy: Some(policy.clone()),
-        improve_subsystems: selected.as_ref().map(|set| set.iter().copied().collect()),
-        optimize_replacements_only: false,
-    };
-    cfg.validate_frontier().map_err(anyhow::Error::msg)?;
-    let chains = gd_search::diverse::tradeoff_chains_with_scales(
-        survival_config.clone(),
-        [dps_scale, survival_scale],
-    );
-    let chain_count = chains.len();
-    if portfolio_evals.is_some_and(|budget| budget < chains.len() as u64) {
-        bail!(
-            "--portfolio-evals must allow at least one warm evaluation for each of the {} chains",
-            chains.len()
-        );
-    }
-    let chain_identity: Vec<_> = chains
-        .iter()
-        .map(|chain| {
+            let mut paths = physical
+                .items
+                .iter()
+                .map(|item| item.base_record.clone())
+                .collect::<Vec<_>>();
+            paths.sort();
             serde_json::json!({
-                "name": chain.name,
-                "weights": chain.weights,
-                "survival_floor": chain.survival_floor,
-                "clear_floor": chain.clear_floor,
-                "max_buttons": chain.max_buttons,
-                "max_apm": chain.max_apm,
-                "max_farm": chain.max_farm,
+                "path": path,
+                "content_sha256": gd_data::provenance::sha256_hex(envelope.as_bytes()),
+                "paths": paths,
+                "entries": physical.entries,
+                "resolved": physical.resolved,
+                "unresolved": physical.unresolved.len(),
+                "source_fingerprints": physical.source_fingerprints,
             })
-        })
-        .collect();
-    let scenario_identity: Vec<_> = survival_config
-        .scenarios
-        .iter()
-        .map(|scenario| serde_json::json!({"name": scenario.name, "weight": scenario.weight}))
-        .collect();
-    let per_chain_evals = portfolio_evals.map(|budget| {
-        let count = chains.len() as u64;
-        let quotient = budget / count;
-        let remainder = budget % count;
-        chains
-            .iter()
-            .enumerate()
-            .map(|(index, _)| quotient + u64::from((index as u64) < remainder))
-            .collect::<Vec<_>>()
+        } else {
+            serde_json::json!({"paths": [], "entries": 0, "resolved": 0})
+        };
+    let app = gd_app::Application::new(LoadedModel {
+        store,
+        vocab,
+        trees,
+        items,
+        devotions,
     });
     let context = gd_session::SessionContext {
         target,
-        rotation: Some(rotation.clone()),
-        execution_profiles: cfg.execution_profiles.clone(),
-        execution_aggregation: cfg.execution_aggregation,
+        execution: None,
         ..Default::default()
     };
-    let outcome = {
-        let session =
-            EvaluationSession::new(&mut runtime, build.clone(), context, Some(policy.clone()))
-                .map_err(anyhow::Error::msg)?;
-        session
-            .discover_with_chains(&cfg, &diverse_defaults, chains)
-            .map_err(anyhow::Error::msg)?
+    let request = gd_app::ProductImproveRequest {
+        build,
+        roll_mode,
+        context,
+        policy,
+        only: None,
+        improve_subsystems: selection
+            .as_ref()
+            .map(|selection| selection.subsystems.iter().copied().collect()),
+        survival,
+        selected_encounter: Some(encounter.to_string()),
+        owned: owned.map(|envelope| gd_app::OwnedSources {
+            envelope: Some(envelope),
+            ..Default::default()
+        }),
+        budget_evals: portfolio_evals,
+        timeout: std::time::Duration::from_secs(seconds),
+        top_n: top,
+        seed: 42,
+        minimum_practical_dps_percent: minimum_dps_percent,
+        no_proc_credit,
+        source_metadata: raw.get("source").cloned(),
+        policy_metadata: raw.get("policy").cloned(),
     };
-    let actual_candidate_evals: u64 = outcome.chains.iter().map(|chain| chain.evals).sum();
-    let chain_work = outcome
-        .chains
+    let result = app.improve_product(request)?;
+    let front = result.front;
+    let selected = select_tradeoff_choices(&front.ordered_candidates());
+    let deltas = result
+        .alternatives
         .iter()
-        .map(|chain| {
-            serde_json::json!({
-                "name": chain.name,
-                "evals": chain.evals,
-                "work": chain.work,
-                "timeout_seconds": seconds as f64 / chain_count as f64,
-            })
+        .map(|alternative| (alternative.identity_hash, alternative.delta.clone()))
+        .collect::<std::collections::HashMap<_, _>>();
+    let diagnostics = result
+        .alternatives
+        .iter()
+        .map(|alternative| {
+            (
+                format!("{:016x}", alternative.identity_hash),
+                alternative
+                    .inspection
+                    .survival
+                    .outcomes
+                    .iter()
+                    .map(|outcome| (outcome.scenario.clone(), outcome.score))
+                    .collect(),
+            )
         })
-        .collect::<Vec<_>>();
-    let candidate_eval_overrun =
-        portfolio_evals.map(|target| actual_candidate_evals.saturating_sub(target));
-    let projection_cfg = projection_search_config(&cfg)?;
-    let owned_source = matches!(
-        projection_cfg.search_source,
-        gd_search::search::SearchSource::Owned { .. }
-    );
-    let projection_engine = SearchEngine::try_new(runtime.fork_evaluator(), projection_cfg)
-        .map_err(anyhow::Error::msg)?;
-    let build = projection_engine.normalize_build_for_evaluation(&build);
-    let baseline_outcome = projection_engine.evaluate_once(&build);
-    let baseline_point = projection_engine
-        .archive_point_for_build(&build, &baseline_outcome)
-        .map_err(anyhow::Error::msg)?;
-    let baseline_hash = baseline_outcome
-        .hash
-        .unwrap_or_else(|| projection_engine.ev.build_hash(&build));
-    let baseline_entry = ArchiveEntry {
-        hash: baseline_hash,
-        build: build.clone(),
-        point: baseline_point,
-    };
-    let mut front = ImprovementFront::new_with_practical_dps_floor(
-        archive_config,
-        baseline_entry,
-        tradeoff_dps_floor(&baseline_point, minimum_dps_percent),
-    );
-    let mut deltas = std::collections::HashMap::new();
-    let mut diagnostics = std::collections::BTreeMap::new();
-    diagnostics.insert(
-        format!("{baseline_hash:016x}"),
-        gd_survival::evaluate_survival(
-            &projection_engine.ev,
-            &build,
-            Some(main_skill.as_str()),
-            &gd_model::charsheet::CharConfig::from_allocations(
-                build.level,
-                build.attributes,
-                build.mastery,
-            ),
-            &survival_config,
-            Some(&rotation),
-        )
-        .scores
-        .outcomes
-        .iter()
-        .map(|row| (row.scenario.clone(), row.score))
-        .collect(),
-    );
-    for entry in outcome.compacted.entries().iter().cloned() {
-        let candidate_build = projection_engine.normalize_build_for_evaluation(&entry.build);
-        let candidate = outcome
-            .compacted
-            .candidate_for_entry(&entry)
-            .map_err(anyhow::Error::msg)?;
-        if owned_source && candidate.is_none() {
-            bail!(
-                "owned portfolio row {:016x} is missing its candidate provenance",
-                entry.hash
-            );
-        }
-        let candidate = candidate
-            .unwrap_or_else(|| gd_model::build_spec::CandidateBuild::new(candidate_build.clone()));
-        let (candidate, candidate_outcome, hash) = if candidate.is_owned() {
-            let evaluated = projection_engine
-                .evaluate_candidate_once(&candidate)
-                .map_err(anyhow::Error::msg)?;
-            (
-                evaluated.candidate,
-                evaluated.outcome,
-                evaluated.identity_hash,
-            )
-        } else {
-            (
-                candidate,
-                projection_engine.evaluate_once(&candidate_build),
-                entry.hash,
-            )
-        };
-        let candidate_owned = candidate.is_owned();
-        let candidate_sidecar = candidate.clone();
-        let candidate = candidate.build;
-        let confidence = gd_evaluator::confidence::ConfidenceReport::new(
-            gd_evaluator::confidence::build_confidence_components(
-                &projection_engine.ev,
-                &candidate,
-                candidate
-                    .main_skill
-                    .as_deref()
-                    .or(Some(main_skill.as_str())),
-                &candidate_outcome.result,
-            ),
-        );
-        if confidence.absolute().is_blocking() {
-            eprintln!("tradeoff candidate {hash:016x} rejected: unsupported headline mechanic");
-            continue;
-        }
-        let point = projection_engine
-            .archive_point_for_build(&candidate, &candidate_outcome)
-            .map_err(anyhow::Error::msg)?;
-        let comparison = gd_search::delta::ActionableDelta::from_evaluated(
-            &projection_engine.ev,
-            &build,
-            &baseline_outcome.result,
-            baseline_point,
-            &candidate,
-            &candidate_outcome.result,
-            point,
-            Some(&rotation),
-            Some(&rotation),
-            Some(main_skill.as_str()),
-            entry.build.main_skill.as_deref(),
-        );
-        let entry = ArchiveEntry {
-            hash,
-            build: candidate,
-            point,
-        };
-        let scenario = gd_survival::evaluate_survival(
-            &projection_engine.ev,
-            &entry.build,
-            entry.build.main_skill.as_deref(),
-            &gd_model::charsheet::CharConfig::from_allocations(
-                entry.build.level,
-                entry.build.attributes,
-                entry.build.mastery,
-            ),
-            &survival_config,
-            Some(&rotation),
-        );
-        diagnostics.insert(
-            format!("{hash:016x}"),
-            scenario
-                .scores
-                .outcomes
-                .iter()
-                .map(|row| (row.scenario.clone(), row.score))
-                .collect(),
-        );
-        let insertion = if candidate_owned {
-            front
-                .insert_candidate(hash, candidate_sidecar, entry.point)
-                .map_err(|_| ())
-        } else {
-            front.insert(entry.clone()).map_err(|_| ())
-        };
-        if insertion.is_ok() {
-            deltas.insert(hash, comparison);
-        }
-    }
-    let candidates = front.ordered_candidates();
-    let selected_subsystems = selected.clone();
-    let selected = select_tradeoff_choices(&candidates);
+        .collect();
     if let Some(path) = save {
         let choice = selected
             .iter()
@@ -6924,7 +6335,7 @@ fn run_tradeoff_improve(
             apply_candidate_to_spec(&mut output, &choice.build, &target);
             apply_improve_metadata(
                 &mut output,
-                selected_subsystems,
+                selection.as_ref().map(|selection| &selection.subsystems),
                 canonical_selectors.as_deref(),
                 deltas.get(&choice.hash),
                 Some("practical"),
@@ -6932,7 +6343,7 @@ fn run_tradeoff_improve(
         } else {
             apply_improve_metadata(
                 &mut output,
-                selected_subsystems,
+                selection.as_ref().map(|selection| &selection.subsystems),
                 canonical_selectors.as_deref(),
                 None,
                 Some("practical"),
@@ -6941,7 +6352,7 @@ fn run_tradeoff_improve(
         apply_tradeoff_save_metadata(
             &mut output,
             selected.is_empty(),
-            baseline_hash,
+            front.baseline.hash,
             difficulty,
             encounter,
             &diagnostics,
@@ -6949,106 +6360,41 @@ fn run_tradeoff_improve(
         std::fs::write(path, serde_json::to_string_pretty(&output)?)?;
     }
     if let Some(path) = archive_path {
-        let mut file = ImprovementFile::from_front_with_deltas(
-            &front,
-            &target,
-            today_string(),
-            None,
-            raw.get("source").cloned(),
-            raw.get("policy").cloned(),
-            &deltas,
-        );
-        let mut product = serde_json::json!({
-            "kind": "damage_survival_tradeoff",
-            "status": if selected.is_empty() { "no_improvement" } else { "improvement_found" },
-            "preferences": ["damage", "damage-lean", "balanced", "survival-lean", "survival"],
-            "selected": selected.iter().map(|(name, entry)| serde_json::json!({
+        let mut file = result
+            .file
+            .ok_or_else(|| anyhow::anyhow!("completed portfolio has no improvement file"))?;
+        let product = file.product.get_or_insert_with(|| serde_json::json!({}));
+        product["kind"] = serde_json::json!("damage_survival_tradeoff");
+        product["status"] = serde_json::json!(if selected.is_empty() {
+            "no_improvement"
+        } else {
+            "improvement_found"
+        });
+        product["selected"] = serde_json::json!(selected
+            .iter()
+            .map(|(name, entry)| serde_json::json!({
                 "name": name,
                 "hash": format!("{:016x}", entry.hash),
                 "cell": entry.point.frontier.map(|projection| projection.schema.cell(&projection)),
-            })).collect::<Vec<_>>(),
-            "recommendation": if selected.is_empty() { "none" } else { "balanced" },
-            "baseline": {
-                "hash": format!("{baseline_hash:016x}"),
-                "confidence": {
-                    "absolute": baseline_confidence.absolute().label(),
-                    "relative": baseline_confidence.relative().label(),
-                    "flags": baseline_confidence.policy_flags(),
-                },
-                "practical_dps": baseline_point
-                    .frontier
-                    .and_then(|projection| {
-                        projection
-                            .schema
-                            .axes()
-                            .iter()
-                            .position(|axis| axis.metric == FrontierMetric::PracticalDps)
-                            .map(|index| projection.values[index])
-                    }),
-                "survival": baseline_survival,
-            },
-            "encounter": encounter,
-            "survival": {
-                "scenarios": scenario_identity,
-                "aggregation": survival_config.aggregation.name(),
-                "primary": survival_config.primary.clone(),
-                "floors": survival_config.floors.clone(),
-                "difficulty": format!("{:?}", survival_config.difficulty),
-            },
-            "execution": {
-                "profile": "practical",
-                "rotation": {
-                    "duration_seconds": rotation.duration_seconds,
-                    "max_actions_per_minute": rotation.max_actions_per_minute,
-                    "movement_uptime_loss": rotation.movement_uptime_loss,
-                    "use_filler": rotation.use_filler,
-                },
-                "aggregation": "weighted_average",
-            },
-            "constraints": {
-                "difficulty": format!("{:?}", difficulty),
-                "survival_floors": survival_config.floors.clone(),
-                "policy": raw.get("policy").cloned().unwrap_or(serde_json::Value::Null),
-                "selected_subsystems": selected_subsystems.as_ref().map(|set| {
-                    gd_model::build_policy::Subsystem::ALL
-                        .iter()
-                        .filter(|subsystem| set.contains(subsystem))
-                        .map(|subsystem| subsystem.name())
-                        .collect::<Vec<_>>()
-                }),
-            },
-            "ownership": {
-                "item_pool": item_pool_identity,
-                "source_mode": if item_pool_path.is_some() {
-                    "owned"
-                } else {
-                    "hypothetical"
-                },
-                "mutable_gear_requires_pool": false,
-            },
-            "seed": 42,
-            "timeout_seconds": seconds,
-            "minimum_dps_percent": minimum_dps_percent,
-            "portfolio_evals": portfolio_evals,
-            "actual_candidate_evals": actual_candidate_evals,
-            "candidate_eval_overrun": candidate_eval_overrun,
-            "chain_work": chain_work,
-            "per_chain_evals": per_chain_evals,
-            "normalization": {"dps_scale": dps_scale, "survival_scale": survival_scale},
-            "frontier_schema": frontier_schema,
-            "chains": chain_identity,
-            "evaluator": {
-                "data_fingerprint": store.provenance.fingerprint(),
-                "data_fingerprint_hash": fingerprint,
-                "semantic_version": gd_evaluator::hashes::EVALUATOR_SEMANTIC_VERSION,
-                "semantic_identity": gd_evaluator::hashes::semantics_identity_hash(fingerprint),
-            },
-            "scenario_diagnostics": diagnostics,
+            }))
+            .collect::<Vec<_>>());
+        product["recommendation"] = serde_json::json!(if selected.is_empty() {
+            "none"
+        } else {
+            "balanced"
         });
-        if let Some(selectors) = &canonical_selectors {
-            product["constraints"]["selectors"] = serde_json::json!(selectors);
-        }
-        file.product = Some(product);
+        product["constraints"] = serde_json::json!({
+            "selectors": canonical_selectors,
+            "policy": raw.get("policy").cloned().unwrap_or(serde_json::Value::Null),
+            "selected_subsystems": selection.as_ref().map(|selection| {
+                selection.subsystems.iter().map(|subsystem| subsystem.name()).collect::<Vec<_>>()
+            }),
+        });
+        product["ownership"] = serde_json::json!({
+            "item_pool": item_pool_identity,
+            "source_mode": if item_pool_path.is_some() { "owned" } else { "hypothetical" },
+            "mutable_gear_requires_pool": false,
+        });
         gd_search::durable_io::write_json_pretty(path, &file).map_err(anyhow::Error::msg)?;
     }
     Ok(TradeoffRun {
@@ -10119,436 +9465,6 @@ fn print_blockers(blockers: &[gd_model::devpath::BlockingAffinity]) {
 /// config. Shared by `build` and `ledger`; strict structural validation is a
 /// separate step that `ledger` intentionally skips (it is a diagnostic).
 #[allow(clippy::ptr_arg)]
-pub(crate) fn parse_build_spec(
-    spec: &serde_json::Value,
-
-    store: &gd_model::store::Store,
-    vocab: &mut gd_model::vocab::StatVocab,
-    trees: &mut Vec<gd_model::skills::ClassTree>,
-    items: &gd_model::items::ItemDb,
-    devotions: &gd_model::devotions::DevotionDb,
-) -> Result<(
-    gd_model::build_spec::Build,
-    Option<String>,
-    gd_model::damage::TargetProfile,
-    gd_model::charsheet::CharConfig,
-)> {
-    use gd_model::build_spec::Build;
-    use gd_model::charsheet::CharConfig;
-
-    let [c1, c2] = parse_classes(spec, store)?;
-    let mastery = parse_mastery(spec)?;
-    let attributes = parse_attributes(spec)?;
-
-    let mut build = Build {
-        level: 100,
-        classes: [c1, c2],
-        mastery,
-        attributes,
-        ..Default::default()
-    };
-
-    let all_skills: Vec<&gd_model::skills::Skill> = trees
-        .iter()
-        .filter(|t| t.id == c1 || t.id == c2)
-        .flat_map(|t| t.skills.iter())
-        .collect();
-    let resolve_skill = |frag: &str| {
-        all_skills
-            .iter()
-            .find(|sk| {
-                sk.path == frag
-                    || sk.path.ends_with(&format!("/{frag}.dbr"))
-                    || sk
-                        .name
-                        .to_ascii_lowercase()
-                        .contains(&frag.to_ascii_lowercase())
-            })
-            .map(|sk| sk.path.clone())
-            .ok_or_else(|| anyhow::anyhow!("no skill matches {frag:?}"))
-    };
-
-    if let Some(skills_value) = spec.get("skills") {
-        let skills = skills_value
-            .as_object()
-            .ok_or_else(|| anyhow::anyhow!("build spec skills must be an object"))?;
-        for (name, lvl) in skills {
-            let path = resolve_skill(name)?;
-            let level = lvl
-                .as_u64()
-                .ok_or_else(|| anyhow::anyhow!("skill {name:?} points must be an integer"))?;
-            let skill = all_skills
-                .iter()
-                .find(|skill| skill.path == path)
-                .copied()
-                .expect("resolved skill remains indexed");
-            if level > u64::from(skill.max_level) {
-                bail!(
-                    "skill {:?} has {level} hard points, above its cap {}",
-                    skill.name,
-                    skill.max_level
-                );
-            }
-            let skill_class = trees
-                .iter()
-                .filter(|tree| tree.id == c1 || tree.id == c2)
-                .find(|tree| tree.skills.iter().any(|candidate| candidate.path == path))
-                .map(|tree| tree.id)
-                .expect("resolved skill belongs to a selected class");
-            let class_index = usize::from(skill_class != c1);
-            if mastery[class_index] < skill.mastery_req as u16 && level > 0 {
-                bail!(
-                    "skill {:?} requires mastery {}, but the build has {}",
-                    skill.name,
-                    skill.mastery_req,
-                    mastery[class_index]
-                );
-            }
-            build.skills.points.insert(path, level as u8);
-        }
-    }
-    let skill_spend = build
-        .mastery
-        .iter()
-        .map(|&points| u32::from(points))
-        .sum::<u32>()
-        + build
-            .skills
-            .points
-            .values()
-            .map(|&points| u32::from(points))
-            .sum::<u32>();
-    let skill_budget = gd_model::charsheet::skill_points_total(build.level);
-    if skill_spend > skill_budget {
-        bail!("build spends {skill_spend} skill points, above the {skill_budget}-point budget");
-    }
-
-    if let Some(devotions_value) = spec.get("devotions") {
-        let list = devotions_value
-            .as_array()
-            .ok_or_else(|| anyhow::anyhow!("build spec devotions must be an array"))?;
-        for name in list {
-            let frag = name
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("devotion names must be strings"))?
-                .to_ascii_lowercase();
-            let path = resolve_devotion_fragment(devotions, &frag)?.to_string();
-            if build.devotions.constellations.contains(&path) {
-                bail!("duplicate devotion {frag:?}");
-            }
-            build.devotions.constellations.push(path);
-        }
-        build.devotions.points_spent = 0;
-        let devotion_spend: usize = build
-            .devotions
-            .constellations
-            .iter()
-            .filter_map(|path| devotions.constellations.get(path))
-            .map(Vec::len)
-            .sum();
-        if devotion_spend > 55 {
-            bail!("build spends {devotion_spend} devotion points, above the 55-point budget");
-        }
-    }
-
-    if let Some(stars_value) = spec.get("devotion_stars") {
-        let list = stars_value
-            .as_array()
-            .ok_or_else(|| anyhow::anyhow!("build spec devotion_stars must be an array"))?;
-        if !build.devotions.constellations.is_empty() && !list.is_empty() {
-            bail!("build spec cannot contain both devotions and devotion_stars");
-        }
-        let known_stars: std::collections::HashSet<&str> = devotions
-            .constellations
-            .values()
-            .flat_map(|stars| stars.iter().map(String::as_str))
-            .collect();
-        for value in list {
-            let path = value
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("devotion star paths must be strings"))?;
-            if !known_stars.contains(path) {
-                bail!("unknown devotion star path {path:?}");
-            }
-            if build
-                .devotions
-                .stars
-                .iter()
-                .any(|selected| selected == path)
-            {
-                bail!("duplicate devotion star {path:?}");
-            }
-            build.devotions.stars.push(path.to_string());
-        }
-    }
-    if let Some(value) = spec.get("devotion_points_spent") {
-        let points = value
-            .as_u64()
-            .ok_or_else(|| anyhow::anyhow!("devotion_points_spent must be an integer"))?;
-        if points > u64::from(gd_model::validation::DEVOTION_POINT_BUDGET) {
-            bail!(
-                "build spends {points} devotion points, above the {}-point budget",
-                gd_model::validation::DEVOTION_POINT_BUDGET
-            );
-        }
-        build.devotions.points_spent = points as u32;
-    } else if !build.devotions.stars.is_empty() {
-        build.devotions.points_spent = build.devotions.stars.len() as u32;
-    }
-
-    if let Some(gear_value) = spec.get("gear") {
-        let gear = gear_value
-            .as_object()
-            .ok_or_else(|| anyhow::anyhow!("build spec gear must be an object"))?;
-        for (slot, val) in gear {
-            let slot = gd_model::items::SLOTS
-                .iter()
-                .find(|s| s.name().eq_ignore_ascii_case(slot))
-                .copied()
-                .ok_or_else(|| anyhow::anyhow!("bad slot {slot}"))?;
-            // Gear entries are either a plain item path or an object with
-            // optional item/prefix/suffix/component/augment paths.
-            let mut paths: Vec<(&str, String)> = Vec::new();
-            match val {
-                serde_json::Value::String(p) => paths.push(("item", p.clone())),
-                serde_json::Value::Object(map) => {
-                    for (k, v) in map {
-                        let p = v.as_str().ok_or_else(|| {
-                            anyhow::anyhow!("gear field {slot:?}.{k} must be a string")
-                        })?;
-                        paths.push((k.as_str(), p.to_string()));
-                    }
-                }
-                _ => bail!("gear slot {slot:?} must be an item path or object"),
-            }
-            for (kind, p) in paths {
-                if p.is_empty() {
-                    continue;
-                }
-                let resolved = match kind {
-                    "item" => items
-                        .items
-                        .iter()
-                        .find(|it| it.path == p || it.path.ends_with(&format!("/{p}.dbr")))
-                        .or_else(|| {
-                            items.items.iter().find(|it| {
-                                it.name
-                                    .to_ascii_lowercase()
-                                    .contains(&p.to_ascii_lowercase())
-                            })
-                        })
-                        .map(|it| it.path.clone())
-                        .ok_or_else(|| anyhow::anyhow!("no item matches {p:?}"))?,
-                    "prefix" => items
-                        .prefixes
-                        .iter()
-                        .find(|a| a.path == p || a.path.ends_with(&format!("/{p}.dbr")))
-                        .or_else(|| {
-                            items.prefixes.iter().find(|a| {
-                                a.name
-                                    .to_ascii_lowercase()
-                                    .contains(&p.to_ascii_lowercase())
-                            })
-                        })
-                        .map(|a| a.path.clone())
-                        .ok_or_else(|| anyhow::anyhow!("no prefix matches {p:?}"))?,
-                    "suffix" => items
-                        .suffixes
-                        .iter()
-                        .find(|a| a.path == p || a.path.ends_with(&format!("/{p}.dbr")))
-                        .or_else(|| {
-                            items.suffixes.iter().find(|a| {
-                                a.name
-                                    .to_ascii_lowercase()
-                                    .contains(&p.to_ascii_lowercase())
-                            })
-                        })
-                        .map(|a| a.path.clone())
-                        .ok_or_else(|| anyhow::anyhow!("no suffix matches {p:?}"))?,
-                    "ascended" => items
-                        .prefixes
-                        .iter()
-                        .filter(|a| gd_model::items::affix_ascended_tier(items, &a.path).is_some())
-                        .find(|a| a.path == p || a.path.ends_with(&format!("/{p}.dbr")))
-                        .or_else(|| {
-                            items.prefixes.iter().find(|a| {
-                                gd_model::items::affix_ascended_tier(items, &a.path).is_some()
-                                    && a.name
-                                        .to_ascii_lowercase()
-                                        .contains(&p.to_ascii_lowercase())
-                            })
-                        })
-                        .map(|a| a.path.clone())
-                        .ok_or_else(|| anyhow::anyhow!("no Ascended bonus matches {p:?}"))?,
-                    "component" => items
-                        .components
-                        .iter()
-                        .find(|c| c.path == p || c.path.ends_with(&format!("/{p}.dbr")))
-                        .map(|c| c.path.clone())
-                        .ok_or_else(|| anyhow::anyhow!("no component matches {p:?}"))?,
-                    "augment" => items
-                        .augments
-                        .iter()
-                        .find(|a| a.path == p || a.path.ends_with(&format!("/{p}.dbr")))
-                        .map(|a| a.path.clone())
-                        .ok_or_else(|| anyhow::anyhow!("no augment matches {p:?}"))?,
-                    "relic_bonus" if slot == gd_model::items::Slot::Relic => items
-                        .relic_bonuses
-                        .iter()
-                        .find(|bonus| bonus.path == p || bonus.path.ends_with(&format!("/{p}.dbr")))
-                        .map(|bonus| bonus.path.clone())
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("no relic completion bonus matches {p:?}")
-                        })?,
-                    _ => bail!("unknown gear field {kind}"),
-                };
-                match kind {
-                    "item" => {
-                        let item = items
-                            .by_path
-                            .get(&resolved)
-                            .and_then(|&id| items.items.get(id as usize))
-                            .expect("resolved item remains indexed");
-                        if !gd_model::items::item_fills_slot(item, slot) {
-                            bail!("item {:?} cannot be equipped in {}", item.name, slot.name());
-                        }
-                        build.gear.items.insert(slot, resolved);
-                    }
-                    "prefix" => {
-                        build.gear.prefix.insert(slot, resolved);
-                    }
-                    "suffix" => {
-                        build.gear.suffix.insert(slot, resolved);
-                    }
-                    "ascended" => {
-                        build.gear.ascended.insert(slot, resolved);
-                    }
-                    "component" => {
-                        build.gear.component.insert(slot, resolved);
-                    }
-                    "augment" => {
-                        build.gear.augment.insert(slot, resolved);
-                    }
-                    "relic_bonus" => {
-                        build.gear.relic_bonus = Some(resolved);
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    if let Some(main_hand) = build.gear.items.get(&gd_model::items::Slot::MainHand)
-        && items
-            .by_path
-            .get(main_hand)
-            .and_then(|&id| items.items.get(id as usize))
-            .is_some_and(|item| item.two_hand)
-        && build
-            .gear
-            .items
-            .contains_key(&gd_model::items::Slot::OffHand)
-    {
-        bail!("a two-handed main-hand item cannot be combined with an offhand");
-    }
-
-    let main_skill = match spec["main_skill"].as_str() {
-        Some(s) => match all_skills.iter().find(|sk| {
-            sk.path == s
-                || sk.path.ends_with(&format!("/{s}.dbr"))
-                || sk
-                    .name
-                    .to_ascii_lowercase()
-                    .contains(&s.to_ascii_lowercase())
-        }) {
-            Some(sk) => Some(sk.path.clone()),
-            None => {
-                // Non-tree record path (default attack, granted item skills):
-                // synthesize a Skill from the store record so the build can
-                // evaluate it like any other main skill.
-                let rec = store
-                    .records
-                    .get(s)
-                    .ok_or_else(|| anyhow::anyhow!("no skill matches {s:?}"))?;
-                let skill = gd_model::skills::parse_skill(rec, store, vocab);
-                let path = skill.path.clone();
-                let tree = trees
-                    .iter_mut()
-                    .find(|t| t.id == c1)
-                    .expect("selected class tree exists");
-                tree.skills.push(skill);
-                Some(path)
-            }
-        },
-        None => None,
-    };
-    build.main_skill = main_skill.clone();
-    let enemy_resists = if spec.get("enemy_resists").is_none() {
-        [0.0; gd_model::damage::N_TYPES]
-    } else {
-        let values = spec["enemy_resists"].as_array().ok_or_else(|| {
-            anyhow::anyhow!("build spec enemy_resists must be an array of 10 numbers")
-        })?;
-        if values.len() != gd_model::damage::N_TYPES {
-            bail!(
-                "build spec enemy_resists must have exactly {} entries, got {}",
-                gd_model::damage::N_TYPES,
-                values.len()
-            );
-        }
-        let mut resists = [0.0; gd_model::damage::N_TYPES];
-        for (index, value) in values.iter().enumerate() {
-            resists[index] = value
-                .as_f64()
-                .ok_or_else(|| anyhow::anyhow!("enemy_resists[{index}] must be a number"))?
-                as f32;
-        }
-        resists
-    };
-    let target = make_target(
-        enemy_resists,
-        optional_f32(spec, "enemy_da")?,
-        optional_f32(spec, "enemy_armor")?,
-        optional_f32(spec, "enemy_absorption")?,
-        spec.get("enemy_freeze_eligible")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false),
-    )?;
-
-    // Character base attributes + invested attribute points only. The mastery
-    // attribute bonuses come from the training records' cumulative per-point
-    // arrays and are folded separately by the evaluator's `fold_skills`; adding
-    // them to the CharConfig here (as this code previously did) double-counted
-    // them against the sheet.
-    let char_cfg = CharConfig::from_allocations(100, attributes, mastery);
-    if let Some(rolls_value) = spec.get("rolls") {
-        let rolls = rolls_value
-            .as_object()
-            .ok_or_else(|| anyhow::anyhow!("build spec rolls must be an object"))?;
-        for (slot, value) in rolls {
-            let map = value
-                .as_object()
-                .ok_or_else(|| anyhow::anyhow!("rolls[{slot:?}] must be an object"))?;
-            let mut seeds = gd_model::build_spec::SlotRollSeeds::default();
-            for (field, dst) in [
-                ("item_seed", &mut seeds.item_seed),
-                ("component_seed", &mut seeds.component_seed),
-                ("augment_seed", &mut seeds.augment_seed),
-                ("seed_rerolls", &mut seeds.seed_rerolls),
-                ("affix_rerolls", &mut seeds.affix_rerolls),
-            ] {
-                if let Some(raw) = map.get(field) {
-                    *dst = raw.as_u64().ok_or_else(|| {
-                        anyhow::anyhow!("rolls[{slot:?}].{field} must be an integer")
-                    })? as u32;
-                }
-            }
-            build.rolls.insert(slot.clone(), seeds);
-        }
-    }
-    let main_skill = build.main_skill.clone();
-    Ok((build, main_skill, target, char_cfg))
-}
-
 /// Print a damage ledger with its source chains and the residual check
 /// against the full evaluator.
 fn print_ledger(
@@ -11809,52 +10725,11 @@ fn import_save(
 ) -> Result<()> {
     let data = std::fs::read(save_path)
         .with_context(|| format!("reading save {}", save_path.display()))?;
-    let character = gd_model::save::parse_save(&data)
+    let model = load_model(game_dir)?;
+    let imported = gd_app::import::import_save_spec(&model, &data, save_path, main_skill)
         .with_context(|| format!("parsing save {}", save_path.display()))?;
-
-    let LoadedModel {
-        store,
-        trees,
-        items,
-        ..
-    } = load_model(game_dir)?;
-    let fingerprint = store.provenance.fingerprint();
-
-    // Resolve the main skill like the search --skill: exact record path, or
-    // a case-insensitive skill-name fragment.
-    let main_skill = match main_skill {
-        None => None,
-        Some(s) => {
-            let hit = trees
-                .iter()
-                .flat_map(|t| t.skills.iter())
-                .find(|sk| {
-                    sk.path == s
-                        || sk
-                            .name
-                            .to_ascii_lowercase()
-                            .contains(&s.to_ascii_lowercase())
-                })
-                .map(|sk| sk.path.clone());
-            match hit {
-                Some(p) => Some(p),
-                None => bail!("--main-skill: no skill matches {s:?}"),
-            }
-        }
-    };
-
-    let mut spec = character_spec(
-        &character,
-        &items,
-        save_path,
-        &fingerprint,
-        &store.provenance.game_version,
-    )?;
-    if let Some(path) = main_skill {
-        spec.as_object_mut()
-            .expect("character_spec returns an object")
-            .insert("main_skill".to_string(), serde_json::Value::from(path));
-    } else {
+    let spec = imported.spec;
+    if main_skill.is_none() {
         eprintln!(
             "WARNING: the imported spec has no main skill; `gdmm build` evaluates its dps as 0. \
              Pass --main-skill <skill-name-or-record-path> (e.g. --main-skill grenado) to set it."
@@ -11871,7 +10746,7 @@ fn import_save(
                 _ => None,
             };
             if let Some(path) = path
-                && !items.is_player_usable(path)
+                && !model.items.is_player_usable(path)
             {
                 eprintln!(
                     "WARNING: {slot} uses {path:?}, which is not player-usable (actor/internal \
@@ -11886,7 +10761,7 @@ fn import_save(
         Some(path) => {
             std::fs::write(path, &json)
                 .with_context(|| format!("writing spec {}", path.display()))?;
-            println!("imported {} -> {}", character.name, path.display());
+            println!("imported {} -> {}", imported.character.name, path.display());
         }
         None => println!("{json}"),
     }
@@ -13676,224 +12551,6 @@ fn save_summary(
 /// (base 50 each, 8 stat per point), skill points and devotion stars from
 /// the skill list, and gear from the 12 equipment slots plus the primary
 /// weapon pair, with every roll seed attached.
-fn character_spec(
-    character: &gd_model::save::SaveCharacter,
-    items: &gd_model::items::ItemDb,
-    save_path: &std::path::Path,
-    fingerprint: &str,
-    game_version: &str,
-) -> Result<serde_json::Value> {
-    // Class ids: the classInfo string encodes the two masteries as decimal
-    // digits, e.g. "tagSkillClassName0205" = classes 02 and 05.
-    let class_info = character.class_info.trim_start_matches("tagSkillClassName");
-    if class_info.len() != 4 {
-        bail!(
-            "cannot decode classInfo {:?} (expected tagSkillClassNameNNMM)",
-            character.class_info
-        );
-    }
-    let class_a = class_info[0..2]
-        .parse::<u8>()
-        .with_context(|| format!("bad class id in {:?}", character.class_info))?;
-    let class_b = class_info[2..4]
-        .parse::<u8>()
-        .with_context(|| format!("bad class id in {:?}", character.class_info))?;
-    if class_a == 0 || class_b == 0 || class_a == class_b {
-        bail!(
-            "classInfo {:?} does not name two distinct masteries",
-            character.class_info
-        );
-    }
-
-    let mut mastery = [0u16; 2];
-    let mut skills = serde_json::Map::new();
-    let mut devotion_stars: Vec<serde_json::Value> = Vec::new();
-    for skill in &character.skills {
-        if skill.level == 0 {
-            continue;
-        }
-        // Locked skills (skills block v8, e.g. potion modifiers) are not
-        // shown to the player and have no place in the build spec.
-        if skill.locked {
-            continue;
-        }
-        // Mastery points live on the class training records
-        // (`records/skills/playerclassNN/_classtraining_classNN.dbr`); the
-        // positional slot is the position of that class in the build.
-        if let Some(rest) = skill.name.strip_prefix("records/skills/playerclass")
-            && let Some(digits) = rest.split('/').next()
-            && let Ok(class_id) = digits.parse::<u8>()
-            && skill.name.contains("_classtraining_")
-        {
-            if class_id == class_a {
-                mastery[0] = skill
-                    .level
-                    .min(u32::from(gd_model::validation::MASTERY_CAP))
-                    as u16;
-            } else if class_id == class_b {
-                mastery[1] = skill
-                    .level
-                    .min(u32::from(gd_model::validation::MASTERY_CAP))
-                    as u16;
-            }
-            continue;
-        }
-        if skill.name.contains("/devotion/") {
-            devotion_stars.push(serde_json::Value::from(skill.name.clone()));
-        } else if !skill.name.is_empty()
-            && !skill.name.starts_with("records/skills/default/")
-            // Item-granted skills (v8 potion modifiers and the like) are
-            // never player-allocated; the evaluator sources item skills
-            // from the gear.
-            && !skill.name.starts_with("records/skills/itemskills")
-        {
-            skills.insert(skill.name.clone(), serde_json::Value::from(skill.level));
-        }
-    }
-
-    // Attributes: the save stores final values; allocated points are
-    // (value - 50) / 8.
-    let attr = |v: f32| -> u16 { ((v - 50.0) / 8.0).round().max(0.0) as u16 };
-    let attributes = [
-        attr(character.physique),
-        attr(character.cunning),
-        attr(character.spirit),
-    ];
-
-    let mut gear = serde_json::Map::new();
-    for (slot, entry) in gd_model::save::SAVE_SLOT_ORDER
-        .iter()
-        .zip(character.equipment.iter())
-    {
-        if !entry.used || entry.item.base_name.is_empty() {
-            continue;
-        }
-        let choice = gear_choice(entry, items, slot)?;
-        gear.insert((*slot).to_string(), choice);
-    }
-    for (index, entry) in character.weapons1.iter().enumerate() {
-        if !entry.used || entry.item.base_name.is_empty() {
-            continue;
-        }
-        let slot = if index == 0 { "Main Hand" } else { "Off Hand" };
-        let choice = gear_choice(entry, items, slot)?;
-        gear.insert(slot.to_string(), choice);
-    }
-
-    // The save does not record which skill is the main attack, so the
-    // imported spec leaves `main_skill` unset unless `--main-skill`
-    // resolves one; the user pins it (or the sheet comparison runs without
-    // a DPS number).
-    Ok(serde_json::json!({
-        "source": {
-            "import_save": save_path.display().to_string(),
-            "character": character.name,
-            "level": character.level,
-            "hardcore": character.hardcore,
-            "data_fingerprint": fingerprint,
-            "game_version": game_version,
-        },
-        "classes": [class_a, class_b],
-        "mastery": mastery,
-        "attributes": attributes,
-        "skills": skills,
-        "devotion_stars": devotion_stars,
-        "devotion_points_spent": character.devotion_points_unlocked.min(55),
-        "gear": gear,
-        "rolls": gear_rolls(character),
-    }))
-}
-
-fn gear_choice(
-    entry: &gd_model::save::SaveEquipmentSlot,
-    items: &gd_model::items::ItemDb,
-    _slot: &str,
-) -> Result<serde_json::Value> {
-    let item = &entry.item;
-    let mut choice = serde_json::Map::new();
-    macro_rules! put {
-        ($key:expr, $path:expr, $dbs:expr) => {{
-            let path: &str = $path;
-            if !path.is_empty() {
-                if $dbs.iter().any(|db| db.iter().any(|it| it.path == path)) {
-                    choice.insert($key.to_string(), serde_json::Value::from(path));
-                } else {
-                    choice.insert(
-                        $key.to_string(),
-                        serde_json::Value::from(format!("UNRESOLVED:{path}")),
-                    );
-                }
-            }
-        }};
-    }
-    put!("item", item.base_name.as_str(), &[&items.items]);
-    put!("prefix", item.prefix_name.as_str(), &[&items.prefixes]);
-    put!("suffix", item.suffix_name.as_str(), &[&items.suffixes]);
-    if !item.ascended_name.is_empty() {
-        let value = if gd_model::items::affix_ascended_tier(items, &item.ascended_name).is_some() {
-            item.ascended_name.clone()
-        } else {
-            format!("UNRESOLVED:{}", item.ascended_name)
-        };
-        choice.insert("ascended".to_string(), serde_json::Value::from(value));
-    }
-    put!(
-        "component",
-        item.component_name.as_str(),
-        &[&items.components]
-    );
-    put!("augment", item.augment_name.as_str(), &[&items.augments]);
-    if !item.relic_bonus.is_empty() {
-        put!(
-            "relic_bonus",
-            item.relic_bonus.as_str(),
-            &[&items.relic_bonuses]
-        );
-    }
-    if !item.unknown2.is_empty() {
-        choice.insert(
-            "unknown2".to_string(),
-            serde_json::Value::from(item.unknown2.clone()),
-        );
-    }
-    Ok(serde_json::Value::Object(choice))
-}
-
-/// Per-slot roll seeds: the save stores the item, component, and augment
-/// seeds of every equipped piece. These identify the exact roll instances for
-/// the seed reconstruction; until then the spec evaluates at nominal.
-fn gear_rolls(character: &gd_model::save::SaveCharacter) -> serde_json::Value {
-    let mut rolls = serde_json::Map::new();
-    let mut add = |slot: &str, entry: &gd_model::save::SaveEquipmentSlot| {
-        if !entry.used || entry.item.base_name.is_empty() {
-            return;
-        }
-        rolls.insert(
-            slot.to_string(),
-            serde_json::json!({
-                "item_seed": entry.item.seed,
-                "component_seed": entry.item.component_seed,
-                "augment_seed": entry.item.augment_seed,
-                "seed_rerolls": entry.item.seed_rerolls,
-                "affix_rerolls": entry.item.affix_rerolls,
-            }),
-        );
-    };
-    for (slot, entry) in gd_model::save::SAVE_SLOT_ORDER
-        .iter()
-        .zip(character.equipment.iter())
-    {
-        add(slot, entry);
-    }
-    for (index, entry) in character.weapons1.iter().enumerate() {
-        add(if index == 0 { "Main Hand" } else { "Off Hand" }, entry);
-    }
-    serde_json::Value::Object(rolls)
-}
-
-/// Reproduce the user's validation character:
-/// Level 100 Demolitionist (02) + Arcanist (05), both masteries maxed,
-/// no skills, no devotions, no attributes, no gear.
 fn validate(game_dir: &std::path::Path) -> Result<()> {
     let t = std::time::Instant::now();
     let LoadedModel {

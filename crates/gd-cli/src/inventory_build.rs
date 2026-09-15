@@ -2,20 +2,12 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
-use gd_data::provenance::sha256_hex;
+use anyhow::Result;
 use gd_model::inventory::InventorySnapshot;
 use gd_model::items::ItemDb;
 
 /// Summary emitted after the complete union is written.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct InventoryBuildReport {
-    pub input_sources: usize,
-    pub source_fingerprints: usize,
-    pub items: usize,
-    pub unresolved: usize,
-    pub deduplicated: usize,
-}
+pub(crate) type InventoryBuildReport = gd_app::InventoryBuildReport;
 
 /// Collect and checked-merge all requested inventory sources. No output file
 /// is touched by this function.
@@ -25,61 +17,7 @@ pub(crate) fn collect(
     gdia: Option<&Path>,
     items: Option<&ItemDb>,
 ) -> Result<(InventorySnapshot, InventoryBuildReport)> {
-    if player.is_none() && transfers.is_empty() && gdia.is_none() {
-        bail!("inventory-build requires at least one source");
-    }
-    let mut snapshots = Vec::new();
-    if let Some(path) = player {
-        let data = std::fs::read(path)
-            .with_context(|| format!("reading player save {}", path.display()))?;
-        let save = gd_model::save::parse_save(&data)
-            .with_context(|| format!("parsing player save {}", path.display()))?;
-        snapshots.push(InventorySnapshot::from_save(&save, sha256_hex(&data)));
-    }
-    for path in transfers {
-        let data = std::fs::read(path)
-            .with_context(|| format!("reading transfer stash {}", path.display()))?;
-        let stash = gd_model::transfer::parse_transfer(&data)
-            .with_context(|| format!("parsing transfer stash {}", path.display()))?;
-        let file_kind = transfer_kind(path)?;
-        snapshots.push(InventorySnapshot::from_transfer(
-            &stash,
-            sha256_hex(&data),
-            file_kind,
-        ));
-    }
-    if let Some(path) = gdia {
-        let data = std::fs::read(path)
-            .with_context(|| format!("reading GDIA export {}", path.display()))?;
-        let items = items.ok_or_else(|| anyhow::anyhow!("GDIA input requires --game-dir"))?;
-        let raw = std::str::from_utf8(&data)
-            .with_context(|| format!("GDIA export {} is not UTF-8 JSON", path.display()))?;
-        let pool = gd_search::item_pool::resolve_physical_pool(raw, items).map_err(|error| {
-            anyhow::anyhow!("resolving GDIA export {}: {error}", path.display())
-        })?;
-        let mut snapshot = pool.into_inventory_snapshot();
-        snapshot.add_source("gdia-export.json", sha256_hex(&data));
-        snapshots.push(snapshot);
-    }
-
-    let mut merged = InventorySnapshot::default();
-    let mut deduplicated = 0;
-    for snapshot in snapshots {
-        let report = merged
-            .try_extend(&snapshot)
-            .map_err(|error| anyhow::anyhow!("merging inventory sources: {error}"))?;
-        deduplicated += report.deduplicated_instance_ids.len();
-    }
-    let report = InventoryBuildReport {
-        input_sources: usize::from(player.is_some())
-            + transfers.len()
-            + usize::from(gdia.is_some()),
-        source_fingerprints: merged.source_fingerprints.len(),
-        items: merged.items.len(),
-        unresolved: merged.unresolved.len(),
-        deduplicated,
-    };
-    Ok((merged, report))
+    gd_app::collect_inventory(player, transfers, gdia, items)
 }
 
 /// Write a complete versioned envelope through the repository's durable
@@ -116,24 +54,10 @@ pub(crate) fn run(
     Ok(())
 }
 
-fn transfer_kind(path: &Path) -> Result<String> {
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| anyhow::anyhow!("transfer path has no UTF-8 file name"))?;
-    let kind = match path.extension().and_then(|ext| ext.to_str()) {
-        Some("gst") | Some("dst") | Some("cst") => name.to_string(),
-        _ => bail!(
-            "transfer input {} must have a .gst, .dst, or .cst extension",
-            path.display()
-        ),
-    };
-    Ok(kind)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gd_data::provenance::sha256_hex;
     use gd_model::inventory::InventorySource;
 
     fn item_db(path: &str) -> ItemDb {

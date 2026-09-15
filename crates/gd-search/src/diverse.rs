@@ -184,6 +184,18 @@ pub fn tradeoff_chains_with_scales(
     .collect()
 }
 
+/// Allocate a global evaluation budget exactly once across ordered chains.
+/// The first chains receive the remainder, so the returned sum is always the
+/// requested budget.
+pub fn allocate_chain_budget(total: u64, chains: usize) -> Vec<u64> {
+    let count = chains.max(1) as u64;
+    let quotient = total / count;
+    let remainder = total % count;
+    (0..count)
+        .map(|index| quotient + u64::from(index < remainder))
+        .collect()
+}
+
 /// The nine canonical chains (the documented list, in order). Weights are per
 /// archive dimension (dps, clear, survival, burst, energy, buttons, apm,
 /// farm); weights on minimized dimensions subtract in the scalarization.
@@ -396,6 +408,22 @@ pub struct DiverseConfig {
     /// warm-start: the per-chain coordinate warm-up budget cap (see
     /// `SearchConfig::init_budget_seconds`). `None` keeps init uncapped.
     pub init_budget_seconds: Option<f64>,
+}
+
+/// Coarse live progress for a product portfolio. Evaluation counts are read
+/// from the active chain's real telemetry; the product publishes no front
+/// until all postprocessing completes.
+#[derive(Debug, Clone, Default)]
+pub struct PortfolioProgress {
+    pub chains_completed: usize,
+    pub chains_total: usize,
+    pub evals: u64,
+    pub active_chain: Option<usize>,
+}
+
+#[inline]
+fn portfolio_evals(completed_chain_evals: u64, active_chain_evals: u64) -> u64 {
+    completed_chain_evals.saturating_add(active_chain_evals)
 }
 
 impl Default for DiverseConfig {
@@ -1459,6 +1487,51 @@ pub fn run_diverse_search_with_policy_and_chains(
     custom_chains: Option<Vec<ChainSpec>>,
     policy_override: Option<&gd_model::build_policy::CompiledBuildPolicy>,
 ) -> Result<DiverseOutcome, String> {
+    run_diverse_search_with_policy_and_chains_and_stop(
+        base,
+        ev,
+        items,
+        diverse,
+        custom_chains,
+        policy_override,
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    )
+}
+
+/// Explicit-stop variant for application workers. The ordinary entry point
+/// above keeps its historical behavior and owns a fresh never-set signal.
+pub fn run_diverse_search_with_policy_and_chains_and_stop(
+    base: &SearchConfig,
+    ev: &Evaluator,
+    items: &gd_model::items::ItemDb,
+    diverse: &DiverseConfig,
+    custom_chains: Option<Vec<ChainSpec>>,
+    policy_override: Option<&gd_model::build_policy::CompiledBuildPolicy>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+) -> Result<DiverseOutcome, String> {
+    run_diverse_search_with_policy_and_chains_and_stop_progress(
+        base,
+        ev,
+        items,
+        diverse,
+        custom_chains,
+        policy_override,
+        stop,
+        None,
+    )
+}
+
+/// Explicit-stop portfolio runner with optional product progress snapshots.
+pub fn run_diverse_search_with_policy_and_chains_and_stop_progress(
+    base: &SearchConfig,
+    ev: &Evaluator,
+    items: &gd_model::items::ItemDb,
+    diverse: &DiverseConfig,
+    custom_chains: Option<Vec<ChainSpec>>,
+    policy_override: Option<&gd_model::build_policy::CompiledBuildPolicy>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    progress: Option<Arc<Mutex<Option<PortfolioProgress>>>>,
+) -> Result<DiverseOutcome, String> {
     use rayon::prelude::*;
     validate_hv_dims(&diverse.hv_dims)?;
     let custom_budget = custom_chains.is_some();
@@ -1481,8 +1554,6 @@ pub fn run_diverse_search_with_policy_and_chains(
         chains.len(),
         checkpoint,
     )));
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-
     let workers = diverse.workers.max(1);
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(workers)
@@ -1494,7 +1565,7 @@ pub fn run_diverse_search_with_policy_and_chains(
     } else {
         base.timeout
     };
-    let run = |(i, spec): (usize, &ChainSpec)| {
+    let run = |(i, spec, completed_evals): (usize, &ChainSpec, u64)| {
         run_chain(
             i,
             spec,
@@ -1512,20 +1583,49 @@ pub fn run_diverse_search_with_policy_and_chains(
             } else {
                 None
             })
-            .map(|budget| {
-                let count = chains.len() as u64;
-                let quotient = budget / count;
-                let remainder = budget % count;
-                quotient + u64::from((i as u64) < remainder)
-            }),
+            .map(|budget| allocate_chain_budget(budget, chains.len())[i]),
+            completed_evals,
+            progress.clone(),
+            chains.len(),
         )
     };
     // Product portfolios deliberately run in chain order. The canonical
     // diverse route retains its legacy parallel worker behavior.
     let results: Vec<Result<ChainOutcome, String>> = if custom_budget {
-        chains.iter().enumerate().map(run).collect()
+        let mut results = Vec::with_capacity(chains.len());
+        for (index, chain) in chains.iter().enumerate() {
+            let completed_evals = results
+                .iter()
+                .filter_map(|result: &Result<ChainOutcome, String>| result.as_ref().ok())
+                .map(|report| report.evals)
+                .sum::<u64>();
+            let result = run((index, chain, completed_evals));
+            if let (Some(progress), Ok(report)) = (&progress, &result)
+                && let Ok(mut snapshot) = progress.lock()
+            {
+                *snapshot = Some(PortfolioProgress {
+                    chains_completed: index + 1,
+                    chains_total: chains.len(),
+                    active_chain: None,
+                    evals: results
+                        .iter()
+                        .filter_map(|result: &Result<ChainOutcome, String>| result.as_ref().ok())
+                        .map(|report| report.evals)
+                        .sum::<u64>()
+                        + report.evals,
+                });
+            }
+            results.push(result);
+        }
+        results
     } else {
-        pool.install(|| chains.par_iter().enumerate().map(run).collect())
+        pool.install(|| {
+            chains
+                .par_iter()
+                .enumerate()
+                .map(|(index, chain)| run((index, chain, 0)))
+                .collect()
+        })
     };
     let elapsed = start.elapsed();
     let _ = elapsed;
@@ -1642,6 +1742,9 @@ fn run_chain(
     confidence_gate: bool,
     timeout: Duration,
     budget_evals: Option<u64>,
+    completed_evals: u64,
+    progress: Option<Arc<Mutex<Option<PortfolioProgress>>>>,
+    chains_total: usize,
 ) -> Result<ChainOutcome, String> {
     let ev2 = fork_evaluator(ev);
     let mut weights = spec.weights;
@@ -1697,7 +1800,7 @@ fn run_chain(
         locked_items: base.locked_items.clone(),
         item_pool: base.item_pool.clone(),
         policy: policy_override.cloned().or_else(|| base.policy.clone()),
-        improve_subsystems: None,
+        improve_subsystems: base.improve_subsystems.clone(),
         optimize_replacements_only: base.optimize_replacements_only,
         diverse: Some(crate::search::DiverseSink {
             chain: index,
@@ -1712,11 +1815,35 @@ fn run_chain(
         search_source: base.search_source.clone(),
     };
     let mut engine = SearchEngine::try_new(ev2, cfg)?;
+    let monitor_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let monitor = progress.map(|progress| {
+        let telemetry = Arc::clone(&engine.telemetry);
+        let done = Arc::clone(&monitor_done);
+        std::thread::spawn(move || {
+            while !done.load(std::sync::atomic::Ordering::Acquire) {
+                if let Ok(current) = telemetry.lock()
+                    && let Ok(mut snapshot) = progress.lock()
+                {
+                    *snapshot = Some(PortfolioProgress {
+                        chains_completed: index,
+                        chains_total,
+                        evals: portfolio_evals(completed_evals, current.evaluation_requests),
+                        active_chain: Some(index),
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        })
+    });
     let outcome = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build()
         .expect("chain pool")
         .install(|| engine.run(items));
+    monitor_done.store(true, std::sync::atomic::Ordering::Release);
+    if let Some(monitor) = monitor {
+        let _ = monitor.join();
+    }
     if let Some(error) = SharedArchive::checkpoint_error(&shared)? {
         return Err(format!("diverse checkpoint failed: {error}"));
     }
@@ -3800,5 +3927,21 @@ mod tests {
                 .iter()
                 .all(|chain| { chain.scalar([1.0; 8], [0.0; 8]).uses_survival() })
         );
+    }
+
+    #[test]
+    fn active_chain_progress_is_cumulative_across_chains() {
+        let first_chain = [0, 2, 5, 9]
+            .into_iter()
+            .map(|evals| portfolio_evals(0, evals))
+            .collect::<Vec<_>>();
+        assert_eq!(first_chain, vec![0, 2, 5, 9]);
+        let second_chain = [0, 1, 4, 7]
+            .into_iter()
+            .map(|evals| portfolio_evals(9, evals))
+            .collect::<Vec<_>>();
+        assert_eq!(second_chain, vec![9, 10, 13, 16]);
+        assert!(second_chain.windows(2).all(|window| window[0] <= window[1]));
+        assert!(second_chain[0] >= *first_chain.last().unwrap());
     }
 }

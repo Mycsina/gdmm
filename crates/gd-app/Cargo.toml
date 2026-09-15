@@ -1,0 +1,17 @@
+[package]
+name = "gd-app"
+version.workspace = true
+edition.workspace = true
+description = "Typed application boundary over gdmm model loading, imports, and sessions"
+
+[dependencies]
+anyhow = { workspace = true }
+gd-data = { path = "../gd-data" }
+gd-evaluator = { path = "../gd-evaluator" }
+gd-model = { path = "../gd-model" }
+gd-search = { path = "../gd-search" }
+gd-session = { path = "../gd-session" }
+gd-rotation = { path = "../gd-rotation" }
+gd-survival = { path = "../gd-survival" }
+serde_json = "1"
+serde = { workspace = true }
