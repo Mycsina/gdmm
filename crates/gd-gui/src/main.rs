@@ -4,7 +4,10 @@ use anyhow::{Context, Result, bail};
 use eframe::egui;
 use egui_plot::{Legend, Plot, Points};
 use gd_app::{Application, ProductImproveRequest, ProductImproveResult, ProductOperationHandle};
-use gd_model::build_policy::{LockSpec, SlotBaseState, SlotGearPolicy, Subsystem, UserPolicy};
+use gd_model::build_policy::{
+    LockSpec, SlotBaseState, SlotGearPolicy, SlotPartState, Subsystem, UserPolicy,
+    parse_only_selectors,
+};
 use gd_model::build_spec::Build;
 use gd_model::items::SLOTS;
 use gd_model::rolls::RollMode;
@@ -46,6 +49,7 @@ struct Gui {
     character_name: String,
     build: Option<Build>,
     source_metadata: Option<serde_json::Value>,
+    last_request_metadata: Option<serde_json::Value>,
     difficulty: usize,
     aggregation: usize,
     owned_sources: bool,
@@ -57,11 +61,14 @@ struct Gui {
     locked_slots: Vec<String>,
     lock_fragments: String,
     budget_gear: String,
+    budget_ascended: String,
     budget_skills: String,
     budget_attributes: String,
     budget_components: String,
     budget_augments: String,
     budget_devotions: String,
+    budget_constellations: String,
+    budget_buttons: String,
     budget: String,
     timeout: String,
     operation: Option<ProductOperationHandle>,
@@ -97,6 +104,7 @@ impl Gui {
             character_name: String::new(),
             build: None,
             source_metadata: None,
+            last_request_metadata: None,
             difficulty: 0,
             aggregation: 0,
             owned_sources: false,
@@ -108,11 +116,14 @@ impl Gui {
             locked_slots: Vec::new(),
             lock_fragments: String::new(),
             budget_gear: String::new(),
+            budget_ascended: String::new(),
             budget_skills: String::new(),
             budget_attributes: String::new(),
             budget_components: String::new(),
             budget_augments: String::new(),
             budget_devotions: String::new(),
+            budget_constellations: String::new(),
+            budget_buttons: String::new(),
             budget: String::new(),
             timeout: String::new(),
             operation: None,
@@ -133,7 +144,29 @@ impl Gui {
         }
     }
 
+    fn invalidate_context(&mut self) {
+        self.build = None;
+        self.character_name.clear();
+        self.source_metadata = None;
+        self.last_request_metadata = None;
+        self.progress = None;
+        self.result = None;
+        self.selected = None;
+        self.error = None;
+        self.state = RunState::Empty;
+        self.status.clear();
+    }
+
     fn load_model(&mut self) {
+        if self.operation.is_some() {
+            self.set_error(
+                "Cancel the active search and wait for it to finish before loading data again."
+                    .into(),
+            );
+            return;
+        }
+        self.app = None;
+        self.invalidate_context();
         match gd_app::load_model(Path::new(self.game_dir.trim())) {
             Ok(model) => {
                 self.app = Some(Application::new(model));
@@ -145,10 +178,16 @@ impl Gui {
     }
 
     fn import_character(&mut self) {
-        let Some(app) = &self.app else {
+        if self.operation.is_some() {
+            self.set_error("Cancel the active search and wait for it to finish before importing another character.".into());
+            return;
+        }
+        if self.app.is_none() {
             self.set_error("Load the Grim Dawn game data directory first.".into());
             return;
-        };
+        }
+        self.invalidate_context();
+        let app = self.app.as_ref().expect("checked above");
         let path = Path::new(self.save_path.trim());
         let data = match std::fs::read(path) {
             Ok(data) => data,
@@ -194,6 +233,11 @@ impl Gui {
     }
 
     fn request(&self) -> Result<ProductImproveRequest> {
+        if !roll_mode_matches_sources(self.owned_sources, self.imported_rolls) {
+            bail!(
+                "Owned inventory requires Imported exact rolls; Hypothetical mode requires nominal rolls."
+            );
+        }
         let mut build = self.build.clone().context("import a player save first")?;
         if build.main_skill.is_none() || self.main_skill.trim().is_empty() {
             bail!("choose a main skill before searching");
@@ -235,13 +279,7 @@ impl Gui {
         let mut policy = UserPolicy::default();
         for slot in SLOTS {
             if self.locked_slots.iter().any(|name| name == slot.name()) {
-                policy.gear.slots.insert(
-                    slot.name().into(),
-                    SlotGearPolicy {
-                        base: SlotBaseState::Frozen,
-                        ..Default::default()
-                    },
-                );
+                freeze_slot(&mut policy, slot.name());
             }
         }
         policy.gear.legacy_locks = self
@@ -261,17 +299,11 @@ impl Gui {
                 .collect();
             (!selected.is_empty()).then_some(selected.join(","))
         };
-        let selected_subsystems = if self.selector_text.trim().is_empty() {
-            Subsystem::ALL
-                .iter()
-                .zip(self.domain_allowed)
-                .filter_map(|(subsystem, allowed)| allowed.then_some(*subsystem))
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
+        let selected_subsystems = selector_subsystems(only.as_deref())?;
         policy.change_budgets.max_gear_base_changes =
             parse_opt_u32(&self.budget_gear, "gear base changes")?;
+        policy.change_budgets.max_ascended_changes =
+            parse_opt_u32(&self.budget_ascended, "ascended changes")?;
         policy.change_budgets.max_skill_points_moved =
             parse_opt_u32(&self.budget_skills, "skill points moved")?;
         policy.change_budgets.max_attribute_points_moved =
@@ -282,6 +314,10 @@ impl Gui {
             parse_opt_u32(&self.budget_augments, "augment changes")?;
         policy.change_budgets.max_devotion_stars_different =
             parse_opt_u32(&self.budget_devotions, "devotion changes")?;
+        policy.change_budgets.max_constellations_different =
+            parse_opt_u32(&self.budget_constellations, "constellation changes")?;
+        policy.change_budgets.max_added_buttons =
+            parse_opt_u32(&self.budget_buttons, "added buttons")?;
         let mut survival = SurvivalConfig {
             scenarios: default_scenarios(),
             primary: Some(self.encounter.clone()),
@@ -326,6 +362,8 @@ impl Gui {
         } else {
             None
         };
+        let source_metadata = self.source_metadata_for_request(owned.as_ref(), model)?;
+        let policy_metadata = serde_json::to_value(&policy)?;
         Ok(ProductImproveRequest {
             build,
             roll_mode: if self.imported_rolls {
@@ -335,16 +373,67 @@ impl Gui {
             },
             policy,
             only,
-            improve_subsystems: (!selected_subsystems.is_empty()).then_some(selected_subsystems),
+            improve_subsystems: selected_subsystems,
             survival,
             selected_encounter: Some(self.encounter.clone()),
             owned,
             budget_evals: Some(budget),
             timeout: std::time::Duration::from_secs(timeout),
-            source_metadata: self.source_metadata.clone(),
-            policy_metadata: None,
+            source_metadata: Some(source_metadata),
+            policy_metadata: Some(policy_metadata),
             ..Default::default()
         })
+    }
+
+    fn source_metadata_for_request(
+        &self,
+        owned: Option<&gd_app::OwnedSources>,
+        model: &gd_app::LoadedModel,
+    ) -> Result<serde_json::Value> {
+        let character = self.source_metadata.clone();
+        let owned_metadata = if let Some(sources) = owned {
+            let (fingerprints, report) = if sources.player.is_some()
+                || !sources.transfers.is_empty()
+                || sources.gdia.is_some()
+            {
+                let (snapshot, report) = gd_app::collect_inventory(
+                    sources.player.as_deref(),
+                    &sources.transfers,
+                    sources.gdia.as_deref(),
+                    Some(&model.items),
+                )?;
+                (snapshot.source_fingerprints, Some(report))
+            } else {
+                (std::collections::BTreeMap::new(), None)
+            };
+            let envelope = sources.envelope.as_ref().map(|raw| {
+                serde_json::json!({
+                    "path": self.envelope_path.trim(),
+                    "content_sha256": gd_data::provenance::sha256_hex(raw.as_bytes()),
+                })
+            });
+            Some(serde_json::json!({
+                "player": sources.player.as_ref().map(|path| path.display().to_string()),
+                "transfers": sources.transfers.iter().map(|path| path.display().to_string()).collect::<Vec<_>>(),
+                "gdia": sources.gdia.as_ref().map(|path| path.display().to_string()),
+                "envelope": envelope,
+                "source_fingerprints": fingerprints,
+                "inventory_report": report.map(|report| serde_json::json!({
+                    "input_sources": report.input_sources,
+                    "source_fingerprints": report.source_fingerprints,
+                    "items": report.items,
+                    "unresolved": report.unresolved,
+                    "deduplicated": report.deduplicated,
+                })),
+            }))
+        } else {
+            None
+        };
+        Ok(serde_json::json!({
+            "character": character,
+            "character_save": self.save_path.trim(),
+            "owned_sources": owned_metadata,
+        }))
     }
 
     fn start(&mut self) {
@@ -359,6 +448,30 @@ impl Gui {
                 return;
             }
         };
+        self.last_request_metadata = Some(serde_json::json!({
+            "source": request.source_metadata.clone(),
+            "policy": request.policy_metadata.clone(),
+            "selectors": request.only.clone(),
+            "improve_subsystems": request
+                .improve_subsystems
+                .as_ref()
+                .map(|subsystems| subsystems.iter().map(|subsystem| subsystem.name()).collect::<Vec<_>>()),
+            "locked_slots": self.locked_slots.clone(),
+            "legacy_locks": self.lock_fragments.clone(),
+            "budgets": {
+                "evaluations": self.budget.clone(),
+                "timeout_seconds": self.timeout.clone(),
+                "gear": self.budget_gear.clone(),
+                "ascended": self.budget_ascended.clone(),
+                "skills": self.budget_skills.clone(),
+                "attributes": self.budget_attributes.clone(),
+                "components": self.budget_components.clone(),
+                "augments": self.budget_augments.clone(),
+                "devotions": self.budget_devotions.clone(),
+                "constellations": self.budget_constellations.clone(),
+                "added_buttons": self.budget_buttons.clone(),
+            },
+        }));
         match app.start_product_improve(request) {
             Ok(operation) => {
                 self.operation = Some(operation);
@@ -414,27 +527,31 @@ impl Gui {
 
     fn draw_import(&mut self, ui: &mut egui::Ui) {
         ui.heading("1. Import character and data");
+        let idle = self.operation.is_none();
         ui.horizontal(|ui| {
             ui.label("Game data directory");
             ui.text_edit_singleline(&mut self.game_dir);
-            if ui.button("Choose…").clicked() {
+            if ui.add_enabled(idle, egui::Button::new("Choose…")).clicked() {
                 if let Some(path) = rfd::FileDialog::new().pick_folder() {
                     self.game_dir = path.display().to_string();
                 }
             }
-            if ui.button("Load data").clicked() {
+            if ui
+                .add_enabled(idle, egui::Button::new("Load data"))
+                .clicked()
+            {
                 self.load_model();
             }
         });
         ui.horizontal(|ui| {
             ui.label("player.gdc");
             ui.text_edit_singleline(&mut self.save_path);
-            if ui.button("Choose…").clicked() {
+            if ui.add_enabled(idle, egui::Button::new("Choose…")).clicked() {
                 if let Some(path) = Self::browse_file(&self.save_path, "gdc") {
                     self.save_path = path;
                 }
             }
-            if ui.button("Import").clicked() {
+            if ui.add_enabled(idle, egui::Button::new("Import")).clicked() {
                 self.import_character();
             }
         });
@@ -446,7 +563,12 @@ impl Gui {
         if !self.character_name.is_empty() {
             ui.label(format!("Character: {}", self.character_name));
         }
-        ui.checkbox(&mut self.owned_sources, "Use exact owned inventory sources");
+        if ui
+            .checkbox(&mut self.owned_sources, "Use exact owned inventory sources")
+            .changed()
+        {
+            self.imported_rolls = self.owned_sources;
+        }
         if self.owned_sources {
             ui.horizontal(|ui| {
                 ui.label("Transfer stash");
@@ -483,9 +605,40 @@ impl Gui {
                 "Hypothetical/nominal"
             })
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.imported_rolls, false, "Hypothetical/nominal");
-                ui.selectable_value(&mut self.imported_rolls, true, "Imported exact rolls");
+                if ui
+                    .add_enabled(
+                        !self.owned_sources,
+                        egui::SelectableLabel::new(!self.imported_rolls, "Hypothetical/nominal"),
+                    )
+                    .clicked()
+                {
+                    self.imported_rolls = false;
+                }
+                if ui
+                    .add_enabled(
+                        self.owned_sources,
+                        egui::SelectableLabel::new(self.imported_rolls, "Imported exact rolls"),
+                    )
+                    .clicked()
+                {
+                    self.imported_rolls = true;
+                }
             });
+        if self.owned_sources {
+            ui.small("Owned mode uses Imported exact rolls and every selected physical source.");
+        } else {
+            ui.small("Hypothetical mode uses nominal rolls and does not use owned inventory.");
+        }
+        if let Some(source) = &self.source_metadata {
+            egui::CollapsingHeader::new("Imported source identity")
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.monospace(
+                        serde_json::to_string_pretty(source)
+                            .unwrap_or_else(|_| "source metadata unavailable".into()),
+                    );
+                });
+        }
     }
 
     fn draw_assumptions(&mut self, ui: &mut egui::Ui) {
@@ -578,11 +731,18 @@ impl Gui {
                 ui.label("Maximum");
                 ui.end_row();
                 budget_row(ui, "Gear base changes", &mut self.budget_gear);
+                budget_row(ui, "Ascended changes", &mut self.budget_ascended);
                 budget_row(ui, "Skill points moved", &mut self.budget_skills);
                 budget_row(ui, "Attribute points moved", &mut self.budget_attributes);
                 budget_row(ui, "Component changes", &mut self.budget_components);
                 budget_row(ui, "Augment changes", &mut self.budget_augments);
                 budget_row(ui, "Devotion stars different", &mut self.budget_devotions);
+                budget_row(
+                    ui,
+                    "Constellations different",
+                    &mut self.budget_constellations,
+                );
+                budget_row(ui, "Added buttons", &mut self.budget_buttons);
             });
         ui.horizontal(|ui| {
             ui.label("Search evaluations");
@@ -608,11 +768,12 @@ impl Gui {
             }
             if let Some(progress) = &self.progress {
                 ui.label(format!(
-                    "{}: {} / {} chains, {} search evaluations",
+                    "{}: {} / {} chains, {} search evaluations, {} total evaluator requests",
                     progress.phase,
                     progress.chains_completed,
                     progress.chains_total,
-                    progress.search_evals
+                    progress.search_evals,
+                    progress.total_evaluator_requests
                 ));
             }
         });
@@ -631,6 +792,65 @@ impl Gui {
             result.baseline.metrics.selected_encounter_survival,
             result.product_assumptions.encounter
         ));
+        egui::CollapsingHeader::new("Resolved assumptions and provenance")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.label(format!(
+                    "Encounter: {}; difficulty: {:?}; aggregation: {:?}",
+                    result.product_assumptions.encounter,
+                    result.product_assumptions.difficulty,
+                    result.product_assumptions.aggregation
+                ));
+                ui.label(format!(
+                    "Roll mode: {:?}; roll identity: {}; data fingerprint: {}; evaluator identity: {}",
+                    result.product_assumptions.roll_mode,
+                    result.assumptions.roll_identity,
+                    result.assumptions.data_fingerprint,
+                    result.assumptions.evaluator_semantic_identity
+                ));
+                ui.label(format!(
+                    "Execution profiles: {}; execution aggregation: {:?}; rotation: {}",
+                    result.assumptions.execution_profiles.len(),
+                    result.assumptions.execution_aggregation,
+                    result.assumptions.rotation.is_some()
+                ));
+                if !result.assumptions.execution_profiles.is_empty() {
+                    ui.monospace(format!(
+                        "Execution profiles: {:?}",
+                        result.assumptions.execution_profiles
+                    ));
+                }
+                if let Some(rotation) = &result.assumptions.rotation {
+                    ui.monospace(format!("Rotation configuration: {rotation:?}"));
+                }
+                ui.label(format!(
+                    "Scenarios: {}; floors: {:?}",
+                    result.product_assumptions.scenarios.join(", "),
+                    result.product_assumptions.floors
+                ));
+                ui.label(format!(
+                    "Source fingerprints: {:?}",
+                    result.product_assumptions.source_fingerprints
+                ));
+                if let Some(metadata) = &self.last_request_metadata {
+                    ui.monospace(
+                        serde_json::to_string_pretty(metadata)
+                            .unwrap_or_else(|_| "request metadata unavailable".into()),
+                    );
+                }
+                if let Some(file) = &result.file {
+                    ui.label("Persisted product assumptions (the values used for this result):");
+                    if let Some(source) = &file.source {
+                        ui.monospace(format!("source: {source}"));
+                    }
+                    if let Some(policy) = &file.policy {
+                        ui.monospace(format!("policy: {policy}"));
+                    }
+                    if let Some(product) = &file.product {
+                        ui.monospace(format!("product: {product}"));
+                    }
+                }
+            });
         let baseline = Points::new(vec![[
             result.baseline.metrics.practical_dps as f64,
             result.baseline.metrics.selected_encounter_survival as f64,
@@ -690,6 +910,9 @@ impl Gui {
             if ui.button("Save selected build JSON…").clicked() {
                 self.save_selected_build();
             }
+            if ui.button("Save exact candidate JSON…").clicked() {
+                self.save_selected_candidate();
+            }
             if ui.button("Save complete front JSON…").clicked() {
                 self.save_front();
             }
@@ -729,16 +952,20 @@ impl Gui {
                     .striped(true)
                     .show(ui, |ui| {
                         ui.label("Scenario");
+                        ui.label("TTW no sustain");
                         ui.label("TTW sustain");
                         ui.label("Sustain/s");
+                        ui.label("Burst window");
                         ui.label("Burst p99");
                         ui.label("With CB");
                         ui.label("No CB");
                         ui.end_row();
                         for outcome in &alternative.inspection.survival.outcomes {
                             ui.label(&outcome.scenario);
+                            ui.label(format!("{:.1}s", outcome.time_to_death_seconds));
                             ui.label(format!("{:.1}s", outcome.time_to_death_sustain_seconds));
                             ui.label(format!("{:.1}", outcome.sustain_per_sec));
+                            ui.label(format!("{:.1}s", outcome.burst_window_seconds));
                             ui.label(format!("{:.1} dmg", outcome.burst_damage_percentile));
                             ui.label(if outcome.burst_survived {
                                 "survives"
@@ -826,6 +1053,68 @@ impl Gui {
             Err(error) => self.set_error(format!("Could not save build: {error}")),
         }
     }
+
+    fn save_selected_candidate(&mut self) {
+        let Some(result) = &self.result else { return };
+        let Some(index) = self.selected else {
+            self.set_error("Select an alternative before saving an exact candidate.".into());
+            return;
+        };
+        let Some(alternative) = result.alternatives.get(index) else {
+            return;
+        };
+        if !alternative.inspection.candidate.is_owned() {
+            self.set_error(
+                "This hypothetical alternative has no physical provenance; use Save selected build JSON instead."
+                    .into(),
+            );
+            return;
+        }
+        let mut build = gd_search::archive::build_spec_json(
+            &alternative.inspection.build,
+            &result.assumptions.target,
+        );
+        if !alternative.inspection.build.rolls.is_empty()
+            && let Some(object) = build.as_object_mut()
+        {
+            object.insert(
+                "rolls".into(),
+                serde_json::to_value(&alternative.inspection.build.rolls).unwrap_or_default(),
+            );
+        }
+        let entry = gd_search::archive::ArchiveBuildJson {
+            hash: format!("{:016x}", alternative.identity_hash),
+            build,
+            scores: [
+                (
+                    "dps".to_string(),
+                    alternative.inspection.metrics.practical_dps,
+                ),
+                (
+                    "selected_encounter_survival".to_string(),
+                    alternative.inspection.metrics.selected_encounter_survival,
+                ),
+            ]
+            .into_iter()
+            .collect(),
+            source_mode: gd_search::archive::CandidateSourceMode::Owned,
+            provenance: Some(alternative.inspection.provenance.clone()),
+            delta: Some(alternative.delta.clone()),
+            frontier: None,
+        };
+        let Some(path) = rfd::FileDialog::new()
+            .set_file_name("gdmm-selected-candidate.json")
+            .save_file()
+        else {
+            return;
+        };
+        match serde_json::to_string_pretty(&entry)
+            .and_then(|json| std::fs::write(&path, json).map_err(serde_json::Error::io))
+        {
+            Ok(()) => self.status = format!("Saved exact candidate to {}", path.display()),
+            Err(error) => self.set_error(format!("Could not save candidate: {error}")),
+        }
+    }
 }
 
 impl eframe::App for Gui {
@@ -890,6 +1179,33 @@ fn parse_lock(value: &str) -> Result<LockSpec> {
     })
 }
 
+fn freeze_slot(policy: &mut UserPolicy, slot: &str) {
+    policy.gear.slots.insert(
+        slot.to_string(),
+        SlotGearPolicy {
+            base: SlotBaseState::Frozen,
+            prefix: SlotPartState::Frozen,
+            suffix: SlotPartState::Frozen,
+            ascended: SlotPartState::Frozen,
+            relic_bonus: SlotPartState::Frozen,
+            ..Default::default()
+        },
+    );
+    policy.components.frozen.push(slot.to_string());
+    policy.augments.frozen.push(slot.to_string());
+}
+
+fn selector_subsystems(only: Option<&str>) -> Result<Option<Vec<Subsystem>>> {
+    only.map(parse_only_selectors)
+        .transpose()
+        .map_err(|error| anyhow::anyhow!(error))
+        .map(|selection| selection.map(|selection| selection.subsystems.into_iter().collect()))
+}
+
+fn roll_mode_matches_sources(owned_sources: bool, imported_rolls: bool) -> bool {
+    owned_sources == imported_rolls
+}
+
 fn budget_row(ui: &mut egui::Ui, label: &str, value: &mut String) {
     ui.label(label);
     ui.text_edit_singleline(value);
@@ -925,5 +1241,100 @@ mod tests {
         assert_eq!(parse_opt_u32("3", "changes").unwrap(), Some(3));
         assert_eq!(parse_lock("Ring:2").unwrap().count, 2);
         assert_eq!(parse_lock("Head").unwrap().fragment, "Head");
+    }
+
+    #[test]
+    fn context_invalidation_discards_old_result_context() {
+        let mut gui = Gui::default();
+        gui.build = Some(Build::default());
+        gui.character_name = "Old character".into();
+        gui.source_metadata = Some(serde_json::json!({"fingerprint": "old"}));
+        gui.last_request_metadata = Some(serde_json::json!({"encounter": "old"}));
+        gui.selected = Some(2);
+        gui.progress = Some(gd_app::ProductTelemetry {
+            phase: "search".into(),
+            search_evals: 3,
+            total_evaluator_requests: 4,
+            evals: 3,
+            chains_completed: 1,
+            chains_total: 5,
+        });
+        gui.state = RunState::Complete;
+        gui.status = "old result".into();
+        gui.error = Some("old error".into());
+
+        gui.invalidate_context();
+
+        assert!(gui.build.is_none());
+        assert!(gui.source_metadata.is_none());
+        assert!(gui.last_request_metadata.is_none());
+        assert!(gui.progress.is_none());
+        assert!(gui.result.is_none());
+        assert!(gui.selected.is_none());
+        assert!(gui.character_name.is_empty());
+        assert_eq!(gui.state, RunState::Empty);
+        assert!(gui.status.is_empty());
+        assert!(gui.error.is_none());
+    }
+
+    #[test]
+    fn freezing_a_slot_pins_every_gear_and_addon_layer() {
+        let mut policy = UserPolicy::default();
+        freeze_slot(&mut policy, "Ring1");
+        let slot = policy.gear.slots.get("Ring1").unwrap();
+        assert_eq!(slot.base, SlotBaseState::Frozen);
+        assert_eq!(slot.prefix, SlotPartState::Frozen);
+        assert_eq!(slot.suffix, SlotPartState::Frozen);
+        assert_eq!(slot.ascended, SlotPartState::Frozen);
+        assert_eq!(slot.relic_bonus, SlotPartState::Frozen);
+        assert_eq!(policy.components.frozen, vec!["Ring1"]);
+        assert_eq!(policy.augments.frozen, vec!["Ring1"]);
+    }
+
+    #[test]
+    fn selectors_preserve_shared_cli_subsystem_derivation() {
+        let selected = selector_subsystems(Some("base:Head,component:Ring1,devotions"))
+            .unwrap()
+            .unwrap();
+        assert!(selected.contains(&Subsystem::Gear));
+        assert!(selected.contains(&Subsystem::Components));
+        assert!(selected.contains(&Subsystem::Devotions));
+        assert_eq!(selector_subsystems(None).unwrap(), None);
+        assert!(selector_subsystems(Some("loot")).is_err());
+    }
+
+    #[test]
+    fn owned_and_hypothetical_roll_modes_are_coupled() {
+        assert!(roll_mode_matches_sources(true, true));
+        assert!(roll_mode_matches_sources(false, false));
+        assert!(!roll_mode_matches_sources(true, false));
+        assert!(!roll_mode_matches_sources(false, true));
+    }
+
+    #[test]
+    fn owned_export_round_trips_through_archive_candidate_contract() {
+        let candidate = gd_model::build_spec::CandidateBuild::from_owned(
+            Build::default(),
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::from([(String::from("player"), String::from("sha"))]),
+        )
+        .unwrap();
+        let entry = gd_search::archive::ArchiveBuildJson {
+            hash: "0000000000000001".into(),
+            build: gd_search::archive::build_spec_json(&candidate.build, &Default::default()),
+            scores: std::collections::BTreeMap::new(),
+            source_mode: gd_search::archive::CandidateSourceMode::Owned,
+            provenance: Some(candidate.provenance()),
+            delta: None,
+            frontier: None,
+        };
+        let decoded: gd_search::archive::ArchiveBuildJson =
+            serde_json::from_str(&serde_json::to_string(&entry).unwrap()).unwrap();
+        let restored = decoded.candidate().unwrap().unwrap();
+        assert_eq!(restored.provenance(), candidate.provenance());
+        assert_eq!(
+            decoded.source_mode,
+            gd_search::archive::CandidateSourceMode::Owned
+        );
     }
 }
