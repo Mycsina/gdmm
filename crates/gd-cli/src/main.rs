@@ -6282,6 +6282,9 @@ fn run_tradeoff_improve(
         context,
         policy,
         only: None,
+        improve_subsystems: selection
+            .as_ref()
+            .map(|selection| selection.subsystems.iter().copied().collect()),
         survival,
         selected_encounter: Some(encounter.to_string()),
         owned: owned.map(|envelope| gd_app::OwnedSources {
@@ -6380,9 +6383,13 @@ fn run_tradeoff_improve(
         } else {
             "balanced"
         });
-        if let Some(selectors) = canonical_selectors {
-            product["constraints"] = serde_json::json!({"selectors": selectors});
-        }
+        product["constraints"] = serde_json::json!({
+            "selectors": canonical_selectors,
+            "policy": raw.get("policy").cloned().unwrap_or(serde_json::Value::Null),
+            "selected_subsystems": selection.as_ref().map(|selection| {
+                selection.subsystems.iter().map(|subsystem| subsystem.name()).collect::<Vec<_>>()
+            }),
+        });
         product["ownership"] = serde_json::json!({
             "item_pool": item_pool_identity,
             "source_mode": if item_pool_path.is_some() { "owned" } else { "hypothetical" },

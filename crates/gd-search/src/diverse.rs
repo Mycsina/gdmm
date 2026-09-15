@@ -184,6 +184,18 @@ pub fn tradeoff_chains_with_scales(
     .collect()
 }
 
+/// Allocate a global evaluation budget exactly once across ordered chains.
+/// The first chains receive the remainder, so the returned sum is always the
+/// requested budget.
+pub fn allocate_chain_budget(total: u64, chains: usize) -> Vec<u64> {
+    let count = chains.max(1) as u64;
+    let quotient = total / count;
+    let remainder = total % count;
+    (0..count)
+        .map(|index| quotient + u64::from(index < remainder))
+        .collect()
+}
+
 /// The nine canonical chains (the documented list, in order). Weights are per
 /// archive dimension (dps, clear, survival, burst, energy, buttons, apm,
 /// farm); weights on minimized dimensions subtract in the scalarization.
@@ -1566,12 +1578,7 @@ pub fn run_diverse_search_with_policy_and_chains_and_stop_progress(
             } else {
                 None
             })
-            .map(|budget| {
-                let count = chains.len() as u64;
-                let quotient = budget / count;
-                let remainder = budget % count;
-                quotient + u64::from((i as u64) < remainder)
-            }),
+            .map(|budget| allocate_chain_budget(budget, chains.len())[i]),
             progress.clone(),
             chains.len(),
         )
@@ -1775,7 +1782,7 @@ fn run_chain(
         locked_items: base.locked_items.clone(),
         item_pool: base.item_pool.clone(),
         policy: policy_override.cloned().or_else(|| base.policy.clone()),
-        improve_subsystems: None,
+        improve_subsystems: base.improve_subsystems.clone(),
         optimize_replacements_only: base.optimize_replacements_only,
         diverse: Some(crate::search::DiverseSink {
             chain: index,

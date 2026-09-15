@@ -106,6 +106,8 @@ pub struct ProductImproveRequest {
     pub context: SessionContext,
     pub policy: UserPolicy,
     pub only: Option<String>,
+    /// Existing M35 subsystem selection, carried through the product config.
+    pub improve_subsystems: Option<Vec<Subsystem>>,
     pub survival: gd_survival::SurvivalConfig,
     /// Selected encounter used for the plot and primary survival score.
     pub selected_encounter: Option<String>,
@@ -126,6 +128,7 @@ impl Default for ProductImproveRequest {
             context: SessionContext::default(),
             policy: UserPolicy::default(),
             only: None,
+            improve_subsystems: None,
             survival: gd_survival::SurvivalConfig {
                 primary: Some("sustained-boss".to_string()),
                 ..Default::default()
@@ -148,7 +151,7 @@ pub enum ProductRunStatus {
     Canceled,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ProductPlotMetrics {
     pub practical_dps: f32,
     pub selected_encounter_survival: f32,
@@ -176,7 +179,7 @@ pub struct ProductAlternative {
     pub delta: gd_search::delta::ActionableDelta,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct ProductTelemetry {
     pub phase: String,
     pub evals: u64,
@@ -193,6 +196,24 @@ pub struct ProductAssumptions {
     pub difficulty: gd_evaluator::quality::Difficulty,
     pub roll_mode: RollMode,
     pub source_fingerprints: BTreeMap<String, String>,
+}
+
+impl serde::Serialize for ProductAssumptions {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("ProductAssumptions", 7)?;
+        state.serialize_field("encounter", &self.encounter)?;
+        state.serialize_field("scenarios", &self.scenarios)?;
+        state.serialize_field("floors", &self.floors)?;
+        state.serialize_field("aggregation", &format!("{:?}", self.aggregation))?;
+        state.serialize_field("difficulty", &format!("{:?}", self.difficulty))?;
+        state.serialize_field("roll_mode", &format!("{:?}", self.roll_mode))?;
+        state.serialize_field("source_fingerprints", &self.source_fingerprints)?;
+        state.end()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -414,6 +435,12 @@ impl Application {
             .or(Some(gd_evaluator::ensemble::Aggregation::WeightedAverage));
         let mut operation_context = request.context.clone();
         operation_context.rotation = practical.clone();
+        // EvaluationSession requires exactly one execution representation.
+        // The product's practical rotation is authoritative when a profile
+        // was supplied, so do not leave both fields populated.
+        if practical.is_some() {
+            operation_context.execution = None;
+        }
         operation_context.execution_profiles = execution_profiles.clone();
         operation_context.execution_aggregation = execution_aggregation;
         let schema = FrontierSchema::new(vec![
@@ -523,7 +550,11 @@ impl Application {
         let mut front = ImprovementFront::new_with_practical_dps_floor(
             archive_config.clone(),
             ArchiveEntry {
-                hash: baseline_eval.identity_hash,
+                hash: if baseline_eval.identity_hash == 0 {
+                    gd_evaluator::hashes::hash_str(0, &baseline_eval.identity).max(1)
+                } else {
+                    baseline_eval.identity_hash
+                },
                 build: baseline_eval.candidate.build.clone(),
                 point: base_point,
             },
@@ -631,6 +662,12 @@ impl Application {
         }
         let diverse_outcome = search_result.map_err(anyhow::Error::msg)?;
         let total_evals = diverse_outcome.chains.iter().map(|chain| chain.evals).sum();
+        if request
+            .budget_evals
+            .is_some_and(|budget| total_evals > budget)
+        {
+            bail!("product improve consumed {total_evals} evaluations, above requested budget");
+        }
         let chain_count = diverse_outcome.chains.len();
         update("searching", total_evals, chain_count, 5);
         if cancel.load(Ordering::Acquire) {
@@ -753,6 +790,43 @@ impl Application {
             "difficulty": format!("{:?}", product_assumptions.difficulty),
             "portfolio": ["damage", "damage-lean", "balanced", "survival-lean", "survival"],
             "normalization": {"dps_scale": dps_scale, "survival_scale": survival_scale},
+            "requested_evals": request.budget_evals,
+            "actual_evals": total_evals,
+            "timeout_seconds": request.timeout.as_secs_f64(),
+            "seed": request.seed,
+            "roll_mode": format!("{:?}", product_assumptions.roll_mode),
+            "source_fingerprints": product_assumptions.source_fingerprints,
+            "confidence": {
+                "absolute": baseline.confidence.absolute().label(),
+                "relative": baseline.confidence.relative().label(),
+                "flags": baseline.confidence.policy_flags(),
+            },
+            "execution": {
+                "profiles": operation_context.execution_profiles.iter().map(|profile| format!("{:?}", profile)).collect::<Vec<_>>(),
+                "aggregation": operation_context.execution_aggregation.map(|value| format!("{:?}", value)),
+                "rotation": operation_context.rotation.as_ref().map(|rotation| serde_json::json!({
+                    "duration_seconds": rotation.duration_seconds,
+                    "max_actions_per_minute": rotation.max_actions_per_minute,
+                    "movement_uptime_loss": rotation.movement_uptime_loss,
+                    "use_filler": rotation.use_filler,
+                })),
+            },
+            "chains": diverse_outcome.chains.iter().map(|chain| serde_json::json!({
+                "name": chain.name,
+                "evals": chain.evals,
+                "work": chain.work,
+                "iterations": chain.iterations,
+                "accepted": chain.accepted,
+            })).collect::<Vec<_>>(),
+            "named_recommendations": named_recommendations.iter().map(|(name, alternative)| serde_json::json!({
+                "name": name,
+                "hash": format!("{:016x}", alternative.identity_hash),
+            })).collect::<Vec<_>>(),
+            "assumptions": serde_json::to_value(&product_assumptions).unwrap_or(serde_json::Value::Null),
+            "constraints": {
+                "selected_subsystems": request.improve_subsystems.as_ref().map(|subsystems| subsystems.iter().map(|subsystem| subsystem.name()).collect::<Vec<_>>()),
+                "legacy_lock_count": policy.gear.legacy_locks.len(),
+            },
         }));
         let file = Some(file);
         Ok(ProductImproveResult {
@@ -1054,7 +1128,7 @@ fn product_config(
         item_pool,
         search_source: source,
         policy: Some(policy),
-        improve_subsystems: None,
+        improve_subsystems: request.improve_subsystems.clone(),
         optimize_replacements_only: false,
     })
 }
@@ -1070,7 +1144,7 @@ fn resolve_owned_baseline_candidate(
         let layer = |actual: &str, expected: Option<&String>| {
             expected.map_or(actual.is_empty(), |expected| expected == actual)
         };
-        let row = source_items.iter().find(|row| {
+        let matches = source_items.iter().filter(|row| {
             row.base_record == *base
                 && !used.contains(&row.instance_id)
                 && build.rolls.get(slot.name()).is_none_or(|rolls| {
@@ -1091,7 +1165,15 @@ fn resolve_owned_baseline_candidate(
                         build.gear.relic_bonus.as_ref(),
                     ))
         });
-        let row = row.ok_or_else(|| {
+        let mut matches = matches.collect::<Vec<_>>();
+        if matches.len() > 1 {
+            bail!(
+                "owned source has multiple matching copies for {} ({}); exact roll/instance identity is required",
+                slot.name(),
+                base
+            );
+        }
+        let row = matches.pop().ok_or_else(|| {
             anyhow::anyhow!(
                 "owned source has no exact baseline row for {} ({})",
                 slot.name(),
@@ -1116,18 +1198,6 @@ fn practical_dps(point: &gd_search::archive::ArchivePoint) -> f32 {
                 .map(|i| p.values[i])
         })
         .unwrap_or_else(|| point.dps())
-}
-
-#[cfg(test)]
-fn split_budget(budget: Option<u64>, runs: usize) -> Option<Vec<u64>> {
-    budget.map(|budget| {
-        let runs = runs.max(1) as u64;
-        let quotient = budget / runs;
-        let remainder = budget % runs;
-        (0..runs)
-            .map(|index| quotient + u64::from(index < remainder))
-            .collect()
-    })
 }
 
 fn named_recommendations(alternatives: &[ProductAlternative]) -> Vec<(String, ProductAlternative)> {
@@ -1244,6 +1314,132 @@ fn make_inspection(
 mod tests {
     use super::*;
 
+    fn tiny_application() -> Application {
+        use gd_data::record::{Field, FieldValue, Record};
+        use gd_model::devotions::DevotionDb;
+        use gd_model::items::{Classification, Item, Slot};
+        use gd_model::skills::ClassTree;
+
+        let store = gd_model::store::Store {
+            records: std::collections::HashMap::new(),
+            tags: std::collections::HashMap::new(),
+            anim_durations: std::collections::HashMap::new(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let mut vocab = gd_model::vocab::StatVocab::new();
+        let record = Record {
+            path: "records/skills/test/main.dbr".into(),
+            type_name: "Skill_AttackSpell".into(),
+            fields: vec![
+                Field {
+                    name: "skillMaxLevel".into(),
+                    values: vec![FieldValue::Float(16.0)],
+                },
+                Field {
+                    name: "skillUltimateLevel".into(),
+                    values: vec![FieldValue::Float(20.0)],
+                },
+                Field {
+                    name: "offensivePhysicalMin".into(),
+                    values: vec![FieldValue::Float(1_000.0)],
+                },
+                Field {
+                    name: "offensivePhysicalMax".into(),
+                    values: vec![FieldValue::Float(2_000.0)],
+                },
+            ],
+        };
+        let skill = gd_model::skills::parse_skill(&record, &store, &mut vocab);
+        let trees = vec![
+            ClassTree {
+                id: 1,
+                name: "Tiny One".into(),
+                mastery: skill.clone(),
+                skills: vec![skill.clone()],
+            },
+            ClassTree {
+                id: 2,
+                name: "Tiny Two".into(),
+                mastery: skill,
+                skills: Vec::new(),
+            },
+        ];
+        let resist_stats = gd_model::charsheet::CONSTRAINT_RESISTS
+            .into_iter()
+            .map(|ty| {
+                (
+                    vocab.intern(&format!("defensive{}", gd_model::damage::field_name(ty))),
+                    300.0,
+                )
+            })
+            .collect();
+        let item = Item {
+            id: 0,
+            path: "records/items/gearhead/tiny_head.dbr".into(),
+            type_name: "ArmorProtective_Head".into(),
+            name: "Tiny Head".into(),
+            slot: Slot::Head,
+            level: 1,
+            attribute_scale: 0.0,
+            classification: Classification::Common,
+            stats: resist_stats,
+            skill_bonuses: Vec::new(),
+            mastery_bonuses: Vec::new(),
+            skill_modifiers: Vec::new(),
+            pet_bonus: Vec::new(),
+            conversions: Vec::new(),
+            pierce_ratio: 0.0,
+            augment_slots: Vec::new(),
+            links: Vec::new(),
+            granted_skills: Vec::new(),
+            base_attack_speed: 0.0,
+            attack_speed_tag: None,
+            jitter: 0.0,
+            reqs: [0; 4],
+            set: None,
+            armor: 0.0,
+            block: 0.0,
+            block_chance: 0.0,
+            block_recovery_seconds: 0.0,
+            dual_wield_melee: false,
+            dual_wield_ranged: false,
+            two_hand: false,
+        };
+        let mut items = gd_model::items::ItemDb::default();
+        items.by_path.insert(item.path.clone(), 0);
+        items.by_slot[gd_model::items::slot_index(item.slot)].push(0);
+        items.items.push(item);
+        Application::new(LoadedModel {
+            store,
+            vocab,
+            trees,
+            items,
+            devotions: DevotionDb {
+                constellations: Default::default(),
+                names: Default::default(),
+                star_stats: Default::default(),
+                affinity: Default::default(),
+                procs: Default::default(),
+            },
+        })
+    }
+
+    fn tiny_request() -> ProductImproveRequest {
+        let mut build = Build::default();
+        build.level = 100;
+        build.classes = [1, 2];
+        build.main_skill = Some("records/skills/test/main.dbr".into());
+        ProductImproveRequest {
+            build,
+            budget_evals: Some(5),
+            timeout: std::time::Duration::from_secs(1),
+            top_n: 1,
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn selector_policy_freezes_every_unselected_slot() {
         let selection = build_policy::parse_only_selectors("base:head").unwrap();
@@ -1272,7 +1468,7 @@ mod tests {
 
     #[test]
     fn global_budget_split_preserves_every_evaluation() {
-        let split = split_budget(Some(101), 5).unwrap();
+        let split = gd_search::diverse::allocate_chain_budget(101, 5);
         assert_eq!(split, vec![21, 20, 20, 20, 20]);
         assert_eq!(split.iter().sum::<u64>(), 101);
     }
@@ -1283,5 +1479,51 @@ mod tests {
         let encoded = serde_json::to_string(&candidate.provenance()).unwrap();
         let decoded: CandidateProvenance = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, candidate.provenance());
+    }
+
+    #[test]
+    fn product_operation_preserves_identity_metadata_and_cancel_status() {
+        let app = tiny_application();
+        let result = app
+            .improve_product(tiny_request())
+            .expect("tiny product improve");
+        assert_eq!(result.status, ProductRunStatus::Completed);
+        assert_ne!(result.front.baseline.hash, 0);
+        let projection = result
+            .front
+            .baseline
+            .point
+            .frontier
+            .expect("selected projection");
+        assert_eq!(projection.schema.axes().len(), 2);
+        assert!(result.baseline.survival.outcomes.len() >= 6);
+        assert!(result.chains.iter().map(|chain| chain.evals).sum::<u64>() <= 5);
+        let file = result.file.expect("serialized product front");
+        let product = file.product.expect("product metadata");
+        assert_eq!(product["assumptions"]["encounter"], "sustained-boss");
+        assert!(product["named_recommendations"].is_array());
+        assert_eq!(product["requested_evals"], 5);
+
+        let mut request = tiny_request();
+        request.timeout = std::time::Duration::from_secs(5);
+        request.budget_evals = Some(100);
+        let mut operation = app
+            .start_product_improve(request)
+            .expect("start tiny product improve");
+        operation.cancel();
+        let canceled = operation.join().expect("canceled product improve");
+        assert_eq!(canceled.status, ProductRunStatus::Canceled);
+        assert!(canceled.file.is_none());
+        assert!(canceled.alternatives.is_empty());
+    }
+
+    #[test]
+    fn explicit_execution_profile_is_normalized_to_one_session_context() {
+        let app = tiny_application();
+        let mut request = tiny_request();
+        request.context.execution =
+            Some(gd_model::execution::ExecutionProfile::preset("practical").unwrap());
+        app.improve_product(request)
+            .expect("explicit execution profile remains session-valid");
     }
 }
