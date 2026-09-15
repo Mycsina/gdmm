@@ -6297,6 +6297,8 @@ fn run_tradeoff_improve(
         seed: 42,
         minimum_practical_dps_percent: minimum_dps_percent,
         no_proc_credit,
+        source_metadata: raw.get("source").cloned(),
+        policy_metadata: raw.get("policy").cloned(),
     };
     let result = app.improve_product(request)?;
     let front = result.front;
@@ -6361,8 +6363,6 @@ fn run_tradeoff_improve(
         let mut file = result
             .file
             .ok_or_else(|| anyhow::anyhow!("completed portfolio has no improvement file"))?;
-        file.source = raw.get("source").cloned();
-        file.policy = raw.get("policy").cloned();
         let product = file.product.get_or_insert_with(|| serde_json::json!({}));
         product["kind"] = serde_json::json!("damage_survival_tradeoff");
         product["status"] = serde_json::json!(if selected.is_empty() {

@@ -16,7 +16,7 @@ pub use parser::parse_build_spec;
 pub use product::{
     OwnedSources, ProductAlternative, ProductAssumptions, ProductImproveRequest,
     ProductImproveResult, ProductInspection, ProductOperationHandle, ProductPlotMetrics,
-    ProductRunStatus, ProductTelemetry,
+    ProductRunStatus, ProductTelemetry, ProductWork,
 };
 
 /// One loaded typed game model. The owner retains the store because its

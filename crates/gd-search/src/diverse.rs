@@ -421,6 +421,11 @@ pub struct PortfolioProgress {
     pub active_chain: Option<usize>,
 }
 
+#[inline]
+fn portfolio_evals(completed_chain_evals: u64, active_chain_evals: u64) -> u64 {
+    completed_chain_evals.saturating_add(active_chain_evals)
+}
+
 impl Default for DiverseConfig {
     fn default() -> Self {
         Self {
@@ -1560,7 +1565,7 @@ pub fn run_diverse_search_with_policy_and_chains_and_stop_progress(
     } else {
         base.timeout
     };
-    let run = |(i, spec): (usize, &ChainSpec)| {
+    let run = |(i, spec, completed_evals): (usize, &ChainSpec, u64)| {
         run_chain(
             i,
             spec,
@@ -1579,6 +1584,7 @@ pub fn run_diverse_search_with_policy_and_chains_and_stop_progress(
                 None
             })
             .map(|budget| allocate_chain_budget(budget, chains.len())[i]),
+            completed_evals,
             progress.clone(),
             chains.len(),
         )
@@ -1588,7 +1594,12 @@ pub fn run_diverse_search_with_policy_and_chains_and_stop_progress(
     let results: Vec<Result<ChainOutcome, String>> = if custom_budget {
         let mut results = Vec::with_capacity(chains.len());
         for (index, chain) in chains.iter().enumerate() {
-            let result = run((index, chain));
+            let completed_evals = results
+                .iter()
+                .filter_map(|result: &Result<ChainOutcome, String>| result.as_ref().ok())
+                .map(|report| report.evals)
+                .sum::<u64>();
+            let result = run((index, chain, completed_evals));
             if let (Some(progress), Ok(report)) = (&progress, &result)
                 && let Ok(mut snapshot) = progress.lock()
             {
@@ -1608,7 +1619,13 @@ pub fn run_diverse_search_with_policy_and_chains_and_stop_progress(
         }
         results
     } else {
-        pool.install(|| chains.par_iter().enumerate().map(run).collect())
+        pool.install(|| {
+            chains
+                .par_iter()
+                .enumerate()
+                .map(|(index, chain)| run((index, chain, 0)))
+                .collect()
+        })
     };
     let elapsed = start.elapsed();
     let _ = elapsed;
@@ -1725,6 +1742,7 @@ fn run_chain(
     confidence_gate: bool,
     timeout: Duration,
     budget_evals: Option<u64>,
+    completed_evals: u64,
     progress: Option<Arc<Mutex<Option<PortfolioProgress>>>>,
     chains_total: usize,
 ) -> Result<ChainOutcome, String> {
@@ -1809,7 +1827,7 @@ fn run_chain(
                     *snapshot = Some(PortfolioProgress {
                         chains_completed: index,
                         chains_total,
-                        evals: current.evaluation_requests,
+                        evals: portfolio_evals(completed_evals, current.evaluation_requests),
                         active_chain: Some(index),
                     });
                 }
@@ -3909,5 +3927,21 @@ mod tests {
                 .iter()
                 .all(|chain| { chain.scalar([1.0; 8], [0.0; 8]).uses_survival() })
         );
+    }
+
+    #[test]
+    fn active_chain_progress_is_cumulative_across_chains() {
+        let first_chain = [0, 2, 5, 9]
+            .into_iter()
+            .map(|evals| portfolio_evals(0, evals))
+            .collect::<Vec<_>>();
+        assert_eq!(first_chain, vec![0, 2, 5, 9]);
+        let second_chain = [0, 1, 4, 7]
+            .into_iter()
+            .map(|evals| portfolio_evals(9, evals))
+            .collect::<Vec<_>>();
+        assert_eq!(second_chain, vec![9, 10, 13, 16]);
+        assert!(second_chain.windows(2).all(|window| window[0] <= window[1]));
+        assert!(second_chain[0] >= *first_chain.last().unwrap());
     }
 }
