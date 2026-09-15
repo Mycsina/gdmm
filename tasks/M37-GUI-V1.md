@@ -1,6 +1,6 @@
 # M37-GUI-V1 — baseline improvement GUI
 
-Status: ACTIVE
+Status: IMPLEMENTED / ACCEPTANCE-PENDING
 
 ## Why now
 
@@ -74,6 +74,32 @@ Expected implementation write set:
 Control-plane-only preparation writes this task brief and the current indexes;
 it must not edit production code.
 
+## Implementation status
+
+The first vertical slice is integrated at `aac53ec` and includes the native
+`crates/gd-gui` binary, the typed `crates/gd-app` application boundary, and
+the cumulative M37 commits `993f68e`, `2de9e7a`, `6642f97`, `6548299`,
+`e4567c8`, `d67d426`, and `aac53ec`. The selected technology remains native
+Rust `eframe`/`egui` with `egui_plot` and `rfd`; no web runtime or frontend
+toolchain was added.
+
+The GUI imports saves and owned sources through shared typed APIs, exposes the
+product assumptions and policy controls, runs improve on a worker, shows the
+damage/survival front, and exposes the existing inspection/confidence
+details. The final implementation also moves model loading and character
+save/build parsing off the egui thread. The old synchronous path took 27.6
+seconds in direct reproduction with a warm cache, leaving the live form
+unchanged while the callback blocked. The fix polls worker completion,
+preserves the entered game/save/main-skill values, and shows a spinner/status
+or error in the import panel.
+
+The milestone is not fully accepted yet. Live launch and path-entry evidence
+exists, but the final import-to-improve-to-plot interaction pass could not be
+completed because the macOS console was locked. This is the remaining
+interactive acceptance limitation; no additional implementation blocker is
+known. Do not claim full M37 acceptance until the retest succeeds with the
+console unlocked.
+
 ## Preflight
 
 ### Current behavior
@@ -81,9 +107,9 @@ it must not edit production code.
 gdmm is a Rust Cargo workspace with a CLI binary and library crates for typed
 game data, builds, evaluation, survival, search, archives, and sessions. The
 session already exposes baseline/current builds, context, policy, comparisons,
-assumptions, and delegated improve/discover operations. The CLI still owns
-model loading, save import, build-spec parsing, inventory source resolution, and
-front post-processing.
+assumptions, and delegated improve/discover operations. The shared `gd-app`
+boundary now owns model loading, save import, build-spec parsing, inventory
+source resolution, and product front post-processing for both the CLI and GUI.
 
 The improve front already carries practical DPS/survival metrics, structural
 changes, confidence, and source/provenance metadata. Detailed `BuildResult` and
@@ -105,13 +131,13 @@ external cancellation token. A synchronous call cannot run on the GUI thread.
 - Current CLI seams in `gd-cli` for `load_model`, `import_save`,
   `parse_build_spec`, and `run_improve_with_profile`.
 
-### Exact gap
+### Resolved gap and remaining proof
 
-There is no GUI crate or UI asset. A GUI cannot call the existing private CLI
-orchestration directly. A subprocess-only wrapper would lose typed detail,
-repeat model loading, make progress/cancellation coarse, and make output
-parsing dependent on terminal text. A product implementation therefore needs a
-small shared application boundary before or alongside the GUI.
+The former CLI-only seam was resolved by the shared `gd-app` boundary and the
+native GUI. A subprocess wrapper was avoided, preserving typed results,
+provenance, progress, and cancellation. The remaining gap is empirical: the
+unlocked macOS console must permit a final interactive run through import,
+improve, plot selection, inspection, and save.
 
 ### Technology decision
 
@@ -236,16 +262,37 @@ At integration/checkpoint close, run the accepted workspace check, format,
 Clippy, fast/full nextest profiles, and doc tests as required by `TESTING.md`.
 Do not run long search gates concurrently with GUI compilation.
 
+### Completed gate evidence
+
+- Before the responsive-import fix,
+  `cargo nextest run --release --profile fast --workspace --all-targets`
+  reported **1,257 passed and 68 skipped**. Workspace format/check, focused
+  tests, and doc tests passed. Strict workspace Clippy still reports only the
+  pre-existing `gd-model` type-complexity diagnostics; GUI Clippy has no
+  errors and reports style warnings.
+- After `aac53ec`, `cargo fmt --all -- --check`,
+  `cargo check -p gd-gui -p gd-app`, and `git diff --check` passed.
+  `cargo test -p gd-gui` reported **12 passed** and `cargo test -p gd-app`
+  reported **10 passed**. `cargo clippy -p gd-gui --all-targets` exited
+  successfully with the existing warning set.
+- The live report records native launch and path-entry observations. The full
+  interactive import, improve, plot, inspection, and save sequence remains
+  unverified because the macOS console was locked during the final pass.
+
 ## Evidence output
 
-The implementation must add `evidence/m37/gui-v1.md` only if the GUI produces
-new empirical or acceptance evidence. That report must separate observation,
-interpretation, decision, and remaining unknowns. The control-plane task itself
-does not invent owner/live evidence.
+The tracked implementation evidence report is `evidence/m37/gui-v1.md`. The
+raw acceptance artifact is retained at
+`target/m37-gui-acceptance-20260915/acceptance-report.md`, with screenshots in
+the same directory. Those generated files are evidence inputs only and are not
+part of the control-plane commit. The report separates the observed launch and
+path-entry behavior from the incomplete interactive conclusion. No owner/live
+calibration claim is made.
 
 ## Handoff
 
-- SHA: to be filled by the implementation owner.
+- SHA: `aac53ec` (integrated implementation; this control-plane update is a
+  separate documentation commit).
 - Impact classes: `INTERACTION SEARCH_PERF`; `PERSISTENCE` only if a new
   versioned artifact is introduced.
 - Invariants: `INV-INT-01..05`, `INV-SEM-01..03`, `INV-SRCH-01`,
@@ -256,8 +303,12 @@ does not invent owner/live evidence.
   integration.
 - Version/fingerprint disposition: no evaluator semantic or game-data
   fingerprint change expected.
-- Evidence: implementation acceptance report, if produced.
+- Evidence: `evidence/m37/gui-v1.md`, plus
+  `target/m37-gui-acceptance-20260915/acceptance-report.md` and its
+  screenshots; generated artifacts remain outside Git.
 - Limitations: bounded improve remains best-known; owner calibration and full
-  discovery remain out of scope.
-- Recommendation: `WAITING_FOR_EVIDENCE` until the implementation owner proves
-  the acceptance scenarios; then `MERGE` if no semantic drift is found.
+  discovery remain out of scope; final interactive acceptance is blocked only
+  by the locked macOS console and must be rerun unlocked.
+- Recommendation: `WAITING_FOR_EVIDENCE` until the unlocked interactive
+  acceptance proves the remaining scenarios; then `MERGE` if no semantic drift
+  is found.
