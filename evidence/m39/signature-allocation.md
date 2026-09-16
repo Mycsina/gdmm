@@ -84,5 +84,8 @@ Invariants: `INV-EVAL-01`, `INV-EPI-02`, `INV-EPI-03`, `INV-ENG-01` through `INV
 Evaluator semantics remain v11. Existing benchmark and persistence identities remain unchanged.
 No fixtures were repinned. No SIMD or unsafe code was added.
 
-Recommendation: `WAITING_FOR_EVIDENCE` for integration. Keep this measured local change for the next integration gate.
+Recommendation: `WAITING_FOR_EVIDENCE` for integration.
+Owner acceptance requires a paired end-to-end comparison against current main-workflow speed.
+The kernel gain alone does not qualify this change for integration.
+If the main-workflow gain is absent or uncertain, this optimization must remain unmerged.
 Remaining owner evidence: none for this isolated signature transformation. Product profiling requires current reproducible requests, not live mechanic captures.

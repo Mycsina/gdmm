@@ -9,6 +9,13 @@ M38 remains a separate GUI responsibility. This task does not modify GUI files.
 Reduce repeated resolution, allocation, and copying without changing mechanic meaning or candidate admission.
 Use measured, atomic changes. Do not equate a kernel speedup with a product speedup.
 
+Owner acceptance rule: every optimization requires comparison against current main-workflow speed, not only a microbenchmark.
+The main workflow is baseline-relative improve through the shared application path used by the CLI and GUI.
+Rebuild the main baseline and candidate from recorded commits. Use the same character, source inventory, locks, context, seed, and work budget.
+Measure end-to-end latency and completed work under matched cache conditions and without competing workloads.
+Also compare returned metrics, confidence, provenance, and the front. Report fixed-time quality separately from fixed-work speed.
+Microbenchmarks support diagnosis but cannot establish acceptance. If the main-workflow gain is absent or uncertain, do not merge the optimization.
+
 Impact classes: `SEARCH_PERF`, `EVIDENCE`.
 New model types or serialized formats require a separate preflight and impact review.
 
