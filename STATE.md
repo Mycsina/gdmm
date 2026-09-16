@@ -195,7 +195,11 @@ Owner redirection requires current-main versus candidate SEARCH measurements, no
 Confidence support work is parked outside M39. This supersedes the requirement to unblock default portfolio confidence before performance work.
 The full-input `improve --single-objective` pilot reached the search route but failed in both versions with the same change-cost error.
 Four failed pilots produced no usable front or work counters. No search speedup or default GUI/portfolio gain is established.
-Current evidence: `evidence/m39/search-comparison.md`. No semantic gate bypass or scope reduction is authorized.
+Historical failed-improve evidence: `evidence/m39/search-comparison.md`.
+Owner review then authorized an existing restricted fixture for search-engine evidence only, with no semantic gate bypass or fixture changes.
+The R7 conversion search returned 3,038 evaluations for an eight-evaluation request in both versions.
+Both failed the evidence harness's strict-budget assertion. The unchanged telemetry identity test passed in both versions (one test each).
+Current evidence: `evidence/m39/fixed-search-budget-pilot.md`. No repeated timings, profile, cross-version result parity, or search speedup is established.
 Its scope is `SEARCH_PERF EVIDENCE`. M38 remains the independent GUI task.
 
 ## Installed data identity

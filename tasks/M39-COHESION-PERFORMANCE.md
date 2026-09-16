@@ -93,6 +93,18 @@ Current evidence and reproducible runner: `evidence/m39/search-comparison.md` an
 No completed-search speedup, fixed-work gain, or default GUI/portfolio gain is claimed.
 The production patch remains unmerged pending completed search evidence. No support fix is authorized by this task.
 
+## Restricted strict-budget search follow-up
+
+Owner review explicitly authorized an existing restricted search fixture as search-engine evidence.
+This supersedes line 17's scope prohibition only for this diagnostic, not product acceptance.
+The EVIDENCE-only runner uses the existing telemetry identity test's R7 conversion fixture.
+It preserves seed 37, ALNS, one worker, the eight-evaluation request, and the 30-second safety timeout.
+Both versions returned 3,038 evaluations and then failed the harness's strict-budget assertion (exit 101).
+The unchanged telemetry identity test passed in both trees: one passed, zero failed, 349 filtered out each.
+No repeated timing or profile followed. No signature-patch regression or search gain is established.
+Evidence, preflight, exact commands, and limits: `evidence/m39/fixed-search-budget-pilot.md`.
+The strict-work mismatch is a shared execution blocker. Its cause remains uninvestigated.
+
 ## Integration gates
 
 Run focused parity and cache tests during implementation.
