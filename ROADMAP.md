@@ -114,9 +114,10 @@ screenshot established that the vertically stacked developer form is not a
 usable product surface. M38 retains native `eframe`/`egui`, `egui_plot`, `rfd`,
 and the shared `gd-app` operation boundary. It introduces a
 Configuration/Search/Results information architecture, local persistence for
-path/preferences only, responsive split search and result workspaces, and a
-clearer recommendation/inspection hierarchy. The active scope and gates are in
-`tasks/M38-GUI-REDESIGN.md`.
+path/preferences only, responsive split search and result workspaces, a typed
+per-slot/per-part allowed-change matrix over the existing canonical selectors,
+and a clearer recommendation/inspection hierarchy. The active scope and gates
+are in `tasks/M38-GUI-REDESIGN.md`.
 
 M38 changes `INTERACTION` and local GUI `PERSISTENCE` only. Evaluator numbers,
 legality, policy meaning, ranking, search coverage, build/front/checkpoint

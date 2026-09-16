@@ -63,7 +63,8 @@ Any newly required impact class is a stop/replan event.
 Expected production write set:
 
 - `crates/gd-gui/src/main.rs` — navigation, responsive page composition,
-  presentation hierarchy, and state transitions.
+  presentation hierarchy, typed selector-matrix state/round-trip, presets, and
+  state transitions.
 - `crates/gd-gui/src/settings.rs` — the small serializable local settings DTO
   if keeping it separate makes persistence and tests clearer.
 - `crates/gd-gui/Cargo.toml` and `Cargo.lock` — enable eframe persistence and
@@ -84,6 +85,10 @@ Do not edit semantic crates unless the brief is amended after owner review.
 - The user explicitly requires labels before dropdowns, a configuration tab
   with saved paths, and a separate search workspace for locks and allowed
   changes.
+- Review requires a visual typed per-slot/per-part editor for Base, Prefix,
+  Suffix, Ascended, Component, Augment, and the Relic-only completion bonus.
+  The matrix must round-trip through the existing canonical selector grammar;
+  raw selectors remain an advanced escape hatch.
 - M37 engineering results remain valid and must be retained, including the
   background-worker responsiveness fix and its accepted focused/full gates.
 - Full M37 import-to-plot interaction remained acceptance-pending because the
@@ -145,6 +150,10 @@ architecture, state-management crate, async runtime, or web layer.
 - Focused page availability and import/search completion transition tests.
 - Focused proof that the allowed-domain presentation maps honestly to the
   unchanged `ProductImproveRequest`.
+- Focused typed-matrix canonical serialization/parse round-trip with Base,
+  Prefix, Suffix, Ascended, Component, Augment, and Relic bonus coverage.
+- Focused tests for `Everything`, `Gear + add-ons`, `Add-ons only`, and `Clear`
+  preset state plus the derived scope summary.
 - Existing request mapping, slot-lock, worker completion, cancellation, and
   plot-selection tests.
 - Manual responsive acceptance at wide and narrow window sizes.
@@ -156,8 +165,6 @@ architecture, state-management crate, async runtime, or web layer.
 - New evaluator, survival, policy, ranking, archive, or confidence formulas.
 - A Tauri/web frontend, local server, database, async runtime, state-management
   framework, custom chart framework, or custom font/icon asset system.
-- A typed per-slot/per-part selector editor in this milestone. Whole-slot locks
-  and the existing advanced selector remain the semantic surface.
 - Computing baseline DPS/survival during import through a second evaluation
   path. Metrics appear when the shared improve result supplies them.
 - Packaging, installers, auto-update, telemetry, or cloud settings sync.
@@ -182,14 +189,17 @@ architecture, state-management crate, async runtime, or web layer.
 - Add explicit top navigation for `Configuration`, `Search`, and `Results`.
 - Put game-data, character-save/main-skill, and optional owned-inventory paths
   in grouped configuration sections.
-- Lay out every field as label, expanding value/control, then action. Do not use
-  combo-box APIs that place the control before its label.
+- Lay out every control group throughout the application with its label before
+  its fields, choices, or actions. Do not use combo-box APIs that place the
+  control before its label.
 - Derive roll/source mode from owned-source selection and explain it; do not
   expose two controls for the same invariant.
 - Save path strings and owned-source preference through eframe's native local
   storage. Use serde defaults so absent or older fields load safely. Invalid
   storage falls back to defaults and remains visible rather than blocking app
   startup.
+- Do not persist the main-skill field. It is character/import context, not a
+  filesystem preference, and must be resolved from each imported build.
 - Never persist runtime/search state.
 
 ### 2. Search tab and constraint workspace
@@ -200,8 +210,18 @@ architecture, state-management crate, async runtime, or web layer.
   those same sections in one scroll view on narrow windows.
 - Group encounter assumptions, allowed domains, equipment locks, advanced
   selectors/item locks, change budgets, and work limits by task.
-- Make whole-slot `Editable`/`Locked` state scannable and provide safe bulk
-  actions. Keep the existing granular selector as an advanced control.
+- Make whole-slot `Editable`/`Locked` state scannable. Add a typed matrix with
+  one row per equipment slot and columns for Base, Prefix, Suffix, Ascended,
+  Component, Augment, and Relic bonus where applicable. Each cell shows whether
+  that layer may change; a whole-slot policy lock visibly overrides its cells.
+- Make the typed matrix the normal allowed-scope editor. Serialize it in stable
+  canonical order to the existing selector grammar and parse that grammar back
+  to identical typed state. Invalid advanced text is visible and cannot start a
+  search. Raw selector text remains collapsed under Advanced.
+- Provide `Everything`, `Gear + add-ons`, `Add-ons only`, and `Clear` presets.
+  They update non-slot domains and every applicable matrix cell together. Show
+  a concise scope summary with enabled systems, editable cell count, and any
+  overriding whole-slot/item locks before Run Search.
 - Make unrestricted/all-domain behavior explicit. The visible state and request
   mapping must agree.
 - Keep progress, cancellation, errors, and bounded-search language visible.
@@ -225,7 +245,8 @@ architecture, state-management crate, async runtime, or web layer.
 
 - Add one restrained visual hierarchy using built-in egui styles, spacing,
   grouped frames, and semantic colors.
-- Set a useful initial and minimum viewport size while retaining resize support.
+- Set the initial viewport to `1280x820`, the minimum to `960x640`, and use
+  `1050 px` as the explicit breakpoint between split and stacked layouts.
 - Keep system fonts and native dialogs. Accessibility labels, keyboard focus,
   readable contrast, visible disabled reasons, and error text are required.
 
@@ -234,9 +255,10 @@ architecture, state-management crate, async runtime, or web layer.
 ### A. Restartable configuration
 
 Given valid configured paths, closing and reopening the application restores
-the path strings and owned-source preference from native local storage. Missing,
-old, or corrupt settings fall back safely. Loaded data, imported build, search
-operation, and result are not restored as if still valid.
+the path strings and owned-source preference from native local storage. The
+main skill is not restored. Missing, old, or corrupt settings fall back safely.
+Loaded data, imported build, search operation, and result are not restored as
+if still valid.
 
 ### B. Task-oriented navigation
 
@@ -249,17 +271,26 @@ rules.
 
 ### C. Honest constraints
 
-Encounter and aggregation controls have labels before dropdowns. Allowed
-domains, whole-slot locks, advanced selectors, change limits, and work limits
-are visually distinct. The unrestricted/all-domain state is unambiguous, and
-the resulting request equals the existing canonical policy/selector mapping.
+Every control group, including encounter and aggregation, has its label before
+its controls. Allowed domains, the typed slot/part matrix, whole-slot locks,
+advanced selectors, change limits, and work limits are visually distinct. The
+unrestricted/all-domain state is unambiguous, and the resulting request equals
+the existing canonical policy/selector mapping.
+
+A representative mixed matrix selection (including Head base, Ring 1
+component, Main Hand prefix, an Ascended cell, and the Relic completion bonus)
+serializes to canonical selectors, parses back to the same cells, and produces
+the same shared request selection. Non-Relic relic-bonus cells are unavailable.
+The four presets produce their documented domain/cell sets, and the scope
+summary reports them accurately. Advanced raw selectors parse into the matrix;
+an invalid raw selector blocks search with a specific error.
 
 ### D. Responsive search
 
-At the accepted wide viewport, constraints and search state are visible in
-separate panes without excessive empty space. At the accepted narrow viewport,
-the same controls stack without clipping, overlap, or inaccessible actions.
-Background work never blocks window interaction.
+At `1280x820`, constraints and search state are visible in separate panes
+without excessive empty space. Below the `1050 px` breakpoint, down to the
+`960x640` minimum, the same controls stack without clipping, overlap, or
+inaccessible actions. Background work never blocks window interaction.
 
 ### E. Useful result comparison
 
@@ -320,5 +351,5 @@ Preserve `evidence/m37/gui-v1.md` and its raw artifacts as historical evidence.
 - focused and checkpoint gates with actual counts;
 - evaluator/search/build/front identity disposition;
 - evidence and screenshots;
-- platform and selector-editor limitations;
+- platform and any remaining selector-matrix limitations;
 - `MERGE`, `DO_NOT_MERGE`, or `WAITING_FOR_EVIDENCE`.

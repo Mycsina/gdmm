@@ -175,7 +175,9 @@ controls; and filesystem paths are not retained. M38 keeps native
 `eframe`/`egui` and the shared `gd-app` semantic boundary, but reorganizes the
 workflow into Configuration, Search, and Results tabs. It adds local
 version-tolerant persistence for path/preferences only, responsive search and
-result panes, and a clearer comparison/inspection hierarchy. Its task brief is
+result panes, a typed per-slot/per-part allowed-change matrix over the existing
+canonical selectors, and a clearer comparison/inspection hierarchy. Raw
+selectors remain an advanced control. Its task brief is
 `tasks/M38-GUI-REDESIGN.md`.
 
 M38 is restricted to `INTERACTION` and local GUI `PERSISTENCE`. It does not
