@@ -68,6 +68,11 @@ Three weapon-pool grants receive unsupported headline confidence:
 
 Their reason includes `--no-filler disables it`. That parenthetical describes an option, not the actual invocation.
 
+A temporary environment-gated diagnostic on the unmodified simulator established the mechanism.
+A temporary diagnostic build printed, per evaluation: plan `mix_rows=4`, and `filler_attacks` of 0, 18, and 8 across the requested evaluations.
+The temporary diagnostics were removed before this commit. Committed source contains no diagnostic code.
+The first evaluation is the baseline inspection: it builds a valid 4-row filler plan yet executes zero filler swings, so the grant outcomes never carry a filler entry and the grants report unsupported.
+
 Source findings:
 
 - `gd-rotation/src/lib.rs:1929` maps absent filler state and zero attacks to the same zero rate.
@@ -76,7 +81,11 @@ Source findings:
 - `gd-app/src/product.rs:607` rejects unsupported baseline confidence before search.
 
 Paths above are relative to `crates/`. The diagnostic log is `target/m39-workflow/confidence.log`.
-The boundary therefore does not distinguish a modeled zero-attack stream from an unavailable stream.
+The zero-attack baseline stream is the cause, not a missing plan: a valid plan exists and the simulator returns zero attacks.
+The scheduler weaves filler swings only through idle windows that fully fit before the next event (`gd-rotation/src/lib.rs:1090`).
+A saturation-style priority sequence with back-to-back 0.667-second casts plus movement pauses leaves no such window.
+Modeling that stream as empty is defensible; reporting it as unavailable is the confidence bug.
+
 Whether the current build has a valid filler plan needs a focused fixture before any confidence reclassification.
 No gate or command was changed. A test that requires positive filler attacks for every WPS grant is invalid for saturated rotations.
 A separate `CONFIDENCE` preflight and owner approval are required to change this distinction.
