@@ -190,7 +190,12 @@ through the redesigned M38 workflow.
 ## Parallel performance work
 
 M39 is active by owner direction at `tasks/M39-COHESION-PERFORMANCE.md`.
-It starts with measured signature allocation improvements, then profiles the current product before broader preparation and SIMD work.
+It starts with measured signature allocation improvements, then profiles search before broader preparation and SIMD work.
+Owner redirection requires current-main versus candidate SEARCH measurements, not standalone build evaluation.
+Confidence support work is parked outside M39. This supersedes the requirement to unblock default portfolio confidence before performance work.
+The full-input `improve --single-objective` pilot reached the search route but failed in both versions with the same change-cost error.
+Four failed pilots produced no usable front or work counters. No search speedup or default GUI/portfolio gain is established.
+Current evidence: `evidence/m39/search-comparison.md`. No semantic gate bypass or scope reduction is authorized.
 Its scope is `SEARCH_PERF EVIDENCE`. M38 remains the independent GUI task.
 
 ## Installed data identity

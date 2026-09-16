@@ -10,7 +10,11 @@ Reduce repeated resolution, allocation, and copying without changing mechanic me
 Use measured, atomic changes. Do not equate a kernel speedup with a product speedup.
 
 Owner acceptance rule: every optimization requires comparison against current main-workflow speed, not only a microbenchmark.
-The main workflow is baseline-relative improve through the shared application path used by the CLI and GUI.
+Owner redirection supersedes the requirement to unblock default portfolio confidence for this task.
+Acceptance now requires actual current-main versus candidate SEARCH measurements, not standalone build evaluation.
+The existing full-input `improve --single-objective` route is the first benchmark candidate.
+Its results cannot establish default GUI/portfolio gains. Confidence investigation is parked outside M39.
+No semantic gate bypass, input simplification, or scope restriction is authorized to obtain a passing benchmark.
 Rebuild the main baseline and candidate from recorded commits. Use the same character, source inventory, locks, context, seed, and work budget.
 Measure end-to-end latency and completed work under matched cache conditions and without competing workloads.
 Also compare returned metrics, confidence, provenance, and the front. Report fixed-time quality separately from fixed-work speed.
@@ -81,8 +85,13 @@ Exact parity passed. Two paired runs measured 2.39–2.44 times faster signature
 Evidence and limitations: `evidence/m39/signature-allocation.md`.
 Product speed remains unmeasured. Phase 2 rebuilt main and candidate and attempted the owner workflow.
 Both versions rejected the current Grenado nominal baseline for unsupported headline confidence before search.
-Evidence: `evidence/m39/main-workflow-pilot.md`. A supported benchmark input or a separate confidence investigation requires owner direction.
-No search speedup is claimed.
+Historical evidence: `evidence/m39/main-workflow-pilot.md`. Its confidence investigation is now parked outside M39.
+The redirected search pilot used a clean rebuilt candidate at `50965da` against main `98cff42`.
+Four full-input 20-second `improve --single-objective` requests failed with the same default change-cost error.
+No front or raw work count was available. The planned ABBA repetitions stopped at the failed-pilot gate.
+Current evidence and reproducible runner: `evidence/m39/search-comparison.md` and `scripts/m39-search-comparison.py`.
+No completed-search speedup, fixed-work gain, or default GUI/portfolio gain is claimed.
+The production patch remains unmerged pending completed search evidence. No support fix is authorized by this task.
 
 ## Integration gates
 
