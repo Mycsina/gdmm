@@ -126,11 +126,11 @@ named target presets and survival scenarios use percentage points. The M32
 diagnostic records the historical M27 target's literal `0.7` without
 normalizing it.
 
-M37 is active by explicit user instruction and its first native GUI is
-integrated. The GUI imports a character and owned inventory sources, exposes
-encounter assumptions and locks/allowed changes, runs baseline-relative
-improve, plots practical damage against selected-encounter survival, and
-shows burst/recovery/required-change/confidence details. Native Rust
+M37 produced the first integrated native GUI. The GUI imports a character and
+owned inventory sources, exposes encounter assumptions and locks/allowed
+changes, runs baseline-relative improve, plots practical damage against
+selected-encounter survival, and shows
+burst/recovery/required-change/confidence details. Native Rust
 `eframe`/`egui` with `egui_plot` and `rfd` remains the technology decision,
 with the shared `gd-app` adapter owning typed model/import/product seams. This
 supersedes the prior UI non-goal in `ROADMAP.md`; it does not authorize
@@ -167,6 +167,24 @@ raw report and screenshots are retained at
 `target/m37-gui-acceptance-20260915/acceptance-report.md`; generated target
 artifacts are not part of the control-plane commit.
 
+M38 is now the active GUI task by explicit user direction. The first live
+screenshot showed that M37's single vertically stacked form is not an
+acceptable product interface: setup, constraints, execution, results, and raw
+diagnostics compete in one window; labels do not consistently precede
+controls; and filesystem paths are not retained. M38 keeps native
+`eframe`/`egui` and the shared `gd-app` semantic boundary, but reorganizes the
+workflow into Configuration, Search, and Results tabs. It adds local
+version-tolerant persistence for path/preferences only, responsive search and
+result panes, and a clearer comparison/inspection hierarchy. Its task brief is
+`tasks/M38-GUI-REDESIGN.md`.
+
+M38 is restricted to `INTERACTION` and local GUI `PERSISTENCE`. It does not
+authorize evaluator, model, legality, policy, ranking, search-coverage,
+build/front/checkpoint schema, or semantic identity changes. M37's engineering
+evidence and acceptance limitation remain historical inputs; they must not be
+rewritten or discarded. The final unlocked import-to-plot acceptance now runs
+through the redesigned M38 workflow.
+
 ## Installed data identity
 
 The operational identity is Steam build `24825149` with data fingerprint
@@ -199,11 +217,11 @@ recorded in `tasks/M33-ASCENDED-SURVIVAL-SEMANTICS.md`,
   This does not establish Onslaught itself as the cause of any unsupported
   result. The live owner grant acceptance now runs the complete build-spec
   inverse through the production rotation binder and passes with 11 grants.
-- M37 GUI v1 is implementation-complete but remains `ACCEPTANCE-PENDING`;
-  its task brief is `tasks/M37-GUI-V1.md`. Re-run the final interactive
-  macOS acceptance when the console is unlocked before marking the milestone
-  complete.
-- Bloody Pox finalization-path correctness remains queued after M37.
+- M37 GUI v1 is implementation-complete history with retained evidence at
+  `tasks/M37-GUI-V1.md` and `evidence/m37/gui-v1.md`. Its remaining live
+  acceptance gap is carried into active M38 rather than silently closed.
+- M38 GUI redesign is active at `tasks/M38-GUI-REDESIGN.md`.
+- Bloody Pox finalization-path correctness remains queued after M38.
 - Keep live-sheet and improve-topology evidence separate from both.
 
 These evidence gaps do not block unrelated session or discover work.

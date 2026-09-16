@@ -87,9 +87,9 @@ The earlier target absorption correction remains current: named target presets
 and survival scenarios use percentage points. The M32 diagnostic keeps the
 historical M27 target's literal `0.7` as source context.
 
-M37 GUI v1 is active by explicit user instruction. It supersedes the earlier
-UI non-goal and selects native Rust `eframe`/`egui` with `egui_plot` and `rfd`
-for the first baseline-relative improve workflow. The GUI must compose the
+M37 GUI v1 superseded the earlier UI non-goal and selects native Rust
+`eframe`/`egui` with `egui_plot` and `rfd` for the first baseline-relative
+improve workflow. The GUI must compose the
 existing session/search/evaluator contracts and keep assumptions, provenance,
 confidence, and bounded-search language visible. The implementation is
 integrated through `aac53ec`, including the native `gd-gui`, shared `gd-app`
@@ -109,6 +109,21 @@ import-to-plot acceptance is still pending because the macOS console was
 locked during the final interaction pass; no additional code blocker is known.
 Do not mark M37 complete until that retest succeeds with the console unlocked.
 
+M38 GUI redesign is now active by explicit user direction. The first live M37
+screenshot established that the vertically stacked developer form is not a
+usable product surface. M38 retains native `eframe`/`egui`, `egui_plot`, `rfd`,
+and the shared `gd-app` operation boundary. It introduces a
+Configuration/Search/Results information architecture, local persistence for
+path/preferences only, responsive split search and result workspaces, and a
+clearer recommendation/inspection hierarchy. The active scope and gates are in
+`tasks/M38-GUI-REDESIGN.md`.
+
+M38 changes `INTERACTION` and local GUI `PERSISTENCE` only. Evaluator numbers,
+legality, policy meaning, ranking, search coverage, build/front/checkpoint
+formats, and evaluator identity remain fixed. M37's engineering and live-launch
+evidence remain valid history; the pending unlocked full-workflow acceptance is
+performed against M38 rather than claimed from the first form.
+
 ## Current data identity
 
 The operational data identity is Steam build `24825149` with fingerprint
@@ -120,9 +135,9 @@ semantic regression. The current Arcane Missile path is
 
 ## Next work and evidence debt
 
-1. Finish the unlocked macOS interactive acceptance for M37 GUI v1
-   (`tasks/M37-GUI-V1.md`).
-2. Implement narrow Bloody Pox finalization-path correctness after M37.
+1. Implement and run unlocked macOS acceptance for the M38 GUI redesign
+   (`tasks/M38-GUI-REDESIGN.md`).
+2. Implement narrow Bloody Pox finalization-path correctness after M38.
 3. Obtain the exact three-state live-sheet capture for sheet reconciliation.
 4. Revisit global improve topology only with genuine A/B inputs and a realistic,
    affordable work budget.
@@ -135,8 +150,8 @@ unrelated session or discover work.
 
 Do not begin adaptive ALNS/UCB research, GA search, macro or hierarchical
 improve, broad mechanics sweeps, general CP-SAT, full survival encounter
-simulation, save writing, or discovery UI. M37 is the explicit exception for
-the narrow baseline-improve GUI described in its active task brief.
+simulation, save writing, or discovery UI. M37 established, and M38 refines,
+the narrow baseline-improve GUI; neither authorizes a discovery interface.
 
 ## Stable control-plane documents
 
