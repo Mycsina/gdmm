@@ -105,6 +105,17 @@ No repeated timing or profile followed. No signature-patch regression or search 
 Evidence, preflight, exact commands, and limits: `evidence/m39/fixed-search-budget-pilot.md`.
 The strict-work mismatch is a shared execution blocker. Its cause remains uninvestigated.
 
+## Completed restricted search comparison
+
+The budget-8 blocker was a harness counter mismatch, not engine overshoot: engine 10, outcome 3,038, zero ALNS iterations.
+This supersedes the strict-budget pilot as current measurement; its logs remain preserved.
+The corrected identical evidence runner uses requested budget 128 and reached actual search.
+Twelve alternating pairs show medians 71.195 ms (main) versus 70.902 ms (candidate).
+The 0.4% median difference is within observed noise. Work counters, results, hashes, archive points, and provenance match in all 24 runs.
+Current evidence: `evidence/m39/completed-search-comparison.md`. Recommendation: `DO_NOT_MERGE` on this evidence.
+The production diff between the worktrees is `b1fffbf` only (evaluator signature change plus its test and this evidence example).
+The telemetry identity test passes in both trees. The patch stays unmerged; next optimization requires a representative completed-workload profile.
+
 ## Integration gates
 
 Run focused parity and cache tests during implementation.

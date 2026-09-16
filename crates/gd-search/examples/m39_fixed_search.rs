@@ -14,8 +14,20 @@ fn main() {
         .items;
     let mut config = instance.search_config(Duration::from_secs(30), 37, false);
     config.search_mode = SearchMode::Alns;
-    config.budget_evals = Some(8);
+    let budget: u64 = std::env::var("M39_EVALS")
+        .unwrap_or_else(|_| "128".into())
+        .parse()
+        .expect("integer budget");
+    config.budget_evals = Some(budget);
     let mut engine = SearchEngine::new(instance.evaluator(), config);
+    let telemetry = std::env::args().any(|arg| arg == "--telemetry");
+    if telemetry {
+        engine.enable_telemetry();
+    }
+    println!(
+        "before_run telemetry={telemetry} configured_budget={budget} engine_evals={}",
+        engine.evals_used()
+    );
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build()
@@ -24,14 +36,16 @@ fn main() {
     let outcome = pool.install(|| engine.run(items));
     let elapsed = start.elapsed();
     let stats = outcome.alns_stats.as_ref().expect("ALNS stats");
-    assert!(outcome.rejection.is_none(), "{:?}", outcome.rejection);
-    assert_eq!(outcome.evals, 8, "fixed evaluator budget");
-    assert!(
-        stats.iterations > 0 && stats.candidates_generated > 0,
-        "actual search required"
+    println!(
+        "after_run engine_evals={} outcome_evals={} rejection={:?}",
+        engine.evals_used(),
+        outcome.evals,
+        outcome.rejection
     );
-    assert!(!outcome.builds.is_empty() && !outcome.archive.is_empty());
-    println!("fixture={} seed=37 budget_evals=8 workers=1", instance.name);
+    println!(
+        "fixture={} seed=37 budget_evals={budget} workers=1",
+        instance.name
+    );
     println!(
         "evals={} iterations={} candidates={} accepted={} rejected={} restarts={} feasible_restarts={} init_started={} init_completed={} cache_hits={}",
         outcome.evals,

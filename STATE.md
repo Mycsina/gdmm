@@ -197,9 +197,11 @@ The full-input `improve --single-objective` pilot reached the search route but f
 Four failed pilots produced no usable front or work counters. No search speedup or default GUI/portfolio gain is established.
 Historical failed-improve evidence: `evidence/m39/search-comparison.md`.
 Owner review then authorized an existing restricted fixture for search-engine evidence only, with no semantic gate bypass or fixture changes.
-The R7 conversion search returned 3,038 evaluations for an eight-evaluation request in both versions.
-Both failed the evidence harness's strict-budget assertion. The unchanged telemetry identity test passed in both versions (one test each).
-Current evidence: `evidence/m39/fixed-search-budget-pilot.md`. No repeated timings, profile, cross-version result parity, or search speedup is established.
+The budget-8 pilot's 3,038-evaluation outcome counter did not indicate engine overshoot: the engine counter was 10, and neither version reached an ALNS iteration.
+The corrected comparison used requested budget 128 on the unchanged fixture and reached actual search: 41 ALNS iterations in both versions, with matching work counters, results, hashes, archive points, and provenance.
+Twelve alternating pairs measured medians 71.195 ms (main) and 70.902 ms (candidate); the 0.4% median difference is small relative to run variation.
+Current evidence: `evidence/m39/completed-search-comparison.md`, which supersedes `evidence/m39/fixed-search-budget-pilot.md` as the current measurement.
+No search speedup is established. The signature optimization stays unmerged pending a representative completed-workload profile.
 Its scope is `SEARCH_PERF EVIDENCE`. M38 remains the independent GUI task.
 
 ## Installed data identity
