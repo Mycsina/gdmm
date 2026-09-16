@@ -79,7 +79,10 @@ Wall-clock-bounded search can perform more work after an optimization. That is n
 Phase 1a is implemented: devotion occurrence tags now use one sorted vector and no occurrence hash map.
 Exact parity passed. Two paired runs measured 2.39–2.44 times faster signature construction.
 Evidence and limitations: `evidence/m39/signature-allocation.md`.
-Product speed remains unmeasured. Phase 2 is next, before further production changes.
+Product speed remains unmeasured. Phase 2 rebuilt main and candidate and attempted the owner workflow.
+Both versions rejected the current Grenado nominal baseline for unsupported headline confidence before search.
+Evidence: `evidence/m39/main-workflow-pilot.md`. A supported benchmark input or a separate confidence investigation requires owner direction.
+No search speedup is claimed.
 
 ## Integration gates
 
