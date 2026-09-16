@@ -14,6 +14,20 @@ use gd_model::items::SLOTS;
 use gd_model::rolls::RollMode;
 use gd_survival::{SurvivalConfig, default_scenarios};
 
+mod settings;
+use settings::Settings;
+
+const WIDE_BREAKPOINT: f32 = 1050.0;
+const PARTS: [MutablePart; 7] = [
+    MutablePart::Base,
+    MutablePart::Prefix,
+    MutablePart::Suffix,
+    MutablePart::Ascended,
+    MutablePart::Components,
+    MutablePart::Augments,
+    MutablePart::RelicBonus,
+];
+
 const SCENARIOS: [&str; 6] = [
     "trash-aoe",
     "fast-small-hits",
@@ -32,6 +46,137 @@ enum RunState {
     Complete,
     Canceled,
     Error,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Configuration,
+    Search,
+    Results,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScopePreset {
+    Everything,
+    GearAddons,
+    Addons,
+    Clear,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ScopeMatrix {
+    non_slot: [bool; 3], // skills, devotions, attributes
+    cells: Vec<[bool; 7]>,
+}
+
+impl ScopeMatrix {
+    fn preset(preset: ScopePreset) -> Self {
+        let mut value = Self {
+            non_slot: [false; 3],
+            cells: vec![[false; 7]; SLOTS.len()],
+        };
+        match preset {
+            ScopePreset::Everything => {
+                value.non_slot.fill(true);
+                for row in &mut value.cells {
+                    row.fill(true);
+                }
+            }
+            ScopePreset::GearAddons => {
+                for row in &mut value.cells {
+                    row.fill(true);
+                }
+            }
+            ScopePreset::Addons => {
+                for row in &mut value.cells {
+                    row[4] = true;
+                    row[5] = true;
+                }
+            }
+            ScopePreset::Clear => {}
+        }
+        for (index, slot) in SLOTS.iter().enumerate() {
+            if slot.name() != "Relic" {
+                value.cells[index][6] = false;
+            }
+        }
+        value
+    }
+
+    fn canonical(&self) -> Option<String> {
+        let mut selectors = Vec::new();
+        for (enabled, name) in self
+            .non_slot
+            .iter()
+            .zip(["skills", "devotions", "attributes"])
+        {
+            if *enabled {
+                selectors.push(name.to_string());
+            }
+        }
+        for (part_index, part) in PARTS.iter().enumerate() {
+            for (slot_index, slot) in SLOTS.iter().enumerate() {
+                if *part == MutablePart::RelicBonus && slot.name() != "Relic" {
+                    continue;
+                }
+                if self.cells[slot_index][part_index] {
+                    selectors.push(format!("{}:{}", part.name(), slot.name()));
+                }
+            }
+        }
+        (!selectors.is_empty()).then(|| selectors.join(","))
+    }
+
+    fn parse(raw: &str) -> Result<Self> {
+        let parsed = parse_only_selectors(raw).map_err(|error| anyhow::anyhow!(error))?;
+        let mut value = Self::preset(ScopePreset::Clear);
+        for (index, part) in [
+            MutablePart::Skills,
+            MutablePart::Devotions,
+            MutablePart::Attributes,
+        ]
+        .iter()
+        .enumerate()
+        {
+            value.non_slot[index] = parsed.has_global_part(*part);
+        }
+        for (part_index, part) in PARTS.iter().enumerate() {
+            for (slot_index, slot) in SLOTS.iter().enumerate() {
+                if *part == MutablePart::RelicBonus && slot.name() != "Relic" {
+                    continue;
+                }
+                value.cells[slot_index][part_index] =
+                    parsed.has_global_part(*part) || parsed.has_part(*part, Some(*slot));
+            }
+        }
+        Ok(value)
+    }
+
+    fn summary(&self, locked_slots: &[String]) -> String {
+        let systems = self
+            .non_slot
+            .iter()
+            .zip(["skills", "devotions", "attributes"])
+            .filter_map(|(enabled, name)| enabled.then_some(name))
+            .collect::<Vec<_>>();
+        let editable = self
+            .cells
+            .iter()
+            .zip(SLOTS)
+            .filter(|(_, slot)| !locked_slots.iter().any(|name| name == slot.name()))
+            .map(|(row, _)| row.iter().filter(|enabled| **enabled).count())
+            .sum::<usize>();
+        let systems = if systems.is_empty() {
+            "no non-equipment systems".to_string()
+        } else {
+            systems.join(", ")
+        };
+        format!(
+            "May change {systems} and {editable} equipment layers; {} whole-slot locks override scope.",
+            locked_slots.len()
+        )
+    }
 }
 
 struct ImportedCharacter {
@@ -54,6 +199,7 @@ impl Default for RunState {
 }
 
 struct Gui {
+    page: Page,
     app: Option<Application>,
     game_dir: String,
     save_path: String,
@@ -72,7 +218,8 @@ struct Gui {
     encounter: String,
     floor: String,
     selector_text: String,
-    domain_allowed: [bool; 7],
+    selector_error: Option<String>,
+    scope: ScopeMatrix,
     locked_slots: Vec<String>,
     lock_fragments: String,
     budget_gear: String,
@@ -94,22 +241,26 @@ struct Gui {
     state: RunState,
     error: Option<String>,
     status: String,
+    settings_dirty: bool,
 }
 
 impl Default for Gui {
     fn default() -> Self {
-        Self {
+        let mut gui = Self {
             encounter: "sustained-boss".into(),
             budget: "500".into(),
             timeout: "60".into(),
             ..Self::empty()
-        }
+        };
+        gui.sync_selector_from_scope();
+        gui
     }
 }
 
 impl Gui {
     fn empty() -> Self {
         Self {
+            page: Page::Configuration,
             app: None,
             game_dir: String::new(),
             save_path: String::new(),
@@ -128,7 +279,8 @@ impl Gui {
             encounter: String::new(),
             floor: String::new(),
             selector_text: String::new(),
-            domain_allowed: [false; 7],
+            selector_error: None,
+            scope: ScopeMatrix::preset(ScopePreset::Everything),
             locked_slots: Vec::new(),
             lock_fragments: String::new(),
             budget_gear: String::new(),
@@ -150,6 +302,48 @@ impl Gui {
             state: RunState::Empty,
             error: None,
             status: String::new(),
+            settings_dirty: false,
+        }
+    }
+
+    fn from_settings(settings: Settings) -> Self {
+        let mut gui = Self {
+            game_dir: settings.game_dir,
+            save_path: settings.save_path,
+            transfer_path: settings.transfer_path,
+            gdia_path: settings.gdia_path,
+            envelope_path: settings.envelope_path,
+            owned_sources: settings.owned_sources,
+            imported_rolls: settings.owned_sources,
+            ..Self::default()
+        };
+        gui.sync_selector_from_scope();
+        gui
+    }
+
+    fn settings(&self) -> Settings {
+        Settings {
+            game_dir: self.game_dir.clone(),
+            save_path: self.save_path.clone(),
+            transfer_path: self.transfer_path.clone(),
+            gdia_path: self.gdia_path.clone(),
+            envelope_path: self.envelope_path.clone(),
+            owned_sources: self.owned_sources,
+        }
+    }
+
+    fn sync_selector_from_scope(&mut self) {
+        self.selector_text = self.scope.canonical().unwrap_or_default();
+        self.selector_error = None;
+    }
+
+    fn apply_selector_text(&mut self) {
+        match ScopeMatrix::parse(self.selector_text.trim()) {
+            Ok(scope) => {
+                self.scope = scope;
+                self.sync_selector_from_scope();
+            }
+            Err(error) => self.selector_error = Some(error.to_string()),
         }
     }
 }
@@ -262,6 +456,7 @@ impl Gui {
                         "Imported {} (game data {}).",
                         self.character_name, imported.game_version
                     );
+                    self.page = Page::Search;
                 }
                 Ok(Err(error)) => {
                     self.set_error(format!("Could not import player save: {error:#}"));
@@ -333,16 +528,14 @@ impl Gui {
             .filter(|fragment| !fragment.is_empty())
             .map(parse_lock)
             .collect::<Result<Vec<_>>>()?;
-        let only = if !self.selector_text.trim().is_empty() {
-            Some(self.selector_text.trim().to_string())
-        } else {
-            let selected: Vec<_> = Subsystem::ALL
-                .iter()
-                .zip(self.domain_allowed)
-                .filter_map(|(subsystem, allowed)| allowed.then_some(subsystem.name()))
-                .collect();
-            (!selected.is_empty()).then_some(selected.join(","))
-        };
+        let raw_only = self.selector_text.trim();
+        if raw_only.is_empty() {
+            bail!("select at least one allowed change before searching");
+        }
+        parse_only_selectors(raw_only).map_err(|error| {
+            anyhow::anyhow!("fix the advanced selector before searching: {error}")
+        })?;
+        let only = Some(raw_only.to_string());
         let selected_subsystems = selector_subsystems(only.as_deref())?;
         policy.change_budgets.max_gear_base_changes =
             parse_opt_u32(&self.budget_gear, "gear base changes")?;
@@ -481,7 +674,6 @@ impl Gui {
     }
 
     fn start(&mut self) {
-        self.clear_result_context();
         let Some(app) = &self.app else {
             self.set_error("Load game data first.".into());
             return;
@@ -493,7 +685,7 @@ impl Gui {
                 return;
             }
         };
-        self.last_request_metadata = Some(serde_json::json!({
+        let request_metadata = serde_json::json!({
             "source": request.source_metadata.clone(),
             "policy": request.policy_metadata.clone(),
             "selectors": request.only.clone(),
@@ -516,19 +708,17 @@ impl Gui {
                 "constellations": self.budget_constellations.clone(),
                 "added_buttons": self.budget_buttons.clone(),
             },
-        }));
+        });
         match app.start_product_improve(request) {
             Ok(operation) => {
                 self.operation = Some(operation);
-                self.result = None;
-                self.selected = None;
+                self.last_request_metadata = Some(request_metadata);
                 self.progress = None;
                 self.state = RunState::Running;
                 self.error = None;
                 self.status = "Searching the five bounded preferences…".into();
             }
             Err(error) => {
-                self.clear_result_context();
                 self.set_error(format!("Could not start search: {error:#}"));
             }
         }
@@ -552,6 +742,19 @@ impl Gui {
                     } else {
                         "Search canceled. Only the verified baseline is shown.".into()
                     };
+                    if self.state == RunState::Complete {
+                        self.selected = result
+                            .named_recommendations
+                            .iter()
+                            .find(|(name, _)| name.to_ascii_lowercase().contains("balanced"))
+                            .and_then(|(_, chosen)| {
+                                result.alternatives.iter().position(|candidate| {
+                                    candidate.identity_hash == chosen.identity_hash
+                                })
+                            })
+                            .or_else(|| (!result.alternatives.is_empty()).then_some(0));
+                        self.page = Page::Results;
+                    }
                     self.result = Some(result);
                 }
                 Err(error) => self.set_error(format!("Search failed: {error:#}")),
@@ -562,172 +765,205 @@ impl Gui {
     fn set_error(&mut self, error: String) {
         self.error = Some(error);
         self.state = RunState::Error;
-        self.status = "No result was created.".into();
+        self.status = if self.result.is_some() {
+            "The previous completed result is still available.".into()
+        } else {
+            "No result was created.".into()
+        };
     }
 
-    fn browse_file(current: &str, filter: &'static str) -> Option<String> {
-        let mut dialog = rfd::FileDialog::new().add_filter(filter, &[filter]);
-        if !current.is_empty() {
-            dialog = dialog.set_directory(current);
-        }
-        dialog.pick_file().map(|path| path.display().to_string())
-    }
-
-    fn draw_import(&mut self, ui: &mut egui::Ui) {
-        let idle = self.operation.is_none() && self.background.is_none();
-        if self.background.is_some() {
-            ui.horizontal(|ui| {
+    fn draw_navigation(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.heading("gdmm");
+            ui.add_space(16.0);
+            ui.selectable_value(&mut self.page, Page::Configuration, "Configuration");
+            let search = ui.add_enabled(
+                self.build.is_some(),
+                egui::SelectableLabel::new(self.page == Page::Search, "Search"),
+            );
+            if search.clicked() {
+                self.page = Page::Search;
+            }
+            if self.build.is_none() {
+                search.on_disabled_hover_text("Import a character in Configuration first.");
+            }
+            let results = ui.add_enabled(
+                self.result.is_some(),
+                egui::SelectableLabel::new(self.page == Page::Results, "Results"),
+            );
+            if results.clicked() {
+                self.page = Page::Results;
+            }
+            if self.result.is_none() {
+                results.on_disabled_hover_text("Run an improvement search first.");
+            }
+            if self.background.is_some() || self.operation.is_some() {
+                ui.add_space(12.0);
                 ui.spinner();
                 ui.label(&self.status);
-            });
-        } else if let Some(error) = &self.error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
-        }
-        ui.add_enabled_ui(idle, |ui| self.draw_import_fields(ui));
-        if !idle {
-            ui.small("Import and request controls are locked while the search is running.");
-        }
+            }
+        });
     }
 
-    fn draw_import_fields(&mut self, ui: &mut egui::Ui) {
-        ui.heading("1. Import character and data");
+    fn path_row(
+        ui: &mut egui::Ui,
+        label: &str,
+        value: &mut String,
+        folder: bool,
+        filter: &'static str,
+    ) -> bool {
+        let mut changed = false;
+        ui.label(label);
         ui.horizontal(|ui| {
-            ui.label("Game data directory");
-            ui.text_edit_singleline(&mut self.game_dir);
-            if ui.button("Choose…").clicked() {
-                if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                    self.game_dir = path.display().to_string();
+            let field_width = (ui.available_width() - 90.0).max(120.0);
+            changed |= ui
+                .add(egui::TextEdit::singleline(value).desired_width(field_width))
+                .changed();
+            if ui.button("Browse…").clicked() {
+                let selected = if folder {
+                    let mut dialog = rfd::FileDialog::new();
+                    if !value.is_empty() {
+                        dialog = dialog
+                            .set_directory(Path::new(value).parent().unwrap_or(Path::new(value)));
+                    }
+                    dialog.pick_folder()
+                } else {
+                    let mut dialog = rfd::FileDialog::new().add_filter(filter, &[filter]);
+                    if !value.is_empty() {
+                        dialog = dialog
+                            .set_directory(Path::new(value).parent().unwrap_or(Path::new(value)));
+                    }
+                    dialog.pick_file()
+                };
+                if let Some(path) = selected {
+                    *value = path.display().to_string();
+                    changed = true;
                 }
-            }
-            if ui.button("Load data").clicked() {
-                self.load_model();
             }
         });
-        ui.horizontal(|ui| {
-            ui.label("player.gdc");
-            ui.text_edit_singleline(&mut self.save_path);
-            if ui.button("Choose…").clicked() {
-                if let Some(path) = Self::browse_file(&self.save_path, "gdc") {
-                    self.save_path = path;
+        changed
+    }
+
+    fn draw_configuration(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        ui.heading("Configuration");
+        ui.label(
+            "Set up local game, character, and inventory paths. These paths are saved on this Mac.",
+        );
+        ui.add_space(8.0);
+        let idle = self.operation.is_none() && self.background.is_none();
+        ui.add_enabled_ui(idle, |ui| {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.heading("Grim Dawn data");
+                self.settings_dirty |= Self::path_row(ui, "Game data folder", &mut self.game_dir, true, "");
+                ui.horizontal(|ui| {
+                    if ui.button("Load data").clicked() {
+                        self.load_model();
+                    }
+                    ui.label(if self.app.is_some() { "Loaded" } else { "Not loaded" });
+                });
+            });
+            ui.add_space(8.0);
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.heading("Character");
+                self.settings_dirty |= Self::path_row(ui, "Character save (player.gdc)", &mut self.save_path, false, "gdc");
+                ui.label("Main skill");
+                ui.horizontal(|ui| {
+                    let field_width = (ui.available_width() - 130.0).max(120.0);
+                    ui.add(egui::TextEdit::singleline(&mut self.main_skill).desired_width(field_width));
+                    if ui.button("Import character").clicked() {
+                        self.import_character();
+                    }
+                });
+                ui.small("The imported build resolves the skill. This field is not saved as a preference.");
+                if !self.character_name.is_empty() {
+                    ui.colored_label(egui::Color32::LIGHT_GREEN, format!("Imported: {}", self.character_name));
                 }
-            }
-            if ui.button("Import").clicked() {
-                self.import_character();
-            }
+            });
+            ui.add_space(8.0);
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.heading("Inventory used for recommendations");
+                ui.label("Item source");
+                ui.horizontal_wrapped(|ui| {
+                    if ui.radio_value(&mut self.owned_sources, false, "Any legal item").changed() {
+                        self.imported_rolls = false;
+                        self.settings_dirty = true;
+                    }
+                    if ui.radio_value(&mut self.owned_sources, true, "Items I own").changed() {
+                        self.imported_rolls = true;
+                        self.settings_dirty = true;
+                    }
+                });
+                ui.small(if self.owned_sources {
+                    "Uses exact imported rolls from every configured physical source."
+                } else {
+                    "Uses hypothetical legal items with nominal rolls."
+                });
+                if self.owned_sources {
+                    self.settings_dirty |= Self::path_row(ui, "Transfer stash", &mut self.transfer_path, false, "gst");
+                    self.settings_dirty |= Self::path_row(ui, "GD Item Assistant export", &mut self.gdia_path, false, "json");
+                    self.settings_dirty |= Self::path_row(ui, "Inventory envelope", &mut self.envelope_path, false, "json");
+                }
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(self.settings_dirty, egui::Button::new("Save settings")).clicked() {
+                    if let Some(storage) = frame.storage_mut() {
+                        self.settings().store(storage);
+                        self.settings_dirty = false;
+                        self.status = "Settings saved.".into();
+                    } else {
+                        self.set_error("Native settings storage is unavailable.".into());
+                    }
+                }
+                ui.label(if self.settings_dirty { "Unsaved changes" } else { "Saved" });
+            });
         });
-        ui.horizontal(|ui| {
-            ui.label("Main skill");
-            ui.text_edit_singleline(&mut self.main_skill);
-            ui.label("(path or name fragment; required)");
-        });
-        if !self.character_name.is_empty() {
-            ui.label(format!("Character: {}", self.character_name));
+        if !idle {
+            ui.small("Configuration is locked until the current background operation finishes.");
         }
-        if ui
-            .checkbox(&mut self.owned_sources, "Use exact owned inventory sources")
-            .changed()
-        {
-            self.imported_rolls = self.owned_sources;
-        }
-        if self.owned_sources {
-            ui.horizontal(|ui| {
-                ui.label("Transfer stash");
-                ui.text_edit_singleline(&mut self.transfer_path);
-                if ui.button("Choose…").clicked() {
-                    if let Some(path) = Self::browse_file(&self.transfer_path, "gst") {
-                        self.transfer_path = path;
-                    }
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label("GDIA export");
-                ui.text_edit_singleline(&mut self.gdia_path);
-                if ui.button("Choose…").clicked() {
-                    if let Some(path) = Self::browse_file(&self.gdia_path, "json") {
-                        self.gdia_path = path;
-                    }
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label("Inventory envelope");
-                ui.text_edit_singleline(&mut self.envelope_path);
-                if ui.button("Choose…").clicked() {
-                    if let Some(path) = Self::browse_file(&self.envelope_path, "json") {
-                        self.envelope_path = path;
-                    }
-                }
-            });
-        }
-        egui::ComboBox::from_label("Roll/source mode")
-            .selected_text(if self.imported_rolls {
-                "Imported exact rolls"
-            } else {
-                "Hypothetical/nominal"
-            })
-            .show_ui(ui, |ui| {
-                if ui
-                    .add_enabled(
-                        !self.owned_sources,
-                        egui::SelectableLabel::new(!self.imported_rolls, "Hypothetical/nominal"),
-                    )
-                    .clicked()
-                {
-                    self.imported_rolls = false;
-                }
-                if ui
-                    .add_enabled(
-                        self.owned_sources,
-                        egui::SelectableLabel::new(self.imported_rolls, "Imported exact rolls"),
-                    )
-                    .clicked()
-                {
-                    self.imported_rolls = true;
-                }
-            });
-        if self.owned_sources {
-            ui.small("Owned mode uses Imported exact rolls and every selected physical source.");
-        } else {
-            ui.small("Hypothetical mode uses nominal rolls and does not use owned inventory.");
+        if let Some(error) = &self.error {
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        } else if !self.status.is_empty() {
+            ui.label(&self.status);
         }
         if let Some(source) = &self.source_metadata {
-            egui::CollapsingHeader::new("Imported source identity")
+            egui::CollapsingHeader::new("Technical details")
                 .default_open(false)
                 .show(ui, |ui| {
-                    ui.monospace(
-                        serde_json::to_string_pretty(source)
-                            .unwrap_or_else(|_| "source metadata unavailable".into()),
-                    );
+                    ui.monospace(serde_json::to_string_pretty(source).unwrap_or_default())
                 });
         }
     }
 
-    fn draw_assumptions(&mut self, ui: &mut egui::Ui) {
-        let idle = self.operation.is_none();
-        ui.add_enabled_ui(idle, |ui| self.draw_assumptions_fields(ui));
-        if !idle {
-            ui.small(
-                "Encounter and allowed-change controls are locked while the search is running.",
-            );
-        }
+    fn apply_preset(&mut self, preset: ScopePreset) {
+        self.scope = ScopeMatrix::preset(preset);
+        self.sync_selector_from_scope();
     }
 
-    fn draw_assumptions_fields(&mut self, ui: &mut egui::Ui) {
-        ui.heading("2. Encounter and allowed changes");
-        self.ensure_scenario();
-        egui::ComboBox::from_label("Selected encounter")
-            .selected_text(&self.encounter)
-            .show_ui(ui, |ui| {
-                for scenario in SCENARIOS {
-                    ui.selectable_value(&mut self.encounter, scenario.to_string(), scenario);
-                }
-            });
-        ui.horizontal(|ui| {
-            ui.label("Survival floor (seconds, optional)");
+    fn draw_encounter(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.heading("Encounter");
+            self.ensure_scenario();
+            ui.label("Selected encounter");
+            egui::ComboBox::from_id_salt("encounter")
+                .selected_text(pretty_scenario(&self.encounter))
+                .show_ui(ui, |ui| {
+                    for scenario in SCENARIOS {
+                        ui.selectable_value(
+                            &mut self.encounter,
+                            scenario.to_string(),
+                            pretty_scenario(scenario),
+                        );
+                    }
+                });
+            ui.label("Minimum survival (seconds, optional)");
             ui.text_edit_singleline(&mut self.floor);
-            ui.label("Execution: practical profile (shared evaluator default)");
-        });
-        ui.horizontal(|ui| {
-            egui::ComboBox::from_label("Difficulty")
+            ui.label("Difficulty");
+            egui::ComboBox::from_id_salt("difficulty")
                 .selected_text(["Ascendant", "Ultimate", "Elite", "Normal"][self.difficulty.min(3)])
                 .show_ui(ui, |ui| {
                     for (index, label) in ["Ascendant", "Ultimate", "Elite", "Normal"]
@@ -737,100 +973,215 @@ impl Gui {
                         ui.selectable_value(&mut self.difficulty, index, *label);
                     }
                 });
-            egui::ComboBox::from_label("Scenario aggregation")
-                .selected_text(
-                    [
-                        "Worst profile",
-                        "Weighted average",
-                        "Geometric mean",
-                        "CVaR 20",
-                        "Primary with floor",
-                    ][self.aggregation.min(4)],
-                )
-                .show_ui(ui, |ui| {
-                    for (index, label) in [
-                        "Worst profile",
-                        "Weighted average",
-                        "Geometric mean",
-                        "CVaR 20",
-                        "Primary with floor",
-                    ]
-                    .iter()
-                    .enumerate()
-                    {
-                        ui.selectable_value(&mut self.aggregation, index, *label);
+            egui::CollapsingHeader::new("Advanced encounter settings").show(ui, |ui| {
+                ui.label("Scenario aggregation");
+                egui::ComboBox::from_id_salt("aggregation")
+                    .selected_text(
+                        [
+                            "Worst profile",
+                            "Weighted average",
+                            "Geometric mean",
+                            "CVaR 20",
+                            "Primary with floor",
+                        ][self.aggregation.min(4)],
+                    )
+                    .show_ui(ui, |ui| {
+                        for (index, label) in [
+                            "Worst profile",
+                            "Weighted average",
+                            "Geometric mean",
+                            "CVaR 20",
+                            "Primary with floor",
+                        ]
+                        .iter()
+                        .enumerate()
+                        {
+                            ui.selectable_value(&mut self.aggregation, index, *label);
+                        }
+                    });
+                ui.small("Execution uses the shared practical profile.");
+            });
+        });
+    }
+
+    fn draw_scope(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.heading("Allowed changes");
+            ui.label("Presets");
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Everything").clicked() {
+                    self.apply_preset(ScopePreset::Everything);
+                }
+                if ui.button("Gear + add-ons").clicked() {
+                    self.apply_preset(ScopePreset::GearAddons);
+                }
+                if ui.button("Add-ons only").clicked() {
+                    self.apply_preset(ScopePreset::Addons);
+                }
+                if ui.button("Clear").clicked() {
+                    self.apply_preset(ScopePreset::Clear);
+                }
+            });
+            ui.label("Character systems");
+            ui.horizontal_wrapped(|ui| {
+                let mut changed = false;
+                changed |= ui.checkbox(&mut self.scope.non_slot[0], "Skills").changed();
+                changed |= ui
+                    .checkbox(&mut self.scope.non_slot[1], "Devotions")
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut self.scope.non_slot[2], "Attributes")
+                    .changed();
+                if changed {
+                    self.sync_selector_from_scope();
+                }
+            });
+        });
+    }
+
+    fn draw_matrix(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.heading("Equipment locks and editable layers");
+            ui.horizontal(|ui| {
+                if ui.button("Lock all slots").clicked() {
+                    self.locked_slots = SLOTS.iter().map(|slot| slot.name().to_string()).collect();
+                }
+                if ui.button("Unlock all slots").clicked() {
+                    self.locked_slots.clear();
+                }
+            });
+            egui::ScrollArea::horizontal().id_salt("scope_matrix_scroll").show(ui, |ui| {
+                egui::Grid::new("scope_matrix").striped(true).show(ui, |ui| {
+                    for label in ["Slot", "Lock", "Base", "Prefix", "Suffix", "Ascended", "Component", "Augment", "Relic bonus"] {
+                        ui.strong(label);
                     }
+                    ui.end_row();
+                    let mut matrix_changed = false;
+                    for (slot_index, slot) in SLOTS.iter().enumerate() {
+                        ui.label(pretty_slot(slot.name()));
+                        let mut locked = self.locked_slots.iter().any(|name| name == slot.name());
+                        if ui.checkbox(&mut locked, "Locked").changed() {
+                            if locked {
+                                self.locked_slots.push(slot.name().to_string());
+                            } else {
+                                self.locked_slots.retain(|name| name != slot.name());
+                            }
+                        }
+                        for part_index in 0..PARTS.len() {
+                            let applicable = part_index != 6 || slot.name() == "Relic";
+                            ui.add_enabled_ui(!locked && applicable, |ui| {
+                                matrix_changed |= ui.checkbox(&mut self.scope.cells[slot_index][part_index], "").changed();
+                            });
+                        }
+                        ui.end_row();
+                    }
+                    if matrix_changed { self.sync_selector_from_scope(); }
                 });
+            });
+            ui.small("Checked layers may change. A whole-slot lock overrides every checked layer in that row.");
         });
-        ui.label("Allowed domains");
-        ui.horizontal_wrapped(|ui| {
-            for (index, subsystem) in Subsystem::ALL.iter().enumerate() {
-                ui.checkbox(&mut self.domain_allowed[index], subsystem.name());
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Arbitrary selectors");
-            ui.text_edit_singleline(&mut self.selector_text);
-        });
-        ui.small(
-            "Examples: base:Head,component:Ring1,skills. Leave empty to use the domain checkboxes.",
-        );
-        if let Ok(Some(warning)) = frozen_selector_warning(
-            (!self.selector_text.trim().is_empty()).then_some(self.selector_text.trim()),
-            &self.locked_slots,
-        ) {
-            ui.colored_label(egui::Color32::YELLOW, warning);
-        }
-        ui.label("Freeze individual slots");
-        ui.horizontal_wrapped(|ui| {
-            for slot in SLOTS {
-                let name = slot.name().to_string();
-                let mut frozen = self.locked_slots.iter().any(|current| current == &name);
-                if ui.checkbox(&mut frozen, slot.name()).changed() {
-                    if frozen {
-                        self.locked_slots.push(name);
-                    } else {
-                        self.locked_slots.retain(|current| current != &name);
+    }
+
+    fn draw_advanced_search(&mut self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new("Advanced selectors and item locks").show(ui, |ui| {
+            ui.label("Canonical selectors");
+            ui.horizontal(|ui| {
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.selector_text)
+                            .desired_width(f32::INFINITY),
+                    )
+                    .changed()
+                {
+                    match ScopeMatrix::parse(self.selector_text.trim()) {
+                        Ok(scope) => {
+                            self.scope = scope;
+                            self.selector_error = None;
+                        }
+                        Err(error) => self.selector_error = Some(error.to_string()),
                     }
                 }
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Required locked item fragments");
-            ui.text_edit_singleline(&mut self.lock_fragments);
-        });
-        ui.small("Use fragment or fragment:count, separated by commas.");
-        egui::Grid::new("change-budgets")
-            .striped(true)
-            .show(ui, |ui| {
-                ui.label("Change budget (blank = unrestricted)");
-                ui.label("Maximum");
-                ui.end_row();
-                budget_row(ui, "Gear base changes", &mut self.budget_gear);
-                budget_row(ui, "Ascended changes", &mut self.budget_ascended);
-                budget_row(ui, "Skill points moved", &mut self.budget_skills);
-                budget_row(ui, "Attribute points moved", &mut self.budget_attributes);
-                budget_row(ui, "Component changes", &mut self.budget_components);
-                budget_row(ui, "Augment changes", &mut self.budget_augments);
-                budget_row(ui, "Devotion stars different", &mut self.budget_devotions);
-                budget_row(
-                    ui,
-                    "Constellations different",
-                    &mut self.budget_constellations,
-                );
-                budget_row(ui, "Added buttons", &mut self.budget_buttons);
+                if ui.button("Apply").clicked() {
+                    self.apply_selector_text();
+                }
             });
-        ui.horizontal(|ui| {
-            ui.label("Search evaluations");
+            ui.small(
+                "Examples: base:Head, component:Ring1, skills. Invalid text cannot start a search.",
+            );
+            if let Some(error) = &self.selector_error {
+                ui.colored_label(egui::Color32::LIGHT_RED, error);
+            }
+            if let Ok(Some(warning)) = frozen_selector_warning(
+                (!self.selector_text.trim().is_empty()).then_some(self.selector_text.trim()),
+                &self.locked_slots,
+            ) {
+                ui.colored_label(egui::Color32::YELLOW, warning);
+            }
+            ui.label("Required item fragments");
+            ui.text_edit_singleline(&mut self.lock_fragments);
+            ui.small("Use fragment or fragment:count, separated by commas.");
+        });
+        egui::CollapsingHeader::new("Change limits").show(ui, |ui| {
+            ui.small("Leave a maximum blank for no limit.");
+            egui::Grid::new("change_budgets")
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong("Change type");
+                    ui.strong("Maximum");
+                    ui.end_row();
+                    budget_row(ui, "Gear base changes", &mut self.budget_gear);
+                    budget_row(ui, "Ascended changes", &mut self.budget_ascended);
+                    budget_row(ui, "Skill points moved", &mut self.budget_skills);
+                    budget_row(ui, "Attribute points moved", &mut self.budget_attributes);
+                    budget_row(ui, "Component changes", &mut self.budget_components);
+                    budget_row(ui, "Augment changes", &mut self.budget_augments);
+                    budget_row(ui, "Devotion stars different", &mut self.budget_devotions);
+                    budget_row(
+                        ui,
+                        "Constellations different",
+                        &mut self.budget_constellations,
+                    );
+                    budget_row(ui, "Added buttons", &mut self.budget_buttons);
+                });
+        });
+        egui::CollapsingHeader::new("Search effort").show(ui, |ui| {
+            ui.label("Preset");
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Quick").clicked() {
+                    self.budget = "500".into();
+                    self.timeout = "60".into();
+                }
+                if ui.button("Thorough").clicked() {
+                    self.budget = "5000".into();
+                    self.timeout = "600".into();
+                }
+            });
+            ui.label("Evaluation budget");
             ui.text_edit_singleline(&mut self.budget);
-            ui.label("Timeout seconds");
+            ui.label("Timeout (seconds)");
             ui.text_edit_singleline(&mut self.timeout);
         });
     }
 
-    fn draw_run(&mut self, ui: &mut egui::Ui) {
-        ui.heading("3. Improve and compare");
-        ui.horizontal(|ui| {
+    fn draw_search_summary(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.heading("Search summary");
+            ui.label(format!("Character: {}", self.character_name));
+            ui.label(if self.owned_sources {
+                "Source: items I own"
+            } else {
+                "Source: any legal item"
+            });
+            ui.label(format!("Encounter: {}", pretty_scenario(&self.encounter)));
+            ui.separator();
+            ui.label(self.scope.summary(&self.locked_slots));
+            if !self.lock_fragments.trim().is_empty() {
+                ui.label("Required item locks are also active.");
+            }
+            ui.add_space(8.0);
             if self.operation.is_some() {
                 if ui.button("Cancel search").clicked() {
                     if let Some(operation) = &self.operation {
@@ -839,127 +1190,209 @@ impl Gui {
                     self.status =
                         "Cancellation requested; finishing the current search boundary…".into();
                 }
-            } else if self.background.is_none() && ui.button("Run improvement search").clicked() {
+            } else if ui
+                .add_enabled(
+                    self.selector_error.is_none() && self.scope.canonical().is_some(),
+                    egui::Button::new("Run improvement search"),
+                )
+                .clicked()
+            {
                 self.start();
             }
+            if self.scope.canonical().is_none() {
+                ui.colored_label(egui::Color32::YELLOW, "Select at least one allowed change.");
+            }
             if let Some(progress) = &self.progress {
+                let fraction = if progress.chains_total == 0 {
+                    0.0
+                } else {
+                    progress.chains_completed as f32 / progress.chains_total as f32
+                };
+                ui.add(egui::ProgressBar::new(fraction).show_percentage());
                 ui.label(format!(
-                    "{}: {} / {} chains, {} search evaluations, {} total evaluator requests",
-                    progress.phase,
-                    progress.chains_completed,
-                    progress.chains_total,
-                    progress.search_evals,
-                    progress.total_evaluator_requests
+                    "{} · {} search evaluations · {} total evaluator requests",
+                    progress.phase, progress.search_evals, progress.total_evaluator_requests
                 ));
             }
+            if let Some(error) = &self.error {
+                ui.colored_label(egui::Color32::LIGHT_RED, error);
+            }
+            if !self.status.is_empty() {
+                ui.label(&self.status);
+            }
+            ui.small(
+                "This is a bounded five-preference search. It does not claim a global optimum.",
+            );
         });
-        if let Some(error) = &self.error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
-        }
-        ui.label(&self.status);
     }
 
-    fn draw_results(&mut self, ui: &mut egui::Ui) {
+    fn draw_search(&mut self, ui: &mut egui::Ui, wide: bool) {
+        if self.build.is_none() {
+            ui.heading("Search");
+            ui.label("Import a character in Configuration before setting search constraints.");
+            if ui.button("Open Configuration").clicked() {
+                self.page = Page::Configuration;
+            }
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.heading("Improve this character");
+            ui.label(format!(
+                "{} · {}",
+                self.character_name,
+                if self.owned_sources {
+                    "owned items"
+                } else {
+                    "hypothetical items"
+                }
+            ));
+            if ui.button("Change character…").clicked() {
+                self.page = Page::Configuration;
+            }
+        });
+        ui.add_space(8.0);
+        let idle = self.operation.is_none();
+        ui.add_enabled_ui(idle, |ui| {
+            if wide {
+                ui.columns(2, |columns| {
+                    self.draw_encounter(&mut columns[0]);
+                    columns[0].add_space(8.0);
+                    self.draw_scope(&mut columns[0]);
+                    columns[0].add_space(8.0);
+                    self.draw_advanced_search(&mut columns[0]);
+                    self.draw_matrix(&mut columns[1]);
+                    columns[1].add_space(8.0);
+                    self.draw_search_summary(&mut columns[1]);
+                });
+            } else {
+                self.draw_encounter(ui);
+                ui.add_space(8.0);
+                self.draw_scope(ui);
+                ui.add_space(8.0);
+                self.draw_matrix(ui);
+                ui.add_space(8.0);
+                self.draw_advanced_search(ui);
+                ui.add_space(8.0);
+                self.draw_search_summary(ui);
+            }
+        });
+        if !idle {
+            self.draw_search_summary(ui);
+        }
+    }
+
+    fn select_identity(&mut self, identity: u64) {
+        if let Some(result) = &self.result {
+            self.selected = result
+                .alternatives
+                .iter()
+                .position(|candidate| candidate.identity_hash == identity);
+        }
+    }
+
+    fn draw_recommendations(&mut self, ui: &mut egui::Ui) {
         let Some(result) = &self.result else { return };
-        ui.heading("Damage–survival front");
-        ui.label(format!(
-            "Baseline: {:.1} practical DPS, {:.1}s {} survival",
-            result.baseline.metrics.practical_dps,
-            result.baseline.metrics.selected_encounter_survival,
-            result.product_assumptions.encounter
-        ));
-        egui::CollapsingHeader::new("Resolved assumptions and provenance")
-            .default_open(true)
-            .show(ui, |ui| {
+        let baseline = result.baseline.metrics.clone();
+        let selected_identity = self
+            .selected
+            .and_then(|index| result.alternatives.get(index))
+            .map(|candidate| candidate.identity_hash);
+        let cards = result
+            .named_recommendations
+            .iter()
+            .map(|(name, alternative)| {
+                (
+                    name.clone(),
+                    alternative.identity_hash,
+                    alternative.inspection.metrics.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        ui.horizontal_wrapped(|ui| {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.strong("Baseline");
+                ui.label(format!("{:.0} DPS", baseline.practical_dps));
                 ui.label(format!(
-                    "Encounter: {}; difficulty: {:?}; aggregation: {:?}",
-                    result.product_assumptions.encounter,
-                    result.product_assumptions.difficulty,
-                    result.product_assumptions.aggregation
+                    "{:.1}s survival",
+                    baseline.selected_encounter_survival
                 ));
-                ui.label(format!(
-                    "Roll mode: {:?}; roll identity: {}; data fingerprint: {}; evaluator identity: {}",
-                    result.product_assumptions.roll_mode,
-                    result.assumptions.roll_identity,
-                    result.assumptions.data_fingerprint,
-                    result.assumptions.evaluator_semantic_identity
-                ));
-                ui.label(format!(
-                    "Execution profiles: {}; execution aggregation: {:?}; rotation: {}",
-                    result.assumptions.execution_profiles.len(),
-                    result.assumptions.execution_aggregation,
-                    result.assumptions.rotation.is_some()
-                ));
-                if !result.assumptions.execution_profiles.is_empty() {
-                    ui.monospace(format!(
-                        "Execution profiles: {:?}",
-                        result.assumptions.execution_profiles
-                    ));
-                }
-                if let Some(rotation) = &result.assumptions.rotation {
-                    ui.monospace(format!("Rotation configuration: {rotation:?}"));
-                }
-                ui.label(format!(
-                    "Scenarios: {}; floors: {:?}",
-                    result.product_assumptions.scenarios.join(", "),
-                    result.product_assumptions.floors
-                ));
-                ui.label(format!(
-                    "Source fingerprints: {:?}",
-                    result.product_assumptions.source_fingerprints
-                ));
-                if let Some(metadata) = &self.last_request_metadata {
-                    ui.monospace(
-                        serde_json::to_string_pretty(metadata)
-                            .unwrap_or_else(|_| "request metadata unavailable".into()),
-                    );
-                }
-                if let Some(file) = &result.file {
-                    ui.label("Persisted product assumptions (the values used for this result):");
-                    if let Some(source) = &file.source {
-                        ui.monospace(format!("source: {source}"));
-                    }
-                    if let Some(policy) = &file.policy {
-                        ui.monospace(format!("policy: {policy}"));
-                    }
-                    if let Some(product) = &file.product {
-                        ui.monospace(format!("product: {product}"));
-                    }
-                }
             });
-        let baseline = Points::new(vec![[
+            for (name, identity, metrics) in cards {
+                let selected = selected_identity == Some(identity);
+                if ui
+                    .selectable_label(
+                        selected,
+                        format!(
+                            "{}\n{:.0} DPS\n{:.1}s survival",
+                            pretty_recommendation(&name),
+                            metrics.practical_dps,
+                            metrics.selected_encounter_survival
+                        ),
+                    )
+                    .clicked()
+                {
+                    self.select_identity(identity);
+                }
+            }
+        });
+    }
+
+    fn draw_plot_and_choices(&mut self, ui: &mut egui::Ui) {
+        let Some(result) = &self.result else { return };
+        let baseline_point = [
             result.baseline.metrics.practical_dps as f64,
             result.baseline.metrics.selected_encounter_survival as f64,
-        ]])
-        .name("Baseline")
-        .color(egui::Color32::WHITE)
-        .radius(7.0);
-        let plot_response = Plot::new("damage-survival")
+        ];
+        let alternative_points = result
+            .alternatives
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| self.selected != Some(*index))
+            .map(|(_, candidate)| {
+                [
+                    candidate.inspection.metrics.practical_dps as f64,
+                    candidate.inspection.metrics.selected_encounter_survival as f64,
+                ]
+            })
+            .collect::<Vec<_>>();
+        let selected_point = self
+            .selected
+            .and_then(|index| result.alternatives.get(index))
+            .map(|candidate| {
+                [
+                    candidate.inspection.metrics.practical_dps as f64,
+                    candidate.inspection.metrics.selected_encounter_survival as f64,
+                ]
+            });
+        let plot_response = Plot::new("damage_survival")
             .legend(Legend::default())
             .x_axis_label("Practical DPS")
-            .y_axis_label("Selected-encounter survival (seconds)")
-            .height(280.0)
+            .y_axis_label(format!(
+                "{} survival (seconds)",
+                pretty_scenario(&result.product_assumptions.encounter)
+            ))
+            .height(360.0)
             .show(ui, |plot_ui| {
-                plot_ui.points(baseline);
-                for (index, alternative) in result.alternatives.iter().enumerate() {
-                    let color = if self.selected == Some(index) {
-                        egui::Color32::YELLOW
-                    } else {
-                        egui::Color32::from_rgb(80, 180, 255)
-                    };
+                plot_ui.points(
+                    Points::new(vec![baseline_point])
+                        .name("Baseline")
+                        .color(egui::Color32::WHITE)
+                        .radius(7.0),
+                );
+                if !alternative_points.is_empty() {
                     plot_ui.points(
-                        Points::new(vec![[
-                            alternative.inspection.metrics.practical_dps as f64,
-                            alternative.inspection.metrics.selected_encounter_survival as f64,
-                        ]])
-                        .name(format!("Alternative {}", index + 1))
-                        .color(color)
-                        .highlight(self.selected == Some(index))
-                        .radius(if self.selected == Some(index) {
-                            7.0
-                        } else {
-                            4.0
-                        }),
+                        Points::new(alternative_points)
+                            .name("Alternatives")
+                            .color(egui::Color32::from_rgb(80, 180, 255))
+                            .radius(5.0),
+                    );
+                }
+                if let Some(point) = selected_point {
+                    plot_ui.points(
+                        Points::new(vec![point])
+                            .name("Selected")
+                            .color(egui::Color32::YELLOW)
+                            .radius(8.0),
                     );
                 }
                 plot_ui.pointer_coordinate()
@@ -970,114 +1403,242 @@ impl Gui {
         {
             self.selected = Some(index);
         }
-        ui.label("Select an alternative");
-        for (index, alternative) in result.alternatives.iter().enumerate() {
-            let label = format!(
-                "Alternative {} — {:.1} DPS, {:.1}s survival",
-                index + 1,
-                alternative.inspection.metrics.practical_dps,
-                alternative.inspection.metrics.selected_encounter_survival
-            );
-            if ui
-                .selectable_label(self.selected == Some(index), label)
-                .clicked()
-            {
-                self.selected = Some(index);
-            }
-        }
-        if let Some(index) = self.selected {
-            if let Some(alternative) = result.alternatives.get(index) {
-                self.draw_inspection(ui, result, alternative);
-            }
-        }
-        ui.horizontal(|ui| {
-            if ui.button("Save selected build JSON…").clicked() {
-                self.save_selected_build();
-            }
-            if ui.button("Save complete front JSON…").clicked() {
-                self.save_front();
-            }
-        });
+        ui.heading("All retained alternatives");
+        egui::Grid::new("alternatives_table")
+            .striped(true)
+            .show(ui, |ui| {
+                ui.strong("Build");
+                ui.strong("Practical DPS");
+                ui.strong("Survival");
+                ui.end_row();
+                for (index, alternative) in result.alternatives.iter().enumerate() {
+                    if ui
+                        .selectable_label(
+                            self.selected == Some(index),
+                            format!("Alternative {}", index + 1),
+                        )
+                        .clicked()
+                    {
+                        self.selected = Some(index);
+                    }
+                    ui.label(format!(
+                        "{:.0}",
+                        alternative.inspection.metrics.practical_dps
+                    ));
+                    ui.label(format!(
+                        "{:.1}s",
+                        alternative.inspection.metrics.selected_encounter_survival
+                    ));
+                    ui.end_row();
+                }
+            });
     }
 
-    fn draw_inspection(
-        &self,
-        ui: &mut egui::Ui,
-        result: &ProductImproveResult,
-        alternative: &gd_app::ProductAlternative,
-    ) {
+    fn draw_inspection(&self, ui: &mut egui::Ui) {
+        let Some(result) = &self.result else { return };
+        let Some(index) = self.selected else {
+            ui.heading("Inspect a build");
+            ui.label("Select a recommendation, plot point, or table row.");
+            return;
+        };
+        let Some(alternative) = result.alternatives.get(index) else {
+            return;
+        };
+        ui.heading(format!("Alternative {}", index + 1));
+        ui.horizontal_wrapped(|ui| {
+            metric_card(
+                ui,
+                "Practical DPS",
+                alternative.inspection.metrics.practical_dps,
+                alternative.inspection.metrics.practical_dps
+                    - result.baseline.metrics.practical_dps,
+                "",
+            );
+            metric_card(
+                ui,
+                "Survival",
+                alternative.inspection.metrics.selected_encounter_survival,
+                alternative.inspection.metrics.selected_encounter_survival
+                    - result.baseline.metrics.selected_encounter_survival,
+                "s",
+            );
+        });
         ui.separator();
-        ui.heading("Alternative inspection");
-        ui.label(format!(
-            "Identity {:016x}; canonical build {:016x}",
-            alternative.identity_hash, alternative.inspection.canonical_build_hash
-        ));
-        ui.label(format!(
-            "DPS {:.1} ({:+.1}), survival {:.1}s ({:+.1})",
-            alternative.inspection.metrics.practical_dps,
-            alternative.inspection.metrics.practical_dps - result.baseline.metrics.practical_dps,
-            alternative.inspection.metrics.selected_encounter_survival,
-            alternative.inspection.metrics.selected_encounter_survival
-                - result.baseline.metrics.selected_encounter_survival
-        ));
-        egui::CollapsingHeader::new("Required changes and confidence")
-            .default_open(true)
-            .show(ui, |ui| {
-                ui.monospace(alternative.delta.render_text());
-                ui.monospace(alternative.inspection.confidence.render());
+        ui.heading("Required changes");
+        let structural = &alternative.delta.structural;
+        structural_change_group(ui, "Gear", &structural.gear_base);
+        structural_change_group(ui, "Affixes and Ascended bonuses", &structural.gear_affixes);
+        structural_change_group(ui, "Components", &structural.components);
+        structural_change_group(ui, "Augments", &structural.augments);
+        structural_change_group(ui, "Skills", &structural.skills);
+        structural_change_group(ui, "Devotions", &structural.devotions);
+        structural_change_group(ui, "Attributes", &structural.attributes);
+        if structural.rotation.changed {
+            ui.label("• Rotation configuration changes");
+        }
+        ui.heading("Burst tolerance and recovery");
+        if let Some(primary) = alternative
+            .inspection
+            .survival
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.scenario == result.product_assumptions.encounter)
+        {
+            egui::Grid::new("primary_survival").show(ui, |ui| {
+                ui.label("No-sustain tolerance");
+                ui.strong(format!("{:.1}s", primary.time_to_death_seconds));
+                ui.end_row();
+                ui.label("With-sustain tolerance");
+                ui.strong(format!("{:.1}s", primary.time_to_death_sustain_seconds));
+                ui.end_row();
+                ui.label("Sustain per second");
+                ui.strong(format!("{:.1}", primary.sustain_per_sec));
+                ui.end_row();
+                ui.label("Burst window");
+                ui.strong(format!("{:.1}s", primary.burst_window_seconds));
+                ui.end_row();
             });
-        egui::CollapsingHeader::new("Burst and sustain by scenario")
-            .default_open(true)
-            .show(ui, |ui| {
-                egui::Grid::new("scenario-details")
-                    .striped(true)
-                    .show(ui, |ui| {
-                        ui.label("Scenario");
-                        ui.label("TTW no sustain");
-                        ui.label("TTW sustain");
-                        ui.label("Sustain/s");
-                        ui.label("Burst window");
-                        ui.label("Burst p99");
-                        ui.label("With CB");
-                        ui.label("No CB");
+        }
+        let energy = &alternative.inspection.constraint.energy;
+        ui.label(format!(
+            "Energy recovery: {:.1}s · cost {:.1}/s · sustained feasible: {}",
+            energy.recovery_seconds, energy.sustained_cost_per_sec, energy.sustained_feasible
+        ));
+        ui.heading("Confidence");
+        let confidence = alternative.inspection.confidence.relative();
+        let confidence_color = if confidence.is_blocking() {
+            egui::Color32::LIGHT_RED
+        } else if confidence.is_flagged() {
+            egui::Color32::YELLOW
+        } else {
+            egui::Color32::LIGHT_GREEN
+        };
+        ui.colored_label(
+            confidence_color,
+            format!("Baseline-relative: {}", confidence.label()),
+        );
+        ui.label(alternative.inspection.confidence.render());
+        egui::CollapsingHeader::new("All encounter scenarios").show(ui, |ui| {
+            egui::Grid::new("scenario_details")
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong("Scenario");
+                    ui.strong("No sustain");
+                    ui.strong("With sustain");
+                    ui.strong("Burst");
+                    ui.end_row();
+                    for outcome in &alternative.inspection.survival.outcomes {
+                        ui.label(pretty_scenario(&outcome.scenario));
+                        ui.label(format!("{:.1}s", outcome.time_to_death_seconds));
+                        ui.label(format!("{:.1}s", outcome.time_to_death_sustain_seconds));
+                        ui.label(if outcome.burst_survived {
+                            "Survives"
+                        } else {
+                            "Fails"
+                        });
                         ui.end_row();
-                        for outcome in &alternative.inspection.survival.outcomes {
-                            ui.label(&outcome.scenario);
-                            ui.label(format!("{:.1}s", outcome.time_to_death_seconds));
-                            ui.label(format!("{:.1}s", outcome.time_to_death_sustain_seconds));
-                            ui.label(format!("{:.1}", outcome.sustain_per_sec));
-                            ui.label(format!("{:.1}s", outcome.burst_window_seconds));
-                            ui.label(format!("{:.1} dmg", outcome.burst_damage_percentile));
-                            ui.label(if outcome.burst_survived {
-                                "survives"
-                            } else {
-                                "fails"
-                            });
-                            ui.label(if outcome.burst_survived_no_cb {
-                                "survives"
-                            } else {
-                                "fails"
-                            });
-                            ui.end_row();
-                        }
-                    });
-            });
-        egui::CollapsingHeader::new("Energy recovery and provenance").show(ui, |ui| {
-            let energy = &alternative.inspection.constraint.energy;
+                    }
+                });
+        });
+        egui::CollapsingHeader::new("Technical details").show(ui, |ui| {
             ui.label(format!(
-                "Energy: {:.1}/s cost, {:.1}s recovery, sustained feasible={}",
-                energy.sustained_cost_per_sec, energy.recovery_seconds, energy.sustained_feasible
+                "Identity {:016x}; build {:016x}",
+                alternative.identity_hash, alternative.inspection.canonical_build_hash
             ));
             ui.monospace(
                 serde_json::to_string_pretty(&alternative.inspection.provenance)
-                    .unwrap_or_else(|_| "provenance unavailable".into()),
+                    .unwrap_or_default(),
             );
             ui.label(format!(
-                "Roll mode: {:?}; data fingerprints: {:?}",
-                result.product_assumptions.roll_mode,
+                "Roll mode: {:?}",
+                result.product_assumptions.roll_mode
+            ));
+            ui.label(format!(
+                "Source fingerprints: {:?}",
                 result.product_assumptions.source_fingerprints
             ));
         });
+    }
+
+    fn draw_results(&mut self, ui: &mut egui::Ui, wide: bool) {
+        if self.result.is_none() {
+            ui.heading("Results");
+            ui.label("Run an improvement search to compare alternatives.");
+            if ui.button("Open Search").clicked() {
+                self.page = Page::Search;
+            }
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.heading("Damage–survival alternatives");
+            if ui
+                .add_enabled(
+                    self.selected.is_some(),
+                    egui::Button::new("Save selected build…"),
+                )
+                .on_disabled_hover_text("Select an alternative first.")
+                .clicked()
+            {
+                self.save_selected_build();
+            }
+            if ui.button("Save complete front…").clicked() {
+                self.save_front();
+            }
+        });
+        if !self.result_matches_current_inputs() {
+            ui.colored_label(
+                egui::Color32::YELLOW,
+                "These results use previous search settings. Run Search again to refresh them.",
+            );
+        }
+        self.draw_recommendations(ui);
+        ui.add_space(8.0);
+        if wide {
+            ui.columns(2, |columns| {
+                self.draw_plot_and_choices(&mut columns[0]);
+                self.draw_inspection(&mut columns[1]);
+            });
+        } else {
+            self.draw_plot_and_choices(ui);
+            ui.separator();
+            self.draw_inspection(ui);
+        }
+    }
+
+    fn result_matches_current_inputs(&self) -> bool {
+        let (Some(result), Some(metadata)) = (&self.result, &self.last_request_metadata) else {
+            return false;
+        };
+        let difficulty = match self.difficulty {
+            0 => gd_evaluator::quality::Difficulty::Ascendant,
+            1 => gd_evaluator::quality::Difficulty::Ultimate,
+            2 => gd_evaluator::quality::Difficulty::Elite,
+            _ => gd_evaluator::quality::Difficulty::Normal,
+        };
+        let aggregation = match self.aggregation {
+            0 => gd_evaluator::ensemble::Aggregation::WorstProfile,
+            1 => gd_evaluator::ensemble::Aggregation::WeightedAverage,
+            2 => gd_evaluator::ensemble::Aggregation::GeometricMean,
+            3 => gd_evaluator::ensemble::Aggregation::Cvar20,
+            _ => gd_evaluator::ensemble::Aggregation::PrimaryWithFloor,
+        };
+        let selector_matches = metadata
+            .get("selectors")
+            .and_then(serde_json::Value::as_str)
+            == Some(self.selector_text.trim());
+        let locks_match = metadata.get("locked_slots")
+            == Some(&serde_json::to_value(&self.locked_slots).unwrap_or_default());
+        result.product_assumptions.encounter == self.encounter
+            && result.product_assumptions.difficulty == difficulty
+            && result.product_assumptions.aggregation == aggregation
+            && result.product_assumptions.roll_mode
+                == if self.owned_sources {
+                    RollMode::Imported
+                } else {
+                    RollMode::Nominal
+                }
+            && selector_matches
+            && locks_match
     }
 
     fn save_front(&mut self) {
@@ -1137,21 +1698,36 @@ impl Gui {
 }
 
 impl eframe::App for Gui {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.settings().store(storage);
+    }
+
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.poll_background();
         self.poll_operation();
+        egui::TopBottomPanel::top("navigation").show(ctx, |ui| {
+            ui.add_space(6.0);
+            self.draw_navigation(ui);
+            ui.add_space(6.0);
+        });
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("gdmm — improve an existing character");
-            ui.label(
-                "All values and recommendations come from the shared evaluator/search boundary.",
-            );
-            self.draw_import(ui);
-            ui.separator();
-            self.draw_assumptions(ui);
-            ui.separator();
-            self.draw_run(ui);
-            ui.separator();
-            self.draw_results(ui);
+            let wide = ui.available_width() >= WIDE_BREAKPOINT;
+            egui::ScrollArea::vertical()
+                .id_salt("page_scroll")
+                .show(ui, |ui| match self.page {
+                    Page::Configuration => {
+                        let margin = ((ui.available_width() - 900.0) / 2.0).max(0.0);
+                        ui.horizontal_top(|ui| {
+                            ui.add_space(margin);
+                            ui.vertical(|ui| {
+                                ui.set_width(ui.available_width().min(900.0));
+                                self.draw_configuration(ui, frame);
+                            });
+                        });
+                    }
+                    Page::Search => self.draw_search(ui, wide),
+                    Page::Results => self.draw_results(ui, wide),
+                });
         });
         if self.operation.is_some() || self.background.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -1333,12 +1909,70 @@ fn budget_row(ui: &mut egui::Ui, label: &str, value: &mut String) {
     ui.end_row();
 }
 
+fn pretty_scenario(value: &str) -> String {
+    value
+        .split('-')
+        .map(|word| {
+            let mut chars = word.chars();
+            chars
+                .next()
+                .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn pretty_slot(value: &str) -> &str {
+    match value {
+        "Ring1" => "Ring 1",
+        "Ring2" => "Ring 2",
+        "MainHand" => "Main Hand",
+        "OffHand" => "Off Hand",
+        other => other,
+    }
+}
+
+fn pretty_recommendation(value: &str) -> String {
+    pretty_scenario(&value.replace('_', "-"))
+}
+
+fn metric_card(ui: &mut egui::Ui, label: &str, value: f32, delta: f32, unit: &str) {
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.label(label);
+        ui.strong(format!("{value:.1}{unit}"));
+        ui.label(format!("{delta:+.1}{unit} vs baseline"));
+    });
+}
+
+fn structural_change_group(
+    ui: &mut egui::Ui,
+    label: &str,
+    changes: &[gd_search::delta::StructuralChange],
+) {
+    if changes.is_empty() {
+        return;
+    }
+    ui.strong(label);
+    for change in changes {
+        ui.label(format!(
+            "• {}: {} → {}",
+            change.path, change.current, change.candidate
+        ));
+    }
+}
+
 fn main() -> eframe::Result {
-    let options = eframe::NativeOptions::default();
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1280.0, 820.0])
+            .with_min_inner_size([960.0, 640.0]),
+        ..Default::default()
+    };
     eframe::run_native(
         "gdmm improve",
         options,
-        Box::new(|_cc| Ok(Box::<Gui>::default())),
+        Box::new(|cc| Ok(Box::new(Gui::from_settings(Settings::load(cc.storage))))),
     )
 }
 
@@ -1382,6 +2016,7 @@ mod tests {
         assert_eq!(gui.character_name, "Carlos");
         assert!(gui.build.is_some());
         assert!(gui.status.contains("Imported Carlos"));
+        assert_eq!(gui.page, Page::Search);
     }
 
     #[test]
@@ -1609,9 +2244,92 @@ mod tests {
     }
 
     #[test]
+    fn mixed_scope_matrix_round_trips_through_canonical_selectors() {
+        let mut scope = ScopeMatrix::preset(ScopePreset::Clear);
+        let index = |name: &str| SLOTS.iter().position(|slot| slot.name() == name).unwrap();
+        scope.cells[index("Head")][0] = true;
+        scope.cells[index("Ring 1")][4] = true;
+        scope.cells[index("Main Hand")][1] = true;
+        scope.cells[index("Chest")][3] = true;
+        scope.cells[index("Relic")][6] = true;
+        let raw = scope.canonical().unwrap();
+        assert_eq!(ScopeMatrix::parse(&raw).unwrap(), scope);
+        assert!(raw.contains("base:Head"));
+        assert!(raw.contains("components:Ring 1"));
+        assert!(raw.contains("prefix:Main Hand"));
+        assert!(raw.contains("ascended:Chest"));
+        assert!(raw.contains("relic-bonus:Relic"));
+        assert!(
+            scope
+                .cells
+                .iter()
+                .enumerate()
+                .all(|(index, row)| { SLOTS[index].name() == "Relic" || !row[6] })
+        );
+    }
+
+    #[test]
+    fn scope_presets_have_honest_domain_and_layer_sets() {
+        let everything = ScopeMatrix::preset(ScopePreset::Everything);
+        assert_eq!(everything.non_slot, [true; 3]);
+        assert!(
+            everything
+                .cells
+                .iter()
+                .all(|row| row[..6].iter().all(|v| *v))
+        );
+        assert!(everything.summary(&[]).contains("equipment layers"));
+
+        let gear = ScopeMatrix::preset(ScopePreset::GearAddons);
+        assert_eq!(gear.non_slot, [false; 3]);
+        assert!(gear.cells.iter().all(|row| row[..6].iter().all(|v| *v)));
+
+        let addons = ScopeMatrix::preset(ScopePreset::Addons);
+        assert!(addons.cells.iter().all(|row| row[4] && row[5]));
+        assert!(addons.cells.iter().all(|row| !row[..4].iter().any(|v| *v)));
+
+        let clear = ScopeMatrix::preset(ScopePreset::Clear);
+        assert!(clear.canonical().is_none());
+    }
+
+    #[test]
+    fn advanced_selector_updates_matrix_or_reports_a_blocking_error() {
+        let mut gui = Gui::default();
+        gui.selector_text = "base:Head,component:Ring1,skills".into();
+        gui.apply_selector_text();
+        assert!(gui.selector_error.is_none());
+        assert!(gui.scope.non_slot[0]);
+        assert!(gui.scope.cells[SLOTS.iter().position(|slot| slot.name() == "Head").unwrap()][0]);
+
+        gui.selector_text = "loot".into();
+        gui.apply_selector_text();
+        assert!(
+            gui.selector_error
+                .as_deref()
+                .is_some_and(|error| error.contains("unknown"))
+        );
+    }
+
+    #[test]
+    fn persisted_settings_exclude_character_runtime_state() {
+        let mut gui = Gui::default();
+        gui.game_dir = "/game".into();
+        gui.save_path = "/save/player.gdc".into();
+        gui.main_skill = "Grenado".into();
+        gui.character_name = "Carlos".into();
+        gui.build = Some(Build::default());
+        let restored = Gui::from_settings(gui.settings());
+        assert_eq!(restored.game_dir, "/game");
+        assert_eq!(restored.save_path, "/save/player.gdc");
+        assert!(restored.main_skill.is_empty());
+        assert!(restored.character_name.is_empty());
+        assert!(restored.build.is_none());
+        assert_eq!(restored.page, Page::Configuration);
+    }
+
+    #[test]
     fn start_and_poll_cancellation_keeps_only_verified_baseline_state() {
         let mut gui = fixture_gui();
-        gui.selector_text.clear();
         gui.locked_slots.clear();
         gui.budget = "100".into();
         gui.timeout = "5".into();
@@ -1631,5 +2349,20 @@ mod tests {
                 .is_some_and(|result| { result.alternatives.is_empty() && result.file.is_none() })
         );
         assert!(gui.selected.is_none());
+    }
+
+    #[test]
+    fn invalid_new_search_keeps_previous_selection_context() {
+        let mut gui = fixture_gui();
+        gui.selected = Some(2);
+        gui.selector_text.clear();
+        gui.start();
+        assert_eq!(gui.selected, Some(2));
+        assert_eq!(gui.state, RunState::Error);
+        assert!(
+            gui.error
+                .as_deref()
+                .is_some_and(|error| error.contains("select at least one"))
+        );
     }
 }

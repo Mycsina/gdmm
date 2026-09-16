@@ -1,0 +1,41 @@
+# M38 GUI redesign evidence
+
+## Observations
+
+- The production diff is limited to `gd-gui`, its dependency lockfile, and this evidence report. It does not edit evaluator, model, legality, policy, ranking, or search code.
+- Configuration, Search, and Results are separate pages. Search remains unavailable until import, Results remains unavailable until a result, successful import moves to Search, and a completed run moves to Results.
+- Native eframe storage serializes only five path strings and the owned-source preference. The main skill, loaded model, imported build, operation, result, and selection are excluded.
+- The allowed-change editor is typed state with 15 equipment rows and Base, Prefix, Suffix, Ascended, Component, Augment, and Relic-bonus columns. Relic bonus is available only for the Relic row. Whole-slot locks remain canonical `UserPolicy` locks and override selected cells.
+- Visual launch at the 1280x820 default showed the Configuration form as three bounded groups with labels before fields. A temporary, reverted preview state showed the wide Search layout with encounter/scope controls on the left and the complete lock matrix plus generated summary on the right. No preview-only code remains in the tree.
+- A narrow-window resize attempt could not be attributed reliably because an older release GUI process was already open. The 1050-pixel branch is implemented against the current central-panel width, but narrow live composition remains to be confirmed in final acceptance.
+- The full real-data import, improve, Results inspection, persistence restart, and JSON-save workflow was not performed in this worktree. It remains an owner-console acceptance item.
+
+## Automated evidence
+
+- `cargo test -p gd-gui`: 18 passed, 0 failed.
+- `cargo check -p gd-gui`: passed.
+- `cargo clippy -p gd-gui --all-targets`: passed. It reports existing warnings in dependency crates and the pre-existing `RunState` derive/test-initializer suggestions; no new error was introduced.
+- `cargo fmt --all -- --check`: passed after formatting.
+- `cargo check --workspace --release`: passed.
+- `cargo nextest run --release --profile fast --workspace --all-targets`: 1,265 passed, 68 skipped.
+- `cargo test --doc --workspace`: passed (0 documentation tests).
+- `git diff --check`: passed.
+
+Focused tests cover settings round-trip/corruption/default behavior, exclusion of runtime and main-skill state, import-to-Search navigation, mixed matrix canonical round-trip, Relic-bonus applicability, all four presets, generated summary, invalid advanced selectors, request policy mapping, lock precedence, cancellation, plot hit selection, and preservation of prior selection context after invalid rerun input.
+
+## Interpretation
+
+The redesign removes the single vertically stacked request form and presents the product as setup, constrained search, and comparison. Visible allowed-change state now maps through the existing selector parser, while locks continue through the existing `UserPolicy`; the GUI does not create another semantic path. Raw selectors, budgets, provenance, and hashes are progressively disclosed.
+
+## Decision
+
+Keep native `eframe`/`egui`. The original failure was hierarchy and state presentation. Tabs, responsive panels, native storage, the existing plot, and AccessKit are sufficient without adding a web runtime or IPC boundary.
+
+## Remaining unknowns
+
+- Confirm the stacked Search and Results layouts at 960x640 on the final binary.
+- Confirm explicit Save settings and automatic close persistence across restart on macOS.
+- Run real game-data load, character import, bounded improve, cancellation, recommendation/plot/table selection, detailed inspection, and both JSON save actions.
+- Capture final wide and narrow screenshots only after those checks pass.
+
+Recommendation: `WAITING_FOR_EVIDENCE` until the final unlocked live workflow passes. The implementation and focused gates are merge-ready for integration review.
