@@ -187,6 +187,12 @@ evidence and acceptance limitation remain historical inputs; they must not be
 rewritten or discarded. The final unlocked import-to-plot acceptance now runs
 through the redesigned M38 workflow.
 
+## Parallel performance work
+
+M39 is active by owner direction at `tasks/M39-COHESION-PERFORMANCE.md`.
+It starts with measured signature allocation improvements, then profiles the current product before broader preparation and SIMD work.
+Its scope is `SEARCH_PERF EVIDENCE`. M38 remains the independent GUI task.
+
 ## Installed data identity
 
 The operational identity is Steam build `24825149` with data fingerprint

@@ -1,0 +1,81 @@
+# M39 — reduce repeated work before vectorizing evaluation
+
+Status: ACTIVE, isolated branch `perf/m39-cohesion`.
+Owner direction: turn the code review into a plan and start implementation.
+M38 remains a separate GUI responsibility. This task does not modify GUI files.
+
+## Goal and scope
+
+Reduce repeated resolution, allocation, and copying without changing mechanic meaning or candidate admission.
+Use measured, atomic changes. Do not equate a kernel speedup with a product speedup.
+
+Impact classes: `SEARCH_PERF`, `EVIDENCE`.
+New model types or serialized formats require a separate preflight and impact review.
+
+## Implementation sequence
+
+| Phase | Work | Proof before acceptance |
+| --- | --- | --- |
+| 1 | Reduce signature allocation, starting with devotion occurrence tags | Exact component/hash parity and paired microbenchmark |
+| 2 | Profile a rebuilt current product executable on nominal and exact-owned improve requests | Code/data identities, raw work, allocations, CPU samples, latency and front quality |
+| 3 | Remove measured repeated preparation | Candidate-local roll reuse, shared immutable indexes, shared folded inputs, or cache-result borrowing, one change at a time |
+| 4 | Separate search responsibilities | Explicit candidate admission, evaluation, objective projection, and execution contracts with deterministic search parity |
+| 5 | Vectorize a measured numerical kernel | Scalar reference, assembly inspection, numerical/identity disposition, kernel and product benchmarks |
+
+Phase 3 prioritization depends on phase 2. Source inspection identifies candidates, not their runtime share.
+Each phase ends with evidence and a handoff. No automatic merge follows a local improvement.
+
+## Source findings that guide profiling
+
+- `gd-model/src/build_spec.rs::imported_slot_rolls` resolves records and reconstructs rolls repeatedly across evaluator entry points.
+- `gd-survival/src/lib.rs::evaluate_survival` repeats character, gear, set, skill, and devotion folds.
+- `gd-evaluator/src/build.rs::evaluate_targets` deep-clones cached report-rich results.
+- `gd-search/src/diverse.rs::fork_evaluator` rebuilds immutable model indexes for each chain.
+- `gd-search/src/search.rs` combines evaluation dispatch, admission, ranking, budgets, and multiple search strategies.
+
+All paths above are relative to `crates/`.
+The exploratory benchmarks from the review used an existing executable with unverified source provenance.
+They are not accepted baselines. The full-scale diagnostic exercised initialization, not the five-chain improve product.
+Allocator rejection counters include skipped moves. They do not count only rejected complete builds.
+
+## SIMD decision
+
+The project already uses release optimization, fat LTO, and native CPU targeting.
+`N_TYPES` is 10. Sparse stat folding uses indexed writes and is not automatically a useful SIMD target.
+Candidates include dense vector operations and batches of independent target calculations.
+Inspect compiler vectorization before adding intrinsics. Preserve scalar arithmetic order where required.
+Do not enable fast-math, reorder search proposals, or weaken confidence to obtain a speedup.
+
+## Phase 1 preflight
+
+- Current behavior: devotion signatures select stars when present, otherwise constellations. They sort path values and XOR each duplicate with its occurrence index.
+- Relevant modules: `gd-evaluator::hashes`, `gd-model::build_spec::DevotionSet`.
+- Invariants: `INV-EVAL-01`, `INV-EPI-02`, `INV-EPI-03`, `INV-ENG-01`, `INV-ENG-02`, `INV-ENG-03`, `INV-ENG-04`.
+- Evidence inputs: current source at `98cff42`. A new reproducible benchmark replaces the unverified review timings.
+- Exact gap: the sorted values still pass through a hash map, a separate path vector, and a separate output vector.
+- Planned files: `hashes.rs`, a focused integration test/benchmark, this brief, `STATE.md`, and an evidence report.
+- Impact: `SEARCH_PERF EVIDENCE` only.
+- Required proof: legacy-reference parity for empty, unique, duplicate, reordered, star/constellation, partial-lookup, and collision cases. Run focused hash tests and a repeated release benchmark.
+- Non-goals: new signature format, hash algorithm, roll semantics, buffer API, unsafe code, SIMD, search behavior, or GUI changes.
+- Stop conditions: any component/hash mismatch, unresolved semantic doubt, competing heavy work, or no reproducible improvement.
+
+## Semantic disposition
+
+Identical inputs must retain identical evaluation numbers, signatures, hashes, and persisted identities.
+Legality, policy, ranking, and reachable search coverage remain unchanged.
+Evaluator semantic identity and existing benchmark identity remain unchanged.
+The new benchmark has its own fixture identity. No existing fixture is repinned.
+Wall-clock-bounded search can perform more work after an optimization. That is not a coverage-rule change.
+
+## Current checkpoint
+
+Phase 1a is implemented: devotion occurrence tags now use one sorted vector and no occurrence hash map.
+Exact parity passed. Two paired runs measured 2.39–2.44 times faster signature construction.
+Evidence and limitations: `evidence/m39/signature-allocation.md`.
+Product speed remains unmeasured. Phase 2 is next, before further production changes.
+
+## Integration gates
+
+Run focused parity and cache tests during implementation.
+At integration, run format, lint, deterministic search parity, and the accepted workspace gates without competing workloads.
+Record actual counts, hardware, commands, limitations, and the source commit in the evidence report.
