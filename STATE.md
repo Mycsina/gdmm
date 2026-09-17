@@ -218,7 +218,8 @@ deterministic work in all 24 runs, and real-search medians 7.940 s corrected ver
 Work-accounting correction: the CLI's 42 baseline evaluation requests are not total search
 work; only the restricted fixture provides fixed-work parity. One corrected-real-search batch
 used a stale binary from an example-only rebuild and is marked invalid in the evidence.
-Current v2 evidence: `evidence/m39/prepared-gear-bonus-snapshot-v2.md`.
+Current v3 evidence: `evidence/m39/prepared-gear-bonus-snapshot-v2.md`
+(v3 section; v2/v1 retained below in the same file).
 
 ## Installed data identity
 
