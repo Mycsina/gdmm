@@ -5,8 +5,7 @@
 //!
 //! Every final (constraint-feasible) build the search produces is inserted
 //! into the archive; the archive keeps the epsilon-nondominated set. The
-//! eight dimensions span the objective surface the prior implementations
-//! introduced:
+//! eight dimensions are:
 //!
 //! | dim | direction | source | default epsilon |
 //! |---|---|---|---|
@@ -36,8 +35,7 @@
 //!
 //! # Selection rules (presets)
 //!
-//! The archive replaces the old scalar objectives: every user-facing
-//! selection is a documented rule over the archive's raw values.
+//! Each selection preset defines a rule over the archive's raw values.
 //!
 //! - `dps`: the archive extremum on `dps` (tie: max `survival`, then min
 //!   `farm`, then lower hash).

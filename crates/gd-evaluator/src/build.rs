@@ -1926,15 +1926,12 @@ impl<'a> Evaluator<'a> {
                 // Devotion UI records use an `_skill` suffix for the proc
                 // payload attached to an allocated star. Those stats are
                 // CONDITIONAL on the proc firing, so they never fold here
-                // unconditionally. The uptime-weighted fold
-                // lifts the old blanket
-                // silence instead of the skip itself: every modeled proc's
-                // payload now reaches the combat base through
-                // `procstream::fold_proc_payloads`, weighted by its §8.1
-                // uptime (`static_buff_fold` in static mode, ledger uptimes
-                // in rotation mode); folding them here too would double
-                // count. Unmodeled triggers (LowHealth/LowMana/OnEquip/
-                // Other) stay excluded everywhere and surface their precise
+                // unconditionally. Modeled proc payloads enter the combat
+                // base through `procstream::fold_proc_payloads`, weighted by
+                // §8.1 uptime: `static_buff_fold` in static mode and ledger
+                // uptimes in rotation mode. A fold here too counts them twice.
+                // Unmodeled triggers (LowHealth/LowMana/OnEquip/Other) stay
+                // excluded everywhere and surface their precise
                 // reason on the report rows instead of silence. Verified:
                 // no `_skill.dbr` star reachable through a constellation
                 // lacks a parsed proc, so this skip never drops passive
@@ -2228,9 +2225,8 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Whether a skill record is a timed self-buff with an authored window.
-    /// The duration gate keeps a hypothetical
-    /// zero-duration `Skill_BuffSelfDuration` record in its historical
-    /// always-on treatment instead of folding it at uptime 0.
+    /// A zero-duration `Skill_BuffSelfDuration` record uses the always-on fold
+    /// rather than a zero-uptime timed fold.
     pub fn is_timed_record(skill: &Skill) -> bool {
         gd_model::skills::is_timed_self_buff(&skill.type_name) && skill.duration_seconds > 0.0
     }

@@ -1,9 +1,9 @@
 //! Product-level improve orchestration for GUI and other application clients.
 //!
-//! This is the typed owner of the existing M35 tradeoff workflow. It builds
-//! the search configuration, compiles selectors and locks, resolves physical
-//! sources, and postprocesses only completed fronts. Numerical semantics stay
-//! in gd-model, gd-evaluator, gd-survival, and gd-search.
+//! This is the typed owner of the baseline-relative tradeoff workflow. It
+//! builds the search configuration, compiles selectors and locks, resolves
+//! physical sources, and postprocesses only completed fronts. Numerical
+//! semantics stay in gd-model, gd-evaluator, gd-survival, and gd-search.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -107,7 +107,7 @@ pub struct ProductImproveRequest {
     pub context: SessionContext,
     pub policy: UserPolicy,
     pub only: Option<String>,
-    /// Existing M35 subsystem selection, carried through the product config.
+    /// Subsystem selection carried through the product config.
     pub improve_subsystems: Option<Vec<Subsystem>>,
     pub survival: gd_survival::SurvivalConfig,
     /// Selected encounter used for the plot and primary survival score.
@@ -191,7 +191,7 @@ pub struct ProductAlternative {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ProductTelemetry {
     pub phase: String,
-    /// Evaluations consumed by the bounded M35 search portfolio.
+    /// Evaluations consumed by the bounded search portfolio.
     pub search_evals: u64,
     /// All explicit candidate evaluator calls completed so far.
     pub total_evaluator_requests: u64,
@@ -292,7 +292,7 @@ pub struct ProductImproveResult {
     pub front: ImprovementFront,
     pub file: Option<gd_search::archive::ImprovementFile>,
     pub runs: Vec<gd_search::search::SearchOutcome>,
-    /// Reports from the existing M35 five-preference portfolio.
+    /// Chain reports from the five-preference portfolio.
     pub chains: Vec<gd_search::diverse::ChainOutcome>,
     pub telemetry: ProductTelemetry,
     pub assumptions: gd_session::SessionAssumptions,
@@ -335,7 +335,7 @@ impl ProductOperationHandle {
 }
 
 impl Application {
-    /// Run the existing M35 baseline-relative five-chain tradeoff portfolio.
+    /// Run the baseline-relative five-chain tradeoff portfolio.
     pub fn improve_product(&self, request: ProductImproveRequest) -> Result<ProductImproveResult> {
         let busy = Arc::clone(self.product_busy());
         if busy

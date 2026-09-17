@@ -10301,9 +10301,8 @@ fn explain(
     } = load_model(game_dir)?;
     let (build, spec_main, target, char_cfg) =
         parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions)?;
-    // Explain's pre-M29 ablation contract is nominal. Imported build specs
-    // remain valid inputs, but their seeds are not silently used by this
-    // nominal diagnostic.
+    // Explain uses nominal ablation evaluation. Imported build specs are
+    // valid inputs, but this diagnostic does not use their seeds for roll replay.
     let main_skill = gd_search::ablation::resolve_main_skill(&build, spec_main.as_deref());
     let mut ev = new_evaluator(&trees, &items, &vocab, &devotions);
     ev.data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());

@@ -24,8 +24,8 @@
 //! - **Attributes**: exhaustive enumeration of every legal distribution of
 //!   the attribute budget (109 points over physique/cunning/spirit = 6105
 //!   distributions at level 100), each evaluated exactly, with gear
-//!   requirements checked per distribution. A global optimum by
-//!   construction — it dominates the old 800-step attribute annealer.
+//!   requirements checked per distribution. Exhaustive evaluation finds the
+//!   best feasible attribute distribution for the supplied objective.
 //!
 //! Both allocators are deterministic given a seed (the only randomness is
 //! the seeded initial states) and are standalone components: harness
@@ -1172,9 +1172,8 @@ impl<'a> SkillAllocator<'a> {
     /// legal point-spending move exactly and apply the one with the best
     /// rank (preferring improving moves; the budget must be spent, so a
     /// rank-neutral or rank-losing move is applied only when nothing
-    /// improves — the least-harmful spend, and strictly better than the old
-    /// pipeline's priority-ordered dump). At most `MAX_FILL_STEPS`
-    /// evaluation rounds; the pipeline's `spend_remaining` covers the rest.
+    /// improves — the least-harmful spend). This uses at most `MAX_FILL_STEPS`
+    /// evaluation rounds. The pipeline's `spend_remaining` covers the rest.
     fn fill_to_budget(&self, build: &mut Build, evals: &mut u64, deadline: Option<Instant>) {
         const MAX_FILL_STEPS: usize = 40;
         let table = self.table();

@@ -2,7 +2,9 @@ use gd_evaluator::hashes::{PathLookup, devotions_components_with, path_value_wit
 use gd_model::build_spec::DevotionSet;
 use std::collections::HashMap;
 
-// Independent reference for the occurrence-tag contract before M39.
+// Independent reference for the occurrence-tag contract.
+// Recomputes every devotion-signature input directly from the build spec
+// and compares component values and the 64-bit hash with the evaluator.
 fn reference(lookup: PathLookup<'_>, devotions: &DevotionSet) -> Vec<u64> {
     let paths: Vec<&str> = if !devotions.stars.is_empty() {
         devotions.stars.iter().map(String::as_str).collect()

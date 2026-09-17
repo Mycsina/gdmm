@@ -615,12 +615,11 @@ impl Evaluator<'_> {
 // ---------------------------------------------------------------------------
 // Uptime-weighted proc-carried buff/debuff folds.
 //
-// A modeled trigger stream whose payload carries character stats
-// (+X% damage, +OA, attack speed) or enemy debuffs (-X% resist) no longer
-// contributes zero: the payload folds into the combat base weighted by the
-// §8.1 uptime of its authored window. The rotation path weights at ledger
-// uptimes; the static path weights at the documented default rates. Both
-// report provenance per term; nothing folds silently.
+// A modeled trigger stream can carry character stats (+X% damage, +OA,
+// attack speed) or enemy debuffs (-X% resist). Its payload contributes to
+// the combat base, weighted by the §8.1 uptime of its authored window.
+// The rotation path weights at ledger uptimes. The static path weights at
+// the documented default rates. Both report provenance per term.
 //
 // Dedupe-by-construction against the damage pipeline (the guard rail): the
 // payload pipeline (`proc_payload`/`proc_dot_dps`) consumes a proc's

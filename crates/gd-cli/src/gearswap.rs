@@ -174,7 +174,8 @@ pub(crate) struct SwapReport {
     slots: Vec<SlotReport>,
     best_pair: Option<PairReport>,
     /// Structured session assumptions for the baseline and comparison
-    /// contract. Optional for backward-readable reports produced before M29.
+    /// contract. Optional: report files without this field deserialize
+    /// to `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session_assumptions: Option<serde_json::Value>,
 }

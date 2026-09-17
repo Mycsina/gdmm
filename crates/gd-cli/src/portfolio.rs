@@ -1,7 +1,6 @@
-//! M30 production discover portfolio orchestration.
-//!
+//! Production discover portfolio orchestration.
 //! This module owns the discover operation's portfolio, checkpoints, and
-//! archive replay.  Numerical evaluation, feasibility, local search, and
+//! archive replay. Numerical evaluation, feasibility, local search, and
 //! archive admission remain owned by gd-search and the evaluator.
 
 use std::error::Error;

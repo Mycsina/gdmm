@@ -903,13 +903,12 @@ pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, Request
         });
     }
 
-    // Enforce main/offhand compatibility without materializing one row for
-    // every pair.  The old pairwise encoding was quadratic in the two weapon
-    // domains and made a real-data Layer-1 model millions of rows large.
-    // Aggregated rows are equivalent because the OffHand exact-one row means
-    // at most one offhand term can be selected.  Conditional same-kind
-    // weapons require both a same-kind choice and an active set grant; the
-    // two rows below encode those conditions separately.
+    // Enforce main/offhand compatibility without one row for every pair.
+    // Pairwise rows require quadratic space in the two weapon domains.
+    // Aggregated rows avoid that expansion. They are equivalent because the
+    // OffHand exact-one row permits at most one selected offhand term.
+    // Conditional same-kind weapons require both a same-kind choice and an
+    // active set grant. The two rows below encode those conditions separately.
     if let (Some(main), Some(off)) = (
         candidates.get(&Slot::MainHand),
         candidates.get(&Slot::OffHand),

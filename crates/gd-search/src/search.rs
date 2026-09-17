@@ -10808,9 +10808,8 @@ impl<'a> SearchEngine<'a> {
         slot_ups.sort_by_key(|s| s.slot as u8);
         self.runner_ups = slot_ups;
         *evals += eval_count.load(std::sync::atomic::Ordering::Relaxed);
-        // Per-slot augment/component optimization: independent given gear, so
-        // the 13 slots scan in parallel (the full-eval addon scan used to be
-        // the serial hot spot; see the profile note in pick_addon_best).
+        // Per-slot augment/component optimization is independent given gear,
+        // so the 13 slots scan in parallel.
         let addon_work_before = addon_stage.as_ref().map(|_| self.work_snapshot());
         let addon_start = addon_stage.as_ref().map(|_| Instant::now());
         let addon_evals = std::sync::atomic::AtomicU64::new(0);
@@ -11030,13 +11029,11 @@ impl<'a> SearchEngine<'a> {
                 .chain([None])
                 .collect()
         };
-        // The aug×comp grid scans as index-ordered chunks: one scratch
-        // candidate per chunk, local best per chunk, then a merge in task
-        // (i-major, j-minor) order. The merge reproduces the serial scan's
-        // first-strictly-better acceptance exactly, so the chosen addons are
-        // identical while the chunks fill the worker pool the outer
-        // per-slot round used to starve (the optimize-mode descent profile
-        // showed most workers asleep on the heaviest single-slot task).
+        // The aug×comp grid scans as index-ordered chunks, with one scratch
+        // candidate and one local best per chunk. The merge uses task order
+        // (i-major, j-minor) and preserves first-strictly-better acceptance.
+        // Chunking exposes parallel work within a heavy single-slot scan
+        // without changing the chosen addons.
         const ADDON_SCAN_CHUNK: usize = 64;
         use rayon::prelude::*;
         let mut tasks: Vec<(usize, std::ops::Range<usize>)> = Vec::new();

@@ -271,10 +271,9 @@ impl BuildConstraints {
             }
         }
 
-        // Active-skill limiter (DEPRECATED): the legacy count is the sum
-        // over the classes the old classifier mapped onto. Builds that spread
-        // points over many actives are unplayable rotations; require the
-        // count to stay in range.
+        // The deprecated active-skill limiter checks the sum over
+        // LEGACY_ACTIVE_CLASSES against the requested range. This limits
+        // the number of active skills the player must manage.
         if let Some((min_active, max_active)) = self.actives_range {
             let active_skills = metrics.legacy_active_count;
             if active_skills < min_active {

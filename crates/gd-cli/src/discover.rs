@@ -1,7 +1,8 @@
 //! The production discovery command (`gdmm discover`).
 //!
-//! This module owns command parsing and delegates the operation to the M30
-//! portfolio.  Developer funnel diagnostics remain under `gdmm dev funnel`.
+//! This module owns command parsing and delegates the operation to the
+//! skeleton-discovery portfolio in gd-search. Developer funnel diagnostics
+//! remain under `gdmm dev funnel`.
 //!
 //! Only filters the parsed data supports today are exposed: playstyle,
 //! pet exclusion, and mastery pair. Damage types are not on

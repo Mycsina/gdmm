@@ -1,8 +1,7 @@
 //! Scenario-based survival + circuit breakers.
 //!
-//! The old survival scalar (geometric mean of life/DA/armor×absorption) is
-//! replaced by an ensemble over six incoming-damage scenarios. Each scenario
-//! models an endgame encounter archetype: the attacker's OA/crit against the
+//! Survival evaluation uses an ensemble of six incoming-damage scenarios.
+//! Each scenario models an endgame encounter archetype: the attacker's OA/crit against the
 //! player's DA (hit chance), the attacker's attack rate, the expected
 //! incoming damage per second by type, the hit-size distribution (a
 //! normalized mixture), and the burst window percentile.
@@ -1326,9 +1325,8 @@ impl<'a> HealthSim<'a> {
         base.incoming
     }
 
-    /// The effective sustain: regen + leech. The old CC-fraction reduction
-    /// is gone with the CC model itself: sustain
-    /// runs at full rate in every scenario.
+    /// Effective sustain is regen plus leech, clamped to zero. It runs at
+    /// full rate in every scenario. Crowd control does not reduce sustain.
     fn sustain_eff(&self) -> f64 {
         (self.sustain.life_regen + self.sustain.leech_per_sec).max(0.0) as f64
     }

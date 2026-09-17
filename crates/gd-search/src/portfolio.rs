@@ -58,7 +58,7 @@ impl StartVariant {
     }
 }
 
-/// Stable local replicas used by the accepted M27 portfolio contract.
+/// Stable local replicas used by the discover portfolio contract.
 pub const LOCAL_SEEDS: [u64; 2] = [17, 41];
 
 /// Stable portfolio identity derived from the ordered declaration list.
