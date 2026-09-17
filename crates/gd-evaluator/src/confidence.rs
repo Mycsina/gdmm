@@ -1346,15 +1346,12 @@ fn build_confidence_components_prepared(
         "Evaluator-only magnitudes; never validated by an in-game capture.",
     ));
 
-    // The "crowd-control resist join"
-    // confidence component was REMOVED. The join it flagged is no longer
-    // computed — crowd control left the survival model entirely
-    // (opponent-dependent, not worth modeling), and with it the per-type
-    // CC-resist consumption, the OQ-CC-1 cross-bucket assumption, and this
-    // flag. Within-bucket additive stacking (GetTotalDefenseType
-    // 0x180107440) remains confirmed for the sheet fold;
-    // the six defensive*Type fields stay parsed and classified Supported,
-    // deliberately unused by survival math.
+    // Crowd-control resistance contributes to the character sheet, not
+    // survival math, because its effect depends on the opponent.
+    // GetTotalDefenseType (0x180107440) confirms within-bucket additive
+    // stacking for the sheet fold. The six defensive*Type fields are parsed
+    // and classified Supported, but do not contribute a survival confidence
+    // component.
 
     // Conversion: verified on the reference build.
     let has_conversion = !ev.gear_conversions(build, true).is_empty()
@@ -2037,9 +2034,4 @@ mod tests {
             );
         }
     }
-
-    // Note: the former `cc_resist_join_is_flagged_tentative_only_when_carried`
-    // test died with its subject. The component's only producer
-    // (`cc_resist_join_component`) is deleted, so its absence is enforced
-    // at compile time; the former call site documented the same invariant.
 }

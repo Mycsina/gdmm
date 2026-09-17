@@ -153,11 +153,11 @@ pub enum ButtonClass {
     NotButton,
 }
 
-/// Classes the deprecated `--actives` limiter counts. This is the sum the
-/// old `is_active_skill` classifier mapped onto (the "mapping table"): every
-/// previously-active family lands in one of these classes, so the deprecated
-/// flag keeps its meaning, extended only by the documented new-button
-/// families the old type list missed (see `button_class`).
+/// Classes the deprecated `--actives` limiter counts. These include toggles,
+/// held main skills, rotation, debuff, movement, reactive, and transformation
+/// buttons. [`button_class`] assigns each skill to exactly one class.
+/// All families recognized by `is_active_skill` contribute to this count,
+/// along with timed buffs, charged default-attack replacers, and summons.
 pub const LEGACY_ACTIVE_CLASSES: &[ButtonClass] = &[
     ButtonClass::Toggle,
     ButtonClass::HeldMain,
@@ -322,16 +322,15 @@ pub fn is_toggle_skill(type_name: &str) -> bool {
 /// | `Skill_Shapeshift` without both | Toggle | unbounded form (werewolf/wereraven: toggled once, held indefinitely) |
 /// | `Skill_BuffSelfToggled`, `Skill_BuffRadiusToggled`, `Skill_BuffAttackRadiusToggled` | Toggle | set-and-forget auras/stances/exclusives (reserve-eligible wrappers) |
 /// | `Skill_DispelMagic`, `Skill_BuffSelfImmobilize` | Reactive | emergency cleanse / Blade Barrier |
-/// | `Skill_WeaponPool_BasicAttack`, `Skill_WeaponPool_Default`, `Skill_WeaponPool_ChargedFinale`, `Skill_WeaponPool_ChargedScaling`, `Skill_AttackSpellBeam`, `Skill_AttackSpellDrain`, `SkillChanneled*`, `Skill_Channeler` | HeldMain | default-attack replacers (incl. Cadence/Savagery/Righteous Fervor, which the old `--actives` list missed) and held channels |
+/// | `Skill_WeaponPool_BasicAttack`, `Skill_WeaponPool_Default`, `Skill_WeaponPool_ChargedFinale`, `Skill_WeaponPool_ChargedScaling`, `Skill_AttackSpellBeam`, `Skill_AttackSpellDrain`, `SkillChanneled*`, `Skill_Channeler` | HeldMain | default-attack replacers (including Cadence, Savagery, and Righteous Fervor) and held channels |
 /// | pressable families + cooldown >= 15 s + defensive fields | Reactive | emergency cadence with defensive stats (Overguard, Arcaneshield, Mark of Torment, Ascension) |
 /// | pressable families + cooldown >= 6 s + debuff fields | Debuff | infrequent debuff (War Cry, Chilling Surge, Bone Chilling Cry) |
-/// | `Skill_Attack*` (rest), `Skill_TargetedSpawnPet`, `Skill_SpawnPet`, `Skill_BuffAttackRadiusDrop`, `Skill_BuffSelfDuration`, `Skill_BuffRadius`, `Skill_AttackSpell*` rest, `Skill_AttackWeapon` rest | Rotation | regular press-to-cast buttons (includes timed self-buffs and pet summons the old list missed) |
+/// | `Skill_Attack*` (rest), `Skill_TargetedSpawnPet`, `Skill_SpawnPet`, `Skill_BuffAttackRadiusDrop`, `Skill_BuffSelfDuration`, `Skill_BuffRadius`, `Skill_AttackSpell*` rest, `Skill_AttackWeapon` rest | Rotation | regular press-to-cast buttons, including timed self-buffs and pet summons |
 ///
-/// The last three rows are the old `is_active_skill` press-to-cast families
-/// refined by record fields; every previously-active family maps into
-/// `LEGACY_ACTIVE_CLASSES`, so the deprecated `--actives` count (the sum
-/// over those classes) preserves the old classifier's counts and only adds
-/// the documented new-button families above.
+/// Cooldown and payload fields refine the pressable families into Reactive,
+/// Debuff, and Rotation. The deprecated `--actives` limiter sums
+/// `LEGACY_ACTIVE_CLASSES`, including all families recognized by
+/// `is_active_skill` and the timed-buff, charged-replacer, and summon families.
 pub fn button_class(skill: &Skill) -> ButtonClass {
     let t = skill.type_name.as_str();
     if t.contains("Modifier")
@@ -397,8 +396,8 @@ pub fn button_class(skill: &Skill) -> ButtonClass {
     {
         return ButtonClass::HeldMain;
     }
-    // Pressable families (the old active press-to-cast set plus the timed
-    // buff and summon families the old type list missed).
+    // Pressable attack, timed-buff, and summon families. Cooldown and payload
+    // fields determine whether each button is reactive, a debuff, or rotation.
     if t.starts_with("Skill_Attack")
         || t == "Skill_Targeted"
         || t == "Skill_TargetedSpawnPet"
@@ -644,9 +643,7 @@ pub fn count_button_metrics_for(skills: &[&Skill], main: Option<(&Skill, f32)>) 
 }
 
 /// Number of allocated active skills for a build, under the deprecated
-/// `--actives` semantics: the sum over `LEGACY_ACTIVE_CLASSES` (every class
-/// the old `is_active_skill` families map onto, plus the documented
-/// new-button families added).
+/// `--actives` semantics: the sum over `LEGACY_ACTIVE_CLASSES`.
 pub fn count_active_skills(build: &crate::build_spec::Build, trees: &[ClassTree]) -> u16 {
     count_button_metrics(build, trees, None).legacy_active_count
 }

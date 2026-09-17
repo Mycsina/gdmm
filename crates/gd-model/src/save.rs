@@ -197,8 +197,8 @@ pub fn parse_save(data: &[u8]) -> Result<SaveCharacter, SaveError> {
     let hardcore = r.read_byte()? != 0;
     // Header version 2 (GDCX Header) adds an expansion bitset byte after
     // hardcore: bit 0 Ashes of Malmouth, bit 1 Forgotten Gods, bit 2 Fangs
-    // of Asterkarn (so 1 = AoM, 3 = AoM+FG, 7 = all three). Earlier readers
-    // called this "played"; it carries no parseable meaning for the build.
+    // of Asterkarn (so 1 = AoM, 3 = AoM+FG, 7 = all three). The parser
+    // consumes this metadata byte without adding it to the build.
     let expansion = if _file_magic_version >= 2 {
         r.read_byte()?
     } else {

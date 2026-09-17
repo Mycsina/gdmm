@@ -614,7 +614,7 @@ impl CacheStats {
     }
 }
 
-/// A stage of evaluator work measured by the optional M24 search telemetry.
+/// A stage of evaluator work measured by the optional search telemetry.
 /// The stages are intentionally separate because the static evaluator and
 /// rotation evaluator do not share the same score path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

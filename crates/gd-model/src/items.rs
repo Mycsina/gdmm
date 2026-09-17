@@ -1725,9 +1725,9 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 base_attack_speed: 0.0,
                 attack_speed_tag: None,
                 jitter: 0.0,
-                // Augments are level-gated in-game ("Requires Level X"); the
-                // requirement field was previously dropped. itemLevel remains
-                // in `level`; reqs[0] keeps the actual gating requirement.
+                // Augments are level-gated in-game ("Requires Level X").
+                // `level` stores itemLevel. reqs[0] stores the levelRequirement
+                // used for eligibility.
                 reqs: [float_last(rec, "levelRequirement") as u32, 0, 0, 0],
                 set: None,
                 armor: 0.0,

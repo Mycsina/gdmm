@@ -1499,7 +1499,7 @@ pub fn run_diverse_search_with_policy_and_chains(
 }
 
 /// Explicit-stop variant for application workers. The ordinary entry point
-/// above keeps its historical behavior and owns a fresh never-set signal.
+/// supplies a fresh stop signal that is never set.
 pub fn run_diverse_search_with_policy_and_chains_and_stop(
     base: &SearchConfig,
     ev: &Evaluator,

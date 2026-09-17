@@ -489,9 +489,9 @@ fn run_skeleton_search(
 }
 
 /// Execute one already-configured skeleton search with an owned evaluator.
-/// Keeping this narrow seam lets the parity test compare the historical
-/// direct evaluator factory with the runtime factory without changing the
-/// operation's search ownership or configuration.
+/// This seam lets the parity test compare the direct evaluator factory
+/// with the runtime factory. Both factories use the same search ownership
+/// and configuration.
 pub(crate) fn run_skeleton_search_with_evaluator(
     config: &FunnelConfig,
     evaluator: gd_evaluator::build::Evaluator<'_>,

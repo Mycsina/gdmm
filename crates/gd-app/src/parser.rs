@@ -594,11 +594,10 @@ pub fn parse_build_spec(
             .unwrap_or(false),
     )?;
 
-    // Character base attributes + invested attribute points only. The mastery
-    // attribute bonuses come from the training records' cumulative per-point
-    // arrays and are folded separately by the evaluator's `fold_skills`; adding
-    // them to the CharConfig here (as this code previously did) double-counted
-    // them against the sheet.
+    // Character base attributes plus invested attribute points only.
+    // The evaluator's `fold_skills` folds mastery attribute bonuses from the
+    // training records' cumulative per-point arrays. A fold into CharConfig
+    // here counts those bonuses twice.
     let char_cfg = CharConfig::from_allocations(100, attributes, mastery);
     if let Some(rolls_value) = spec.get("rolls") {
         let rolls = rolls_value

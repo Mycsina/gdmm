@@ -4636,7 +4636,7 @@ mod tests {
         );
     }
 
-    /// Detailed M24 telemetry must observe the search without changing its
+    /// Detailed telemetry must observe the search without changing its
     /// deterministic result.  An evaluation budget makes this comparison
     /// independent of wall-clock scheduling; both runs use one worker and
     /// the same ALNS seed.

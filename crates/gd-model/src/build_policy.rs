@@ -62,8 +62,8 @@ use crate::skills::{ClassTree, button_class};
 // ---------------------------------------------------------------------------
 
 /// The user-facing build policy: names and fragments, JSON-parseable.
-/// Every domain defaults to Free, so `UserPolicy::default` compiles to a
-/// policy identical to earlier behavior.
+/// Every domain defaults to Free, so `UserPolicy::default` imposes no
+/// additional policy restrictions.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct UserPolicy {
     #[serde(default)]
@@ -665,8 +665,9 @@ pub enum RotationPolicy {
     FrozenToBaseline,
 }
 
-/// The legacy gear-lock definition (formerly `gd-search::search::LockSpec`),
-/// absorbed into the policy. `gd-search` re-exports this type.
+/// Gear-lock definition for case-insensitive item-name fragments.
+/// The compiled gear policy enforces these locks. `gd-search` re-exports
+/// this type.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockSpec {
     /// Case-insensitive substring of the base item's name.
