@@ -203,6 +203,15 @@ Twelve alternating pairs measured medians 71.195 ms (main) and 70.902 ms (candid
 Current evidence: `evidence/m39/completed-search-comparison.md`, which supersedes `evidence/m39/fixed-search-budget-pilot.md` as the current measurement.
 No search speedup is established. The signature optimization stays unmerged pending a representative completed-workload profile.
 Its scope is `SEARCH_PERF EVIDENCE`. M38 remains the independent GUI task.
+The phase-3 prepared gear-bonus snapshot is implemented in this worktree: one snapshot per
+evaluation is shared across every skill query, replacing the per-query cache lookup.
+The owner-accepted 15-second improve workload completed 12 ABBA blocks (24 fresh runs) with
+byte-identical fronts; wall medians fell from 11.28/11.39 s (before, signature-only/main) to
+8.14 s (after). The restricted fixture shows identical deterministic work/results in both trees
+but a small warm-run wall regression (~0.069 → 0.100 s), which is unresolved evidence and the
+reason the patch is not merged. Focused gates: 202 evaluator lib tests, 2 integration,
+28 rotation/survival, 18 session, format clean. Current evidence:
+`evidence/m39/prepared-gear-bonus-snapshot.md`. No product/GUI gain claim is made.
 
 ## Installed data identity
 

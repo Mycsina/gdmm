@@ -116,6 +116,23 @@ Current evidence: `evidence/m39/completed-search-comparison.md`. Recommendation:
 The production diff between the worktrees is `b1fffbf` only (evaluator signature change plus its test and this evidence example).
 The telemetry identity test passes in both trees. The patch stays unmerged; next optimization requires a representative completed-workload profile.
 
+## Prepared gear-bonus snapshot (phase 3)
+
+Owner-approved phase-3 change resolves the gear-bonus snapshot once per evaluation and reuses it
+across every skill query, eliminating the per-query `BonusCache::get` hash/shard-lock/key walk.
+`PreparedGearBonuses<'e,'data>` borrows the exact evaluator+build, so no global or thread-local
+cache exists and no `Build` field was added. Public signatures unchanged; propagation crate-private.
+Ledger's temporary skill-only rebuilds prepare their own context (correctness preserved).
+Not covered: session/CLI one-off diagnostic queries (named in the report).
+Real-search ABBA (12 blocks, 24 fresh runs): wall medians 11.275 s (signature-only before),
+11.390 s (main before), 8.140 s (after); −26 %/−28.5 %; all 24 fronts byte-identical
+(hash `cf478c8ca3fa7169`, improvements 0, 42 baseline requests, ALNS dispatch).
+Restricted fixture (budget 128): identical deterministic outputs in all 12 runs, but warm-run
+wall medians regress ~+45 % (0.069 s → 0.100 s) — reported as measured, no fixed-work claim.
+Focused gates: gd-evaluator 202 lib + 2 integration, gd-rotation/gd-survival 28, gd-session 18,
+format clean, clippy no new errors. Evidence: `evidence/m39/prepared-gear-bonus-snapshot.md`.
+Recommendation: `WAITING_FOR_EVIDENCE` (fixture direction needs parent review before merge).
+
 ## Integration gates
 
 Run focused parity and cache tests during implementation.
