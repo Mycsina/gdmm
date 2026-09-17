@@ -187,6 +187,40 @@ evidence and acceptance limitation remain historical inputs; they must not be
 rewritten or discarded. The final unlocked import-to-plot acceptance now runs
 through the redesigned M38 workflow.
 
+## Parallel performance work
+
+M39 is active by owner direction at `tasks/M39-COHESION-PERFORMANCE.md`.
+It starts with measured signature allocation improvements, then profiles search before broader preparation and SIMD work.
+Owner redirection requires current-main versus candidate SEARCH measurements, not standalone build evaluation.
+Confidence support work is parked outside M39. This supersedes the requirement to unblock default portfolio confidence before performance work.
+The full-input `improve --single-objective` pilot reached the search route but failed in both versions with the same change-cost error.
+Four failed pilots produced no usable front or work counters. No search speedup or default GUI/portfolio gain is established.
+Historical failed-improve evidence: `evidence/m39/search-comparison.md`.
+Owner review then authorized an existing restricted fixture for search-engine evidence only, with no semantic gate bypass or fixture changes.
+The budget-8 pilot's 3,038-evaluation outcome counter did not indicate engine overshoot: the engine counter was 10, and neither version reached an ALNS iteration.
+The corrected comparison used requested budget 128 on the unchanged fixture and reached actual search: 41 ALNS iterations in both versions, with matching work counters, results, hashes, archive points, and provenance.
+Twelve alternating pairs measured medians 71.195 ms (main) and 70.902 ms (candidate); the 0.4% median difference is small relative to run variation.
+Current evidence: `evidence/m39/completed-search-comparison.md`, which supersedes `evidence/m39/fixed-search-budget-pilot.md` as the current measurement.
+No search speedup is established. The signature optimization stays unmerged pending a representative completed-workload profile.
+Its scope is `SEARCH_PERF EVIDENCE`. M38 remains the independent GUI task.
+The phase-3 prepared gear-bonus snapshot is implemented and committed at `13ba0db`; evidence at `79f0fb7`.
+The owner-accepted 15-second improve workload completed 12 ABBA blocks (24 fresh runs) with
+byte-identical fronts; wall medians fell from 11.28/11.39 s (before, signature-only/main) to
+8.14 s (after). The restricted fixture shows identical deterministic work/results in both trees
+but a small warm-run wall regression (~0.069 → 0.100 s), which is unresolved evidence and the
+reason the patch is not merged. Focused gates: 202 evaluator lib tests, 2 integration,
+28 rotation/survival, 18 session, format clean. Current evidence:
+`evidence/m39/prepared-gear-bonus-snapshot.md`. No product/GUI gain claim is made.
+The v2 review fixes resolve that report's fixture regression: fixture budget-128 medians
+0.0659 s corrected versus 0.0997 s original-prepared (0.0689 s main) with identical
+deterministic work in all 24 runs, and real-search medians 7.940 s corrected versus
+11.095 s main and 11.215 s signature-only with byte-identical fronts.
+Work-accounting correction: the CLI's 42 baseline evaluation requests are not total search
+work; only the restricted fixture provides fixed-work parity. One corrected-real-search batch
+used a stale binary from an example-only rebuild and is marked invalid in the evidence.
+Current v3 evidence: `evidence/m39/prepared-gear-bonus-snapshot-v2.md`
+(v3 section; v2/v1 retained below in the same file).
+
 ## Installed data identity
 
 The operational identity is Steam build `24825149` with data fingerprint

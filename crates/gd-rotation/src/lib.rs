@@ -1787,6 +1787,14 @@ fn combo_gate_delay(
 /// The build-wide reset chance sum: every allocated non-exclusive
 /// skill with `skillCooldownReduction >= 100` and a paired chance.
 fn reset_chance_total(ev: &Evaluator<'_>, build: &Build) -> f32 {
+    // Prepared-snapshot boundary: this is the only rotation site with a
+    // repeated gear-bonus query loop, so only it resolves one snapshot per
+    // call. Other rotation entry points (priority skill levels, energy,
+    // cadence) prepare their own snapshots per operation through the public
+    // evaluator wrappers — the whole rotation does not share one snapshot.
+    // A rotation-wide context would be a cross-crate rewrite outside M39's
+    // reviewed scope.
+    let prepared = ev.prepare_gear_bonuses(build);
     let r = &ev.refs;
     let mut reset_chance = 0.0f32;
     for (path, &pts) in &build.skills.points {
@@ -1799,7 +1807,7 @@ fn reset_chance_total(ev: &Evaluator<'_>, build: &Build) -> f32 {
         if s.exclusive {
             continue;
         }
-        let level = (pts + ev.gear_skill_bonus(build, &s.path)).min(s.ultimate);
+        let level = (pts + prepared.skill_bonus(&s.path)).min(s.ultimate);
         let mut chance = 0.0f32;
         let mut reduction = 0.0f32;
         for &(i, v) in ev.skill_at(s, level) {

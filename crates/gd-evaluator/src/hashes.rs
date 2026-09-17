@@ -352,23 +352,25 @@ pub fn gear_hash(gear: &GearChoice) -> u64 {
 /// the two representations as distinct inputs), sorted with an occurrence
 /// tag so duplicate selections never cancel in the hash.
 pub fn devotions_components_with(lookup: PathLookup<'_>, devotions: &DevotionSet) -> Vec<u64> {
-    let paths: Vec<&str> = if !devotions.stars.is_empty() {
-        devotions.stars.iter().map(String::as_str).collect()
+    let paths: &[String] = if !devotions.stars.is_empty() {
+        &devotions.stars
     } else {
-        devotions
-            .constellations
-            .iter()
-            .map(String::as_str)
-            .collect()
+        &devotions.constellations
     };
-    let mut entries: Vec<u64> = paths.iter().map(|p| path_value_with(lookup, p)).collect();
-    entries.sort_unstable();
-    let mut occ: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
-    let mut out = Vec::with_capacity(entries.len());
-    for p in entries {
-        let o = occ.entry(p).or_insert(0);
-        out.push(p ^ *o);
-        *o += 1;
+    // One allocation: values are collected, sorted, and then tagged in
+    // place. Sorted order makes duplicates adjacent, so each value's
+    // occurrence index is its position inside its run — no hash map.
+    let mut out: Vec<u64> = paths.iter().map(|p| path_value_with(lookup, p)).collect();
+    out.sort_unstable();
+    let mut run_start = 0usize;
+    for i in 1..=out.len() {
+        if i < out.len() && out[i] == out[run_start] {
+            continue;
+        }
+        for (occurrence, value) in out[run_start..i].iter_mut().enumerate() {
+            *value ^= occurrence as u64;
+        }
+        run_start = i;
     }
     out
 }

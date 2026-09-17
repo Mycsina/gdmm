@@ -940,10 +940,11 @@ pub struct EvalCache {
     work: Arc<WorkMeter>,
     timing_enabled: AtomicBool,
     timing: Arc<TimingCounters>,
-    /// score-path proc credit toggle: when false, `score_target_inner`
-    /// adds no closed-form trigger-stream credit and its scores are
-    /// bit-identical to the pre-credit pipeline. Atomic because workers
-    /// read it on every score call; set once at evaluator setup.
+    /// score-path proc credit toggle: when false, the fast score path
+    /// (`score_target_inner_prepared`) adds no closed-form trigger-stream
+    /// credit and its scores are bit-identical to the pre-credit pipeline.
+    /// Atomic because workers read it on every score call; set once at
+    /// evaluator setup.
     proc_credit: AtomicBool,
     fold: RwLock<FifoMap<FoldKey, FoldEntry>>,
     score: RwLock<FifoMap<ScoreKey, ScoreEntry>>,
