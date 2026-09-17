@@ -233,6 +233,13 @@ Serial gates passed: app 15 tests, model policy 75 tests, CLI policy 9 tests, an
 Format, diff, and focused release Clippy checks passed with existing warnings.
 The M39 brief records the failing-before/passing-after evidence and exact scope.
 M38 GUI wiring and live acceptance remain separate. Its dirty worktree is untouched.
+Independent review rejected `7bd479d` for alias and broad-selector lock loss.
+Correction `c044e4d` supersedes its merge recommendation and awaits independent review.
+It preserves case-insensitive explicit restrictions, rejects unknown or differing duplicate slot aliases, and fixes configured-class ordering for mastery pins.
+Serial release gates passed: app 21 tests, model policy 75, and overlapping CLI groups of 9, 10, and 4.
+Check, format, diff, and focused Clippy passed with existing warnings.
+CLI composition remains unchanged. Its granular base overwrite is a separate disclosed issue in the M39 brief.
+Speed acceptance applies to M39 performance changes, not this policy correction. Integration and live GUI gates remain required.
 
 ## Installed data identity
 

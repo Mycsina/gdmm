@@ -204,6 +204,42 @@ No speed claim follows from this policy correction.
 GUI-side selector/lock wiring and live acceptance remain with M38. This branch does not inspect or alter its dirty worktree.
 Recommendation: `MERGE` for integration review, not a claim of completed GUI acceptance. No merge or push occurred.
 
+## Policy review correction
+
+Independent review rejected `7bd479d` for two remaining lock-preservation defects.
+This supersedes its merge recommendation, not its recorded test outcomes.
+Correction commit `c044e4d` remains on `perf/m39-gui-policy` for independent review.
+Scope remains `POLICY + INTERACTION`. The speed acceptance gates apply to performance work, not this policy correction.
+
+The app now resolves gear-policy keys with the compiler's case-insensitive slot matching.
+Unknown names fail closed. Identical alias DTOs coalesce, and differing alias DTOs fail closed.
+The compiler currently accumulates affix freezes but can overwrite base constraints between aliases.
+The app therefore rejects differing aliases instead of guessing which constraint wins. Compiler semantics remain unchanged.
+This also rejects compatible but nonidentical aliases. Callers must provide one combined policy per canonical slot.
+
+Both broad and granular selectors now preserve explicit slot restrictions.
+Before replacing a preset base state, composition retains its implied affix and relic freezes as explicit part restrictions.
+The app orders compiler trees by the configured baseline classes, preserving unequal mastery ranks under reversed class order.
+No compiler, evaluator, search, schema, or GUI files changed.
+The invariant and semantic dispositions in the preceding section still apply.
+
+Three new tests failed before correction: mixed-case whole-slot locks, broad whole-slot locks, and reversed-class mastery ranks.
+Six new tests now cover those cases plus part freezes, required items, unknown names, duplicate aliases, restricted equivalence, and DTO round trips.
+Serial release gates passed: app 21 tests, including 14 selector tests, model policy 75 tests, and CLI groups of 9, 10, and 4 tests.
+The CLI groups overlap. App doc tests: zero. Release app check, format, diff, and focused all-target Clippy passed.
+Clippy reported existing warnings, with none in the new code.
+
+CLI composition remains unchanged and is not fully equivalent to app composition.
+Its broad path rejects explicit gear policy when gear is unselected, whereas the app intersects explicit restrictions with the selector preset.
+Its granular path at `main.rs:5193-5209` can overwrite an explicit whole-slot freeze with `BaseFrozen` when add-ons are selected.
+This is a remaining CLI issue, not a compiler rule or a behavior to copy into the GUI adapter.
+The owner requested inspection and disclosure as an alternative to changing CLI behavior in this patch.
+No complete CLI/app equivalence claim is made.
+
+The branch requires independent review and the existing integration gates. No merge or push occurred.
+Live GUI acceptance and dirty M38 wiring remain outside this branch. No owner evidence was inferred.
+Recommendation: `WAITING_FOR_EVIDENCE` from independent review before integration.
+
 ## Integration gates
 
 Run focused parity and cache tests during implementation.
