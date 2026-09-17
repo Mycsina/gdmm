@@ -240,6 +240,32 @@ The branch requires independent review and the existing integration gates. No me
 Live GUI acceptance and dirty M38 wiring remain outside this branch. No owner evidence was inferred.
 Recommendation: `WAITING_FOR_EVIDENCE` from independent review before integration.
 
+## Owned-source single-resolution correction
+
+Owner review approved moving all physical inventory source reads into the
+application worker (`INTERACTION + CONFIDENCE`, provenance only). Before this
+correction, GUI request construction read the envelope and path-based sources,
+and the worker reread them; a caller could not verify which of the two reads
+produced the reported fingerprints. The correction resolves sources exactly
+once per operation, derives `ProductAssumptions.source_fingerprints`, candidate
+provenance, `file.source`, and `product.source` from that one snapshot, and
+retains the original character-import metadata verbatim under `source.character`.
+Serialized build/result/front schemas are unchanged. `OwnedSources` gains an
+application-only, `#[serde(skip)]` `envelope_path` field; inline `envelope`
+remains available and is rejected explicitly when combined with `envelope_path`.
+The GUI no longer reads or parses any source during request construction.
+
+Focused serial gates on this branch passed: `gd-app` 27 tests and `gd-gui` 13
+tests (release, `--test-threads=1`), plus doc tests (0), `cargo fmt --all
+--check`, `git diff --check`, and release Clippy with no new app or GUI
+warnings. New coverage proves one byte read per unique source (with a second
+read forced to return changed content), zero source I/O during GUI request
+construction on all-nonexistent paths, stale caller fingerprint rejection,
+explicit envelope/envelope_path conflict before any I/O, fail-closed errors for
+missing/invalid path-based sources, a real fixture save hashed once, worker
+error surfacing with released busy state, and inventory-report counts derived
+from the merged snapshot. Implementation commit: `1242240`.
+
 ## Integration gates
 
 Run focused parity and cache tests during implementation.
