@@ -3832,7 +3832,7 @@ impl<'a> SearchEngine<'a> {
         let cfg = self.char_config(build);
         // The build's own main-skill selection wins (random_init plants it);
         // the configured skill is the fallback. This mirrors the fast path's
-        // `score_target_inner` resolution.
+        // `score_target_inner_prepared` resolution.
         let main_skill = build
             .main_skill
             .as_deref()

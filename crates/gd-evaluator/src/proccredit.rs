@@ -2,11 +2,12 @@
 //!
 //! The fold path (`evaluate_targets_fold`) schedules every modeled proc
 //! through `static_trigger_stream` and pays `compute_hit` per damage-bearing
-//! payload. The search score path (`score_target_inner`) cannot afford that
-//! per candidate, so it credits proc-heavy engines with a closed form: the
-//! same renewal trigger rate (§8.1), driven off the main skill's isolated
-//! rate for attack triggers and the documented encounter assumptions for
-//! defensive families — the exact provenance of `static_term`.
+//! payload. The search score path (`score_target_inner_prepared`) cannot
+//! afford that per candidate, so it credits proc-heavy engines with a
+//! closed form: the same renewal trigger rate (§8.1), driven off the main
+//! skill's isolated rate for attack triggers and the documented encounter
+//! assumptions for defensive families — the exact provenance of
+//! `static_term`.
 //!
 //! Per-evaluation cost is bounded by a per-build immutable
 //! [`ProcCreditPlan`]: trigger kind, chance, icd, pooled payload magnitudes,
@@ -100,6 +101,12 @@ impl ProcCreditPlan {
     /// plus item-granted auto-cast procs) through the shared `proc_inputs`
     /// pooling. Pure buff/debuff payloads and unsupported triggers stay out.
     pub fn build(ev: &Evaluator<'_>, build: &Build) -> Self {
+        Self::build_prepared(&ev.prepare_gear_bonuses(build))
+    }
+
+    fn build_prepared(prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>) -> Self {
+        let ev = prepared.evaluator();
+        let build = prepared.build();
         let mut terms: Vec<ProcCreditTerm> = Vec::new();
         let mut push_term = |proc: &ProcSkill| {
             if !creditable(proc.trigger) || !proc.has_damage {
@@ -174,7 +181,7 @@ impl ProcCreditPlan {
         }
         Self {
             terms,
-            player_wide_bonus: ev.player_wide_skill_bonus(build).bonus,
+            player_wide_bonus: ev.player_wide_skill_bonus_prepared(prepared).bonus,
         }
     }
 
@@ -198,6 +205,25 @@ thread_local! {
 /// differ per move, so misses are the expected cadence during a search; the
 /// allocator's re-rank passes hit).
 pub fn cached_plan(ev: &Evaluator<'_>, build: &Build, build_hash: u64) -> Arc<ProcCreditPlan> {
+    cached_plan_or(ev, build_hash, || ProcCreditPlan::build(ev, build))
+}
+
+/// Reuse the caller's snapshot only on a plan miss; the memo stores no
+/// prepared context and retains its existing identity and replacement rules.
+pub(crate) fn cached_plan_prepared(
+    prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
+    build_hash: u64,
+) -> Arc<ProcCreditPlan> {
+    cached_plan_or(prepared.evaluator(), build_hash, || {
+        ProcCreditPlan::build_prepared(prepared)
+    })
+}
+
+fn cached_plan_or(
+    ev: &Evaluator<'_>,
+    build_hash: u64,
+    build_plan: impl FnOnce() -> ProcCreditPlan,
+) -> Arc<ProcCreditPlan> {
     let key = (
         std::ptr::from_ref(ev.items) as usize,
         std::ptr::from_ref(ev.vocab) as usize,
@@ -210,7 +236,7 @@ pub fn cached_plan(ev: &Evaluator<'_>, build: &Build, build_hash: u64) -> Arc<Pr
         {
             return plan.clone();
         }
-        let plan = Arc::new(ProcCreditPlan::build(ev, build));
+        let plan = Arc::new(build_plan());
         *memo = Some((key, plan.clone()));
         plan
     })

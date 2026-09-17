@@ -3333,6 +3333,9 @@ impl<'a> Evaluator<'a> {
         skill_scratch: &mut Vec<f32>,
     ) -> Vec<BuildResult> {
         self.cache.record_fast_evaluator_request();
+        if targets.is_empty() {
+            return Vec::new();
+        }
         if !self.cache.is_enabled() {
             let prepared = self.prepare_gear_bonuses(build);
             let plan_hash = self.proc_credit_plan_hash(build);
@@ -3561,7 +3564,7 @@ impl<'a> Evaluator<'a> {
         // bit-for-bit. Reported APPROXIMATE by construction; no report rows,
         // no leech terms, and payload windows stay fold-path-only.
         if self.cache.proc_credit_enabled() && plan_hash != 0 {
-            let plan = crate::proccredit::cached_plan(self, build, plan_hash);
+            let plan = crate::proccredit::cached_plan_prepared(prepared, plan_hash);
             dps += crate::proccredit::proc_credit_dps(
                 self,
                 &plan,
@@ -3694,6 +3697,9 @@ impl<'a> Evaluator<'a> {
         cfg: &CharConfig,
     ) -> Vec<BuildResult> {
         self.cache.record_full_evaluator_request();
+        if targets.is_empty() {
+            return Vec::new();
+        }
         if !self.cache.is_enabled() {
             let prepared = self.prepare_gear_bonuses(build);
             return self.evaluate_targets_fold_prepared(&prepared, main_skill, targets, cfg);
@@ -8189,7 +8195,6 @@ mod tests {
             "repeated prepared queries pay zero cache gets"
         );
         assert_eq!(resolves4, resolves3, "and zero re-resolves");
-        let (gets5, _) = ev.bonus_cache.counters();
         let mut variants = Vec::new();
         for layer in 0..7 {
             let mut changed = build.clone();
@@ -8241,27 +8246,31 @@ mod tests {
         // Other candidates can replace cache shards but never this snapshot.
         assert_eq!(prepared.skill_bonus(skill), 16);
         assert_eq!(ev.prepare_gear_bonuses(&variants[6]).skill_bonus(skill), 16);
-        // Suffix mutation on the same slot must invalidate the snapshot even
-        // when a hash collision maps both builds to the same shard: the key
-        // walk decides, not the hash.
+        // This suffix state has not been queried. Even with no matching
+        // affix record (unchanged value), its first query must resolve.
         let mut suffix = build.clone();
         suffix.gear.suffix.insert(
             Slot::Head,
             "records/items/affix/test_suffix.dbr".to_string(),
         );
-        let (gets3, resolves3) = ev.bonus_cache.counters();
         let before = ev.gear_skill_bonus(&build, skill);
+        let (gets3, resolves3) = ev.bonus_cache.counters();
         assert_eq!(ev.gear_skill_bonus(&suffix, skill), before);
         let (gets4, resolves4) = ev.bonus_cache.counters();
-        assert_eq!(gets4 - gets3, 2, "both queries paid one get each");
-        assert!(resolves4 >= resolves3, "state recorded");
+        assert_eq!(gets4 - gets3, 1, "suffix query paid one get");
+        assert_eq!(
+            resolves4 - resolves3,
+            1,
+            "the mutated build resolved a fresh snapshot"
+        );
     }
 
-    /// Deterministic same-shard eviction proof: brute-force a suffix path
-    /// that collides into the base build's shard, then show the two builds
-    /// alternate snapshots without stale reuse and the values stay exact.
+    /// Deterministic same-shard eviction proof: force a prefix variant into
+    /// the base build's shard via the test-only shard helper. The bounded
+    /// scan verified a collision on this run; that is not a portable
+    /// pigeonhole guarantee, and the expect message reports it honestly.
     #[test]
-    fn suffix_mutation_same_shard_collision_keeps_exact_values() {
+    fn same_shard_prefix_collision_alternates_snapshots_exactly() {
         let mut vocab = StatVocab::new();
         vocab.intern("characterLife");
         let sets = HashMap::new();
@@ -8283,7 +8292,9 @@ mod tests {
         let mut base = Build::default();
         base.gear.items.insert(Slot::Head, "head".to_string());
         let shard_of = |b: &Build| (crate::gearbonus::test_shard_of(b) as usize) & 15;
-        // Find a variant landing in the same shard as the base build.
+        // Find a variant landing in the same shard as the base build. The
+        // scan is bounded; if it finds no collision this run, the test
+        // reports that honestly instead of asserting a guaranteed cover.
         let mut twin = None;
         'outer: for n in 0..64u32 {
             let mut candidate = base.clone();
@@ -8296,34 +8307,68 @@ mod tests {
                 break 'outer;
             }
         }
-        let (n, twin) = twin.expect("64 candidates must cover 16 shards");
+        let (_, twin) = twin.expect("no same-shard collision found in 64 candidates this run");
         assert_eq!(shard_of(&twin), shard_of(&base), "forced same-shard pair");
-        // Alternate the two builds; each transition must resolve its own
-        // snapshot (no stale reuse) and keep exact values.
-        let mut base_resolves = 0u64;
+        // Cold base query first: it resolves the base snapshot and caches it.
+        let (g0, r0) = ev.bonus_cache.counters();
+        assert_eq!(ev.gear_skill_bonus(&base, skill), 1);
+        let (g1, r1) = ev.bonus_cache.counters();
+        assert_eq!(g1 - g0, 1);
+        assert_eq!(r1 - r0, 1, "cold base query resolves exactly once");
+        // Hold one prepared context across every eviction of the shared
+        // shard: other candidates may replace the cache slot, but the
+        // context's Arc snapshot keeps its exact resolved sources. This
+        // prepare hits the warm cache (no new resolve).
+        let held = ev.prepare_gear_bonuses(&base);
+        assert_eq!(held.skill_bonus(skill), 1);
+        let (_, warm_resolves) = ev.bonus_cache.counters();
+        assert_eq!(warm_resolves, r1, "held prepare adds no resolve");
+        // Alternate the two builds. Each twin query must evict the base
+        // snapshot (same shard, exact key walk) and resolve freshly; the
+        // next prepare must re-cache the base snapshot freshly (the twin
+        // evicted it), and the following base query must then be a hit.
         let mut twin_resolves = 0u64;
         for round in 0..6 {
-            let (g0, r0) = ev.bonus_cache.counters();
-            assert_eq!(ev.gear_skill_bonus(&base, skill), 1);
-            let (g1, r1) = ev.bonus_cache.counters();
-            assert_eq!(g1 - g0, 1);
-            base_resolves += r1 - r0;
-            let (g2, r2) = ev.bonus_cache.counters();
+            let (ga, ra) = ev.bonus_cache.counters();
             assert_eq!(ev.gear_skill_bonus(&twin, skill), 2);
-            let (g3, r3) = ev.bonus_cache.counters();
-            assert_eq!(g3 - g2, 1);
-            twin_resolves += r3 - r2;
-            assert_eq!(
-                base_resolves,
-                round as u64 + 1,
-                "base re-resolved each round"
-            );
+            let (gb, rb) = ev.bonus_cache.counters();
+            assert_eq!(gb - ga, 1, "twin query pays one get");
+            assert_eq!(rb - ra, 1, "twin resolves freshly over the base snapshot");
+            twin_resolves += rb - ra;
             assert_eq!(
                 twin_resolves,
                 round as u64 + 1,
                 "twin re-resolved each round (same shard, exact key walk)"
             );
+            // The held context must survive the eviction with unchanged
+            // values, and a fresh prepare must re-resolve (the twin evicted
+            // the base snapshot) and agree with the held values.
+            assert_eq!(held.skill_bonus(skill), 1, "held context survives eviction");
+            let (gc, rc) = ev.bonus_cache.counters();
+            let fresh = ev.prepare_gear_bonuses(&base);
+            let (gd, rd) = ev.bonus_cache.counters();
+            assert_eq!(gd - gc, 1, "fresh prepare pays one get");
+            assert_eq!(rd - rc, 1, "evicted base snapshot is re-resolved");
+            assert_eq!(
+                held.skill_bonus(skill),
+                fresh.skill_bonus(skill),
+                "stale context equals fresh values after evictions"
+            );
+            // The fresh prepare re-cached the base snapshot, so a plain base
+            // query must now hit without a new resolve.
+            let (ge, re) = ev.bonus_cache.counters();
+            assert_eq!(ev.gear_skill_bonus(&base, skill), 1);
+            let (gf, rf) = ev.bonus_cache.counters();
+            assert_eq!(gf - ge, 1, "base query pays one get");
+            assert_eq!(rf - re, 0, "re-cached base snapshot hits without resolve");
         }
+        // The final prepare re-cached the base snapshot; one more twin
+        // query must resolve again, closing the alternation proof.
+        let (ge, re) = ev.bonus_cache.counters();
+        assert_eq!(ev.gear_skill_bonus(&twin, skill), 2);
+        let (gf, rf) = ev.bonus_cache.counters();
+        assert_eq!(gf - ge, 1);
+        assert_eq!(rf - re, 1, "final twin query resolved freshly");
     }
 
     #[test]

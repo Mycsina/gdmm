@@ -2947,6 +2947,122 @@ mod tests {
         );
     }
 
+    /// Each entry has its own evaluator and counters; parallel tests cannot
+    /// affect these deltas. Preparation is measured at the public boundary.
+    #[test]
+    fn prepared_snapshot_entry_points_skip_hits_and_empty_work() {
+        let (vocab, trees, items, build) = fixture();
+        let cfg = CharConfig::default();
+        let target = target0();
+        let path = "records/skills/main.dbr";
+
+        for mode in 0..3 {
+            crate::proccredit::clear_thread_memo();
+            let ev = evaluator(&trees, &vocab, &items);
+            let base = vec![0.0; vocab.len()];
+            let mut scratch = Vec::new();
+            let before = ev.bonus_cache.counters();
+            let mut score = || match mode {
+                0 => ev.score_target(&base, &[], &build, &target, &[]),
+                1 => ev.score_target_with_sets(&base, &[], &build, &target, &[], &mut scratch),
+                _ => ev
+                    .score_targets_with_sets(
+                        &base,
+                        &[],
+                        &build,
+                        std::slice::from_ref(&target),
+                        &[],
+                        &mut scratch,
+                    )
+                    .remove(0),
+            };
+            let first = score();
+            let cold = ev.bonus_cache.counters();
+            assert_eq!((cold.0 - before.0, cold.1 - before.1), (1, 1));
+            let second = score();
+            assert_eq!(
+                ev.bonus_cache.counters(),
+                cold,
+                "score hit must not prepare"
+            );
+            assert_eq!(first.dps.to_bits(), second.dps.to_bits());
+            assert_eq!(ev.cache.stats().score_hits, 1);
+        }
+
+        let ev = evaluator(&trees, &vocab, &items);
+        let before = ev.bonus_cache.counters();
+        let first = ev.evaluate_target(&build, Some(path), &target, &cfg);
+        let cold = ev.bonus_cache.counters();
+        assert_eq!((cold.0 - before.0, cold.1 - before.1), (1, 1));
+        let second = ev.evaluate_target(&build, Some(path), &target, &cfg);
+        assert_eq!(
+            ev.bonus_cache.counters(),
+            cold,
+            "full-evaluation hit must not prepare"
+        );
+        assert_eq!(first.dps.to_bits(), second.dps.to_bits());
+        assert_eq!(ev.cache.stats().fold_hits, 1);
+
+        let ev = evaluator(&trees, &vocab, &items);
+        let first =
+            build_ledger_cached(&ev, &build, path, &target, &[], true, &cfg).expect("cold ledger");
+        let cold = ev.bonus_cache.counters();
+        assert!(cold.0 > 0, "cold ledger exercises snapshot queries");
+        let second =
+            build_ledger_cached(&ev, &build, path, &target, &[], true, &cfg).expect("warm ledger");
+        assert_eq!(
+            ev.bonus_cache.counters(),
+            cold,
+            "ledger hit must not prepare"
+        );
+        assert_eq!(first.dps.to_bits(), second.dps.to_bits());
+        assert_eq!(ev.cache.stats().ledger_hits, 1);
+
+        for enabled in [false, true] {
+            let mut ev = evaluator(&trees, &vocab, &items);
+            if !enabled {
+                ev.cache.disable();
+            }
+            let base = vec![0.0; vocab.len()];
+            let mut scratch = Vec::new();
+            assert!(
+                ev.score_targets_with_sets(&base, &[], &build, &[], &[], &mut scratch)
+                    .is_empty()
+            );
+            assert!(
+                ev.evaluate_targets(&build, Some(path), &[], &cfg)
+                    .is_empty()
+            );
+            assert_eq!(
+                ev.bonus_cache.counters(),
+                (0, 0),
+                "empty targets never prepare"
+            );
+        }
+
+        let ev = evaluator(&trees, &vocab, &items);
+        assert_eq!(
+            ev.refs.mana_limit_reserve,
+            u16::MAX,
+            "fixture lacks reserve field"
+        );
+        assert_eq!(
+            ev.refs.cooldown_charges,
+            u16::MAX,
+            "fixture lacks charge field"
+        );
+        assert_eq!(ev.toggle_reserved(&build, &[]), 0.0);
+        assert_eq!(
+            ev.dependency_charge_bonus(&build, ev.find_skill(path).unwrap()),
+            0.0
+        );
+        assert_eq!(
+            ev.bonus_cache.counters(),
+            (0, 0),
+            "missing-field exits never prepare"
+        );
+    }
+
     /// ledger cache: identical (build, skill, target) requests hit; a
     /// skill-state or gear-state change misses.
     #[test]
