@@ -125,12 +125,17 @@ cache exists and no `Build` field was added. Public signatures unchanged; propag
 Ledger's temporary skill-only rebuilds prepare their own context (correctness preserved).
 Not covered: session/CLI one-off diagnostic queries (named in the report).
 Real-search ABBA (12 blocks, 24 fresh runs): wall medians 11.275 s (signature-only before),
-11.390 s (main before), 8.140 s (after); −26 %/−28.5 %; all 24 fronts byte-identical
+11.390 s (main before), 8.140 s (after); −27.8 %/−28.5 %; all 24 fronts byte-identical
 (hash `cf478c8ca3fa7169`, improvements 0, 42 baseline requests, ALNS dispatch).
 Restricted fixture (budget 128): identical deterministic outputs in all 12 runs, but warm-run
-wall medians regress ~+45 % (0.069 s → 0.100 s) — reported as measured, no fixed-work claim.
-Focused gates: gd-evaluator 202 lib + 2 integration, gd-rotation/gd-survival 28, gd-session 18,
-format clean, clippy no new errors. Evidence: `evidence/m39/prepared-gear-bonus-snapshot.md`.
+wall medians regress ~+45 % (0.069 s → 0.100 s); a clean `ef94150` isolation worktree reproduces
+the before-timing, so the cause is the prepared snapshot on this synthetic instance, not drift.
+Focused gates: gd-evaluator 202 lib + 2 integration, gd-rotation/gd-survival 39/28, gd-session 18,
+gd-app 10, gd-cli 223 + integration, format clean, clippy no new errors.
+Pre-existing failure (both trees, untouched by this diff): 2 `addon_search` wall-clock tests fail
+under full-suite parallel load and pass standalone; at `--test-threads=4` all 346 tests pass
+(0 failed), confirming CPU contention as the mechanism — not a semantic change.
+Evidence: `evidence/m39/prepared-gear-bonus-snapshot.md`.
 Recommendation: `WAITING_FOR_EVIDENCE` (fixture direction needs parent review before merge).
 
 ## Integration gates

@@ -67,7 +67,7 @@ gd-cli --game-dir "$GD" improve <abs>/target/m39-workflow/nominal.json \
 All 24 front files byte-identical (`b20579f2…`): `improvements: 0`,
 `baseline evaluation requests 42`, `dispatch Some("alns")`, build hash `cf478c8ca3fa7169`,
 DPS 142636.891, survival 300.000 — identical work/results/telemetry in every run.
-Workload gain is **−2.95 s median (−26 %) vs the signature-only binary and −3.25 s (−28.5 %) vs main**.
+Workload gain is **−3.135 s median (−27.8 %) vs the signature-only binary and −3.250 s (−28.5 %) vs main**.
 Prior evidence holds: the signature-only patch alone showed no significant gain; the combination
 (signature + prepared snapshot) does.
 
@@ -81,18 +81,24 @@ outcome evals 21,297, 41 ALNS iterations, accepted 2/rejected 39, restarts 1, al
 counters, build hash `15674056069988864410`, and archive point identical. Determinism holds.
 
 Timing direction on this fixture is **regression**: cohesion warm runs ~0.100 s vs baseline
-~0.069 s (+45 %). This is reported as measured; no fixed-work speedup is claimed on this fixture.
-The 128-eval budget request is **not** a strict cap here (outcome 21,297; engine gate 130) — the
-engine gates at its own counter, the fixture is tiny, and every extra evaluation is budgeted by
-the same deterministic trajectory. Raw logs, `.time`, and `.front.json` are preserved
-(24 real + 12 restricted runs, none unlinked).
+~0.069 s (+45 %). Isolation confirmed the cause: a clean `ef94150` worktree (signature-only,
+no prepared snapshot) measured the same ~0.070 s medians as the baseline build, while the
+prepared-snapshot candidate measured ~0.100 s in the same session (12 fresh alternating runs;
+stable output SHA `aa97030c…` identical across all 12, all counts/results identical).
+The regression is therefore attributable to the prepared-snapshot change on this synthetic
+instance, not to machine drift. This is reported as measured; no fixed-work speedup is claimed
+on this fixture. The 128-eval budget request is **not** a strict cap here (outcome 21,297;
+engine gate 130) — the engine gates at its own counter, the fixture is tiny, and every extra
+evaluation follows the same deterministic trajectory. Raw logs, `.time`, and `.front.json` are
+preserved (24 real + 24 restricted runs, none unlinked).
 
 ## Disposition
 
 - No hash, filler/confidence/rotation, ordering, or serialized-identity changes; patch is pure
   reuse of an already-immutable snapshot, so `INV-EVAL-01` numbers are unchanged by construction
   and confirmed by the byte-identical fronts and identical fixture work/results.
-- First timing pair was 11.67 s → 8.37 s; the 12-block ABBA confirms it is reproducible.
+- First timing pair was 11.67 s → 8.37 s; the 12-block ABBA confirms it is reproducible
+  (−3.135 s / −27.8 % vs signature-only; −3.250 s / −28.5 % vs main).
 - The restricted-fixture warm-run slowdown is unexplained (a ~31 ms absolute difference, small
   in absolute terms; the fixture is synthetic and the real workload moved in the opposite
   direction). No product/GUI gain claim is made from it.
