@@ -1,6 +1,7 @@
 # Prepared gear-bonus snapshot: real-search gain, restricted-fixture regression
 
-Status: implementation complete; `WAITING_FOR_EVIDENCE` on the fixture direction pending parent review.
+Status: superseded by `evidence/m39/prepared-gear-bonus-snapshot-v2.md` (review fixes, lazy
+prepare, fixture regression resolved). This report remains for its original measurements.
 Scope: `SEARCH_PERF EVIDENCE`. No `EVALUATION`, `RANKING`, `LEGALITY`, `POLICY`, `PERSISTENCE`, or `MODEL` impact.
 
 ## Change

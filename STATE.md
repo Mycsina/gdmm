@@ -211,6 +211,14 @@ but a small warm-run wall regression (~0.069 → 0.100 s), which is unresolved e
 reason the patch is not merged. Focused gates: 202 evaluator lib tests, 2 integration,
 28 rotation/survival, 18 session, format clean. Current evidence:
 `evidence/m39/prepared-gear-bonus-snapshot.md`. No product/GUI gain claim is made.
+The v2 review fixes resolve that report's fixture regression: fixture budget-128 medians
+0.0659 s corrected versus 0.0997 s original-prepared (0.0689 s main) with identical
+deterministic work in all 24 runs, and real-search medians 7.940 s corrected versus
+11.095 s main and 11.215 s signature-only with byte-identical fronts.
+Work-accounting correction: the CLI's 42 baseline evaluation requests are not total search
+work; only the restricted fixture provides fixed-work parity. One corrected-real-search batch
+used a stale binary from an example-only rebuild and is marked invalid in the evidence.
+Current v2 evidence: `evidence/m39/prepared-gear-bonus-snapshot-v2.md`.
 
 ## Installed data identity
 

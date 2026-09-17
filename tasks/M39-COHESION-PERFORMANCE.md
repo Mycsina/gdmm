@@ -116,12 +116,33 @@ Current evidence: `evidence/m39/completed-search-comparison.md`. Recommendation:
 The production diff between the worktrees is `b1fffbf` only (evaluator signature change plus its test and this evidence example).
 The telemetry identity test passes in both trees. The patch stays unmerged; next optimization requires a representative completed-workload profile.
 
-## Prepared gear-bonus snapshot (phase 3)
+## Prepared gear-bonus snapshot v2 (review fixes)
+
+The independent review confirmed no numerical defect but found structural waste: cache-miss
+closures re-prepared via unprepared inners, public entries prepared before cache hits or
+early exits, and the ledger re-folded through the public fold. All are fixed: the score and
+evaluate families take `&Build` and resolve only inside miss closures, guarded exits no longer
+prepare, the ledger reuses the evaluation's snapshot (`fold_build_base_prepared`), and the
+rotation boundary (per-operation snapshots, not one shared snapshot) is documented in code.
+Test-only `BonusCache` counters (absent in release) prove: cold query 1 get + 1 resolve,
+warm query 1 get + 0 resolve, prepared queries 0 gets, plus a deterministic same-shard
+collision test (64 candidate prefixes, brute-forced twin shard) proving the exact key walk
+decides under collision and suffix mutation invalidates. Fixture budget-128: identical
+deterministic outputs across all 24 runs of four builds; median search 0.0689 s (main),
+0.0997 s (original prepared), 0.0659 s (corrected) — the +45 % regression is resolved.
+Real search (6 pairs vs main, 6 vs signature-only, 12 corrected): byte-identical fronts,
+medians 11.095 s (main) / 11.215 s (signature-only) / 7.940 s (corrected), −28.4 %/−29.2 %.
+Work-accounting correction: the CLI's "42 baseline evaluation requests" is not total search
+work; only the fixture provides fixed-work parity. A first corrected-real-search batch used a
+stale binary (example-only rebuild) and is marked invalid. Evidence:
+`evidence/m39/prepared-gear-bonus-snapshot-v2.md` (supersedes v1's measurement status).
+Recommendation: `MERGE` candidate for owner review.
 
 Owner-approved phase-3 change resolves the gear-bonus snapshot once per evaluation and reuses it
 across every skill query, eliminating the per-query `BonusCache::get` hash/shard-lock/key walk.
 `PreparedGearBonuses<'e,'data>` borrows the exact evaluator+build, so no global or thread-local
 cache exists and no `Build` field was added. Public signatures unchanged; propagation crate-private.
+Superseded by the v2 review fixes above; retained for its original measurements.
 Ledger's temporary skill-only rebuilds prepare their own context (correctness preserved).
 Not covered: session/CLI one-off diagnostic queries (named in the report).
 Real-search ABBA (12 blocks, 24 fresh runs): wall medians 11.275 s (signature-only before),
