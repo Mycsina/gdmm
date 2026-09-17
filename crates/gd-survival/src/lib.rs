@@ -1,8 +1,9 @@
 //! Scenario-based survival + circuit breakers.
 //!
 //! Survival evaluation uses an ensemble of six incoming-damage scenarios.
-//! Each scenario models an endgame encounter archetype: the attacker's OA/crit against the
-//! player's DA (hit chance), the attacker's attack rate, the expected
+//! Each scenario models an endgame encounter archetype: the attacker's
+//! OA/crit against the player's DA (hit chance), the attacker's attack rate,
+//! the expected
 //! incoming damage per second by type, the hit-size distribution (a
 //! normalized mixture), and the burst window percentile.
 //!
