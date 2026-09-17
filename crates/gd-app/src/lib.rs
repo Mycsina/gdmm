@@ -138,6 +138,18 @@ pub fn collect_inventory(
     gdia: Option<&Path>,
     items: Option<&gd_model::items::ItemDb>,
 ) -> Result<(gd_model::inventory::InventorySnapshot, InventoryBuildReport)> {
+    collect_inventory_with_reader(player, transfers, gdia, items, &mut |path| {
+        std::fs::read(path)
+    })
+}
+
+fn collect_inventory_with_reader(
+    player: Option<&Path>,
+    transfers: &[PathBuf],
+    gdia: Option<&Path>,
+    items: Option<&gd_model::items::ItemDb>,
+    read: &mut impl FnMut(&Path) -> std::io::Result<Vec<u8>>,
+) -> Result<(gd_model::inventory::InventorySnapshot, InventoryBuildReport)> {
     use gd_data::provenance::sha256_hex;
     use gd_model::inventory::InventorySnapshot;
     if player.is_none() && transfers.is_empty() && gdia.is_none() {
@@ -145,15 +157,14 @@ pub fn collect_inventory(
     }
     let mut snapshots = Vec::new();
     if let Some(path) = player {
-        let data = std::fs::read(path)
-            .with_context(|| format!("reading player save {}", path.display()))?;
+        let data = read(path).with_context(|| format!("reading player save {}", path.display()))?;
         let save =
             parse_save(&data).with_context(|| format!("parsing player save {}", path.display()))?;
         snapshots.push(InventorySnapshot::from_save(&save, sha256_hex(&data)));
     }
     for path in transfers {
-        let data = std::fs::read(path)
-            .with_context(|| format!("reading transfer stash {}", path.display()))?;
+        let data =
+            read(path).with_context(|| format!("reading transfer stash {}", path.display()))?;
         let stash = gd_model::transfer::parse_transfer(&data)
             .map_err(anyhow::Error::msg)
             .with_context(|| format!("parsing transfer stash {}", path.display()))?;
@@ -177,8 +188,7 @@ pub fn collect_inventory(
         ));
     }
     if let Some(path) = gdia {
-        let data = std::fs::read(path)
-            .with_context(|| format!("reading GDIA export {}", path.display()))?;
+        let data = read(path).with_context(|| format!("reading GDIA export {}", path.display()))?;
         let items = items.ok_or_else(|| anyhow::anyhow!("GDIA input requires --game-dir"))?;
         let raw = std::str::from_utf8(&data)
             .with_context(|| format!("GDIA export {} is not UTF-8 JSON", path.display()))?;

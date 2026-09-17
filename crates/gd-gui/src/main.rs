@@ -384,16 +384,10 @@ impl Gui {
             survival.floors.push((self.encounter.clone(), floor));
         }
         let owned = if self.owned_sources {
-            let envelope = if self.envelope_path.trim().is_empty() {
-                None
-            } else {
-                Some(
-                    std::fs::read_to_string(self.envelope_path.trim())
-                        .with_context(|| "could not read inventory envelope")?,
-                )
-            };
             Some(gd_app::OwnedSources {
-                envelope,
+                envelope: None,
+                envelope_path: (!self.envelope_path.trim().is_empty())
+                    .then(|| PathBuf::from(self.envelope_path.trim())),
                 player: (!self.save_path.trim().is_empty())
                     .then(|| PathBuf::from(self.save_path.trim())),
                 transfers: (!self.transfer_path.trim().is_empty())
@@ -406,7 +400,8 @@ impl Gui {
         } else {
             None
         };
-        let source_metadata = self.source_metadata_for_request(owned.as_ref(), model)?;
+        // Import provenance is historical; the worker resolves current inventory.
+        let source_metadata = self.source_metadata.clone();
         let policy_metadata = serde_json::to_value(&policy)?;
         Ok(ProductImproveRequest {
             build,
@@ -423,61 +418,10 @@ impl Gui {
             owned,
             budget_evals: Some(budget),
             timeout: std::time::Duration::from_secs(timeout),
-            source_metadata: Some(source_metadata),
+            source_metadata,
             policy_metadata: Some(policy_metadata),
             ..Default::default()
         })
-    }
-
-    fn source_metadata_for_request(
-        &self,
-        owned: Option<&gd_app::OwnedSources>,
-        model: &gd_app::LoadedModel,
-    ) -> Result<serde_json::Value> {
-        let character = self.source_metadata.clone();
-        let owned_metadata = if let Some(sources) = owned {
-            let (fingerprints, report) = if sources.player.is_some()
-                || !sources.transfers.is_empty()
-                || sources.gdia.is_some()
-            {
-                let (snapshot, report) = gd_app::collect_inventory(
-                    sources.player.as_deref(),
-                    &sources.transfers,
-                    sources.gdia.as_deref(),
-                    Some(&model.items),
-                )?;
-                (snapshot.source_fingerprints, Some(report))
-            } else {
-                (std::collections::BTreeMap::new(), None)
-            };
-            let envelope = sources.envelope.as_ref().map(|raw| {
-                serde_json::json!({
-                    "path": self.envelope_path.trim(),
-                    "content_sha256": gd_data::provenance::sha256_hex(raw.as_bytes()),
-                })
-            });
-            Some(serde_json::json!({
-                "player": sources.player.as_ref().map(|path| path.display().to_string()),
-                "transfers": sources.transfers.iter().map(|path| path.display().to_string()).collect::<Vec<_>>(),
-                "gdia": sources.gdia.as_ref().map(|path| path.display().to_string()),
-                "envelope": envelope,
-                "source_fingerprints": fingerprints,
-                "inventory_report": report.map(|report| serde_json::json!({
-                    "input_sources": report.input_sources,
-                    "source_fingerprints": report.source_fingerprints,
-                    "items": report.items,
-                    "unresolved": report.unresolved,
-                    "deduplicated": report.deduplicated,
-                })),
-            }))
-        } else {
-            None
-        };
-        Ok(serde_json::json!({
-            "character": character,
-            "character_save": self.save_path.trim(),
-            "owned_sources": owned_metadata,
-        }))
     }
 
     fn start(&mut self) {
@@ -1577,6 +1521,30 @@ mod tests {
         gui.budget_constellations = "4".into();
         gui.budget_buttons = "5".into();
         gui
+    }
+
+    #[test]
+    fn owned_request_only_captures_paths_and_original_import_provenance() {
+        let mut gui = fixture_gui();
+        gui.owned_sources = true;
+        gui.imported_rolls = true;
+        gui.envelope_path = "/nonexistent-gdmm-owned-source/inventory.json".into();
+        gui.save_path = "/nonexistent-gdmm-owned-source/player.gdc".into();
+        gui.transfer_path = "/nonexistent-gdmm-owned-source/transfer.gst".into();
+        gui.gdia_path = "/nonexistent-gdmm-owned-source/gdia.json".into();
+        let original = serde_json::json!({"source_fingerprints": {"player.gdc": "import-time"}});
+        gui.source_metadata = Some(original.clone());
+        // All source paths are nonexistent: any source read/parse here would fail.
+        let request = gui
+            .request()
+            .expect("request construction performs no source I/O");
+        let owned = request.owned.unwrap();
+        assert!(owned.envelope.is_none());
+        assert_eq!(owned.envelope_path, Some(PathBuf::from(&gui.envelope_path)));
+        assert_eq!(owned.player, Some(PathBuf::from(&gui.save_path)));
+        assert_eq!(owned.transfers, vec![PathBuf::from(&gui.transfer_path)]);
+        assert_eq!(owned.gdia, Some(PathBuf::from(&gui.gdia_path)));
+        assert_eq!(request.source_metadata, Some(original));
     }
 
     #[test]

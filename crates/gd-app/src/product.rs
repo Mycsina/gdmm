@@ -38,16 +38,52 @@ use gd_session::{EvaluationSession, SessionContext};
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct OwnedSources {
     pub envelope: Option<String>,
+    /// Deferred file input, mutually exclusive with `envelope`. Application-only
+    /// intent: this field does not change the serialized OwnedSources contract.
+    #[serde(skip)]
+    pub envelope_path: Option<PathBuf>,
     pub player: Option<PathBuf>,
     pub transfers: Vec<PathBuf>,
     pub gdia: Option<PathBuf>,
 }
 
 impl OwnedSources {
-    fn resolve(&self, model: &LoadedModel) -> Result<InventorySnapshot> {
+    fn resolve_with_reader(
+        &self,
+        model: &LoadedModel,
+        read: &mut impl FnMut(&std::path::Path) -> std::io::Result<Vec<u8>>,
+    ) -> Result<ResolvedOwnedSources> {
+        if self.envelope.is_some() && self.envelope_path.is_some() {
+            bail!("owned sources cannot specify both envelope JSON and envelope_path");
+        }
+        // Repeated identical paths within this operation share the same bytes.
+        // The cache is local: later operations always resolve fresh input.
+        let mut bytes_by_path = BTreeMap::new();
+        let mut read_once = |path: &std::path::Path| {
+            if let Some(bytes) = bytes_by_path.get(path) {
+                return Ok(Vec::clone(bytes));
+            }
+            let bytes = read(path)?;
+            bytes_by_path.insert(path.to_path_buf(), bytes.clone());
+            Ok(bytes)
+        };
+        let envelope = if let Some(path) = &self.envelope_path {
+            Some(
+                String::from_utf8(
+                    read_once(path).with_context(|| {
+                        format!("reading inventory envelope {}", path.display())
+                    })?,
+                )
+                .with_context(|| format!("inventory envelope {} is not UTF-8", path.display()))?,
+            )
+        } else {
+            self.envelope.clone()
+        };
         let mut merged = InventorySnapshot::default();
         let mut any = false;
-        if let Some(raw) = &self.envelope {
+        let mut input_sources = usize::from(envelope.is_some());
+        let mut deduplicated = 0;
+        if let Some(raw) = &envelope {
             let physical = gd_search::item_pool::resolve_physical_pool(raw, &model.items)
                 .map_err(anyhow::Error::msg)?;
             if physical.source_fingerprints.is_empty() || !physical.unresolved.is_empty() {
@@ -66,15 +102,19 @@ impl OwnedSources {
             any = true;
         }
         if self.player.is_some() || !self.transfers.is_empty() || self.gdia.is_some() {
-            let (snapshot, _) = crate::collect_inventory(
+            let (snapshot, report) = crate::collect_inventory_with_reader(
                 self.player.as_deref(),
                 &self.transfers,
                 self.gdia.as_deref(),
                 Some(&model.items),
+                &mut read_once,
             )?;
-            merged
+            input_sources += report.input_sources;
+            deduplicated += report.deduplicated;
+            let merge_report = merged
                 .try_extend(&snapshot)
                 .map_err(|error| anyhow::anyhow!("merging owned sources: {error}"))?;
+            deduplicated += merge_report.deduplicated_instance_ids.len();
             any = true;
         }
         if !any {
@@ -94,7 +134,47 @@ impl OwnedSources {
         if merged.source_fingerprints.is_empty() {
             bail!("owned improve source has no source fingerprints");
         }
-        Ok(merged)
+        let metadata = serde_json::json!({
+            "player": self.player,
+            "transfers": self.transfers,
+            "gdia": self.gdia,
+            "envelope": envelope.as_ref().map(|raw| serde_json::json!({
+                "path": self.envelope_path,
+                "content_sha256": gd_data::provenance::sha256_hex(raw.as_bytes()),
+            })),
+            "source_fingerprints": merged.source_fingerprints,
+            "inventory_report": {
+                "input_sources": input_sources,
+                "source_fingerprints": merged.source_fingerprints.len(),
+                "items": merged.items.len(),
+                "unresolved": merged.unresolved.len(),
+                "deduplicated": deduplicated,
+            },
+        });
+        Ok(ResolvedOwnedSources {
+            snapshot: merged,
+            metadata,
+        })
+    }
+}
+
+struct ResolvedOwnedSources {
+    snapshot: InventorySnapshot,
+    metadata: serde_json::Value,
+}
+
+/// Keep caller/import provenance separate from the authoritative current source.
+/// The existing extensible source metadata object is not a request to reread files.
+fn resolved_source_metadata(
+    imported: Option<&serde_json::Value>,
+    resolved: Option<&ResolvedOwnedSources>,
+) -> Option<serde_json::Value> {
+    match resolved {
+        Some(resolved) => Some(serde_json::json!({
+            "character": imported,
+            "owned_sources": resolved.metadata,
+        })),
+        None => imported.cloned(),
     }
 }
 
@@ -119,9 +199,9 @@ pub struct ProductImproveRequest {
     pub seed: u64,
     pub minimum_practical_dps_percent: Option<f32>,
     pub no_proc_credit: bool,
-    /// Optional verbatim source/policy metadata from an input document.
-    /// Typed callers may omit these; the product then serializes its typed
-    /// source and policy values into the output file.
+    /// Original import provenance, retained verbatim. For owned operations the
+    /// worker nests this under `character`, separately from authoritative
+    /// `owned_sources` metadata derived from the resolved inventory.
     pub source_metadata: Option<serde_json::Value>,
     pub policy_metadata: Option<serde_json::Value>,
 }
@@ -391,6 +471,16 @@ impl Application {
         cancel: Arc<AtomicBool>,
         progress: Option<Arc<Mutex<Option<ProductTelemetry>>>>,
     ) -> Result<ProductImproveResult> {
+        self.run_product_with_reader(request, cancel, progress, &mut |path| std::fs::read(path))
+    }
+
+    fn run_product_with_reader(
+        &self,
+        request: ProductImproveRequest,
+        cancel: Arc<AtomicBool>,
+        progress: Option<Arc<Mutex<Option<ProductTelemetry>>>>,
+        read: &mut impl FnMut(&std::path::Path) -> std::io::Result<Vec<u8>>,
+    ) -> Result<ProductImproveResult> {
         let operation_deadline = Instant::now() + request.timeout;
         let update =
             |phase: &str, search_evals: u64, done: usize, total: usize, total_requests: u64| {
@@ -408,11 +498,14 @@ impl Application {
                 }
             };
         update("preparing", 0, 0, 5, 0);
-        let source = request
+        let resolved = request
             .owned
             .as_ref()
-            .map(|sources| sources.resolve(&self.model))
+            .map(|sources| sources.resolve_with_reader(&self.model, read))
             .transpose()?;
+        let source_metadata =
+            resolved_source_metadata(request.source_metadata.as_ref(), resolved.as_ref());
+        let source = resolved.as_ref().map(|resolved| &resolved.snapshot);
         if source.is_some() && request.roll_mode != RollMode::Imported {
             bail!("owned improve requires roll_mode=Imported for its exact physical source");
         }
@@ -932,12 +1025,7 @@ impl Application {
             &target,
             String::new(),
             None,
-            request.source_metadata.clone().or_else(|| {
-                request
-                    .owned
-                    .as_ref()
-                    .and_then(|owned| serde_json::to_value(owned).ok())
-            }),
+            source_metadata.clone(),
             request
                 .policy_metadata
                 .clone()
@@ -966,7 +1054,7 @@ impl Application {
             "seed": request.seed,
             "roll_mode": format!("{:?}", product_assumptions.roll_mode),
             "source_fingerprints": product_assumptions.source_fingerprints,
-            "source": request.source_metadata.clone().or_else(|| request.owned.as_ref().and_then(|owned| serde_json::to_value(owned).ok())),
+            "source": source_metadata,
             "policy": request.policy_metadata.clone().or_else(|| serde_json::to_value(&request.policy).ok()),
             "selectors": request.only,
             "requested_subsystems": request.improve_subsystems.as_ref().map(|subsystems| subsystems.iter().map(|subsystem| subsystem.name()).collect::<Vec<_>>()),
@@ -2341,6 +2429,249 @@ mod tests {
         let encoded = serde_json::to_string(&candidate.provenance()).unwrap();
         let decoded: CandidateProvenance = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, candidate.provenance());
+    }
+
+    fn owned_envelope() -> String {
+        use gd_model::inventory::{InventorySource, OwnedItemInstance};
+        let mut snapshot = InventorySnapshot::default();
+        snapshot.add_source("player.gdc", "resolved-save");
+        for (index, path) in [
+            "records/items/gearhead/tiny_head.dbr",
+            "records/items/gearhead/tiny_head_better.dbr",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            snapshot.items.push(OwnedItemInstance::from_save(
+                &gd_model::save::SaveItem {
+                    base_name: path.into(),
+                    stack_size: 1,
+                    ..Default::default()
+                },
+                InventorySource::SaveInventory {
+                    save_sha256: "resolved-save".into(),
+                    bag: 0,
+                    index,
+                },
+            ));
+        }
+        serde_json::to_string(&snapshot.to_envelope()).unwrap()
+    }
+
+    #[test]
+    fn owned_worker_uses_one_snapshot_for_result_metadata_and_provenance() {
+        let app = tiny_application();
+        let raw = owned_envelope();
+        let hash = gd_data::provenance::sha256_hex(raw.as_bytes());
+        let mut request = tiny_request();
+        request.timeout = std::time::Duration::from_secs(10);
+        request.roll_mode = RollMode::Imported;
+        request.owned = Some(OwnedSources {
+            envelope_path: Some("inventory.json".into()),
+            // The same input supplied twice still has only one byte read.
+            gdia: Some("inventory.json".into()),
+            ..Default::default()
+        });
+        let imported = serde_json::json!({
+            "source_fingerprints": {"player.gdc": "stale-import"},
+            "owned_sources": {"source_fingerprints": {"player.gdc": "stale-caller"}},
+            "save_path": "historical/player.gdc",
+        });
+        request.source_metadata = Some(imported.clone());
+        let mut reads = 0;
+        let result = app
+            .run_product_with_reader(
+                request,
+                Arc::new(AtomicBool::new(false)),
+                None,
+                &mut |path| {
+                    assert_eq!(path, std::path::Path::new("inventory.json"));
+                    reads += 1;
+                    // A second read would observe changed/invalid content.
+                    Ok(if reads == 1 {
+                        raw.as_bytes().to_vec()
+                    } else {
+                        b"changed".to_vec()
+                    })
+                },
+            )
+            .unwrap();
+        assert_eq!(reads, 1);
+        assert_eq!(result.status, ProductRunStatus::Completed);
+        let fingerprints = &result.product_assumptions.source_fingerprints;
+        assert_eq!(fingerprints["player.gdc"], "resolved-save");
+        assert_eq!(fingerprints["gdia-export.json"], hash);
+        assert_eq!(
+            &result.baseline.provenance.source_fingerprints,
+            fingerprints
+        );
+        for alternative in &result.alternatives {
+            assert_eq!(
+                &alternative.inspection.provenance.source_fingerprints,
+                fingerprints
+            );
+        }
+        let file = result.file.unwrap();
+        let metadata = file.source.as_ref().unwrap();
+        assert_eq!(metadata["character"], imported);
+        assert_eq!(
+            metadata["owned_sources"]["inventory_report"]["input_sources"],
+            2
+        );
+        assert_eq!(metadata["owned_sources"]["inventory_report"]["items"], 2);
+        assert_eq!(
+            metadata["owned_sources"]["inventory_report"]["deduplicated"],
+            2
+        );
+        assert_eq!(
+            metadata["owned_sources"]["inventory_report"]["source_fingerprints"],
+            fingerprints.len()
+        );
+        assert_eq!(
+            metadata["owned_sources"]["source_fingerprints"],
+            serde_json::to_value(fingerprints).unwrap()
+        );
+        assert_eq!(
+            metadata["owned_sources"]["envelope"]["content_sha256"],
+            hash
+        );
+        assert_eq!(file.product.as_ref().unwrap()["source"], *metadata);
+        let decoded: gd_search::archive::ImprovementFile =
+            serde_json::from_str(&serde_json::to_string(&file).unwrap()).unwrap();
+        assert_eq!(decoded.source, file.source);
+    }
+
+    #[test]
+    fn owned_envelope_conflict_fails_before_any_io() {
+        let app = tiny_application();
+        let sources = OwnedSources {
+            envelope: Some(owned_envelope()),
+            envelope_path: Some("inventory.json".into()),
+            ..Default::default()
+        };
+        let error = sources
+            .resolve_with_reader(&app.model, &mut |_| {
+                panic!("conflicting input must not read")
+            })
+            .err()
+            .unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("both envelope JSON and envelope_path")
+        );
+        let serialized = serde_json::to_value(sources).unwrap();
+        assert!(
+            serialized.get("envelope_path").is_none(),
+            "application-only path must not alter serialized source DTO"
+        );
+    }
+
+    #[test]
+    fn owned_inline_envelope_has_no_file_reads_and_retains_fingerprint() {
+        let app = tiny_application();
+        let sources = OwnedSources {
+            envelope: Some(owned_envelope()),
+            ..Default::default()
+        };
+        let resolved = sources
+            .resolve_with_reader(&app.model, &mut |_| panic!("inline input must not read"))
+            .unwrap();
+        assert_eq!(
+            resolved.snapshot.source_fingerprints["player.gdc"],
+            "resolved-save"
+        );
+        assert!(resolved.metadata["envelope"]["path"].is_null());
+    }
+
+    #[test]
+    fn owned_source_errors_fail_closed_with_source_context() {
+        let app = tiny_application();
+        for sources in [
+            OwnedSources {
+                envelope_path: Some("missing.json".into()),
+                ..Default::default()
+            },
+            OwnedSources {
+                player: Some("missing.gdc".into()),
+                ..Default::default()
+            },
+            OwnedSources {
+                transfers: vec!["missing.gst".into()],
+                ..Default::default()
+            },
+            OwnedSources {
+                gdia: Some("missing-gdia.json".into()),
+                ..Default::default()
+            },
+        ] {
+            let mut reads = 0;
+            let error = sources
+                .resolve_with_reader(&app.model, &mut |_| {
+                    reads += 1;
+                    Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+                })
+                .err()
+                .unwrap();
+            assert_eq!(reads, 1);
+            assert!(error.to_string().contains("missing"));
+            let mut reads = 0;
+            assert!(
+                sources
+                    .resolve_with_reader(&app.model, &mut |_| {
+                        reads += 1;
+                        Ok(b"invalid content".to_vec())
+                    })
+                    .is_err()
+            );
+            assert_eq!(reads, 1);
+        }
+    }
+
+    #[test]
+    fn owned_save_is_read_once_and_metadata_hashes_parsed_bytes() {
+        let app = tiny_application();
+        let bytes = include_bytes!("../../../fixtures/import/owner_60420b38.gdc");
+        let sources = OwnedSources {
+            player: Some("player.gdc".into()),
+            ..Default::default()
+        };
+        let mut reads = 0;
+        let resolved = sources
+            .resolve_with_reader(&app.model, &mut |_| {
+                reads += 1;
+                assert_eq!(reads, 1);
+                Ok(bytes.to_vec())
+            })
+            .unwrap();
+        assert_eq!(reads, 1);
+        assert_eq!(
+            resolved.snapshot.source_fingerprints["player.gdc"],
+            gd_data::provenance::sha256_hex(bytes)
+        );
+        assert_eq!(
+            resolved.metadata["source_fingerprints"],
+            serde_json::to_value(&resolved.snapshot.source_fingerprints).unwrap()
+        );
+        assert_eq!(
+            resolved.metadata["inventory_report"]["items"],
+            resolved.snapshot.items.len()
+        );
+    }
+
+    #[test]
+    fn owned_worker_surfaces_read_failure_through_operation_handle() {
+        let app = tiny_application();
+        let mut request = tiny_request();
+        request.roll_mode = RollMode::Imported;
+        request.owned = Some(OwnedSources {
+            envelope_path: Some("/nonexistent-gdmm-owned-source/inventory.json".into()),
+            ..Default::default()
+        });
+        let operation = app.start_product_improve(request).unwrap();
+        let error = operation.join().err().unwrap();
+        assert!(error.to_string().contains("reading inventory envelope"));
+        assert!(!app.busy.load(Ordering::Acquire));
     }
 
     #[test]
