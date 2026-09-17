@@ -1787,6 +1787,7 @@ fn combo_gate_delay(
 /// The build-wide reset chance sum: every allocated non-exclusive
 /// skill with `skillCooldownReduction >= 100` and a paired chance.
 fn reset_chance_total(ev: &Evaluator<'_>, build: &Build) -> f32 {
+    let prepared = ev.prepare_gear_bonuses(build);
     let r = &ev.refs;
     let mut reset_chance = 0.0f32;
     for (path, &pts) in &build.skills.points {
@@ -1799,7 +1800,7 @@ fn reset_chance_total(ev: &Evaluator<'_>, build: &Build) -> f32 {
         if s.exclusive {
             continue;
         }
-        let level = (pts + ev.gear_skill_bonus(build, &s.path)).min(s.ultimate);
+        let level = (pts + prepared.skill_bonus(&s.path)).min(s.ultimate);
         let mut chance = 0.0f32;
         let mut reduction = 0.0f32;
         for &(i, v) in ev.skill_at(s, level) {

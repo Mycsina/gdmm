@@ -350,10 +350,12 @@ fn main_skill<'a>(
 /// `(record path, detail)` pairs. Mirrors `player_wide_skill_bonus` (stars,
 /// permanent sheet skills + their buff payloads, granted toggles/passives)
 /// plus the main skill chain's own tree modifiers (Savagery's transmuter).
-fn chance_gated_carriers(
+
+fn chance_gated_carriers_prepared(
+    prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
     ev: &crate::build::Evaluator<'_>,
-    build: &crate::build::Build,
 ) -> Vec<(String, String)> {
+    let build = prepared.build();
     let mut out: Vec<(String, String)> = Vec::new();
     if ev.refs.chance_routes.is_empty() {
         return out;
@@ -401,13 +403,13 @@ fn chance_gated_carriers(
         if skill.exclusive && active_exclusive != Some(skill.path.as_str()) {
             continue;
         }
-        let level = (pts + ev.gear_skill_bonus(build, &skill.path)).min(skill.ultimate);
+        let level = (pts + prepared.skill_bonus(&skill.path)).min(skill.ultimate);
         check(&skill.path.clone(), ev.skill_at(skill, level));
         for (field, target) in &skill.links {
             if field == "buffSkillName"
                 && let Some(buff) = ev.find_skill(target)
             {
-                let buff_level = (level + ev.gear_skill_bonus(build, target)).min(buff.ultimate);
+                let buff_level = (level + prepared.skill_bonus(target)).min(buff.ultimate);
                 check(target, ev.skill_at(buff, buff_level));
             }
         }
@@ -432,11 +434,14 @@ fn chance_gated_carriers(
 
 /// The chance-gated carriers on the main skill's own chain: the skill and each
 /// allocated tree modifier at their effective levels.
-fn main_chain_carriers(
+
+fn main_chain_carriers_prepared(
+    prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
     ev: &crate::build::Evaluator<'_>,
-    build: &crate::build::Build,
+
     skill: &gd_model::skills::Skill,
 ) -> Vec<(String, String)> {
+    let build = prepared.build();
     let mut out = Vec::new();
     let mut check = |path: &str, slice: &[gd_model::vocab::SparseStat]| {
         let routing = ev.bonus_routing(slice);
@@ -456,19 +461,19 @@ fn main_chain_carriers(
     // gear bonus, capped at ultimate), so a carrier gated only outside the
     // evaluated level is not flagged.
     let skill_pts = build.skills.points.get(&skill.path).copied().unwrap_or(0);
-    let skill_level = (skill_pts + ev.gear_skill_bonus(build, &skill.path))
+    let skill_level = (skill_pts + prepared.skill_bonus(&skill.path))
         .min(skill.ultimate)
         .max(1);
     check(&skill.path.clone(), ev.skill_at(skill, skill_level));
     for mod_path in &skill.modifiers {
         let pts = build.skills.points.get(mod_path).copied().unwrap_or(0);
-        if pts == 0 && ev.gear_skill_bonus(build, mod_path) == 0 {
+        if pts == 0 && prepared.skill_bonus(mod_path) == 0 {
             continue;
         }
         let Some(m) = ev.find_skill(mod_path) else {
             continue;
         };
-        let level = (pts + ev.gear_skill_bonus(build, mod_path))
+        let level = (pts + prepared.skill_bonus(mod_path))
             .min(m.ultimate)
             .max(1);
         check(mod_path, ev.skill_at(m, level));
@@ -504,11 +509,14 @@ fn combo_charge_fields_in_stats(
 
 /// Find allocated active skills and their allocated modifiers that carry
 /// combo-charge metadata at the level folded by the evaluator.
-fn active_combo_charge_sources(
+
+fn active_combo_charge_sources_prepared(
+    prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
     ev: &crate::build::Evaluator<'_>,
-    build: &crate::build::Build,
+
     main_skill_path: Option<&str>,
 ) -> Vec<(String, u8, Vec<&'static str>, Relevance)> {
+    let build = prepared.build();
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let active_exclusive = ev.active_exclusive_path(build);
@@ -520,7 +528,7 @@ fn active_combo_charge_sources(
         {
             continue;
         }
-        let level = (points + ev.gear_skill_bonus(build, &skill.path))
+        let level = (points + prepared.skill_bonus(&skill.path))
             .min(skill.ultimate)
             .max(1);
         let relevance = if main_skill_path == Some(skill.path.as_str()) {
@@ -540,7 +548,7 @@ fn active_combo_charge_sources(
             let Some(modifier) = ev.find_skill(modifier_path) else {
                 continue;
             };
-            let level = (modifier_points + ev.gear_skill_bonus(build, modifier_path))
+            let level = (modifier_points + prepared.skill_bonus(modifier_path))
                 .min(modifier.ultimate)
                 .max(1);
             let fields = combo_charge_fields_at_level(ev, modifier, level);
@@ -558,10 +566,11 @@ fn active_combo_charge_sources(
     out
 }
 
-fn combo_generator_caps_are_resolved(
+fn combo_generator_caps_are_resolved_prepared(
+    prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
     ev: &crate::build::Evaluator<'_>,
-    build: &crate::build::Build,
 ) -> bool {
+    let build = prepared.build();
     let mut caps = std::collections::HashSet::new();
     for skill in ev.trees.iter().flat_map(|tree| &tree.skills) {
         let points = build.skills.points.get(&skill.path).copied().unwrap_or(0);
@@ -571,10 +580,10 @@ fn combo_generator_caps_are_resolved(
         {
             continue;
         }
-        let level = (points + ev.gear_skill_bonus(build, &skill.path))
+        let level = (points + prepared.skill_bonus(&skill.path))
             .min(skill.ultimate)
             .max(1);
-        let cap = ev.combo_generator_cap(build, skill, level);
+        let cap = ev.combo_generator_cap_prepared(prepared, skill, level);
         if cap > 0 {
             caps.insert(cap);
         }
@@ -656,11 +665,14 @@ fn tempest_star_allocated(
 /// dependency contributor that adds charges has an effective level of 15
 /// or less (the observation covers ranks 0 to 15; ranks above 15 are not
 /// inferred from it).
-fn charge_breakpoint_pinned(
+
+fn charge_breakpoint_pinned_prepared(
+    prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
     ev: &crate::build::Evaluator,
-    build: &crate::build::Build,
+
     main_skill_path: &str,
 ) -> bool {
+    let build = prepared.build();
     if !main_skill_path.ends_with("grenado1.dbr") {
         return false;
     }
@@ -677,7 +689,7 @@ fn charge_breakpoint_pinned(
                     .get(&contributor.path)
                     .copied()
                     .unwrap_or(0)
-                    + ev.gear_skill_bonus(build, &contributor.path);
+                    + prepared.skill_bonus(&contributor.path);
                 if level > 15 {
                     return false;
                 }
@@ -717,11 +729,23 @@ pub fn build_confidence_components(
     main_skill_path: Option<&str>,
     result: &crate::build::BuildResult,
 ) -> Vec<ComponentConfidence> {
+    let prepared = ev.prepare_gear_bonuses(build);
+    build_confidence_components_prepared(&prepared, ev, main_skill_path, result)
+}
+
+fn build_confidence_components_prepared(
+    prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
+    ev: &crate::build::Evaluator,
+
+    main_skill_path: Option<&str>,
+    result: &crate::build::BuildResult,
+) -> Vec<ComponentConfidence> {
+    let build = prepared.build();
     let mut components: Vec<ComponentConfidence> = Vec::new();
 
     // Main-skill damage pool terms (sheet and combat share the pools).
     if let Some(skill) = main_skill(ev, main_skill_path) {
-        let pinned = charge_breakpoint_pinned(ev, build, &skill.path);
+        let pinned = charge_breakpoint_pinned_prepared(prepared, ev, &skill.path);
         let (level, reason) = if pinned {
             (
                 Confidence::CaptureValidated,
@@ -769,7 +793,7 @@ pub fn build_confidence_components(
         })
         .unwrap_or_default();
     for (record, level, fields, relevance) in
-        active_combo_charge_sources(ev, build, main_skill_path)
+        active_combo_charge_sources_prepared(prepared, ev, main_skill_path)
     {
         let generator_only = result.rotation.as_ref().is_some_and(|rotation| {
             rotation_is_generator_only(&rotation.actions, &supported_combo_paths)
@@ -778,7 +802,7 @@ pub fn build_confidence_components(
             && supported_combo_paths.contains(&record)
             && generator_only
             && combo_generator_mode_is_known(ev, build)
-            && combo_generator_caps_are_resolved(ev, build);
+            && combo_generator_caps_are_resolved_prepared(prepared, ev);
         components.push(ComponentConfidence::new(
             record,
             "combo-charge stacks",
@@ -804,9 +828,9 @@ pub fn build_confidence_components(
 
     // The chance-gated Modifier stream is expected-value weighted and joins
     // the typed additive percent pool.
-    let mut carriers = chance_gated_carriers(ev, build);
+    let mut carriers = chance_gated_carriers_prepared(prepared, ev);
     if let Some(skill) = main_skill(ev, main_skill_path) {
-        carriers.extend(main_chain_carriers(ev, build, skill));
+        carriers.extend(main_chain_carriers_prepared(prepared, ev, skill));
     }
     for (source, note) in carriers {
         components.push(ComponentConfidence::new(
@@ -1679,7 +1703,8 @@ mod tests {
         build.skills.points.insert(ordinary_path.to_string(), 1);
         build.skills.points.insert(unallocated_path.to_string(), 0);
 
-        let sources = active_combo_charge_sources(&ev, &build, Some(active_path));
+        let prepared = ev.prepare_gear_bonuses(&build);
+        let sources = active_combo_charge_sources_prepared(&prepared, &ev, Some(active_path));
         assert_eq!(sources.len(), 1);
         assert_eq!(sources[0].0, active_path);
         assert_eq!(sources[0].1, 2);

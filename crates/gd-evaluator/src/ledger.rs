@@ -86,6 +86,16 @@ fn active_exclusive<'a>(ev: &Evaluator, build: &'a Build) -> Option<&'a str> {
 /// cross-source interactions (exclusive selection, gear-driven effective
 /// levels, set tiers, modifier allocations) are reproduced per source.
 pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<SourceFold> {
+    let prepared = ev.prepare_gear_bonuses(build);
+    fold_sources_prepared(&prepared, ev, cfg)
+}
+
+fn fold_sources_prepared(
+    prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
+    ev: &Evaluator,
+    cfg: &CharConfig,
+) -> Vec<SourceFold> {
+    let build = prepared.build();
     fn push(out: &mut Vec<SourceFold>, sink: &mut [f32], name: String) {
         let stats: Vec<(u16, f32)> = sink
             .iter()
@@ -288,7 +298,7 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
             }
         }
         ev.fold_skills_scoped(&mut sink, &mut [], &b);
-        let gear_bonus = ev.gear_skill_bonus(build, path);
+        let gear_bonus = prepared.skill_bonus(path);
         let name = format!(
             "skill {} @{} ({pts} pts + {gear_bonus} gear)",
             path,
@@ -368,11 +378,22 @@ pub fn stat_provenance(
     cfg: &CharConfig,
     stat: &str,
 ) -> StatProvenance {
+    let prepared = ev.prepare_gear_bonuses(build);
+    stat_provenance_prepared(&prepared, ev, cfg, stat)
+}
+
+fn stat_provenance_prepared(
+    prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
+    ev: &Evaluator,
+
+    cfg: &CharConfig,
+    stat: &str,
+) -> StatProvenance {
     let idx = ev.vocab.get(stat);
     let mut sources: Vec<(String, f32)> = Vec::new();
     let mut total = 0.0f32;
     if let Some(idx) = idx {
-        for fold in fold_sources(ev, build, cfg) {
+        for fold in fold_sources_prepared(prepared, ev, cfg) {
             let mut contribution = 0.0f32;
             for &(i, v) in &fold.stats {
                 if i == idx {
@@ -422,6 +443,29 @@ pub fn build_ledger_cached(
     include_set_bonuses: bool,
     cfg: &CharConfig,
 ) -> Result<DamageLedger, String> {
+    let prepared = ev.prepare_gear_bonuses(build);
+    build_ledger_cached_prepared(
+        &prepared,
+        ev,
+        skill_path,
+        target,
+        combat_stats,
+        include_set_bonuses,
+        cfg,
+    )
+}
+
+fn build_ledger_cached_prepared(
+    prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
+    ev: &Evaluator,
+
+    skill_path: &str,
+    target: &TargetProfile,
+    combat_stats: &[SparseStat],
+    include_set_bonuses: bool,
+    cfg: &CharConfig,
+) -> Result<DamageLedger, String> {
+    let build = prepared.build();
     let (sig, build_hash) = ev.build_sig_and_hash(build);
     let identity = ev.eval_identity();
     let key = crate::cache::LedgerKey {
@@ -436,9 +480,9 @@ pub fn build_ledger_cached(
     let ledger = ev
         .cache
         .ledger_get_or(&key, &identity, &sig, combat_stats, || {
-            build_ledger(
+            build_ledger_prepared(
+                prepared,
                 ev,
-                build,
                 skill_path,
                 target,
                 combat_stats,
@@ -582,6 +626,29 @@ pub fn build_ledger(
     include_set_bonuses: bool,
     cfg: &CharConfig,
 ) -> Result<DamageLedger, String> {
+    let prepared = ev.prepare_gear_bonuses(build);
+    build_ledger_prepared(
+        &prepared,
+        ev,
+        skill_path,
+        target,
+        combat_stats,
+        include_set_bonuses,
+        cfg,
+    )
+}
+
+fn build_ledger_prepared(
+    prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
+    ev: &Evaluator,
+
+    skill_path: &str,
+    target: &TargetProfile,
+    combat_stats: &[SparseStat],
+    include_set_bonuses: bool,
+    cfg: &CharConfig,
+) -> Result<DamageLedger, String> {
+    let build = prepared.build();
     let skill = ev
         .find_skill(skill_path)
         .ok_or_else(|| format!("main skill {skill_path} not indexed"))?;
@@ -619,7 +686,7 @@ pub fn build_ledger(
     // those records); its weighted contribution merges first, then the proc
     // payload fold stacks on top.
     let timed_fold_owned = if ev.has_timed_buffs(build) {
-        let fold = ev.timed_buff_fold(build);
+        let fold = ev.timed_buff_fold_prepared(prepared);
         fold.has_stats().then_some(fold)
     } else {
         None
@@ -635,7 +702,7 @@ pub fn build_ledger(
     };
     let buff_fold = if ev.has_foldable_payloads(build) {
         let probe_inputs =
-            ev.collect_skill_inputs(&folded, build, skill, combat_stats, &mut scratch);
+            ev.collect_skill_inputs_prepared(prepared, &folded, skill, combat_stats, &mut scratch);
         let probe_base = scratch.as_slice();
         let probe_sheet = gd_model::charsheet::compute_sheet_refs(probe_base, &ev.sheet_refs);
         let global_cdr_probe = if r.cooldown_reduction == u16::MAX {
@@ -652,10 +719,10 @@ pub fn build_ledger(
             probe_inputs.level,
             skill,
         );
-        let probe_rate = ev.compute_rate(
+        let probe_rate = ev.compute_rate_prepared(
+            prepared,
             &probe_sheet,
             &probe_inputs.stats,
-            build,
             skill,
             probe_hr.is_weapon_skill,
             probe_hr.base_aps,
@@ -674,7 +741,13 @@ pub fn build_ledger(
         None
     };
     let mut scratch_combat = Vec::new();
-    let inputs = ev.collect_skill_inputs(&folded, build, skill, combat_stats, &mut scratch_combat);
+    let inputs = ev.collect_skill_inputs_prepared(
+        prepared,
+        &folded,
+        skill,
+        combat_stats,
+        &mut scratch_combat,
+    );
     let base = scratch_combat.as_slice();
     let sheet = gd_model::charsheet::compute_sheet_refs(base, &ev.sheet_refs);
     let hr = ev.compute_hit(
@@ -686,7 +759,7 @@ pub fn build_ledger(
         inputs.level,
         skill,
     );
-    let rr = ev.compute_rr(base, build, target.freeze_eligible);
+    let rr = ev.compute_rr_prepared(prepared, base, target.freeze_eligible);
 
     // ---- base stage: flat damage terms ----
     let flat_of = |stats: &[SparseStat], t: u8| -> (f32, f32, f32) {
@@ -742,7 +815,7 @@ pub fn build_ledger(
             continue;
         }
         if let Some(m) = ev.find_skill(mod_path) {
-            let mlevel = (mpts + ev.gear_skill_bonus(build, mod_path)).min(m.ultimate);
+            let mlevel = (mpts + prepared.skill_bonus(mod_path)).min(m.ultimate);
             skill_sources.push((
                 mod_path.clone(),
                 ev.skill_at(m, mlevel).to_vec(),
@@ -881,7 +954,7 @@ pub fn build_ledger(
     }
     // Global flat from fold sources (the weapon item's own flat enters via
     // the weapon pool and is excluded here).
-    let mut sources = fold_sources(ev, build, cfg);
+    let mut sources = fold_sources_prepared(prepared, ev, cfg);
     // Each folded payload window is its own attributable source,
     // so the pct/resist stages reconcile exactly against the weighted
     // pipeline base (per-source attribution sums to the full fold).
@@ -1363,7 +1436,7 @@ pub fn build_ledger(
             if skill.rr_freezebound && !target.freeze_eligible {
                 continue;
             }
-            let level = (pts + ev.gear_skill_bonus(build, &skill.path)).min(skill.ultimate);
+            let level = (pts + prepared.skill_bonus(&skill.path)).min(skill.ultimate);
             for &(i, v) in ev.skill_at(skill, level) {
                 if v < 0.0
                     && let Some(tt) = r.resists.iter().position(|idx| *idx == i)
@@ -1396,7 +1469,7 @@ pub fn build_ledger(
             let Some(debuff) = &skill.pet_debuff else {
                 continue;
             };
-            let level = (pts + ev.gear_skill_bonus(build, &skill.path)).min(skill.ultimate);
+            let level = (pts + prepared.skill_bonus(&skill.path)).min(skill.ultimate);
             let Some(stats) = debuff.get((level as usize).saturating_sub(1).min(debuff.len() - 1))
             else {
                 continue;
@@ -1467,10 +1540,10 @@ pub fn build_ledger(
     } else {
         base[r.cooldown_reduction as usize]
     };
-    let rate_terms = ev.compute_rate(
+    let rate_terms = ev.compute_rate_prepared(
+        prepared,
         &sheet,
         &inputs.stats,
-        build,
         skill,
         hr.is_weapon_skill,
         hr.base_aps,
@@ -1502,7 +1575,7 @@ pub fn build_ledger(
             if skill.exclusive {
                 continue;
             }
-            let level = (pts + ev.gear_skill_bonus(build, &skill.path)).min(skill.ultimate);
+            let level = (pts + prepared.skill_bonus(&skill.path)).min(skill.ultimate);
             let mut chance = 0.0;
             let mut reduction = 0.0;
             for &(i, v) in ev.skill_at(skill, level) {
@@ -1551,10 +1624,10 @@ pub fn build_ledger(
             | "Skill_WeaponPool_Default"
     ) || skill.type_name.starts_with("Skill_WPAttack");
     let attack_mix = if is_weapon_pool_main {
-        ev.compute_attack_mix(
+        ev.compute_attack_mix_prepared(
+            prepared,
             &folded,
             &folded_pool,
-            build,
             skill,
             combat_stats,
             &gear_convs_plain,
@@ -1563,7 +1636,7 @@ pub fn build_ledger(
     } else {
         Vec::new()
     };
-    let rata = ev.compute_retaliation(&folded, build);
+    let rata = ev.compute_retaliation_prepared(prepared, &folded);
     let rata_pct = ev.rata_pct(&inputs.stats);
     let mut final_per_type = [0.0f32; N_TYPES];
     let mut per_hit = [0.0f32; N_TYPES];
@@ -1622,7 +1695,7 @@ pub fn build_ledger(
             });
         }
     } else {
-        let rata = ev.compute_retaliation(&folded, build);
+        let rata = ev.compute_retaliation_prepared(prepared, &folded);
         for row in &attack_mix {
             let mut pre = row.hit;
             if row.rata_pct > 0.0 {
@@ -1865,16 +1938,38 @@ pub fn verify_against_evaluator(
     include_set_bonuses: bool,
     cfg: &CharConfig,
 ) -> Result<(), String> {
-    let ledger = build_ledger(
+    let prepared = ev.prepare_gear_bonuses(build);
+    verify_against_evaluator_prepared(
+        &prepared,
         ev,
-        build,
+        skill_path,
+        target,
+        combat_stats,
+        include_set_bonuses,
+        cfg,
+    )
+}
+
+fn verify_against_evaluator_prepared(
+    prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
+    ev: &Evaluator,
+
+    skill_path: &str,
+    target: &TargetProfile,
+    combat_stats: &[SparseStat],
+    include_set_bonuses: bool,
+    cfg: &CharConfig,
+) -> Result<(), String> {
+    let ledger = build_ledger_prepared(
+        prepared,
+        ev,
         skill_path,
         target,
         combat_stats,
         include_set_bonuses,
         cfg,
     )?;
-    let result = ev.evaluate_target(build, Some(skill_path), target, cfg);
+    let result = ev.evaluate_target_prepared(prepared, Some(skill_path), target, cfg);
     let mut problems = Vec::new();
     if (ledger.dps - result.dps).abs() > 0.05 * result.dps.abs().max(1.0) {
         problems.push(format!(
@@ -1949,9 +2044,22 @@ pub fn capture_terms(
     target: &TargetProfile,
     cfg: &CharConfig,
 ) -> Result<CaptureTerms, String> {
-    verify_against_evaluator(ev, build, skill_path, target, &[], true, cfg)?;
-    let ledger = build_ledger(ev, build, skill_path, target, &[], true, cfg)?;
-    let result = ev.evaluate_target(build, Some(skill_path), target, cfg);
+    let prepared = ev.prepare_gear_bonuses(build);
+    capture_terms_prepared(&prepared, ev, skill_path, target, cfg)
+}
+
+fn capture_terms_prepared(
+    prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
+    ev: &Evaluator,
+
+    skill_path: &str,
+    target: &TargetProfile,
+    cfg: &CharConfig,
+) -> Result<CaptureTerms, String> {
+    let build = prepared.build();
+    verify_against_evaluator_prepared(prepared, ev, skill_path, target, &[], true, cfg)?;
+    let ledger = build_ledger_prepared(prepared, ev, skill_path, target, &[], true, cfg)?;
+    let result = ev.evaluate_target_prepared(prepared, Some(skill_path), target, cfg);
 
     // The final-tooltip min/max rows need the pipeline's min/max sides,
     // which only the HitResult carries.
@@ -1960,7 +2068,8 @@ pub fn capture_terms(
         .ok_or_else(|| format!("main skill {skill_path} not indexed"))?;
     let mut scratch = Vec::new();
     let (folded, folded_pool, folded_combat) = crate::build::fold_build_base(ev, build, cfg);
-    let inputs = ev.collect_skill_inputs(&folded, build, skill, &folded_combat, &mut scratch);
+    let inputs =
+        ev.collect_skill_inputs_prepared(prepared, &folded, skill, &folded_combat, &mut scratch);
     let base = scratch.as_slice();
     let gear_convs = ev.gear_conversions(build, true);
     let hr = ev.compute_hit(

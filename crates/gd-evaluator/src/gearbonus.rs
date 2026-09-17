@@ -154,6 +154,36 @@ pub struct GearBonusSources {
     sets: Vec<ResolvedSetTier>,
 }
 
+/// Evaluation-local bonus queries tied to one immutable evaluator and build.
+/// The borrowed build prevents mutation while the prepared snapshot is live.
+/// Fields are private so callers cannot replace the snapshot or its evaluator.
+pub struct PreparedGearBonuses<'e, 'data> {
+    evaluator: &'e Evaluator<'data>,
+    build: &'e Build,
+    sources: Arc<GearBonusSources>,
+}
+
+impl<'e, 'data> PreparedGearBonuses<'e, 'data> {
+    pub fn build(&self) -> &'e Build {
+        self.build
+    }
+
+    pub fn skill_bonus(&self, skill_path: &str) -> u8 {
+        self.sources.skill_bonus(self.evaluator, skill_path)
+    }
+}
+
+impl<'data> Evaluator<'data> {
+    /// Resolve once for a sequence of skill queries over this exact build.
+    pub fn prepare_gear_bonuses<'e>(&'e self, build: &'e Build) -> PreparedGearBonuses<'e, 'data> {
+        PreparedGearBonuses {
+            evaluator: self,
+            build,
+            sources: self.bonus_cache.get(self, build),
+        }
+    }
+}
+
 /// The exact source-set identity a snapshot was built from.
 ///
 /// Stored in canonical `SLOTS` order so the per-candidate comparison walks
