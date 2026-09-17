@@ -443,10 +443,9 @@ pub fn build_ledger_cached(
     include_set_bonuses: bool,
     cfg: &CharConfig,
 ) -> Result<DamageLedger, String> {
-    let prepared = ev.prepare_gear_bonuses(build);
     build_ledger_cached_prepared(
-        &prepared,
         ev,
+        build,
         skill_path,
         target,
         combat_stats,
@@ -456,16 +455,14 @@ pub fn build_ledger_cached(
 }
 
 fn build_ledger_cached_prepared(
-    prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
     ev: &Evaluator,
-
+    build: &Build,
     skill_path: &str,
     target: &TargetProfile,
     combat_stats: &[SparseStat],
     include_set_bonuses: bool,
     cfg: &CharConfig,
 ) -> Result<DamageLedger, String> {
-    let build = prepared.build();
     let (sig, build_hash) = ev.build_sig_and_hash(build);
     let identity = ev.eval_identity();
     let key = crate::cache::LedgerKey {
@@ -477,11 +474,14 @@ fn build_ledger_cached_prepared(
         roll: identity.roll_key(),
         semantics: identity.semantics_key(),
     };
+    // Lazy: the snapshot is resolved only inside the miss closure, so a
+    // cache hit pays no prepare.
     let ledger = ev
         .cache
         .ledger_get_or(&key, &identity, &sig, combat_stats, || {
+            let prepared = ev.prepare_gear_bonuses(build);
             build_ledger_prepared(
-                prepared,
+                &prepared,
                 ev,
                 skill_path,
                 target,
@@ -655,7 +655,7 @@ fn build_ledger_prepared(
     let mut lines: Vec<LedgerLine> = Vec::new();
     let mut scratch = Vec::new();
     let (mut folded, mut folded_pool, folded_combat) =
-        crate::build::fold_build_base(ev, build, cfg);
+        crate::build::fold_build_base_prepared(prepared, cfg);
     let combat_stats = if combat_stats.is_empty() {
         &folded_combat
     } else {
@@ -801,11 +801,7 @@ fn build_ledger_prepared(
     skill_sources.push((
         skill.path.clone(),
         ev.skill_at(skill, inputs.level).to_vec(),
-        format!(
-            "{} pts + {} gear",
-            pts,
-            ev.gear_skill_bonus(build, &skill.path)
-        ),
+        format!("{} pts + {} gear", pts, prepared.skill_bonus(&skill.path)),
     ));
     for mod_path in &skill.modifiers {
         let Some(&mpts) = build.skills.points.get(mod_path) else {
@@ -819,11 +815,7 @@ fn build_ledger_prepared(
             skill_sources.push((
                 mod_path.clone(),
                 ev.skill_at(m, mlevel).to_vec(),
-                format!(
-                    "{} pts + {} gear",
-                    mpts,
-                    ev.gear_skill_bonus(build, mod_path)
-                ),
+                format!("{} pts + {} gear", mpts, prepared.skill_bonus(mod_path)),
             ));
         }
     }
@@ -1969,7 +1961,7 @@ fn verify_against_evaluator_prepared(
         include_set_bonuses,
         cfg,
     )?;
-    let result = ev.evaluate_target_prepared(prepared, Some(skill_path), target, cfg);
+    let result = ev.evaluate_target_prepared(prepared.build(), Some(skill_path), target, cfg);
     let mut problems = Vec::new();
     if (ledger.dps - result.dps).abs() > 0.05 * result.dps.abs().max(1.0) {
         problems.push(format!(
@@ -2059,7 +2051,7 @@ fn capture_terms_prepared(
     let build = prepared.build();
     verify_against_evaluator_prepared(prepared, ev, skill_path, target, &[], true, cfg)?;
     let ledger = build_ledger_prepared(prepared, ev, skill_path, target, &[], true, cfg)?;
-    let result = ev.evaluate_target_prepared(prepared, Some(skill_path), target, cfg);
+    let result = ev.evaluate_target_prepared(prepared.build(), Some(skill_path), target, cfg);
 
     // The final-tooltip min/max rows need the pipeline's min/max sides,
     // which only the HitResult carries.
@@ -2067,7 +2059,8 @@ fn capture_terms_prepared(
         .find_skill(skill_path)
         .ok_or_else(|| format!("main skill {skill_path} not indexed"))?;
     let mut scratch = Vec::new();
-    let (folded, folded_pool, folded_combat) = crate::build::fold_build_base(ev, build, cfg);
+    let (folded, folded_pool, folded_combat) =
+        crate::build::fold_build_base_prepared(prepared, cfg);
     let inputs =
         ev.collect_skill_inputs_prepared(prepared, &folded, skill, &folded_combat, &mut scratch);
     let base = scratch.as_slice();

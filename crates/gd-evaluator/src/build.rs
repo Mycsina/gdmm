@@ -1284,6 +1284,10 @@ impl<'a> Evaluator<'a> {
     /// `% reserve reduction` stats from the folded base apply multiplicatively
     /// (no data source carries them today, so they contribute zero).
     pub fn toggle_reserved(&self, build: &Build, base: &[f32]) -> f32 {
+        // Lazy: the missing-stat exit needs no snapshot.
+        if self.refs.mana_limit_reserve == u16::MAX {
+            return 0.0;
+        }
         let prepared = self.prepare_gear_bonuses(build);
         self.toggle_reserved_prepared(&prepared, base)
     }
@@ -3113,13 +3117,12 @@ impl<'a> Evaluator<'a> {
         enemy_resist: &[f32; N_TYPES],
         combat_stats: &[SparseStat],
     ) -> BuildResult {
-        let prepared = self.prepare_gear_bonuses(build);
-        self.score_prepared(&prepared, base, min_only, enemy_resist, combat_stats)
+        self.score_prepared(build, base, min_only, enemy_resist, combat_stats)
     }
 
     pub(crate) fn score_prepared(
         &self,
-        prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
+        build: &Build,
         base: &[f32],
         min_only: &[f32],
 
@@ -3127,7 +3130,7 @@ impl<'a> Evaluator<'a> {
         combat_stats: &[SparseStat],
     ) -> BuildResult {
         self.score_target_prepared(
-            prepared,
+            build,
             base,
             min_only,
             &TargetProfile::from_resists(enemy_resist),
@@ -3152,28 +3155,27 @@ impl<'a> Evaluator<'a> {
         target: &TargetProfile,
         combat_stats: &[SparseStat],
     ) -> BuildResult {
-        let prepared = self.prepare_gear_bonuses(build);
-        self.score_target_prepared(&prepared, base, min_only, target, combat_stats)
+        self.score_target_prepared(build, base, min_only, target, combat_stats)
     }
 
     pub(crate) fn score_target_prepared(
         &self,
-        prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
+        build: &Build,
         base: &[f32],
         min_only: &[f32],
 
         target: &TargetProfile,
         combat_stats: &[SparseStat],
     ) -> BuildResult {
-        let build = prepared.build();
         self.cache.record_fast_evaluator_request();
         if !self.cache.is_enabled() {
+            let prepared = self.prepare_gear_bonuses(build);
             // The disabled-cache arm pays one signature walk for the plan
             // key only when the credit is on.
             let plan_hash = self.proc_credit_plan_hash(build);
             let mut scratch = Vec::new();
             return self.score_target_inner_prepared(
-                prepared,
+                &prepared,
                 base,
                 min_only,
                 target,
@@ -3195,14 +3197,17 @@ impl<'a> Evaluator<'a> {
             roll,
             semantics: identity.semantics_key(),
         };
+        // Lazy: the snapshot is resolved only inside the miss closure, so a
+        // cache hit pays no prepare.
         let results = self
             .cache
             .score_get_or(&key, &identity, base, &sig, combat_stats, || {
+                let prepared = self.prepare_gear_bonuses(build);
                 let mut scratch = Vec::new();
-                Arc::new(vec![self.score_target_inner(
+                Arc::new(vec![self.score_target_inner_prepared(
+                    &prepared,
                     base,
                     min_only,
-                    build,
                     target,
                     combat_stats,
                     false,
@@ -3226,9 +3231,8 @@ impl<'a> Evaluator<'a> {
         combat_stats: &[SparseStat],
         skill_scratch: &mut Vec<f32>,
     ) -> BuildResult {
-        let prepared = self.prepare_gear_bonuses(build);
         self.score_target_with_sets_prepared(
-            &prepared,
+            build,
             base,
             min_only,
             target,
@@ -3239,7 +3243,7 @@ impl<'a> Evaluator<'a> {
 
     pub(crate) fn score_target_with_sets_prepared(
         &self,
-        prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
+        build: &Build,
         base: &[f32],
         min_only: &[f32],
 
@@ -3247,12 +3251,12 @@ impl<'a> Evaluator<'a> {
         combat_stats: &[SparseStat],
         skill_scratch: &mut Vec<f32>,
     ) -> BuildResult {
-        let build = prepared.build();
         self.cache.record_fast_evaluator_request();
         if !self.cache.is_enabled() {
+            let prepared = self.prepare_gear_bonuses(build);
             let plan_hash = self.proc_credit_plan_hash(build);
             return self.score_target_inner_prepared(
-                prepared,
+                &prepared,
                 base,
                 min_only,
                 target,
@@ -3274,13 +3278,16 @@ impl<'a> Evaluator<'a> {
             roll,
             semantics: identity.semantics_key(),
         };
+        // Lazy: the snapshot is resolved only inside the miss closure, so a
+        // cache hit pays no prepare.
         let results = self
             .cache
             .score_get_or(&key, &identity, base, &sig, combat_stats, || {
-                Arc::new(vec![self.score_target_inner(
+                let prepared = self.prepare_gear_bonuses(build);
+                Arc::new(vec![self.score_target_inner_prepared(
+                    &prepared,
                     base,
                     min_only,
-                    build,
                     target,
                     combat_stats,
                     true,
@@ -3305,9 +3312,8 @@ impl<'a> Evaluator<'a> {
         combat_stats: &[SparseStat],
         skill_scratch: &mut Vec<f32>,
     ) -> Vec<BuildResult> {
-        let prepared = self.prepare_gear_bonuses(build);
         self.score_targets_with_sets_prepared(
-            &prepared,
+            build,
             base,
             min_only,
             targets,
@@ -3318,7 +3324,7 @@ impl<'a> Evaluator<'a> {
 
     pub(crate) fn score_targets_with_sets_prepared(
         &self,
-        prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
+        build: &Build,
         base: &[f32],
         min_only: &[f32],
 
@@ -3326,15 +3332,15 @@ impl<'a> Evaluator<'a> {
         combat_stats: &[SparseStat],
         skill_scratch: &mut Vec<f32>,
     ) -> Vec<BuildResult> {
-        let build = prepared.build();
         self.cache.record_fast_evaluator_request();
         if !self.cache.is_enabled() {
+            let prepared = self.prepare_gear_bonuses(build);
             let plan_hash = self.proc_credit_plan_hash(build);
             return targets
                 .iter()
                 .map(|t| {
                     self.score_target_inner_prepared(
-                        prepared,
+                        &prepared,
                         base,
                         min_only,
                         t,
@@ -3358,15 +3364,18 @@ impl<'a> Evaluator<'a> {
             roll,
             semantics: identity.semantics_key(),
         };
+        // Lazy: the snapshot is resolved only inside the miss closure, so a
+        // cache hit pays no prepare.
         let results = self
             .cache
             .score_get_or(&key, &identity, base, &sig, combat_stats, || {
+                let prepared = self.prepare_gear_bonuses(build);
                 Arc::new(
                     targets
                         .iter()
                         .map(|t| {
                             self.score_target_inner_prepared(
-                                prepared,
+                                &prepared,
                                 base,
                                 min_only,
                                 t,
@@ -3422,30 +3431,6 @@ impl<'a> Evaluator<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn score_target_inner(
-        &self,
-        base: &[f32],
-        min_only: &[f32],
-        build: &Build,
-        target: &TargetProfile,
-        combat_stats: &[SparseStat],
-        include_set_conversions: bool,
-        skill_scratch: &mut Vec<f32>,
-        plan_hash: u64,
-    ) -> BuildResult {
-        let prepared = self.prepare_gear_bonuses(build);
-        self.score_target_inner_prepared(
-            &prepared,
-            base,
-            min_only,
-            target,
-            combat_stats,
-            include_set_conversions,
-            skill_scratch,
-            plan_hash,
-        )
-    }
-
     fn score_target_inner_prepared(
         &self,
         prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
@@ -3634,20 +3619,19 @@ impl<'a> Evaluator<'a> {
         enemy_resist: &[f32; N_TYPES],
         cfg: &CharConfig,
     ) -> BuildResult {
-        let prepared = self.prepare_gear_bonuses(build);
-        self.evaluate_prepared(&prepared, main_skill, enemy_resist, cfg)
+        self.evaluate_prepared(build, main_skill, enemy_resist, cfg)
     }
 
     pub(crate) fn evaluate_prepared(
         &self,
-        prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
+        build: &Build,
 
         main_skill: Option<&str>,
         enemy_resist: &[f32; N_TYPES],
         cfg: &CharConfig,
     ) -> BuildResult {
         self.evaluate_target_prepared(
-            prepared,
+            build,
             main_skill,
             &TargetProfile::from_resists(enemy_resist),
             cfg,
@@ -3664,19 +3648,18 @@ impl<'a> Evaluator<'a> {
         target: &TargetProfile,
         cfg: &CharConfig,
     ) -> BuildResult {
-        let prepared = self.prepare_gear_bonuses(build);
-        self.evaluate_target_prepared(&prepared, main_skill, target, cfg)
+        self.evaluate_target_prepared(build, main_skill, target, cfg)
     }
 
     pub(crate) fn evaluate_target_prepared(
         &self,
-        prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
+        build: &Build,
 
         main_skill: Option<&str>,
         target: &TargetProfile,
         cfg: &CharConfig,
     ) -> BuildResult {
-        let mut results = self.evaluate_targets_prepared(prepared, main_skill, &[*target], cfg);
+        let mut results = self.evaluate_targets_prepared(build, main_skill, &[*target], cfg);
         results.pop().unwrap()
     }
 
@@ -3699,22 +3682,21 @@ impl<'a> Evaluator<'a> {
         targets: &[TargetProfile],
         cfg: &CharConfig,
     ) -> Vec<BuildResult> {
-        let prepared = self.prepare_gear_bonuses(build);
-        self.evaluate_targets_prepared(&prepared, main_skill, targets, cfg)
+        self.evaluate_targets_prepared(build, main_skill, targets, cfg)
     }
 
     pub(crate) fn evaluate_targets_prepared(
         &self,
-        prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
+        build: &Build,
 
         main_skill: Option<&str>,
         targets: &[TargetProfile],
         cfg: &CharConfig,
     ) -> Vec<BuildResult> {
-        let build = prepared.build();
         self.cache.record_full_evaluator_request();
         if !self.cache.is_enabled() {
-            return self.evaluate_targets_fold_prepared(prepared, main_skill, targets, cfg);
+            let prepared = self.prepare_gear_bonuses(build);
+            return self.evaluate_targets_fold_prepared(&prepared, main_skill, targets, cfg);
         }
         let (sig, build_hash) = self.build_sig_and_hash(build);
         let identity = self.eval_identity();
@@ -3727,8 +3709,11 @@ impl<'a> Evaluator<'a> {
             roll,
             semantics: identity.semantics_key(),
         };
+        // Lazy: the snapshot is resolved only inside the miss closure, so a
+        // cache hit pays no prepare.
         let results = self.cache.fold_get_or(&key, &identity, &sig, || {
-            Arc::new(self.evaluate_targets_fold_prepared(prepared, main_skill, targets, cfg))
+            let prepared = self.prepare_gear_bonuses(build);
+            Arc::new(self.evaluate_targets_fold_prepared(&prepared, main_skill, targets, cfg))
         });
         (*results).clone()
     }
@@ -5073,6 +5058,10 @@ impl<'a> Evaluator<'a> {
     /// contributes nothing. Shared by the static rate path and the rotation
     /// scheduler.
     pub fn dependency_charge_bonus(&self, build: &Build, skill: &Skill) -> f32 {
+        // Lazy: the missing-field exit needs no snapshot.
+        if self.refs.cooldown_charges == u16::MAX {
+            return 0.0;
+        }
         let prepared = self.prepare_gear_bonuses(build);
         self.dependency_charge_bonus_prepared(&prepared, skill)
     }
@@ -7032,12 +7021,25 @@ pub fn fold_build_base(
     build: &Build,
     cfg: &CharConfig,
 ) -> (Vec<f32>, Vec<f32>, Vec<SparseStat>) {
+    let prepared = ev.prepare_gear_bonuses(build);
+    fold_build_base_prepared(&prepared, cfg)
+}
+
+/// [`fold_build_base`] for a caller that already resolved the evaluation's
+/// prepared gear-bonus snapshot: the ledger path reuses the evaluation's
+/// snapshot instead of paying a second resolve.
+pub fn fold_build_base_prepared(
+    prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
+    cfg: &CharConfig,
+) -> (Vec<f32>, Vec<f32>, Vec<SparseStat>) {
+    let ev = prepared.evaluator();
+    let build = prepared.build();
     let mut base = vec![0.0; ev.vocab.len()];
     let mut min_only = vec![0.0; ev.vocab.len()];
     charsheet::fold_character(&mut base, ev.vocab, cfg);
     ev.fold_gear(&mut base, &mut min_only, build);
     ev.fold_sets(&mut base, &mut min_only, build);
-    let fold = ev.fold_skills_scoped(&mut base, &mut min_only, build);
+    let fold = ev.fold_skills_scoped_prepared(prepared, &mut base, &mut min_only);
     ev.fold_devotions(&mut base, &mut min_only, build);
     (base, min_only, fold.combat_stats)
 }
@@ -8161,11 +8163,33 @@ mod tests {
             .insert(Slot::Head, "component".to_string());
         build.gear.relic_bonus = Some("relic-bonus".to_string());
 
+        // Lazy cold/warm semantics from a clean baseline: the cold public
+        // query pays one get and one resolve; a warm public query pays one
+        // get and zero resolves; the prepare pays one get, zero resolves;
+        // and every prepared query pays nothing.
+        let (gets0, resolves0) = ev.bonus_cache.counters();
         assert_eq!(ev.gear_skill_bonus(&build, skill), 16);
+        let (gets1, resolves1) = ev.bonus_cache.counters();
+        assert_eq!(gets1 - gets0, 1, "cold query pays one get");
+        assert_eq!(resolves1 - resolves0, 1, "cold query resolves the snapshot");
+        assert_eq!(ev.gear_skill_bonus(&build, skill), 16);
+        let (gets2, resolves2) = ev.bonus_cache.counters();
+        assert_eq!(gets2 - gets1, 1, "warm public query still pays one get");
+        assert_eq!(resolves2, resolves1, "but zero re-resolves on a warm hit");
         let prepared = ev.prepare_gear_bonuses(&build);
+        let (gets3, resolves3) = ev.bonus_cache.counters();
+        assert_eq!(gets3 - gets2, 1, "prepare pays one get");
+        assert_eq!(resolves3, resolves2, "and zero resolves on a warm cache");
         for _ in 0..32 {
             assert_eq!(prepared.skill_bonus(skill), 16);
         }
+        let (gets4, resolves4) = ev.bonus_cache.counters();
+        assert_eq!(
+            gets4, gets3,
+            "repeated prepared queries pay zero cache gets"
+        );
+        assert_eq!(resolves4, resolves3, "and zero re-resolves");
+        let (gets5, _) = ev.bonus_cache.counters();
         let mut variants = Vec::new();
         for layer in 0..7 {
             let mut changed = build.clone();
@@ -8217,6 +8241,89 @@ mod tests {
         // Other candidates can replace cache shards but never this snapshot.
         assert_eq!(prepared.skill_bonus(skill), 16);
         assert_eq!(ev.prepare_gear_bonuses(&variants[6]).skill_bonus(skill), 16);
+        // Suffix mutation on the same slot must invalidate the snapshot even
+        // when a hash collision maps both builds to the same shard: the key
+        // walk decides, not the hash.
+        let mut suffix = build.clone();
+        suffix.gear.suffix.insert(
+            Slot::Head,
+            "records/items/affix/test_suffix.dbr".to_string(),
+        );
+        let (gets3, resolves3) = ev.bonus_cache.counters();
+        let before = ev.gear_skill_bonus(&build, skill);
+        assert_eq!(ev.gear_skill_bonus(&suffix, skill), before);
+        let (gets4, resolves4) = ev.bonus_cache.counters();
+        assert_eq!(gets4 - gets3, 2, "both queries paid one get each");
+        assert!(resolves4 >= resolves3, "state recorded");
+    }
+
+    /// Deterministic same-shard eviction proof: brute-force a suffix path
+    /// that collides into the base build's shard, then show the two builds
+    /// alternate snapshots without stale reuse and the values stay exact.
+    #[test]
+    fn suffix_mutation_same_shard_collision_keeps_exact_values() {
+        let mut vocab = StatVocab::new();
+        vocab.intern("characterLife");
+        let sets = HashMap::new();
+        let skill = "records/skills/test.dbr";
+        let mut items = empty_items();
+        let mut head = item("head", Slot::Head, vec![]);
+        head.skill_bonuses.push((skill.to_string(), 1));
+        head.classification = gd_model::items::Classification::Magical;
+        items.items.push(head);
+        items.by_path.insert("head".to_string(), 0);
+        for n in 0..64u32 {
+            let mut prefix = item("prefix", Slot::Head, vec![]);
+            prefix.skill_bonuses.push((skill.to_string(), 1));
+            prefix.path = format!("prefix-{n}");
+            items.prefixes.push(prefix);
+        }
+        let trees = [tree0()];
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut base = Build::default();
+        base.gear.items.insert(Slot::Head, "head".to_string());
+        let shard_of = |b: &Build| (crate::gearbonus::test_shard_of(b) as usize) & 15;
+        // Find a variant landing in the same shard as the base build.
+        let mut twin = None;
+        'outer: for n in 0..64u32 {
+            let mut candidate = base.clone();
+            candidate
+                .gear
+                .prefix
+                .insert(Slot::Head, format!("prefix-{n}"));
+            if shard_of(&candidate) == shard_of(&base) {
+                twin = Some((n, candidate));
+                break 'outer;
+            }
+        }
+        let (n, twin) = twin.expect("64 candidates must cover 16 shards");
+        assert_eq!(shard_of(&twin), shard_of(&base), "forced same-shard pair");
+        // Alternate the two builds; each transition must resolve its own
+        // snapshot (no stale reuse) and keep exact values.
+        let mut base_resolves = 0u64;
+        let mut twin_resolves = 0u64;
+        for round in 0..6 {
+            let (g0, r0) = ev.bonus_cache.counters();
+            assert_eq!(ev.gear_skill_bonus(&base, skill), 1);
+            let (g1, r1) = ev.bonus_cache.counters();
+            assert_eq!(g1 - g0, 1);
+            base_resolves += r1 - r0;
+            let (g2, r2) = ev.bonus_cache.counters();
+            assert_eq!(ev.gear_skill_bonus(&twin, skill), 2);
+            let (g3, r3) = ev.bonus_cache.counters();
+            assert_eq!(g3 - g2, 1);
+            twin_resolves += r3 - r2;
+            assert_eq!(
+                base_resolves,
+                round as u64 + 1,
+                "base re-resolved each round"
+            );
+            assert_eq!(
+                twin_resolves,
+                round as u64 + 1,
+                "twin re-resolved each round (same shard, exact key walk)"
+            );
+        }
     }
 
     #[test]

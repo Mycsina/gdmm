@@ -168,6 +168,12 @@ impl<'e, 'data> PreparedGearBonuses<'e, 'data> {
         self.build
     }
 
+    /// The bound evaluator, for folds that mirror the evaluation's exact
+    /// data identity.
+    pub fn evaluator(&self) -> &'e Evaluator<'data> {
+        self.evaluator
+    }
+
     pub fn skill_bonus(&self, skill_path: &str) -> u8 {
         self.sources.skill_bonus(self.evaluator, skill_path)
     }
@@ -476,23 +482,52 @@ impl GearBonusSources {
 const BONUS_CACHE_SHARDS: usize = 16;
 type BonusCacheEntry = Mutex<Option<(GearSourcesKey, Arc<GearBonusSources>)>>;
 
+/// The shard selection for a build's gear state, exposed to tests only so a
+/// shard collision can be forced deterministically.
+#[cfg(test)]
+pub(crate) fn test_shard_of(build: &Build) -> u64 {
+    GearSourcesKey::hash_build(build) & 15
+}
+
 /// Bounded snapshot cache keyed by the exact gear source list.
 pub struct BonusCache {
     entries: [BonusCacheEntry; BONUS_CACHE_SHARDS],
+    /// Test-only diagnostics. Absent from release builds, so no measurement
+    /// distortion; scoped to this cache, never a global counter.
+    #[cfg(test)]
+    gets: std::sync::atomic::AtomicU64,
+    /// Test-only count of full snapshot resolves (cache misses).
+    #[cfg(test)]
+    resolves: std::sync::atomic::AtomicU64,
 }
 
 impl Default for BonusCache {
     fn default() -> Self {
         Self {
             entries: std::array::from_fn(|_| Mutex::new(None)),
+            #[cfg(test)]
+            gets: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            resolves: std::sync::atomic::AtomicU64::new(0),
         }
     }
 }
 
 impl BonusCache {
+    /// Diagnostics for test assertions of lazy/ reused snapshots.
+    #[cfg(test)]
+    pub(crate) fn counters(&self) -> (u64, u64) {
+        (
+            self.gets.load(std::sync::atomic::Ordering::Relaxed),
+            self.resolves.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
     /// The resolved snapshot for `build`'s gear state, rebuilt only when the
     /// source paths changed since the cached snapshot was taken.
     pub fn get(&self, ev: &Evaluator<'_>, build: &Build) -> Arc<GearBonusSources> {
+        #[cfg(test)]
+        self.gets.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let shard = GearSourcesKey::hash_build(build) as usize & (BONUS_CACHE_SHARDS - 1);
         let mut guard = self.entries[shard]
             .lock()
@@ -502,6 +537,9 @@ impl BonusCache {
         {
             return Arc::clone(snap);
         }
+        #[cfg(test)]
+        self.resolves
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let snap = Arc::new(GearBonusSources::resolve(ev, build));
         *guard = Some((GearSourcesKey::of(build), Arc::clone(&snap)));
         snap
