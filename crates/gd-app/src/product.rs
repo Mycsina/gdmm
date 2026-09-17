@@ -1070,10 +1070,11 @@ fn compile_product_policy(
     } else {
         inline.clone()
     };
-    let policy_trees = model
-        .trees
+    // Policy compilation indexes mastery ranks by configured class position.
+    let policy_trees = baseline
+        .classes
         .iter()
-        .filter(|tree| tree.id == baseline.classes[0] || tree.id == baseline.classes[1])
+        .filter_map(|class| model.trees.iter().find(|tree| tree.id == *class))
         .cloned()
         .collect::<Vec<_>>();
     build_policy::compile(
@@ -1088,11 +1089,68 @@ fn compile_product_policy(
     .map_err(|error| anyhow::Error::msg(error.to_string()))
 }
 
+fn canonical_slot_policies(
+    inline: &UserPolicy,
+) -> Result<BTreeMap<String, gd_model::build_policy::SlotGearPolicy>> {
+    let mut slots = BTreeMap::new();
+    for (name, policy) in &inline.gear.slots {
+        let slot = gd_model::items::SLOTS
+            .iter()
+            .find(|slot| slot.name().eq_ignore_ascii_case(name))
+            .ok_or_else(|| anyhow::anyhow!("unknown policy gear slot {name:?}"))?;
+        // The compiler's base map can overwrite duplicate aliases. Reject
+        // differing DTOs here rather than discard either restriction.
+        if let Some(previous) = slots.insert(slot.name().to_string(), policy.clone())
+            && previous != *policy
+        {
+            bail!("conflicting policy aliases for slot {}", slot.name());
+        }
+    }
+    Ok(slots)
+}
+
+fn restrict_slot_policy(
+    target: &mut gd_model::build_policy::SlotGearPolicy,
+    requested: &gd_model::build_policy::SlotGearPolicy,
+    slot: gd_model::items::Slot,
+) {
+    // Materialize preset affix restrictions before replacing its base state.
+    // In particular, an explicit Frozen must not erase a preset affix freeze.
+    if matches!(
+        target.base,
+        SlotBaseState::BaseAndAffixesFrozen | SlotBaseState::BaseAndOrdinaryAffixesFrozen
+    ) {
+        target.prefix = SlotPartState::Frozen;
+        target.suffix = SlotPartState::Frozen;
+        if target.base == SlotBaseState::BaseAndAffixesFrozen {
+            target.ascended = SlotPartState::Frozen;
+        }
+        if slot == gd_model::items::Slot::Relic {
+            target.relic_bonus = SlotPartState::Frozen;
+        }
+    }
+    if requested.base != SlotBaseState::Free {
+        target.base = requested.base;
+    }
+    for (target, requested) in [
+        (&mut target.prefix, requested.prefix),
+        (&mut target.suffix, requested.suffix),
+        (&mut target.ascended, requested.ascended),
+        (&mut target.relic_bonus, requested.relic_bonus),
+    ] {
+        if requested == SlotPartState::Frozen {
+            *target = SlotPartState::Frozen;
+        }
+    }
+    target.required = requested.required.clone();
+}
+
 fn compose_selector_policy(
     inline: &UserPolicy,
     selection: &OnlySelection,
     baseline: &Build,
 ) -> Result<UserPolicy> {
+    let slots = canonical_slot_policies(inline)?;
     if selection.parts.is_empty() {
         let mut p = build_policy::subsystem_preset(&selection.subsystems, baseline);
         if selection.subsystems.contains(&Subsystem::Skills) {
@@ -1110,23 +1168,17 @@ fn compose_selector_policy(
         if selection.subsystems.contains(&Subsystem::Augments) {
             p.augments = inline.augments.clone();
         }
-        if selection.subsystems.contains(&Subsystem::Gear) {
-            p.gear = inline.gear.clone();
-        }
-        if selection.subsystems.contains(&Subsystem::Ascended)
-            && !selection.subsystems.contains(&Subsystem::Gear)
-        {
-            for (slot, requested) in &inline.gear.slots {
-                if let Some(target) = p.gear.slots.get_mut(slot) {
-                    target.ascended = requested.ascended;
-                }
+        for slot in gd_model::items::SLOTS {
+            if let Some(requested) = slots.get(slot.name()) {
+                let target = p.gear.slots.entry(slot.name().to_string()).or_default();
+                restrict_slot_policy(target, requested, *slot);
             }
         }
         p.gear.legacy_locks = inline.gear.legacy_locks.clone();
         p.change_budgets = inline.change_budgets.clone();
         return Ok(p);
     }
-    let mut p = UserPolicy::default();
+    let mut p = build_policy::subsystem_preset(&selection.subsystems, baseline);
     p.change_budgets = inline.change_budgets.clone();
     if selection.has_global_part(MutablePart::Skills) {
         p.skills = inline.skills.clone();
@@ -1137,15 +1189,17 @@ fn compose_selector_policy(
     if selection.has_global_part(MutablePart::Attributes) {
         p.attributes = inline.attributes;
     }
-    if selection.has_global_part(MutablePart::Components) {
+    if selection.subsystems.contains(&Subsystem::Components) {
         p.components = inline.components.clone();
     }
-    if selection.has_global_part(MutablePart::Augments) {
+    if selection.subsystems.contains(&Subsystem::Augments) {
         p.augments = inline.augments.clone();
     }
     for slot in gd_model::items::SLOTS {
         let mut target = gd_model::build_policy::SlotGearPolicy {
-            base: SlotBaseState::Frozen,
+            // An omitted base layer is not an explicit whole-slot lock.
+            // Other omitted layers are frozen independently below.
+            base: SlotBaseState::BaseFrozen,
             prefix: SlotPartState::Frozen,
             suffix: SlotPartState::Frozen,
             ascended: SlotPartState::Frozen,
@@ -1190,33 +1244,13 @@ fn compose_selector_policy(
                 }
             }
         }
-        if let Some(requested) = inline.gear.slots.get(slot.name()) {
-            // `--only` describes the upper bound of what may vary.  A
-            // caller's explicit freeze is a stricter bound and must survive
-            // composition, even when that layer is selected by `--only`.
-            if target.base == SlotBaseState::Free && requested.base != SlotBaseState::Free {
-                target.base = requested.base;
-            }
-            if requested.prefix == SlotPartState::Frozen {
-                target.prefix = SlotPartState::Frozen;
-            }
-            if requested.suffix == SlotPartState::Frozen {
-                target.suffix = SlotPartState::Frozen;
-            }
-            if requested.ascended == SlotPartState::Frozen {
-                target.ascended = SlotPartState::Frozen;
-            }
-            if requested.relic_bonus == SlotPartState::Frozen {
-                target.relic_bonus = SlotPartState::Frozen;
-            }
-            target.required = requested.required.clone();
+        if let Some(requested) = slots.get(slot.name()) {
+            restrict_slot_policy(&mut target, requested, *slot);
         }
         p.gear.slots.insert(slot.name().to_string(), target);
     }
     for slot in gd_model::items::SLOTS {
-        let whole_slot_frozen = inline
-            .gear
-            .slots
+        let whole_slot_frozen = slots
             .get(slot.name())
             .is_some_and(|requested| requested.base == SlotBaseState::Frozen);
         if whole_slot_frozen
@@ -1693,13 +1727,539 @@ mod tests {
         }
     }
 
+    fn selector_fixture() -> (Application, Build) {
+        let mut app = tiny_application();
+        // Keep mastery and ordinary skill paths distinct so validation can
+        // detect a changed hard skill rank independently of mastery bars.
+        for tree in &mut Arc::get_mut(&mut app.model).unwrap().trees {
+            tree.mastery.path = format!("records/skills/test/mastery_{}.dbr", tree.id);
+        }
+        let mut baseline = tiny_request().build;
+        baseline
+            .skills
+            .points
+            .insert("records/skills/test/main.dbr".into(), 1);
+        (app, baseline)
+    }
+
+    fn assert_policy_accepts(
+        app: &Application,
+        policy: &gd_model::build_policy::CompiledBuildPolicy,
+        build: &Build,
+        expected: bool,
+        context: &str,
+    ) {
+        let report = policy.validate(
+            build,
+            &app.model.items,
+            &app.model.trees,
+            &app.model.devotions.constellations,
+        );
+        assert_eq!(
+            report.violations.is_empty(),
+            expected,
+            "{context}: {report:?}"
+        );
+    }
+
+    fn mutate_layer(build: &mut Build, part: MutablePart, slot: Slot) {
+        let record = "records/test/changed.dbr".to_string();
+        match part {
+            MutablePart::Base => {
+                build.gear.items.insert(slot, record);
+            }
+            MutablePart::Prefix => {
+                build.gear.prefix.insert(slot, record);
+            }
+            MutablePart::Suffix => {
+                build.gear.suffix.insert(slot, record);
+            }
+            MutablePart::Ascended => {
+                build.gear.ascended.insert(slot, record);
+            }
+            MutablePart::Components => {
+                build.gear.component.insert(slot, record);
+            }
+            MutablePart::Augments => {
+                build.gear.augment.insert(slot, record);
+            }
+            MutablePart::RelicBonus => build.gear.relic_bonus = Some(record),
+            _ => unreachable!(),
+        }
+    }
+
+    const EQUIPMENT_PARTS: [MutablePart; 7] = [
+        MutablePart::Base,
+        MutablePart::Prefix,
+        MutablePart::Suffix,
+        MutablePart::Ascended,
+        MutablePart::Components,
+        MutablePart::Augments,
+        MutablePart::RelicBonus,
+    ];
+
+    #[test]
+    fn selector_policy_compiled_layers_are_independent() {
+        let (app, baseline) = selector_fixture();
+        for selected in EQUIPMENT_PARTS {
+            let selected_slot = if selected == MutablePart::RelicBonus {
+                Slot::Relic
+            } else {
+                Slot::Head
+            };
+            let selector = format!("{}:{}", selected.name(), selected_slot.name());
+            let policy = compile_product_policy(
+                &UserPolicy::default(),
+                Some(&selector),
+                &baseline,
+                &app.model,
+            )
+            .unwrap();
+            assert_policy_accepts(&app, &policy, &baseline, true, &selector);
+            for slot in [Slot::Head, Slot::Chest, Slot::Relic] {
+                for part in EQUIPMENT_PARTS {
+                    if part == MutablePart::RelicBonus && slot != Slot::Relic {
+                        continue;
+                    }
+                    let mut candidate = baseline.clone();
+                    mutate_layer(&mut candidate, part, slot);
+                    assert_policy_accepts(
+                        &app,
+                        &policy,
+                        &candidate,
+                        part == selected && slot == selected_slot,
+                        &format!("{selector}: change {part:?} in {slot:?}"),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn selector_policy_compiled_omitted_domains_reject_mutation() {
+        let (app, baseline) = selector_fixture();
+        for selector in ["base:Head", "component:Head", "base:Head,augment:Chest"] {
+            let policy = compile_product_policy(
+                &UserPolicy::default(),
+                Some(selector),
+                &baseline,
+                &app.model,
+            )
+            .unwrap();
+            for domain in ["skills", "devotions", "attributes", "masteries", "rotation"] {
+                let mut candidate = baseline.clone();
+                match domain {
+                    "skills" => {
+                        candidate
+                            .skills
+                            .points
+                            .insert("records/skills/test/main.dbr".into(), 2);
+                    }
+                    "devotions" => candidate
+                        .devotions
+                        .stars
+                        .push("records/test/star.dbr".into()),
+                    "attributes" => candidate.attributes[0] += 1,
+                    "masteries" => candidate.classes = [1, 3],
+                    "rotation" => candidate.main_skill = None,
+                    _ => unreachable!(),
+                }
+                let report = policy.validate(
+                    &candidate,
+                    &app.model.items,
+                    &app.model.trees,
+                    &app.model.devotions.constellations,
+                );
+                assert!(
+                    report.violations.iter().any(|v| v.domain == domain),
+                    "{selector}: {domain} was not frozen: {report:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn selector_policy_compiled_addons_and_mixed_scopes() {
+        let (app, baseline) = selector_fixture();
+        for selector in [
+            "components,augments",
+            "base:Head,component:Head,augment:Chest",
+        ] {
+            let policy = compile_product_policy(
+                &UserPolicy::default(),
+                Some(selector),
+                &baseline,
+                &app.model,
+            )
+            .unwrap();
+            for slot in gd_model::items::SLOTS {
+                for part in EQUIPMENT_PARTS {
+                    if part == MutablePart::RelicBonus && *slot != Slot::Relic {
+                        continue;
+                    }
+                    let allowed = if selector == "components,augments" {
+                        matches!(part, MutablePart::Components | MutablePart::Augments)
+                    } else {
+                        (*slot == Slot::Head
+                            && matches!(part, MutablePart::Base | MutablePart::Components))
+                            || (*slot == Slot::Chest && part == MutablePart::Augments)
+                    };
+                    let mut candidate = baseline.clone();
+                    mutate_layer(&mut candidate, part, *slot);
+                    assert_policy_accepts(
+                        &app,
+                        &policy,
+                        &candidate,
+                        allowed,
+                        &format!("{selector}: {part:?}:{slot:?}"),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn selector_policy_compiled_stricter_locks_survive() {
+        let (app, baseline) = selector_fixture();
+        let mut inline = UserPolicy::default();
+        for slot in [Slot::Head, Slot::Relic] {
+            inline.gear.slots.insert(
+                slot.name().into(),
+                gd_model::build_policy::SlotGearPolicy {
+                    base: SlotBaseState::Frozen,
+                    ..Default::default()
+                },
+            );
+        }
+        for selector in [
+            "component:Head",
+            "augment:Head",
+            "base:Head,component:Head",
+            "relic-bonus:Relic",
+        ] {
+            let policy =
+                compile_product_policy(&inline, Some(selector), &baseline, &app.model).unwrap();
+            for (part, slot) in [
+                (MutablePart::Base, Slot::Head),
+                (MutablePart::Components, Slot::Head),
+                (MutablePart::Augments, Slot::Head),
+                (MutablePart::RelicBonus, Slot::Relic),
+            ] {
+                let mut candidate = baseline.clone();
+                mutate_layer(&mut candidate, part, slot);
+                assert_policy_accepts(&app, &policy, &candidate, false, selector);
+            }
+        }
+        let mut inline = UserPolicy::default();
+        inline.components.frozen.push("Head".into());
+        inline.augments.frozen.push("Chest".into());
+        inline.skills.frozen_to_baseline = true;
+        inline.devotions.frozen_to_baseline = true;
+        inline.attributes = build_policy::AttributePolicy::FrozenToBaseline;
+        inline.change_budgets.max_gear_base_changes = Some(0);
+        let selector = "component:Head,augment:Chest,skills,devotions,attributes";
+        let policy =
+            compile_product_policy(&inline, Some(selector), &baseline, &app.model).unwrap();
+        let frozen = compile_product_policy(
+            &UserPolicy::default(),
+            Some("base:Head"),
+            &baseline,
+            &app.model,
+        )
+        .unwrap();
+        assert_eq!(policy.skills, frozen.skills);
+        assert_eq!(policy.devotions, frozen.devotions);
+        assert_eq!(policy.attributes, frozen.attributes);
+        assert_eq!(policy.change_budgets, inline.change_budgets);
+        for (part, slot) in [
+            (MutablePart::Components, Slot::Head),
+            (MutablePart::Augments, Slot::Chest),
+        ] {
+            let mut candidate = baseline.clone();
+            mutate_layer(&mut candidate, part, slot);
+            assert_policy_accepts(&app, &policy, &candidate, false, selector);
+        }
+    }
+
+    #[test]
+    fn selector_policy_compiled_broad_and_expanded_addons_are_equivalent() {
+        let (app, baseline) = selector_fixture();
+        for broad in [
+            "components",
+            "augments",
+            "components,augments",
+            "ascended",
+            "components,augments,ascended",
+        ] {
+            let expanded = broad
+                .split(',')
+                .flat_map(|part| {
+                    gd_model::items::SLOTS
+                        .iter()
+                        .map(move |slot| format!("{part}:{}", slot.name()))
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            let broad_policy =
+                compile_product_policy(&UserPolicy::default(), Some(broad), &baseline, &app.model)
+                    .unwrap();
+            let expanded_policy = compile_product_policy(
+                &UserPolicy::default(),
+                Some(&expanded),
+                &baseline,
+                &app.model,
+            )
+            .unwrap();
+            assert_eq!(broad_policy, expanded_policy, "{broad}");
+        }
+    }
+
+    #[test]
+    fn selector_policy_case_insensitive_whole_slot_locks() {
+        let (app, baseline) = selector_fixture();
+        for (name, slot, selectors) in [
+            (
+                "head",
+                Slot::Head,
+                vec!["component:Head", "augment:Head", "components", "augments"],
+            ),
+            ("hEaD", Slot::Head, vec!["component:Head", "augment:Head"]),
+            ("rElIc", Slot::Relic, vec!["relic-bonus:Relic"]),
+        ] {
+            let mut inline = UserPolicy::default();
+            inline.gear.slots.insert(
+                name.into(),
+                build_policy::SlotGearPolicy {
+                    base: SlotBaseState::Frozen,
+                    ..Default::default()
+                },
+            );
+            for selector in selectors {
+                let policy =
+                    compile_product_policy(&inline, Some(selector), &baseline, &app.model).unwrap();
+                for part in [
+                    MutablePart::Components,
+                    MutablePart::Augments,
+                    MutablePart::RelicBonus,
+                ] {
+                    if part == MutablePart::RelicBonus && slot != Slot::Relic {
+                        continue;
+                    }
+                    let mut candidate = baseline.clone();
+                    mutate_layer(&mut candidate, part, slot);
+                    assert_policy_accepts(&app, &policy, &candidate, false, selector);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn selector_policy_broad_preserves_canonical_whole_slot_lock() {
+        let (app, baseline) = selector_fixture();
+        let mut inline = UserPolicy::default();
+        inline.gear.slots.insert(
+            "Head".into(),
+            build_policy::SlotGearPolicy {
+                base: SlotBaseState::Frozen,
+                ..Default::default()
+            },
+        );
+        for selector in ["components", "augments"] {
+            let policy =
+                compile_product_policy(&inline, Some(selector), &baseline, &app.model).unwrap();
+            let mut candidate = baseline.clone();
+            mutate_layer(
+                &mut candidate,
+                if selector == "components" {
+                    MutablePart::Components
+                } else {
+                    MutablePart::Augments
+                },
+                Slot::Head,
+            );
+            assert_policy_accepts(&app, &policy, &candidate, false, selector);
+        }
+    }
+
+    #[test]
+    fn selector_policy_reversed_classes_preserve_mastery_ranks() {
+        let (app, mut baseline) = selector_fixture();
+        baseline.classes = [2, 1];
+        baseline.mastery = [12, 32];
+        let policy = compile_product_policy(
+            &UserPolicy::default(),
+            Some("component:Head"),
+            &baseline,
+            &app.model,
+        )
+        .unwrap();
+        assert_policy_accepts(&app, &policy, &baseline, true, "reversed classes");
+        for i in 0..2 {
+            let mut candidate = baseline.clone();
+            candidate.mastery[i] += 1;
+            assert_policy_accepts(&app, &policy, &candidate, false, "changed mastery");
+        }
+    }
+
+    #[test]
+    fn selector_policy_slot_names_fail_closed_and_identical_aliases_coalesce() {
+        let (app, baseline) = selector_fixture();
+        for selector in ["components", "component:Head"] {
+            let mut inline = UserPolicy::default();
+            inline
+                .gear
+                .slots
+                .insert("unknown".into(), Default::default());
+            assert!(
+                compile_product_policy(&inline, Some(selector), &baseline, &app.model)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("unknown policy gear slot")
+            );
+            inline.gear.slots.clear();
+            inline.gear.slots.insert(
+                "Head".into(),
+                build_policy::SlotGearPolicy {
+                    base: SlotBaseState::Frozen,
+                    ..Default::default()
+                },
+            );
+            inline.gear.slots.insert("head".into(), Default::default());
+            assert!(
+                compile_product_policy(&inline, Some(selector), &baseline, &app.model)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("conflicting policy aliases")
+            );
+            inline
+                .gear
+                .slots
+                .insert("head".into(), inline.gear.slots["Head"].clone());
+            let policy =
+                compile_product_policy(&inline, Some(selector), &baseline, &app.model).unwrap();
+            let mut candidate = baseline.clone();
+            mutate_layer(&mut candidate, MutablePart::Components, Slot::Head);
+            assert_policy_accepts(&app, &policy, &candidate, false, "identical aliases");
+        }
+    }
+
+    #[test]
+    fn selector_policy_mixed_case_parts_and_required_item_survive() {
+        let (app, baseline) = selector_fixture();
+        for part in [
+            MutablePart::Prefix,
+            MutablePart::Suffix,
+            MutablePart::Ascended,
+            MutablePart::RelicBonus,
+        ] {
+            let slot = if part == MutablePart::RelicBonus {
+                Slot::Relic
+            } else {
+                Slot::Head
+            };
+            let mut requested = build_policy::SlotGearPolicy::default();
+            match part {
+                MutablePart::Prefix => requested.prefix = SlotPartState::Frozen,
+                MutablePart::Suffix => requested.suffix = SlotPartState::Frozen,
+                MutablePart::Ascended => requested.ascended = SlotPartState::Frozen,
+                MutablePart::RelicBonus => requested.relic_bonus = SlotPartState::Frozen,
+                _ => unreachable!(),
+            }
+            let mut inline = UserPolicy::default();
+            inline
+                .gear
+                .slots
+                .insert(slot.name().to_ascii_lowercase(), requested);
+            let selector = format!("{}:{}", part.name(), slot.name());
+            let policy =
+                compile_product_policy(&inline, Some(&selector), &baseline, &app.model).unwrap();
+            let mut candidate = baseline.clone();
+            mutate_layer(&mut candidate, part, slot);
+            assert_policy_accepts(&app, &policy, &candidate, false, &selector);
+        }
+        let mut inline = UserPolicy::default();
+        inline.gear.slots.insert(
+            "hEaD".into(),
+            build_policy::SlotGearPolicy {
+                required: baseline.gear.items.get(&Slot::Head).cloned(),
+                ..Default::default()
+            },
+        );
+        for selector in ["base:Head", "gear"] {
+            let policy =
+                compile_product_policy(&inline, Some(selector), &baseline, &app.model).unwrap();
+            assert_policy_accepts(&app, &policy, &baseline, true, selector);
+            let mut candidate = baseline.clone();
+            mutate_layer(&mut candidate, MutablePart::Base, Slot::Head);
+            assert_policy_accepts(&app, &policy, &candidate, false, selector);
+        }
+    }
+
+    #[test]
+    fn selector_policy_restricted_broad_expansion_and_dto_round_trip() {
+        let (app, baseline) = selector_fixture();
+        for base in [
+            SlotBaseState::Frozen,
+            SlotBaseState::BaseFrozen,
+            SlotBaseState::BaseAndOrdinaryAffixesFrozen,
+        ] {
+            let mut inline = UserPolicy::default();
+            inline.gear.slots.insert(
+                "hEaD".into(),
+                build_policy::SlotGearPolicy {
+                    base,
+                    required: baseline.gear.items.get(&Slot::Head).cloned(),
+                    ..Default::default()
+                },
+            );
+            inline.components.frozen.push("Chest".into());
+            inline.augments.frozen.push("Feet".into());
+            for broad in [
+                "components",
+                "augments",
+                "components,augments",
+                "ascended",
+                "components,augments,ascended",
+            ] {
+                let expanded = broad
+                    .split(',')
+                    .flat_map(|part| {
+                        gd_model::items::SLOTS
+                            .iter()
+                            .map(move |slot| format!("{part}:{}", slot.name()))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let expected =
+                    compile_product_policy(&inline, Some(broad), &baseline, &app.model).unwrap();
+                let expanded_policy =
+                    compile_product_policy(&inline, Some(&expanded), &baseline, &app.model)
+                        .unwrap();
+                assert_eq!(expected, expanded_policy, "{broad}, {base:?}");
+                let selection = build_policy::parse_only_selectors(broad).unwrap();
+                let dto = compose_selector_policy(&inline, &selection, &baseline).unwrap();
+                let decoded: UserPolicy =
+                    serde_json::from_str(&serde_json::to_string(&dto).unwrap()).unwrap();
+                let round_trip =
+                    compile_product_policy(&decoded, None, &baseline, &app.model).unwrap();
+                assert_eq!(expected, round_trip, "DTO round trip: {broad}");
+                assert_policy_accepts(&app, &expected, &baseline, true, broad);
+                for part in [MutablePart::Base, MutablePart::Prefix, MutablePart::Suffix] {
+                    let mut candidate = baseline.clone();
+                    mutate_layer(&mut candidate, part, Slot::Head);
+                    assert_policy_accepts(&app, &expected, &candidate, false, broad);
+                }
+            }
+        }
+    }
+
     #[test]
     fn selector_policy_freezes_every_unselected_slot() {
         let selection = build_policy::parse_only_selectors("base:head").unwrap();
         let policy =
             compose_selector_policy(&UserPolicy::default(), &selection, &Build::default()).unwrap();
         assert_eq!(policy.gear.slots["Head"].base, SlotBaseState::Free);
-        assert_eq!(policy.gear.slots["Chest"].base, SlotBaseState::Frozen);
+        assert_eq!(policy.gear.slots["Chest"].base, SlotBaseState::BaseFrozen);
         assert!(policy.components.frozen.iter().any(|slot| slot == "Chest"));
     }
 

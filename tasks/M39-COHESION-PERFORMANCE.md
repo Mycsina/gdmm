@@ -159,6 +159,87 @@ under full-suite parallel load and pass standalone; at `--test-threads=4` all 34
 Evidence: `evidence/m39/prepared-gear-bonus-snapshot.md`.
 Recommendation: `WAITING_FOR_EVIDENCE` (fixture direction needs parent review before merge).
 
+## Owner-approved GUI policy follow-up
+
+After M39 merged through `39192f6`, the owner approved two shared-application policy fixes.
+This follow-up adds `POLICY` and `INTERACTION` scope only for selector composition in `gd-app`.
+It does not expand the independent M38 GUI task or alter the performance evidence above.
+The isolated branch is `perf/m39-gui-policy`. Implementation commit: `7bd479d`.
+
+Preflight identified two defects in `compose_selector_policy`:
+
+- An omitted base used whole-slot `Frozen`, which blocked selected components, augments, and relic bonuses.
+- The granular branch started from `UserPolicy::default()`, which omitted baseline freezes for the other domains.
+
+The correction starts from `subsystem_preset` and refines equipment layers independently.
+An omitted base uses `BaseFrozen`. Explicit stricter locks survive composition.
+The shared compiler retains its existing `Frozen` semantics.
+Affected invariants: `INV-SEM-03`, `INV-SRCH-01`, `INV-INT-02`, `INV-EVAL-01`, and `INV-ENG-01/03/05`.
+Evidence inputs were current app/compiler code and CLI selector composition, not live-game observations.
+Planned files were `product.rs`, this brief, and `STATE.md`. No other files changed.
+Stop conditions were broader semantic scope, architectural conflict, or competing heavy work.
+
+Two new compiled-policy tests failed before the correction:
+selected `components:Head` rejected a component mutation, and `base:Head` allowed an omitted skill mutation.
+After the correction, five new tests cover independent layers, omitted domains, mixed scopes, stricter locks, and intended broad/granular equivalence.
+The add-ons preset uses `components,augments`. Equivalence covers components, augments, Ascended, and their tested combinations.
+Synthetic record mutations exercise policy only. They do not claim game legality or live GUI acceptance.
+
+Serial release gates on the corrected tree passed:
+
+- `cargo test --release -p gd-app -- --test-threads=1`: 15 passed, zero failed. Doc tests: zero.
+- `cargo test --release -p gd-model build_policy -- --test-threads=1`: 75 passed, zero failed.
+- `cargo test --release -p gd-cli policy -- --test-threads=1`: 9 passed, zero failed.
+- CLI binary filters `improve_only` and `selectors`: 10 and 4 passed, respectively. These filters overlap the policy group.
+- `cargo fmt --all --check`, `git diff --check`, and release Clippy for app/model/CLI with all targets passed.
+
+Clippy reported existing warnings, with none in the new code.
+One combined command timed out during CLI compilation. The subsequent complete CLI run passed.
+The existing integration gates below remain unchanged and still apply before integration acceptance.
+
+The user-permitted candidate subset changes as intended. Selected add-ons become admissible, and omitted-domain mutations become inadmissible.
+This changes policy-constrained reachability, not search operators, search coverage rules, game legality, evaluation numbers, or ranking.
+Evaluator identity remains `v11`. Persisted schemas, data identity, and existing benchmark identities remain unchanged. No fixture was repinned.
+No speed claim follows from this policy correction.
+GUI-side selector/lock wiring and live acceptance remain with M38. This branch does not inspect or alter its dirty worktree.
+Recommendation: `MERGE` for integration review, not a claim of completed GUI acceptance. No merge or push occurred.
+
+## Policy review correction
+
+Independent review rejected `7bd479d` for two remaining lock-preservation defects.
+This supersedes its merge recommendation, not its recorded test outcomes.
+Correction commit `c044e4d` remains on `perf/m39-gui-policy` for independent review.
+Scope remains `POLICY + INTERACTION`. The speed acceptance gates apply to performance work, not this policy correction.
+
+The app now resolves gear-policy keys with the compiler's case-insensitive slot matching.
+Unknown names fail closed. Identical alias DTOs coalesce, and differing alias DTOs fail closed.
+The compiler currently accumulates affix freezes but can overwrite base constraints between aliases.
+The app therefore rejects differing aliases instead of guessing which constraint wins. Compiler semantics remain unchanged.
+This also rejects compatible but nonidentical aliases. Callers must provide one combined policy per canonical slot.
+
+Both broad and granular selectors now preserve explicit slot restrictions.
+Before replacing a preset base state, composition retains its implied affix and relic freezes as explicit part restrictions.
+The app orders compiler trees by the configured baseline classes, preserving unequal mastery ranks under reversed class order.
+No compiler, evaluator, search, schema, or GUI files changed.
+The invariant and semantic dispositions in the preceding section still apply.
+
+Three new tests failed before correction: mixed-case whole-slot locks, broad whole-slot locks, and reversed-class mastery ranks.
+Six new tests now cover those cases plus part freezes, required items, unknown names, duplicate aliases, restricted equivalence, and DTO round trips.
+Serial release gates passed: app 21 tests, including 14 selector tests, model policy 75 tests, and CLI groups of 9, 10, and 4 tests.
+The CLI groups overlap. App doc tests: zero. Release app check, format, diff, and focused all-target Clippy passed.
+Clippy reported existing warnings, with none in the new code.
+
+CLI composition remains unchanged and is not fully equivalent to app composition.
+Its broad path rejects explicit gear policy when gear is unselected, whereas the app intersects explicit restrictions with the selector preset.
+Its granular path at `main.rs:5193-5209` can overwrite an explicit whole-slot freeze with `BaseFrozen` when add-ons are selected.
+This is a remaining CLI issue, not a compiler rule or a behavior to copy into the GUI adapter.
+The owner requested inspection and disclosure as an alternative to changing CLI behavior in this patch.
+No complete CLI/app equivalence claim is made.
+
+The branch requires independent review and the existing integration gates. No merge or push occurred.
+Live GUI acceptance and dirty M38 wiring remain outside this branch. No owner evidence was inferred.
+Recommendation: `WAITING_FOR_EVIDENCE` from independent review before integration.
+
 ## Integration gates
 
 Run focused parity and cache tests during implementation.

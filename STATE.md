@@ -221,6 +221,26 @@ used a stale binary from an example-only rebuild and is marked invalid in the ev
 Current v3 evidence: `evidence/m39/prepared-gear-bonus-snapshot-v2.md`
 (v3 section; v2/v1 retained below in the same file).
 
+### Owner-approved GUI policy correction
+
+M39 performance and comment work merged through `39192f6`.
+The owner then approved `POLICY + INTERACTION` scope for two shared-app selector defects.
+The isolated correction is `7bd479d` on `perf/m39-gui-policy`, pending integration review.
+Granular policies now retain omitted-domain baseline freezes and distinguish an omitted base from an explicit whole-slot lock.
+Compiler `Frozen` semantics, evaluator identity `v11`, search algorithms, and persisted schemas remain unchanged.
+Policy-constrained candidate reachability changes as intended. No performance or live GUI acceptance claim follows.
+Serial gates passed: app 15 tests, model policy 75 tests, CLI policy 9 tests, and CLI selector groups of 10 and 4 tests.
+Format, diff, and focused release Clippy checks passed with existing warnings.
+The M39 brief records the failing-before/passing-after evidence and exact scope.
+M38 GUI wiring and live acceptance remain separate. Its dirty worktree is untouched.
+Independent review rejected `7bd479d` for alias and broad-selector lock loss.
+Correction `c044e4d` supersedes its merge recommendation and awaits independent review.
+It preserves case-insensitive explicit restrictions, rejects unknown or differing duplicate slot aliases, and fixes configured-class ordering for mastery pins.
+Serial release gates passed: app 21 tests, model policy 75, and overlapping CLI groups of 9, 10, and 4.
+Check, format, diff, and focused Clippy passed with existing warnings.
+CLI composition remains unchanged. Its granular base overwrite is a separate disclosed issue in the M39 brief.
+Speed acceptance applies to M39 performance changes, not this policy correction. Integration and live GUI gates remain required.
+
 ## Installed data identity
 
 The operational identity is Steam build `24825149` with data fingerprint
