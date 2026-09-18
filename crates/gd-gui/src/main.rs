@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::{collections::BTreeMap, fmt::Write as _};
 
 use anyhow::{Context, Result, bail};
 use eframe::egui;
@@ -37,8 +38,9 @@ const SCENARIOS: [&str; 6] = [
     "celestial",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum RunState {
+    #[default]
     Empty,
     Loading,
     Ready,
@@ -167,15 +169,52 @@ impl ScopeMatrix {
             .filter(|(_, slot)| !locked_slots.iter().any(|name| name == slot.name()))
             .map(|(row, _)| row.iter().filter(|enabled| **enabled).count())
             .sum::<usize>();
-        let systems = if systems.is_empty() {
-            "no non-equipment systems".to_string()
-        } else {
-            systems.join(", ")
+        let active = |indices: &[usize]| {
+            self.cells.iter().zip(SLOTS).any(|(row, slot)| {
+                !locked_slots.iter().any(|name| name == slot.name())
+                    && indices.iter().any(|index| row[*index])
+            })
         };
-        format!(
-            "May change {systems} and {editable} equipment layers; {} whole-slot locks override scope.",
+        let mut equipment = Vec::new();
+        if active(&[0]) {
+            equipment.push("base items");
+        }
+        if active(&[1, 2]) {
+            equipment.push("affixes");
+        }
+        if active(&[3]) {
+            equipment.push("Ascended bonuses");
+        }
+        if active(&[4]) {
+            equipment.push("components");
+        }
+        if active(&[5]) {
+            equipment.push("augments");
+        }
+        if active(&[6]) {
+            equipment.push("relic completion bonus");
+        }
+        let mut summary = String::new();
+        if systems.is_empty() && equipment.is_empty() {
+            summary.push_str("No changes selected");
+        } else {
+            summary.push_str("May change ");
+            if !systems.is_empty() {
+                summary.push_str(&systems.join(", "));
+            }
+            if !systems.is_empty() && !equipment.is_empty() {
+                summary.push_str("; equipment: ");
+            } else if !equipment.is_empty() {
+                summary.push_str("equipment: ");
+            }
+            summary.push_str(&equipment.join(", "));
+        }
+        let _ = write!(
+            summary,
+            " ({editable} editable equipment layers; {} whole-slot locks override scope).",
             locked_slots.len()
-        )
+        );
+        summary
     }
 }
 
@@ -187,20 +226,53 @@ struct ImportedCharacter {
     main_skill: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ImportIdentity {
+    save_path: String,
+    main_skill: String,
+    build_identity: String,
+    owned_sources: bool,
+    transfer_path: String,
+    gdia_path: String,
+    envelope_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+struct InputSnapshot {
+    game_dir: String,
+    data_fingerprint: String,
+    character_name: String,
+    save_path: String,
+    build_identity: String,
+    main_skill: String,
+    encounter: String,
+    difficulty: usize,
+    aggregation: usize,
+    floor: String,
+    owned_sources: bool,
+    imported_rolls: bool,
+    transfer_path: String,
+    gdia_path: String,
+    envelope_path: String,
+    source_fingerprints: BTreeMap<String, String>,
+    source_metadata_fingerprint: String,
+    selectors: String,
+    locked_slots: Vec<String>,
+    lock_fragments: String,
+    change_budgets: [String; 9],
+    evaluation_budget: String,
+    timeout: String,
+}
+
 enum BackgroundTask {
     Loading(Receiver<anyhow::Result<gd_app::LoadedModel>>),
     Importing(Receiver<anyhow::Result<ImportedCharacter>>),
 }
 
-impl Default for RunState {
-    fn default() -> Self {
-        Self::Empty
-    }
-}
-
 struct Gui {
     page: Page,
     app: Option<Application>,
+    loaded_game_dir: Option<String>,
     game_dir: String,
     save_path: String,
     transfer_path: String,
@@ -210,7 +282,11 @@ struct Gui {
     character_name: String,
     build: Option<Build>,
     source_metadata: Option<serde_json::Value>,
+    import_identity: Option<ImportIdentity>,
     last_request_metadata: Option<serde_json::Value>,
+    pending_request_metadata: Option<serde_json::Value>,
+    completed_snapshot: Option<InputSnapshot>,
+    pending_snapshot: Option<InputSnapshot>,
     difficulty: usize,
     aggregation: usize,
     owned_sources: bool,
@@ -237,6 +313,7 @@ struct Gui {
     background: Option<BackgroundTask>,
     progress: Option<gd_app::ProductTelemetry>,
     result: Option<ProductImproveResult>,
+    result_stale: bool,
     selected: Option<usize>,
     state: RunState,
     error: Option<String>,
@@ -262,6 +339,7 @@ impl Gui {
         Self {
             page: Page::Configuration,
             app: None,
+            loaded_game_dir: None,
             game_dir: String::new(),
             save_path: String::new(),
             transfer_path: String::new(),
@@ -271,7 +349,11 @@ impl Gui {
             character_name: String::new(),
             build: None,
             source_metadata: None,
+            import_identity: None,
             last_request_metadata: None,
+            pending_request_metadata: None,
+            completed_snapshot: None,
+            pending_snapshot: None,
             difficulty: 0,
             aggregation: 0,
             owned_sources: false,
@@ -298,6 +380,7 @@ impl Gui {
             background: None,
             progress: None,
             result: None,
+            result_stale: false,
             selected: None,
             state: RunState::Empty,
             error: None,
@@ -332,6 +415,163 @@ impl Gui {
         }
     }
 
+    fn current_import_identity(&self) -> ImportIdentity {
+        ImportIdentity {
+            save_path: self.save_path.trim().to_string(),
+            main_skill: self.main_skill.trim().to_string(),
+            build_identity: self.build.as_ref().map(build_identity).unwrap_or_default(),
+            owned_sources: self.owned_sources,
+            transfer_path: self.transfer_path.trim().to_string(),
+            gdia_path: self.gdia_path.trim().to_string(),
+            envelope_path: self.envelope_path.trim().to_string(),
+        }
+    }
+
+    fn search_disabled_reason(&self) -> Option<String> {
+        if self.app.is_none() {
+            return Some("Load Grim Dawn data in Configuration first.".into());
+        }
+        if self.loaded_game_dir.as_deref() != Some(self.game_dir.trim()) {
+            return Some("The game-data path changed. Load game data again.".into());
+        }
+        if self.build.is_none() || self.import_identity.is_none() {
+            return Some("Import a character in Configuration first.".into());
+        }
+        if self.import_identity.as_ref() != Some(&self.current_import_identity()) {
+            return Some(
+                "Character, main-skill, imported build, or inventory settings changed. Import the character again."
+                    .into(),
+            );
+        }
+        None
+    }
+
+    fn refresh_import_staleness(&mut self) {
+        if self.background.is_some() || self.operation.is_some() {
+            return;
+        }
+        let game_path_changed =
+            self.app.is_some() && self.loaded_game_dir.as_deref() != Some(self.game_dir.trim());
+        let import_changed = self
+            .import_identity
+            .as_ref()
+            .is_some_and(|identity| identity != &self.current_import_identity());
+        if !game_path_changed && !import_changed {
+            return;
+        }
+        if game_path_changed {
+            self.app = None;
+            self.loaded_game_dir = None;
+        }
+        self.invalidate_context();
+        self.status = if game_path_changed {
+            "Game-data path changed. Load data and import the character again.".into()
+        } else {
+            "Character or inventory inputs changed. Import the character again.".into()
+        };
+    }
+
+    fn snapshot_for_request(&self, request: &ProductImproveRequest) -> Result<InputSnapshot> {
+        let app = self.app.as_ref().context("load game data first")?;
+        let source_metadata = request
+            .source_metadata
+            .as_ref()
+            .cloned()
+            .unwrap_or_default();
+        let source_fingerprints = source_metadata
+            .pointer("/owned_sources/source_fingerprints")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or_default();
+        let mut locked_slots = self.locked_slots.clone();
+        locked_slots.sort();
+        Ok(InputSnapshot {
+            game_dir: self.game_dir.trim().to_string(),
+            data_fingerprint: format!("{:016x}", app.model().data_fingerprint()),
+            character_name: self.character_name.clone(),
+            save_path: self.save_path.trim().to_string(),
+            build_identity: build_identity(&request.build),
+            main_skill: request.build.main_skill.clone().unwrap_or_default(),
+            encounter: self.encounter.clone(),
+            difficulty: self.difficulty,
+            aggregation: self.aggregation,
+            floor: self.floor.trim().to_string(),
+            owned_sources: self.owned_sources,
+            imported_rolls: self.imported_rolls,
+            transfer_path: self.transfer_path.trim().to_string(),
+            gdia_path: self.gdia_path.trim().to_string(),
+            envelope_path: self.envelope_path.trim().to_string(),
+            source_fingerprints,
+            source_metadata_fingerprint: gd_data::provenance::sha256_hex(&serde_json::to_vec(
+                &source_metadata,
+            )?),
+            selectors: request.only.clone().unwrap_or_default(),
+            locked_slots,
+            lock_fragments: self.lock_fragments.trim().to_string(),
+            change_budgets: [
+                self.budget_gear.clone(),
+                self.budget_ascended.clone(),
+                self.budget_skills.clone(),
+                self.budget_attributes.clone(),
+                self.budget_components.clone(),
+                self.budget_augments.clone(),
+                self.budget_devotions.clone(),
+                self.budget_constellations.clone(),
+                self.budget_buttons.clone(),
+            ],
+            evaluation_budget: self.budget.clone(),
+            timeout: self.timeout.clone(),
+        })
+    }
+
+    fn completed_result_is_current(&self) -> bool {
+        let Some(snapshot) = &self.completed_snapshot else {
+            return false;
+        };
+        if self.search_disabled_reason().is_some() {
+            return false;
+        }
+        let Some(build) = &self.build else {
+            return false;
+        };
+        let Some(app) = &self.app else { return false };
+        let mut locked_slots = self.locked_slots.clone();
+        locked_slots.sort();
+        snapshot.game_dir == self.game_dir.trim()
+            && snapshot.data_fingerprint == format!("{:016x}", app.model().data_fingerprint())
+            && snapshot.character_name == self.character_name
+            && snapshot.save_path == self.save_path.trim()
+            && snapshot.build_identity == build_identity(build)
+            && snapshot.main_skill == self.main_skill.trim()
+            && snapshot.encounter == self.encounter
+            && snapshot.difficulty == self.difficulty
+            && snapshot.aggregation == self.aggregation
+            && snapshot.floor == self.floor.trim()
+            && snapshot.owned_sources == self.owned_sources
+            && snapshot.imported_rolls == self.imported_rolls
+            && snapshot.transfer_path == self.transfer_path.trim()
+            && snapshot.gdia_path == self.gdia_path.trim()
+            && snapshot.envelope_path == self.envelope_path.trim()
+            && snapshot.selectors == self.selector_text.trim()
+            && snapshot.locked_slots == locked_slots
+            && snapshot.lock_fragments == self.lock_fragments.trim()
+            && snapshot.change_budgets
+                == [
+                    self.budget_gear.clone(),
+                    self.budget_ascended.clone(),
+                    self.budget_skills.clone(),
+                    self.budget_attributes.clone(),
+                    self.budget_components.clone(),
+                    self.budget_augments.clone(),
+                    self.budget_devotions.clone(),
+                    self.budget_constellations.clone(),
+                    self.budget_buttons.clone(),
+                ]
+            && snapshot.evaluation_budget == self.budget
+            && snapshot.timeout == self.timeout
+    }
+
     fn sync_selector_from_scope(&mut self) {
         self.selector_text = self.scope.canonical().unwrap_or_default();
         self.selector_error = None;
@@ -359,6 +599,7 @@ impl Gui {
         self.build = None;
         self.character_name.clear();
         self.source_metadata = None;
+        self.import_identity = None;
         self.clear_result_context();
         self.error = None;
         self.state = RunState::Empty;
@@ -367,8 +608,12 @@ impl Gui {
 
     fn clear_result_context(&mut self) {
         self.last_request_metadata = None;
+        self.pending_request_metadata = None;
+        self.completed_snapshot = None;
+        self.pending_snapshot = None;
         self.progress = None;
         self.result = None;
+        self.result_stale = false;
         self.selected = None;
     }
 
@@ -381,6 +626,7 @@ impl Gui {
             return;
         }
         self.app = None;
+        self.loaded_game_dir = None;
         self.invalidate_context();
         let game_dir = PathBuf::from(self.game_dir.trim());
         let (sender, receiver) = mpsc::channel();
@@ -401,6 +647,10 @@ impl Gui {
         }
         if self.app.is_none() {
             self.set_error("Load the Grim Dawn game data directory first.".into());
+            return;
+        }
+        if self.loaded_game_dir.as_deref() != Some(self.game_dir.trim()) {
+            self.set_error("The game-data path changed. Load game data again.".into());
             return;
         }
         self.invalidate_context();
@@ -430,6 +680,7 @@ impl Gui {
             BackgroundTask::Loading(receiver) => match receiver.try_recv() {
                 Ok(Ok(model)) => {
                     self.app = Some(Application::new(model));
+                    self.loaded_game_dir = Some(self.game_dir.trim().to_string());
                     self.state = RunState::Empty;
                     self.error = None;
                     self.status = "Game data loaded. Import a player save.".into();
@@ -450,6 +701,7 @@ impl Gui {
                     self.main_skill = imported.main_skill;
                     self.source_metadata = Some(imported.source_metadata);
                     self.build = Some(imported.build);
+                    self.import_identity = Some(self.current_import_identity());
                     self.state = RunState::Ready;
                     self.error = None;
                     self.status = format!(
@@ -472,6 +724,9 @@ impl Gui {
     }
 
     fn request(&self) -> Result<ProductImproveRequest> {
+        if let Some(reason) = self.search_disabled_reason() {
+            bail!(reason);
+        }
         if !roll_mode_matches_sources(self.owned_sources, self.imported_rolls) {
             bail!(
                 "Owned inventory requires Imported exact rolls; Hypothetical mode requires nominal rolls."
@@ -674,6 +929,10 @@ impl Gui {
     }
 
     fn start(&mut self) {
+        self.selected = None;
+        if self.result.is_some() {
+            self.result_stale = true;
+        }
         let Some(app) = &self.app else {
             self.set_error("Load game data first.".into());
             return;
@@ -682,6 +941,13 @@ impl Gui {
             Ok(request) => request,
             Err(error) => {
                 self.set_error(error.to_string());
+                return;
+            }
+        };
+        let snapshot = match self.snapshot_for_request(&request) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                self.set_error(format!("Could not fingerprint search inputs: {error:#}"));
                 return;
             }
         };
@@ -708,12 +974,15 @@ impl Gui {
                 "constellations": self.budget_constellations.clone(),
                 "added_buttons": self.budget_buttons.clone(),
             },
+            "input_snapshot": snapshot,
         });
         match app.start_product_improve(request) {
             Ok(operation) => {
                 self.operation = Some(operation);
-                self.last_request_metadata = Some(request_metadata);
+                self.pending_request_metadata = Some(request_metadata);
+                self.pending_snapshot = Some(snapshot);
                 self.progress = None;
+                self.selected = None;
                 self.state = RunState::Running;
                 self.error = None;
                 self.status = "Searching the five bounded preferences…".into();
@@ -743,6 +1012,21 @@ impl Gui {
                         "Search canceled. Only the verified baseline is shown.".into()
                     };
                     if self.state == RunState::Complete {
+                        let Some(snapshot) = self.pending_snapshot.take() else {
+                            self.set_error(
+                                "Search completed without its input snapshot; result withheld."
+                                    .into(),
+                            );
+                            self.pending_request_metadata = None;
+                            return;
+                        };
+                        let Some(metadata) = self.pending_request_metadata.take() else {
+                            self.set_error(
+                                "Search completed without its request metadata; result withheld."
+                                    .into(),
+                            );
+                            return;
+                        };
                         self.selected = result
                             .named_recommendations
                             .iter()
@@ -754,10 +1038,25 @@ impl Gui {
                             })
                             .or_else(|| (!result.alternatives.is_empty()).then_some(0));
                         self.page = Page::Results;
+                        self.completed_snapshot = Some(snapshot);
+                        self.last_request_metadata = Some(metadata);
+                        self.result_stale = false;
+                    } else {
+                        self.selected = None;
+                        self.completed_snapshot = None;
+                        self.last_request_metadata = None;
+                        self.pending_snapshot = None;
+                        self.pending_request_metadata = None;
+                        self.result_stale = false;
                     }
                     self.result = Some(result);
                 }
-                Err(error) => self.set_error(format!("Search failed: {error:#}")),
+                Err(error) => {
+                    self.pending_snapshot = None;
+                    self.pending_request_metadata = None;
+                    self.set_error(format!("Search failed: {error:#}"));
+                    self.result_stale = self.result.is_some();
+                }
             }
         }
     }
@@ -773,19 +1072,20 @@ impl Gui {
     }
 
     fn draw_navigation(&mut self, ui: &mut egui::Ui) {
+        let search_reason = self.search_disabled_reason();
         ui.horizontal(|ui| {
             ui.heading("gdmm");
             ui.add_space(16.0);
             ui.selectable_value(&mut self.page, Page::Configuration, "Configuration");
             let search = ui.add_enabled(
-                self.build.is_some(),
+                search_reason.is_none(),
                 egui::SelectableLabel::new(self.page == Page::Search, "Search"),
             );
             if search.clicked() {
                 self.page = Page::Search;
             }
-            if self.build.is_none() {
-                search.on_disabled_hover_text("Import a character in Configuration first.");
+            if let Some(reason) = &search_reason {
+                search.on_disabled_hover_text(reason);
             }
             let results = ui.add_enabled(
                 self.result.is_some(),
@@ -803,6 +1103,12 @@ impl Gui {
                 ui.label(&self.status);
             }
         });
+        if let Some(reason) = search_reason {
+            ui.small(format!("Search unavailable: {reason}"));
+        }
+        if self.result.is_none() {
+            ui.small("Results unavailable: run an improvement search first.");
+        }
     }
 
     fn path_row(
@@ -860,7 +1166,17 @@ impl Gui {
                     if ui.button("Load data").clicked() {
                         self.load_model();
                     }
-                    ui.label(if self.app.is_some() { "Loaded" } else { "Not loaded" });
+                    ui.label(
+                        if self.app.is_some()
+                            && self.loaded_game_dir.as_deref() == Some(self.game_dir.trim())
+                        {
+                            "Loaded"
+                        } else if self.app.is_some() {
+                            "Path changed — load again"
+                        } else {
+                            "Not loaded"
+                        },
+                    );
                 });
             });
             ui.add_space(8.0);
@@ -1062,17 +1378,36 @@ impl Gui {
                     for (slot_index, slot) in SLOTS.iter().enumerate() {
                         ui.label(pretty_slot(slot.name()));
                         let mut locked = self.locked_slots.iter().any(|name| name == slot.name());
-                        if ui.checkbox(&mut locked, "Locked").changed() {
+                        let lock_response = ui
+                            .push_id((slot.name(), "whole-slot-lock"), |ui| {
+                                ui.checkbox(&mut locked, "Lock")
+                            })
+                            .inner
+                            .on_hover_text(format!("Lock every layer in {}", pretty_slot(slot.name())));
+                        if lock_response.changed() {
                             if locked {
                                 self.locked_slots.push(slot.name().to_string());
                             } else {
                                 self.locked_slots.retain(|name| name != slot.name());
                             }
                         }
-                        for part_index in 0..PARTS.len() {
+                        for (part_index, part) in PARTS.iter().copied().enumerate() {
                             let applicable = part_index != 6 || slot.name() == "Relic";
                             ui.add_enabled_ui(!locked && applicable, |ui| {
-                                matrix_changed |= ui.checkbox(&mut self.scope.cells[slot_index][part_index], "").changed();
+                                matrix_changed |= ui
+                                    .push_id((slot.name(), part.name()), |ui| {
+                                        ui.checkbox(
+                                            &mut self.scope.cells[slot_index][part_index],
+                                            pretty_part(part),
+                                        )
+                                    })
+                                    .inner
+                                    .on_hover_text(format!(
+                                        "Allow {} changes in {}",
+                                        pretty_part(part),
+                                        pretty_slot(slot.name())
+                                    ))
+                                    .changed();
                             });
                         }
                         ui.end_row();
@@ -1227,9 +1562,9 @@ impl Gui {
     }
 
     fn draw_search(&mut self, ui: &mut egui::Ui, wide: bool) {
-        if self.build.is_none() {
+        if let Some(reason) = self.search_disabled_reason() {
             ui.heading("Search");
-            ui.label("Import a character in Configuration before setting search constraints.");
+            ui.label(reason);
             if ui.button("Open Configuration").clicked() {
                 self.page = Page::Configuration;
             }
@@ -1252,19 +1587,23 @@ impl Gui {
         });
         ui.add_space(8.0);
         let idle = self.operation.is_none();
-        ui.add_enabled_ui(idle, |ui| {
-            if wide {
-                ui.columns(2, |columns| {
-                    self.draw_encounter(&mut columns[0]);
-                    columns[0].add_space(8.0);
-                    self.draw_scope(&mut columns[0]);
-                    columns[0].add_space(8.0);
-                    self.draw_advanced_search(&mut columns[0]);
-                    self.draw_matrix(&mut columns[1]);
-                    columns[1].add_space(8.0);
-                    self.draw_search_summary(&mut columns[1]);
+        if wide {
+            ui.columns(2, |columns| {
+                columns[0].add_enabled_ui(idle, |ui| {
+                    self.draw_encounter(ui);
+                    ui.add_space(8.0);
+                    self.draw_scope(ui);
+                    ui.add_space(8.0);
+                    self.draw_advanced_search(ui);
                 });
-            } else {
+                columns[1].add_enabled_ui(idle, |ui| {
+                    self.draw_matrix(ui);
+                });
+                columns[1].add_space(8.0);
+                self.draw_search_summary(&mut columns[1]);
+            });
+        } else {
+            ui.add_enabled_ui(idle, |ui| {
                 self.draw_encounter(ui);
                 ui.add_space(8.0);
                 self.draw_scope(ui);
@@ -1272,11 +1611,8 @@ impl Gui {
                 self.draw_matrix(ui);
                 ui.add_space(8.0);
                 self.draw_advanced_search(ui);
-                ui.add_space(8.0);
-                self.draw_search_summary(ui);
-            }
-        });
-        if !idle {
+            });
+            ui.add_space(8.0);
             self.draw_search_summary(ui);
         }
     }
@@ -1569,27 +1905,43 @@ impl Gui {
             }
             return;
         }
+        let result_current = self.result_matches_current_inputs();
         ui.horizontal(|ui| {
             ui.heading("Damage–survival alternatives");
             if ui
                 .add_enabled(
-                    self.selected.is_some(),
+                    self.selected.is_some() && result_current,
                     egui::Button::new("Save selected build…"),
                 )
-                .on_disabled_hover_text("Select an alternative first.")
+                .on_disabled_hover_text(if !result_current {
+                    "Results are stale or canceled; run a successful search first."
+                } else {
+                    "Select an alternative first."
+                })
                 .clicked()
             {
                 self.save_selected_build();
             }
-            if ui.button("Save complete front…").clicked() {
+            if ui
+                .add_enabled(result_current, egui::Button::new("Save complete front…"))
+                .on_disabled_hover_text(
+                    "Results are stale or canceled; run a successful search first.",
+                )
+                .clicked()
+            {
                 self.save_front();
             }
         });
-        if !self.result_matches_current_inputs() {
+        if !result_current {
             ui.colored_label(
                 egui::Color32::YELLOW,
                 "These results use previous search settings. Run Search again to refresh them.",
             );
+        }
+        if let Some(error) = &self.error {
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        } else if !self.status.is_empty() {
+            ui.label(&self.status);
         }
         self.draw_recommendations(ui);
         ui.add_space(8.0);
@@ -1606,6 +1958,12 @@ impl Gui {
     }
 
     fn result_matches_current_inputs(&self) -> bool {
+        if self.result_stale
+            || self.state != RunState::Complete
+            || !self.completed_result_is_current()
+        {
+            return false;
+        }
         let (Some(result), Some(metadata)) = (&self.result, &self.last_request_metadata) else {
             return false;
         };
@@ -1642,6 +2000,12 @@ impl Gui {
     }
 
     fn save_front(&mut self) {
+        if !self.result_matches_current_inputs() {
+            self.set_error(
+                "Results are stale or canceled; run a successful search before saving.".into(),
+            );
+            return;
+        }
         let Some(result) = &self.result else { return };
         let Some(file) = &result.file else {
             self.set_error("Canceled runs cannot save a complete front.".into());
@@ -1662,6 +2026,12 @@ impl Gui {
     }
 
     fn save_selected_build(&mut self) {
+        if !self.result_matches_current_inputs() {
+            self.set_error(
+                "Results are stale or canceled; run a successful search before saving.".into(),
+            );
+            return;
+        }
         let Some(result) = &self.result else { return };
         let Some(index) = self.selected else {
             self.set_error("Select an alternative before saving a build.".into());
@@ -1705,6 +2075,7 @@ impl eframe::App for Gui {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.poll_background();
         self.poll_operation();
+        self.refresh_import_staleness();
         egui::TopBottomPanel::top("navigation").show(ctx, |ui| {
             ui.add_space(6.0);
             self.draw_navigation(ui);
@@ -1868,6 +2239,25 @@ fn frozen_selector_warning(only: Option<&str>, locked_slots: &[String]) -> Resul
 
 fn roll_mode_matches_sources(owned_sources: bool, imported_rolls: bool) -> bool {
     owned_sources == imported_rolls
+}
+
+fn build_identity(build: &Build) -> String {
+    gd_data::provenance::sha256_hex(format!("{build:?}").as_bytes())
+}
+
+fn pretty_part(part: MutablePart) -> &'static str {
+    match part {
+        MutablePart::Base => "Base",
+        MutablePart::Prefix => "Prefix",
+        MutablePart::Suffix => "Suffix",
+        MutablePart::Ascended => "Ascended",
+        MutablePart::Components => "Component",
+        MutablePart::Augments => "Augment",
+        MutablePart::RelicBonus => "Relic bonus",
+        MutablePart::Attributes => "Attributes",
+        MutablePart::Devotions => "Devotions",
+        MutablePart::Skills => "Skills",
+    }
 }
 
 fn nearest_alternative(
@@ -2211,6 +2601,8 @@ mod tests {
         gui.budget_ascended = "3".into();
         gui.budget_constellations = "4".into();
         gui.budget_buttons = "5".into();
+        gui.loaded_game_dir = Some(String::new());
+        gui.import_identity = Some(gui.current_import_identity());
         gui
     }
 
@@ -2352,17 +2744,100 @@ mod tests {
     }
 
     #[test]
-    fn invalid_new_search_keeps_previous_selection_context() {
+    fn invalid_new_search_clears_previous_selection_context() {
         let mut gui = fixture_gui();
         gui.selected = Some(2);
         gui.selector_text.clear();
         gui.start();
-        assert_eq!(gui.selected, Some(2));
+        assert_eq!(gui.selected, None);
         assert_eq!(gui.state, RunState::Error);
         assert!(
             gui.error
                 .as_deref()
                 .is_some_and(|error| error.contains("select at least one"))
         );
+    }
+
+    #[test]
+    fn imported_input_edits_invalidate_build_and_disable_search() {
+        let mut gui = fixture_gui();
+        assert!(gui.search_disabled_reason().is_none());
+
+        gui.main_skill = "a different skill".into();
+        gui.refresh_import_staleness();
+
+        assert!(gui.build.is_none());
+        assert!(gui.import_identity.is_none());
+        assert!(
+            gui.search_disabled_reason()
+                .is_some_and(|reason| { reason.contains("Import a character") })
+        );
+    }
+
+    #[test]
+    fn imported_build_identity_edits_invalidate_import_context() {
+        let mut gui = fixture_gui();
+        gui.build.as_mut().unwrap().level += 1;
+        gui.refresh_import_staleness();
+
+        assert!(gui.build.is_none());
+        assert!(gui.import_identity.is_none());
+    }
+
+    #[test]
+    fn game_path_edits_drop_loaded_runtime_and_require_reload() {
+        let mut gui = fixture_gui();
+        gui.game_dir = "/another/game".into();
+        gui.refresh_import_staleness();
+
+        assert!(gui.app.is_none());
+        assert!(gui.loaded_game_dir.is_none());
+        assert!(gui.build.is_none());
+        assert!(
+            gui.search_disabled_reason()
+                .is_some_and(|reason| reason.contains("Load Grim Dawn data"))
+        );
+    }
+
+    #[test]
+    fn input_snapshot_contains_typed_run_identity_and_all_budgets() {
+        let gui = fixture_gui();
+        let request = gui.request().unwrap();
+        let snapshot = gui.snapshot_for_request(&request).unwrap();
+        assert_eq!(snapshot.character_name, gui.character_name);
+        assert_eq!(snapshot.main_skill, gui.main_skill);
+        assert_eq!(snapshot.selectors, "base:Head,component:Ring1");
+        assert_eq!(snapshot.locked_slots, vec!["Head"]);
+        assert_eq!(snapshot.change_budgets[0], "2");
+        assert_eq!(snapshot.change_budgets[1], "3");
+        assert_eq!(snapshot.change_budgets[7], "4");
+        assert_eq!(snapshot.change_budgets[8], "5");
+        assert!(!snapshot.build_identity.is_empty());
+        assert!(!snapshot.data_fingerprint.is_empty());
+        assert!(
+            serde_json::to_value(snapshot)
+                .unwrap()
+                .get("source_metadata_fingerprint")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn scope_summary_names_enabled_systems_and_effective_equipment_categories() {
+        let scope = ScopeMatrix::preset(ScopePreset::Everything);
+        let summary = scope.summary(&[]);
+        for label in [
+            "skills",
+            "devotions",
+            "attributes",
+            "base items",
+            "affixes",
+            "Ascended bonuses",
+            "components",
+            "augments",
+            "relic completion bonus",
+        ] {
+            assert!(summary.contains(label), "missing {label} in {summary}");
+        }
     }
 }
