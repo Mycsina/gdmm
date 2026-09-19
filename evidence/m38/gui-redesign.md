@@ -70,6 +70,24 @@ collection behavior described above):
   `cargo fmt --all` passed. No workspace release or live acceptance was
   performed as part of this integration.
 
+Async freshness follow-up (supersedes the synchronous player-save check noted
+in the earlier branch save-identity review):
+
+- Search entry/start, Results entry, and save actions now request one
+  coalesced background freshness task. File reads, source collection, and
+  hashing run on its worker thread; the UI update loop only polls the result.
+- Both hypothetical and owned modes compare current `player.gdc` bytes with
+  the imported digest. Changed or unreadable saves invalidate the imported
+  character and results with a re-import reason. Owned inventory fingerprints
+  are checked with the same freshness result, while the application worker
+  still resolves sources again for the search itself.
+- Tests verify unchanged, replaced (both modes), and unreadable saves,
+  coalescing, worker-thread execution, and deferred search handling.
+- `cargo test -p gd-gui`: 36 passed, 0 failed. `cargo check -p gd-gui`,
+  `cargo clippy -p gd-gui --all-targets`, formatting, and `git diff --check`
+  passed. Existing dependency and test-initializer warnings remain. No
+  workspace release or live acceptance was performed.
+
 ## Interpretation
 
 The redesign removes the single vertically stacked request form and presents the product as setup, constrained search, and comparison. Visible allowed-change state now maps through the existing selector parser, while locks continue through the existing `UserPolicy`; the GUI does not create another semantic path. Raw selectors, budgets, provenance, and hashes are progressively disclosed.
