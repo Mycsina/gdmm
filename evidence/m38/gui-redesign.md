@@ -1,0 +1,88 @@
+# M38 GUI redesign evidence
+
+## Observations
+
+- The production diff is limited to `gd-gui`, its dependency lockfile, and this evidence report. It does not edit evaluator, model, legality, policy, ranking, or search code.
+- Configuration, Search, and Results are separate pages. Search remains unavailable until import, Results remains unavailable until a result, successful import moves to Search, and a completed run moves to Results.
+- Native eframe storage serializes only five path strings and the owned-source preference. The main skill, loaded model, imported build, operation, result, and selection are excluded.
+- The allowed-change editor is typed state with 15 equipment rows and Base, Prefix, Suffix, Ascended, Component, Augment, and Relic-bonus columns. Relic bonus is available only for the Relic row. Whole-slot locks remain canonical `UserPolicy` locks and override selected cells.
+- Visual launch at the 1280x820 default showed the Configuration form as three bounded groups with labels before fields. A temporary, reverted preview state showed the wide Search layout with encounter/scope controls on the left and the complete lock matrix plus generated summary on the right. No preview-only code remains in the tree.
+- A narrow-window resize attempt could not be attributed reliably because an older release GUI process was already open. The 1050-pixel branch is implemented against the current central-panel width, but narrow live composition remains to be confirmed in final acceptance.
+- The full real-data import, improve, Results inspection, persistence restart, and JSON-save workflow was not performed in this worktree. It remains an owner-console acceptance item.
+
+## Automated evidence
+
+- The initial M38 implementation passed `cargo test -p gd-gui` (18 tests),
+  workspace release check, fast workspace nextest (1,265 passed, 68 skipped),
+  workspace doc tests, formatting, Clippy, and `git diff --check`. These counts
+  predate the final identity/freshness and accessibility fixes below.
+
+Post-review verification on the current implementation:
+
+- `cargo test -p gd-gui`: 27 passed, 0 failed.
+- `cargo check -p gd-gui`: passed.
+- `cargo clippy -p gd-gui --all-targets`: passed. It reports existing
+  dependency warnings and GUI test-initializer suggestions; no errors.
+- `cargo fmt --all -- --check`: passed.
+- `git diff --check`: passed.
+- The workspace release check, workspace nextest, workspace doc gate, and
+  interactive acceptance were not rerun after these final fixes. The earlier
+  workspace counts above are retained as prior-snapshot evidence only.
+
+M38 branch save-identity review at `fa70d85`:
+
+- Current player-save bytes are SHA-256 checked only on Search entry/start,
+  Results entry, and save actions. A changed or unreadable save invalidates the
+  imported build and result with a visible re-import reason; the update loop
+  does not hash files.
+- Owned result snapshots require their `player.gdc` source fingerprint to
+  equal the imported character-save digest. Request and live collector
+  fingerprints are checked before search admission, on Results refresh, and
+  again before saving.
+- Whole-slot checkboxes have unique accessible names such as
+  `Head — lock all layers`, while the compact matrix shows no repeated visible
+  checkbox text.
+- `cargo test -p gd-gui`: 33 passed, 0 failed. `cargo check -p gd-gui`,
+  `cargo clippy -p gd-gui --all-targets` (with existing warnings), formatting,
+  and `git diff --check` passed after these fixes. No new live or workspace
+  release acceptance was performed.
+
+Focused tests cover settings round-trip/corruption/default behavior, exclusion
+of runtime and main-skill state, import-to-Search navigation, mixed matrix
+canonical round-trip, Relic-bonus applicability, all four presets, generated
+lock summaries, invalid advanced selectors, request policy mapping, lock
+precedence, cancellation bundle retention, plot hit selection, unique matrix
+accessibility names, inventory edits that stale the input snapshot without
+discarding the imported build, in-place player-save replacement in both source
+modes, unreadable and unchanged save checks, and imported-save/source-digest
+binding.
+
+M39 worker-resolution integration update (supersedes the request-time source
+collection behavior described above):
+
+- GUI requests pass owned-source paths to the application worker without
+  collecting inventory on the UI thread. On completion, the worker's source
+  fingerprints bind the result snapshot only when `player.gdc` matches the
+  imported character-save digest. Async source refresh checks those
+  fingerprints again on Results entry and before saving; no per-frame file
+  hashing is used.
+- `cargo test -p gd-gui`: 35 passed, 0 failed. `cargo check -p gd-gui` and
+  `cargo fmt --all` passed. No workspace release or live acceptance was
+  performed as part of this integration.
+
+## Interpretation
+
+The redesign removes the single vertically stacked request form and presents the product as setup, constrained search, and comparison. Visible allowed-change state now maps through the existing selector parser, while locks continue through the existing `UserPolicy`; the GUI does not create another semantic path. Raw selectors, budgets, provenance, and hashes are progressively disclosed.
+
+## Decision
+
+Keep native `eframe`/`egui`. The original failure was hierarchy and state presentation. Tabs, responsive panels, native storage, the existing plot, and AccessKit are sufficient without adding a web runtime or IPC boundary.
+
+## Remaining unknowns
+
+- Confirm the stacked Search and Results layouts at 960x640 on the final binary.
+- Confirm explicit Save settings and automatic close persistence across restart on macOS.
+- Run real game-data load, character import, bounded improve, cancellation, recommendation/plot/table selection, detailed inspection, and both JSON save actions.
+- Capture final wide and narrow screenshots only after those checks pass.
+
+Recommendation: `WAITING_FOR_EVIDENCE` until the final unlocked live workflow passes. The implementation and focused gates are merge-ready for integration review.
