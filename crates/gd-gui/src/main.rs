@@ -155,7 +155,16 @@ impl ScopeMatrix {
         Ok(value)
     }
 
-    fn summary(&self, locked_slots: &[String]) -> String {
+    fn summary(&self, locked_slots: &[String], item_locks: &[LockSpec]) -> String {
+        let locked_names = SLOTS
+            .iter()
+            .filter(|slot| {
+                locked_slots
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(slot.name()))
+            })
+            .map(|slot| pretty_slot(slot.name()))
+            .collect::<Vec<_>>();
         let systems = self
             .non_slot
             .iter()
@@ -166,12 +175,18 @@ impl ScopeMatrix {
             .cells
             .iter()
             .zip(SLOTS)
-            .filter(|(_, slot)| !locked_slots.iter().any(|name| name == slot.name()))
+            .filter(|(_, slot)| {
+                !locked_slots
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(slot.name()))
+            })
             .map(|(row, _)| row.iter().filter(|enabled| **enabled).count())
             .sum::<usize>();
         let active = |indices: &[usize]| {
             self.cells.iter().zip(SLOTS).any(|(row, slot)| {
-                !locked_slots.iter().any(|name| name == slot.name())
+                !locked_slots
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(slot.name()))
                     && indices.iter().any(|index| row[*index])
             })
         };
@@ -211,9 +226,24 @@ impl ScopeMatrix {
         }
         let _ = write!(
             summary,
-            " ({editable} editable equipment layers; {} whole-slot locks override scope).",
-            locked_slots.len()
+            " ({editable} editable equipment layers; {} frozen slot{}).",
+            locked_names.len(),
+            if locked_names.len() == 1 { "" } else { "s" }
         );
+        if !locked_names.is_empty() {
+            let _ = write!(summary, " Whole-slot locks: {}.", locked_names.join(", "));
+        }
+        if !item_locks.is_empty() {
+            let required = item_locks
+                .iter()
+                .map(|lock| format!("{} × {}", lock.fragment, lock.count))
+                .collect::<Vec<_>>();
+            let _ = write!(
+                summary,
+                " Required item fragments: {}.",
+                required.join(", ")
+            );
+        }
         summary
     }
 }
@@ -224,17 +254,29 @@ struct ImportedCharacter {
     source_metadata: serde_json::Value,
     build: Build,
     main_skill: String,
+    save_fingerprint: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ImportIdentity {
+struct CharacterImportIdentity {
+    game_dir: String,
+    data_fingerprint: String,
     save_path: String,
+    save_fingerprint: String,
     main_skill: String,
     build_identity: String,
-    owned_sources: bool,
-    transfer_path: String,
-    gdia_path: String,
-    envelope_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InventorySourceIdentity {
+    source_fingerprints: BTreeMap<String, String>,
+    envelope_fingerprint: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SaveAction {
+    SelectedBuild,
+    CompleteFront,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -256,6 +298,7 @@ struct InputSnapshot {
     envelope_path: String,
     source_fingerprints: BTreeMap<String, String>,
     source_metadata_fingerprint: String,
+    envelope_fingerprint: String,
     selectors: String,
     locked_slots: Vec<String>,
     lock_fragments: String,
@@ -281,8 +324,9 @@ struct Gui {
     main_skill: String,
     character_name: String,
     build: Option<Build>,
+    imported_save_fingerprint: String,
     source_metadata: Option<serde_json::Value>,
-    import_identity: Option<ImportIdentity>,
+    import_identity: Option<CharacterImportIdentity>,
     last_request_metadata: Option<serde_json::Value>,
     pending_request_metadata: Option<serde_json::Value>,
     completed_snapshot: Option<InputSnapshot>,
@@ -315,10 +359,24 @@ struct Gui {
     result: Option<ProductImproveResult>,
     result_stale: bool,
     selected: Option<usize>,
+    selected_before_run: Option<usize>,
+    source_check: Option<Receiver<Result<InventorySourceIdentity>>>,
+    source_freshness: SourceFreshness,
+    pending_save: Option<SaveAction>,
+    verified_save: Option<SaveAction>,
     state: RunState,
     error: Option<String>,
     status: String,
     settings_dirty: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum SourceFreshness {
+    #[default]
+    Unchecked,
+    Checking,
+    Current,
+    Stale(String),
 }
 
 impl Default for Gui {
@@ -348,6 +406,7 @@ impl Gui {
             main_skill: String::new(),
             character_name: String::new(),
             build: None,
+            imported_save_fingerprint: String::new(),
             source_metadata: None,
             import_identity: None,
             last_request_metadata: None,
@@ -382,6 +441,11 @@ impl Gui {
             result: None,
             result_stale: false,
             selected: None,
+            selected_before_run: None,
+            source_check: None,
+            source_freshness: SourceFreshness::Unchecked,
+            pending_save: None,
+            verified_save: None,
             state: RunState::Empty,
             error: None,
             status: String::new(),
@@ -415,15 +479,18 @@ impl Gui {
         }
     }
 
-    fn current_import_identity(&self) -> ImportIdentity {
-        ImportIdentity {
+    fn current_import_identity(&self) -> CharacterImportIdentity {
+        CharacterImportIdentity {
+            game_dir: self.game_dir.trim().to_string(),
+            data_fingerprint: self
+                .app
+                .as_ref()
+                .map(|app| format!("{:016x}", app.model().data_fingerprint()))
+                .unwrap_or_default(),
             save_path: self.save_path.trim().to_string(),
+            save_fingerprint: self.imported_save_fingerprint.clone(),
             main_skill: self.main_skill.trim().to_string(),
             build_identity: self.build.as_ref().map(build_identity).unwrap_or_default(),
-            owned_sources: self.owned_sources,
-            transfer_path: self.transfer_path.trim().to_string(),
-            gdia_path: self.gdia_path.trim().to_string(),
-            envelope_path: self.envelope_path.trim().to_string(),
         }
     }
 
@@ -438,10 +505,7 @@ impl Gui {
             return Some("Import a character in Configuration first.".into());
         }
         if self.import_identity.as_ref() != Some(&self.current_import_identity()) {
-            return Some(
-                "Character, main-skill, imported build, or inventory settings changed. Import the character again."
-                    .into(),
-            );
+            return Some("Character, save, main-skill, or game-data identity changed. Import the character again.".into());
         }
         None
     }
@@ -467,7 +531,7 @@ impl Gui {
         self.status = if game_path_changed {
             "Game-data path changed. Load data and import the character again.".into()
         } else {
-            "Character or inventory inputs changed. Import the character again.".into()
+            "Character, save, or main-skill inputs changed. Import the character again.".into()
         };
     }
 
@@ -506,6 +570,11 @@ impl Gui {
             source_metadata_fingerprint: gd_data::provenance::sha256_hex(&serde_json::to_vec(
                 &source_metadata,
             )?),
+            envelope_fingerprint: source_metadata
+                .pointer("/owned_sources/envelope/content_sha256")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
             selectors: request.only.clone().unwrap_or_default(),
             locked_slots,
             lock_fragments: self.lock_fragments.trim().to_string(),
@@ -572,6 +641,110 @@ impl Gui {
             && snapshot.timeout == self.timeout
     }
 
+    fn start_source_check(&mut self, save: Option<SaveAction>) {
+        if let Some(save) = save {
+            self.pending_save = Some(save);
+        }
+        if !self.owned_sources {
+            self.source_freshness = SourceFreshness::Current;
+            self.verified_save = self.pending_save.take();
+            return;
+        }
+        if !self.result_configuration_matches() {
+            self.result_stale = true;
+            self.source_freshness = SourceFreshness::Stale(
+                "Search inputs changed. Run the search again before saving.".into(),
+            );
+            self.pending_save = None;
+            return;
+        }
+        if self.source_check.is_some() {
+            return;
+        }
+        let Some(model) = self.app.as_ref().map(Application::model_handle) else {
+            self.source_freshness = SourceFreshness::Stale("Game data is not loaded.".into());
+            self.pending_save = None;
+            return;
+        };
+        let sources = gd_app::OwnedSources {
+            envelope: None,
+            player: (!self.save_path.trim().is_empty())
+                .then(|| PathBuf::from(self.save_path.trim())),
+            transfers: (!self.transfer_path.trim().is_empty())
+                .then(|| PathBuf::from(self.transfer_path.trim()))
+                .into_iter()
+                .collect(),
+            gdia: (!self.gdia_path.trim().is_empty()).then(|| PathBuf::from(self.gdia_path.trim())),
+        };
+        let envelope_path = self.envelope_path.trim().to_string();
+        let (sender, receiver) = mpsc::channel();
+        self.source_check = Some(receiver);
+        self.source_freshness = SourceFreshness::Checking;
+        self.status = "Checking owned inventory files…".into();
+        std::thread::spawn(move || {
+            let result = (|| {
+                let mut sources = sources;
+                if !envelope_path.is_empty() {
+                    sources.envelope =
+                        Some(std::fs::read_to_string(&envelope_path).with_context(|| {
+                            format!("reading inventory envelope {envelope_path}")
+                        })?);
+                }
+                inventory_source_identity(&model, &sources).map(|(identity, _)| identity)
+            })();
+            let _ = sender.send(result);
+        });
+    }
+
+    fn poll_source_check(&mut self) {
+        let Some(receiver) = self.source_check.take() else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(Ok(identity)) => {
+                let matches = self.result_configuration_matches()
+                    && self.completed_snapshot.as_ref().is_some_and(|snapshot| {
+                        snapshot.source_fingerprints == identity.source_fingerprints
+                            && snapshot.envelope_fingerprint == identity.envelope_fingerprint
+                    })
+                    && self.result.as_ref().is_some_and(|result| {
+                        result.product_assumptions.source_fingerprints
+                            == identity.source_fingerprints
+                    });
+                if matches {
+                    self.source_freshness = SourceFreshness::Current;
+                    self.status = "Owned inventory sources match this result.".into();
+                    self.verified_save = self.pending_save.take();
+                } else {
+                    self.result_stale = true;
+                    self.source_freshness = SourceFreshness::Stale(
+                        "Owned inventory files changed since this search. Run it again.".into(),
+                    );
+                    self.pending_save = None;
+                    self.verified_save = None;
+                    self.status = "Owned inventory changed; result marked stale.".into();
+                }
+            }
+            Ok(Err(error)) => {
+                self.result_stale = true;
+                self.source_freshness =
+                    SourceFreshness::Stale(format!("Could not verify owned inventory: {error:#}"));
+                self.pending_save = None;
+                self.verified_save = None;
+                self.status = "Could not verify owned inventory; result marked stale.".into();
+            }
+            Err(TryRecvError::Empty) => self.source_check = Some(receiver),
+            Err(TryRecvError::Disconnected) => {
+                self.result_stale = true;
+                self.source_freshness = SourceFreshness::Stale(
+                    "Inventory verification stopped before returning a result.".into(),
+                );
+                self.pending_save = None;
+                self.verified_save = None;
+            }
+        }
+    }
+
     fn sync_selector_from_scope(&mut self) {
         self.selector_text = self.scope.canonical().unwrap_or_default();
         self.selector_error = None;
@@ -598,6 +771,7 @@ impl Gui {
     fn invalidate_context(&mut self) {
         self.build = None;
         self.character_name.clear();
+        self.imported_save_fingerprint.clear();
         self.source_metadata = None;
         self.import_identity = None;
         self.clear_result_context();
@@ -615,6 +789,11 @@ impl Gui {
         self.result = None;
         self.result_stale = false;
         self.selected = None;
+        self.selected_before_run = None;
+        self.source_check = None;
+        self.source_freshness = SourceFreshness::Unchecked;
+        self.pending_save = None;
+        self.verified_save = None;
     }
 
     fn load_model(&mut self) {
@@ -701,6 +880,7 @@ impl Gui {
                     self.main_skill = imported.main_skill;
                     self.source_metadata = Some(imported.source_metadata);
                     self.build = Some(imported.build);
+                    self.imported_save_fingerprint = imported.save_fingerprint;
                     self.import_identity = Some(self.current_import_identity());
                     self.state = RunState::Ready;
                     self.error = None;
@@ -884,24 +1064,11 @@ impl Gui {
     ) -> Result<serde_json::Value> {
         let character = self.source_metadata.clone();
         let owned_metadata = if let Some(sources) = owned {
-            let (fingerprints, report) = if sources.player.is_some()
-                || !sources.transfers.is_empty()
-                || sources.gdia.is_some()
-            {
-                let (snapshot, report) = gd_app::collect_inventory(
-                    sources.player.as_deref(),
-                    &sources.transfers,
-                    sources.gdia.as_deref(),
-                    Some(&model.items),
-                )?;
-                (snapshot.source_fingerprints, Some(report))
-            } else {
-                (std::collections::BTreeMap::new(), None)
-            };
-            let envelope = sources.envelope.as_ref().map(|raw| {
+            let (identity, report) = inventory_source_identity(model, sources)?;
+            let envelope = sources.envelope.as_ref().map(|_| {
                 serde_json::json!({
                     "path": self.envelope_path.trim(),
-                    "content_sha256": gd_data::provenance::sha256_hex(raw.as_bytes()),
+                    "content_sha256": identity.envelope_fingerprint,
                 })
             });
             Some(serde_json::json!({
@@ -909,7 +1076,7 @@ impl Gui {
                 "transfers": sources.transfers.iter().map(|path| path.display().to_string()).collect::<Vec<_>>(),
                 "gdia": sources.gdia.as_ref().map(|path| path.display().to_string()),
                 "envelope": envelope,
-                "source_fingerprints": fingerprints,
+                "source_fingerprints": identity.source_fingerprints,
                 "inventory_report": report.map(|report| serde_json::json!({
                     "input_sources": report.input_sources,
                     "source_fingerprints": report.source_fingerprints,
@@ -929,10 +1096,6 @@ impl Gui {
     }
 
     fn start(&mut self) {
-        self.selected = None;
-        if self.result.is_some() {
-            self.result_stale = true;
-        }
         let Some(app) = &self.app else {
             self.set_error("Load game data first.".into());
             return;
@@ -978,16 +1141,25 @@ impl Gui {
         });
         match app.start_product_improve(request) {
             Ok(operation) => {
+                self.selected_before_run = self.selected.take();
+                if self
+                    .completed_snapshot
+                    .as_ref()
+                    .is_some_and(|previous| previous != &snapshot)
+                {
+                    self.result_stale = true;
+                }
                 self.operation = Some(operation);
                 self.pending_request_metadata = Some(request_metadata);
                 self.pending_snapshot = Some(snapshot);
                 self.progress = None;
-                self.selected = None;
+                self.pending_save = None;
                 self.state = RunState::Running;
                 self.error = None;
                 self.status = "Searching the five bounded preferences…".into();
             }
             Err(error) => {
+                self.selected = self.selected_before_run.take().or(self.selected);
                 self.set_error(format!("Could not start search: {error:#}"));
             }
         }
@@ -1000,18 +1172,10 @@ impl Gui {
         self.progress = operation.progress();
         if let Some(done) = operation.try_join() {
             self.operation = None;
+            self.progress = None;
             match done {
                 Ok(result) => {
-                    self.state = match result.status {
-                        gd_app::ProductRunStatus::Completed => RunState::Complete,
-                        gd_app::ProductRunStatus::Canceled => RunState::Canceled,
-                    };
-                    self.status = if self.state == RunState::Complete {
-                        "Search complete. Select an alternative to inspect it.".into()
-                    } else {
-                        "Search canceled. Only the verified baseline is shown.".into()
-                    };
-                    if self.state == RunState::Complete {
+                    if result.status == gd_app::ProductRunStatus::Completed {
                         let Some(snapshot) = self.pending_snapshot.take() else {
                             self.set_error(
                                 "Search completed without its input snapshot; result withheld."
@@ -1040,22 +1204,72 @@ impl Gui {
                         self.page = Page::Results;
                         self.completed_snapshot = Some(snapshot);
                         self.last_request_metadata = Some(metadata);
+                        self.result = Some(result);
+                        self.state = RunState::Complete;
                         self.result_stale = false;
+                        self.source_freshness = SourceFreshness::Unchecked;
+                        self.selected_before_run = None;
+                        self.status =
+                            "Search complete. Select an alternative to inspect it.".into();
                     } else {
-                        self.selected = None;
-                        self.completed_snapshot = None;
-                        self.last_request_metadata = None;
                         self.pending_snapshot = None;
                         self.pending_request_metadata = None;
-                        self.result_stale = false;
+                        let previous = self.result.take().map(|result| {
+                            (
+                                result,
+                                self.completed_snapshot.take(),
+                                self.last_request_metadata.take(),
+                                self.selected_before_run.take(),
+                            )
+                        });
+                        let canceled = (result, None, None, None);
+                        let (retained, installed_canceled) =
+                            retain_previous_after_cancel(previous, canceled);
+                        self.result = Some(retained.0);
+                        if installed_canceled {
+                            self.selected = None;
+                            self.state = RunState::Canceled;
+                            self.result_stale = false;
+                            self.status =
+                                "Search canceled. Only the verified baseline is shown.".into();
+                        } else {
+                            self.completed_snapshot = retained.1;
+                            self.last_request_metadata = retained.2;
+                            self.selected = retained.3;
+                            self.state = RunState::Complete;
+                            self.result_stale = retained_result_is_stale(
+                                self.result_stale,
+                                self.completed_result_is_current(),
+                            );
+                            self.status = if self.result_stale {
+                                "Search canceled. The previous result is retained but stale.".into()
+                            } else {
+                                "Search canceled. The previous completed result is retained.".into()
+                            };
+                            self.page = Page::Results;
+                        }
                     }
-                    self.result = Some(result);
                 }
                 Err(error) => {
                     self.pending_snapshot = None;
                     self.pending_request_metadata = None;
-                    self.set_error(format!("Search failed: {error:#}"));
-                    self.result_stale = self.result.is_some();
+                    if self.result.is_some() {
+                        self.selected = self.selected_before_run.take();
+                        self.state = RunState::Complete;
+                        self.result_stale = retained_result_is_stale(
+                            self.result_stale,
+                            self.completed_result_is_current(),
+                        );
+                        self.error = Some(format!("Search failed: {error:#}"));
+                        self.status = if self.result_stale {
+                            "The previous result is retained but stale.".into()
+                        } else {
+                            "The previous completed result is retained.".into()
+                        };
+                    } else {
+                        self.selected = None;
+                        self.set_error(format!("Search failed: {error:#}"));
+                    }
                 }
             }
         }
@@ -1097,10 +1311,17 @@ impl Gui {
             if self.result.is_none() {
                 results.on_disabled_hover_text("Run an improvement search first.");
             }
-            if self.background.is_some() || self.operation.is_some() {
+            if self.background.is_some() || self.operation.is_some() || self.source_check.is_some()
+            {
                 ui.add_space(12.0);
                 ui.spinner();
-                ui.label(&self.status);
+                ui.label(if self.operation.is_some() {
+                    "Running"
+                } else if self.source_check.is_some() {
+                    "Checking"
+                } else {
+                    "Loading"
+                });
             }
         });
         if let Some(reason) = search_reason {
@@ -1370,7 +1591,7 @@ impl Gui {
             });
             egui::ScrollArea::horizontal().id_salt("scope_matrix_scroll").show(ui, |ui| {
                 egui::Grid::new("scope_matrix").striped(true).show(ui, |ui| {
-                    for label in ["Slot", "Lock", "Base", "Prefix", "Suffix", "Ascended", "Component", "Augment", "Relic bonus"] {
+                    for label in ["Slot", "Lock", "Base", "Pre", "Suf", "Asc", "Comp", "Aug", "Relic+"] {
                         ui.strong(label);
                     }
                     ui.end_row();
@@ -1393,20 +1614,26 @@ impl Gui {
                         }
                         for (part_index, part) in PARTS.iter().copied().enumerate() {
                             let applicable = part_index != 6 || slot.name() == "Relic";
-                            ui.add_enabled_ui(!locked && applicable, |ui| {
-                                matrix_changed |= ui
-                                    .push_id((slot.name(), part.name()), |ui| {
-                                        ui.checkbox(
-                                            &mut self.scope.cells[slot_index][part_index],
-                                            pretty_part(part),
-                                        )
+                            ui.add_enabled_ui(!locked && applicable, |cell_ui| {
+                                let accessible_name =
+                                    matrix_cell_accessible_name(part, slot.name());
+                                let cell = &mut self.scope.cells[slot_index][part_index];
+                                let response = cell_ui
+                                    .push_id((slot.name(), part.name()), |cell_ui| {
+                                        cell_ui.add(egui::Checkbox::new(cell, ""))
                                     })
-                                    .inner
-                                    .on_hover_text(format!(
-                                        "Allow {} changes in {}",
-                                        pretty_part(part),
-                                        pretty_slot(slot.name())
-                                    ))
+                                    .inner;
+                                let selected = *cell;
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::selected(
+                                        egui::WidgetType::Checkbox,
+                                        cell_ui.is_enabled(),
+                                        selected,
+                                        &accessible_name,
+                                    )
+                                });
+                                matrix_changed |= response
+                                    .on_hover_text(accessible_name)
                                     .changed();
                             });
                         }
@@ -1512,9 +1739,25 @@ impl Gui {
             });
             ui.label(format!("Encounter: {}", pretty_scenario(&self.encounter)));
             ui.separator();
-            ui.label(self.scope.summary(&self.locked_slots));
-            if !self.lock_fragments.trim().is_empty() {
-                ui.label("Required item locks are also active.");
+            let item_locks = self
+                .lock_fragments
+                .split(',')
+                .map(str::trim)
+                .filter(|fragment| !fragment.is_empty())
+                .filter_map(|fragment| parse_lock(fragment).ok())
+                .collect::<Vec<_>>();
+            ui.label(self.scope.summary(&self.locked_slots, &item_locks));
+            if item_locks.len()
+                != self
+                    .lock_fragments
+                    .split(',')
+                    .filter(|s| !s.trim().is_empty())
+                    .count()
+            {
+                ui.colored_label(
+                    egui::Color32::YELLOW,
+                    "One or more item locks are invalid; fix them before searching.",
+                );
             }
             ui.add_space(8.0);
             if self.operation.is_some() {
@@ -1905,43 +2148,77 @@ impl Gui {
             }
             return;
         }
-        let result_current = self.result_matches_current_inputs();
+        let result_configuration_matches = self.result_configuration_matches();
         ui.horizontal(|ui| {
             ui.heading("Damage–survival alternatives");
             if ui
                 .add_enabled(
-                    self.selected.is_some() && result_current,
+                    self.selected.is_some()
+                        && result_configuration_matches
+                        && self.source_check.is_none(),
                     egui::Button::new("Save selected build…"),
                 )
-                .on_disabled_hover_text(if !result_current {
-                    "Results are stale or canceled; run a successful search first."
+                .on_disabled_hover_text(if !result_configuration_matches {
+                    "Search inputs changed; run a successful search first."
+                } else if self.source_check.is_some() {
+                    "Checking owned inventory files…"
                 } else {
                     "Select an alternative first."
                 })
                 .clicked()
             {
-                self.save_selected_build();
+                if self.owned_sources {
+                    self.start_source_check(Some(SaveAction::SelectedBuild));
+                } else {
+                    self.save_selected_build();
+                }
             }
             if ui
-                .add_enabled(result_current, egui::Button::new("Save complete front…"))
-                .on_disabled_hover_text(
-                    "Results are stale or canceled; run a successful search first.",
+                .add_enabled(
+                    result_configuration_matches && self.source_check.is_none(),
+                    egui::Button::new("Save complete front…"),
                 )
+                .on_disabled_hover_text(if !result_configuration_matches {
+                    "Search inputs changed; run a successful search first."
+                } else {
+                    "Checking owned inventory files…"
+                })
                 .clicked()
             {
-                self.save_front();
+                if self.owned_sources {
+                    self.start_source_check(Some(SaveAction::CompleteFront));
+                } else {
+                    self.save_front();
+                }
             }
         });
-        if !result_current {
+        if !result_configuration_matches
+            && !matches!(self.source_freshness, SourceFreshness::Stale(_))
+        {
             ui.colored_label(
                 egui::Color32::YELLOW,
-                "These results use previous search settings. Run Search again to refresh them.",
+                "Search inputs changed. Run Search again to refresh these results.",
             );
         }
         if let Some(error) = &self.error {
             ui.colored_label(egui::Color32::LIGHT_RED, error);
         } else if !self.status.is_empty() {
             ui.label(&self.status);
+        }
+        match &self.source_freshness {
+            SourceFreshness::Checking => {
+                ui.label("Checking owned inventory sources in the background…");
+            }
+            SourceFreshness::Stale(reason) => {
+                ui.colored_label(egui::Color32::YELLOW, reason);
+            }
+            SourceFreshness::Unchecked if self.owned_sources && result_configuration_matches => {
+                ui.label("Owned inventory sources have not been rechecked yet.");
+            }
+            SourceFreshness::Current if self.owned_sources => {
+                ui.label("Owned inventory sources verified against the completed search.");
+            }
+            _ => {}
         }
         self.draw_recommendations(ui);
         ui.add_space(8.0);
@@ -1957,14 +2234,15 @@ impl Gui {
         }
     }
 
-    fn result_matches_current_inputs(&self) -> bool {
-        if self.result_stale
-            || self.state != RunState::Complete
-            || !self.completed_result_is_current()
-        {
+    fn result_configuration_matches(&self) -> bool {
+        if self.result_stale || !self.completed_result_is_current() {
             return false;
         }
-        let (Some(result), Some(metadata)) = (&self.result, &self.last_request_metadata) else {
+        let (Some(result), Some(metadata), Some(snapshot)) = (
+            &self.result,
+            &self.last_request_metadata,
+            &self.completed_snapshot,
+        ) else {
             return false;
         };
         let difficulty = match self.difficulty {
@@ -1997,6 +2275,12 @@ impl Gui {
                 }
             && selector_matches
             && locks_match
+            && snapshot.source_fingerprints == result.product_assumptions.source_fingerprints
+    }
+
+    fn result_matches_current_inputs(&self) -> bool {
+        self.result_configuration_matches()
+            && (!self.owned_sources || self.source_freshness == SourceFreshness::Current)
     }
 
     fn save_front(&mut self) {
@@ -2073,8 +2357,10 @@ impl eframe::App for Gui {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let page_before_update = self.page;
         self.poll_background();
         self.poll_operation();
+        self.poll_source_check();
         self.refresh_import_staleness();
         egui::TopBottomPanel::top("navigation").show(ctx, |ui| {
             ui.add_space(6.0);
@@ -2100,7 +2386,16 @@ impl eframe::App for Gui {
                     Page::Results => self.draw_results(ui, wide),
                 });
         });
-        if self.operation.is_some() || self.background.is_some() {
+        if page_before_update != self.page && self.page == Page::Results {
+            self.start_source_check(None);
+        }
+        if let Some(save) = self.verified_save.take() {
+            match save {
+                SaveAction::SelectedBuild => self.save_selected_build(),
+                SaveAction::CompleteFront => self.save_front(),
+            }
+        }
+        if self.operation.is_some() || self.background.is_some() || self.source_check.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
@@ -2135,7 +2430,60 @@ fn import_character_with_model(
             .unwrap_or(serde_json::Value::Null),
         build,
         main_skill: parsed_skill.unwrap_or_default(),
+        save_fingerprint: gd_data::provenance::sha256_hex(&data),
     })
+}
+
+fn inventory_source_identity(
+    model: &gd_app::LoadedModel,
+    sources: &gd_app::OwnedSources,
+) -> Result<(
+    InventorySourceIdentity,
+    Option<gd_app::InventoryBuildReport>,
+)> {
+    let mut merged = gd_model::inventory::InventorySnapshot::default();
+    let mut report = None;
+    if sources.player.is_some() || !sources.transfers.is_empty() || sources.gdia.is_some() {
+        let (snapshot, inventory_report) = gd_app::collect_inventory(
+            sources.player.as_deref(),
+            &sources.transfers,
+            sources.gdia.as_deref(),
+            Some(&model.items),
+        )?;
+        merged
+            .try_extend(&snapshot)
+            .map_err(|error| anyhow::anyhow!("merging owned sources: {error}"))?;
+        report = Some(inventory_report);
+    }
+    let envelope_fingerprint = if let Some(envelope) = &sources.envelope {
+        let physical = gd_search::item_pool::resolve_physical_pool(envelope, &model.items)
+            .map_err(anyhow::Error::msg)?;
+        if physical.source_fingerprints.is_empty() || !physical.unresolved.is_empty() {
+            bail!(
+                "owned search requires complete source fingerprints and zero unresolved inventory rows"
+            );
+        }
+        if physical
+            .items
+            .iter()
+            .all(|item| item.base_record.is_empty())
+        {
+            bail!("--item-pool resolves to zero owned base records; refusing empty pool");
+        }
+        merged
+            .try_extend(&physical.into_inventory_snapshot())
+            .map_err(|error| anyhow::anyhow!("merging owned sources: {error}"))?;
+        gd_data::provenance::sha256_hex(envelope.as_bytes())
+    } else {
+        String::new()
+    };
+    Ok((
+        InventorySourceIdentity {
+            source_fingerprints: merged.source_fingerprints,
+            envelope_fingerprint,
+        },
+        report,
+    ))
 }
 
 fn parse_u64(value: &str, label: &str) -> Result<u64> {
@@ -2243,6 +2591,22 @@ fn roll_mode_matches_sources(owned_sources: bool, imported_rolls: bool) -> bool 
 
 fn build_identity(build: &Build) -> String {
     gd_data::provenance::sha256_hex(format!("{build:?}").as_bytes())
+}
+
+fn retain_previous_after_cancel<T>(previous: Option<T>, canceled: T) -> (T, bool) {
+    previous.map_or((canceled, true), |previous| (previous, false))
+}
+
+fn retained_result_is_stale(already_stale: bool, previous_matches_current: bool) -> bool {
+    already_stale || !previous_matches_current
+}
+
+fn matrix_cell_accessible_name(part: MutablePart, slot: &str) -> String {
+    format!(
+        "{} — {}: allow changes",
+        pretty_part(part),
+        pretty_slot(slot)
+    )
 }
 
 fn pretty_part(part: MutablePart) -> &'static str {
@@ -2389,6 +2753,7 @@ mod tests {
                 source_metadata: serde_json::json!({"save": "fixture"}),
                 build: Build::default(),
                 main_skill: "records/skills/grenado.dbr".into(),
+                save_fingerprint: "save-hash".into(),
             }))
             .unwrap();
         let mut gui = Gui::default();
@@ -2670,7 +3035,7 @@ mod tests {
                 .iter()
                 .all(|row| row[..6].iter().all(|v| *v))
         );
-        assert!(everything.summary(&[]).contains("equipment layers"));
+        assert!(everything.summary(&[], &[]).contains("equipment layers"));
 
         let gear = ScopeMatrix::preset(ScopePreset::GearAddons);
         assert_eq!(gear.non_slot, [false; 3]);
@@ -2720,36 +3085,31 @@ mod tests {
     }
 
     #[test]
-    fn start_and_poll_cancellation_keeps_only_verified_baseline_state() {
-        let mut gui = fixture_gui();
-        gui.locked_slots.clear();
-        gui.budget = "100".into();
-        gui.timeout = "5".into();
-        gui.start();
-        assert_eq!(gui.state, RunState::Running);
-        if let Some(operation) = &gui.operation {
-            operation.cancel();
-        }
-        while gui.operation.is_some() {
-            gui.poll_operation();
-            std::thread::yield_now();
-        }
-        assert_eq!(gui.state, RunState::Canceled);
-        assert!(
-            gui.result
-                .as_ref()
-                .is_some_and(|result| { result.alternatives.is_empty() && result.file.is_none() })
+    fn canceled_rerun_keeps_the_previous_result_bundle() {
+        let previous = (
+            "completed result",
+            Some("input snapshot"),
+            Some("metadata"),
+            Some(2),
         );
-        assert!(gui.selected.is_none());
+        let canceled = ("canceled result", None, None, None);
+
+        let (retained, installed_canceled) = retain_previous_after_cancel(Some(previous), canceled);
+
+        assert_eq!(retained, previous);
+        assert!(!installed_canceled);
+        assert!(!retained_result_is_stale(false, true));
+        assert!(retained_result_is_stale(false, false));
+        assert!(retained_result_is_stale(true, true));
     }
 
     #[test]
-    fn invalid_new_search_clears_previous_selection_context() {
+    fn invalid_new_search_preserves_previous_selection_context() {
         let mut gui = fixture_gui();
         gui.selected = Some(2);
         gui.selector_text.clear();
         gui.start();
-        assert_eq!(gui.selected, None);
+        assert_eq!(gui.selected, Some(2));
         assert_eq!(gui.state, RunState::Error);
         assert!(
             gui.error
@@ -2800,6 +3160,56 @@ mod tests {
     }
 
     #[test]
+    fn inventory_source_edits_do_not_require_character_reimport() {
+        let mut gui = fixture_gui();
+        let request = gui.request().unwrap();
+        gui.completed_snapshot = Some(gui.snapshot_for_request(&request).unwrap());
+        assert!(gui.completed_result_is_current());
+
+        gui.owned_sources = true;
+        gui.imported_rolls = true;
+        gui.transfer_path = "/inventory/shared.gst".into();
+        gui.refresh_import_staleness();
+
+        assert!(gui.build.is_some());
+        assert!(gui.import_identity.is_some());
+        assert!(gui.search_disabled_reason().is_none());
+        assert!(!gui.completed_result_is_current());
+    }
+
+    #[test]
+    fn owned_source_identity_reloads_content_fingerprints() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let mut path = std::env::temp_dir();
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        path.push(format!("gdmm-gui-source-{unique}.gdc"));
+        struct TempFile(PathBuf);
+        impl Drop for TempFile {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _cleanup = TempFile(path.clone());
+        let fixture = fixture_gui();
+        let model = fixture.app.as_ref().unwrap().model();
+        let sources = gd_app::OwnedSources {
+            player: Some(path.clone()),
+            ..Default::default()
+        };
+
+        std::fs::copy("../../fixtures/import/sorcerer_fixture.gdc", &path).unwrap();
+        let first = inventory_source_identity(model, &sources).unwrap().0;
+        std::fs::copy("../../fixtures/import/sorcerer_v11_fixture.gdc", &path).unwrap();
+        let second = inventory_source_identity(model, &sources).unwrap().0;
+
+        assert_ne!(first.source_fingerprints, second.source_fingerprints);
+    }
+
+    #[test]
     fn input_snapshot_contains_typed_run_identity_and_all_budgets() {
         let gui = fixture_gui();
         let request = gui.request().unwrap();
@@ -2825,7 +3235,7 @@ mod tests {
     #[test]
     fn scope_summary_names_enabled_systems_and_effective_equipment_categories() {
         let scope = ScopeMatrix::preset(ScopePreset::Everything);
-        let summary = scope.summary(&[]);
+        let summary = scope.summary(&[], &[]);
         for label in [
             "skills",
             "devotions",
@@ -2839,5 +3249,37 @@ mod tests {
         ] {
             assert!(summary.contains(label), "missing {label} in {summary}");
         }
+    }
+
+    #[test]
+    fn scope_summary_counts_effective_locks_and_required_item_fragments() {
+        let scope = ScopeMatrix::preset(ScopePreset::Everything);
+        let locks = vec!["Head".into(), "Head".into()];
+        let item_locks = vec![parse_lock("Ring1:2").unwrap()];
+
+        let summary = scope.summary(&locks, &item_locks);
+
+        assert!(summary.contains("1 frozen slot"), "{summary}");
+        assert!(summary.contains("Whole-slot locks: Head"), "{summary}");
+        assert!(
+            summary.contains("Required item fragments: Ring1 × 2"),
+            "{summary}"
+        );
+    }
+
+    #[test]
+    fn matrix_accessibility_names_are_unique_per_slot_and_layer() {
+        let names = SLOTS
+            .iter()
+            .flat_map(|slot| {
+                PARTS
+                    .iter()
+                    .map(|part| matrix_cell_accessible_name(*part, slot.name()))
+            })
+            .collect::<std::collections::HashSet<_>>();
+
+        assert_eq!(names.len(), SLOTS.len() * PARTS.len());
+        assert!(names.contains("Base — Head: allow changes"));
+        assert!(names.contains("Relic bonus — Relic: allow changes"));
     }
 }

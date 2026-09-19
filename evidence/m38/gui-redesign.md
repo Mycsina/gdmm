@@ -12,16 +12,31 @@
 
 ## Automated evidence
 
-- `cargo test -p gd-gui`: 18 passed, 0 failed.
-- `cargo check -p gd-gui`: passed.
-- `cargo clippy -p gd-gui --all-targets`: passed. It reports existing warnings in dependency crates and the pre-existing `RunState` derive/test-initializer suggestions; no new error was introduced.
-- `cargo fmt --all -- --check`: passed after formatting.
-- `cargo check --workspace --release`: passed.
-- `cargo nextest run --release --profile fast --workspace --all-targets`: 1,265 passed, 68 skipped.
-- `cargo test --doc --workspace`: passed (0 documentation tests).
-- `git diff --check`: passed.
+- The initial M38 implementation passed `cargo test -p gd-gui` (18 tests),
+  workspace release check, fast workspace nextest (1,265 passed, 68 skipped),
+  workspace doc tests, formatting, Clippy, and `git diff --check`. These counts
+  predate the final identity/freshness and accessibility fixes below.
 
-Focused tests cover settings round-trip/corruption/default behavior, exclusion of runtime and main-skill state, import-to-Search navigation, mixed matrix canonical round-trip, Relic-bonus applicability, all four presets, generated summary, invalid advanced selectors, request policy mapping, lock precedence, cancellation, plot hit selection, and preservation of prior selection context after invalid rerun input.
+Post-review verification on the current implementation:
+
+- `cargo test -p gd-gui`: 27 passed, 0 failed.
+- `cargo check -p gd-gui`: passed.
+- `cargo clippy -p gd-gui --all-targets`: passed. It reports existing
+  dependency warnings and GUI test-initializer suggestions; no errors.
+- `cargo fmt --all -- --check`: passed.
+- `git diff --check`: passed.
+- The workspace release check, workspace nextest, workspace doc gate, and
+  interactive acceptance were not rerun after these final fixes. The earlier
+  workspace counts above are retained as prior-snapshot evidence only.
+
+Focused tests cover settings round-trip/corruption/default behavior, exclusion
+of runtime and main-skill state, import-to-Search navigation, mixed matrix
+canonical round-trip, Relic-bonus applicability, all four presets, generated
+lock summaries, invalid advanced selectors, request policy mapping, lock
+precedence, cancellation bundle retention, plot hit selection, unique matrix
+accessibility names, inventory edits that stale the input snapshot without
+discarding the imported build, and in-place owned-source fingerprint changes
+through the shared collector.
 
 ## Interpretation
 
