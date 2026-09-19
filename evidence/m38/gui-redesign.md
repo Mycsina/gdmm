@@ -29,14 +29,33 @@ Post-review verification on the current implementation:
   interactive acceptance were not rerun after these final fixes. The earlier
   workspace counts above are retained as prior-snapshot evidence only.
 
+Final save-identity review:
+
+- Current player-save bytes are SHA-256 checked only on Search entry/start,
+  Results entry, and save actions. A changed or unreadable save invalidates the
+  imported build and result with a visible re-import reason; the update loop
+  does not hash files.
+- Owned result snapshots require their `player.gdc` source fingerprint to
+  equal the imported character-save digest. Request and live collector
+  fingerprints are checked before search admission, on Results refresh, and
+  again before saving.
+- Whole-slot checkboxes have unique accessible names such as
+  `Head — lock all layers`, while the compact matrix shows no repeated visible
+  checkbox text.
+- `cargo test -p gd-gui`: 33 passed, 0 failed. `cargo check -p gd-gui`,
+  `cargo clippy -p gd-gui --all-targets` (with existing warnings), formatting,
+  and `git diff --check` passed after these fixes. No new live or workspace
+  release acceptance was performed.
+
 Focused tests cover settings round-trip/corruption/default behavior, exclusion
 of runtime and main-skill state, import-to-Search navigation, mixed matrix
 canonical round-trip, Relic-bonus applicability, all four presets, generated
 lock summaries, invalid advanced selectors, request policy mapping, lock
 precedence, cancellation bundle retention, plot hit selection, unique matrix
 accessibility names, inventory edits that stale the input snapshot without
-discarding the imported build, and in-place owned-source fingerprint changes
-through the shared collector.
+discarding the imported build, in-place player-save replacement in both source
+modes, unreadable and unchanged save checks, and imported-save/source-digest
+binding.
 
 ## Interpretation
 

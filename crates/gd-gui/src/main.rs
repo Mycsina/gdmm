@@ -285,6 +285,7 @@ struct InputSnapshot {
     data_fingerprint: String,
     character_name: String,
     save_path: String,
+    character_save_fingerprint: String,
     build_identity: String,
     main_skill: String,
     encounter: String,
@@ -327,6 +328,7 @@ struct Gui {
     imported_save_fingerprint: String,
     source_metadata: Option<serde_json::Value>,
     import_identity: Option<CharacterImportIdentity>,
+    import_stale_reason: Option<String>,
     last_request_metadata: Option<serde_json::Value>,
     pending_request_metadata: Option<serde_json::Value>,
     completed_snapshot: Option<InputSnapshot>,
@@ -409,6 +411,7 @@ impl Gui {
             imported_save_fingerprint: String::new(),
             source_metadata: None,
             import_identity: None,
+            import_stale_reason: None,
             last_request_metadata: None,
             pending_request_metadata: None,
             completed_snapshot: None,
@@ -501,6 +504,9 @@ impl Gui {
         if self.loaded_game_dir.as_deref() != Some(self.game_dir.trim()) {
             return Some("The game-data path changed. Load game data again.".into());
         }
+        if let Some(reason) = &self.import_stale_reason {
+            return Some(reason.clone());
+        }
         if self.build.is_none() || self.import_identity.is_none() {
             return Some("Import a character in Configuration first.".into());
         }
@@ -508,6 +514,46 @@ impl Gui {
             return Some("Character, save, main-skill, or game-data identity changed. Import the character again.".into());
         }
         None
+    }
+
+    fn verify_imported_save(&mut self) -> bool {
+        let Some(identity) = &self.import_identity else {
+            return true;
+        };
+        if identity != &self.current_import_identity() {
+            self.refresh_import_staleness();
+            return false;
+        }
+        let save_path = PathBuf::from(self.save_path.trim());
+        let current_fingerprint = match std::fs::read(&save_path) {
+            Ok(data) => gd_data::provenance::sha256_hex(&data),
+            Err(error) => {
+                let reason = format!(
+                    "Cannot read the imported player save at {}: {error}. Re-import the character after fixing the file.",
+                    save_path.display()
+                );
+                self.invalidate_import_for_save(reason);
+                return false;
+            }
+        };
+        if current_fingerprint != self.imported_save_fingerprint {
+            self.invalidate_import_for_save(
+                "The player save changed since import. Re-import the character.".into(),
+            );
+            return false;
+        }
+        true
+    }
+
+    fn invalidate_import_for_save(&mut self, reason: String) {
+        if let Some(operation) = &self.operation {
+            operation.cancel();
+        }
+        self.invalidate_context();
+        self.import_stale_reason = Some(reason.clone());
+        self.error = Some(reason.clone());
+        self.status = reason;
+        self.state = RunState::Error;
     }
 
     fn refresh_import_staleness(&mut self) {
@@ -555,6 +601,7 @@ impl Gui {
             data_fingerprint: format!("{:016x}", app.model().data_fingerprint()),
             character_name: self.character_name.clone(),
             save_path: self.save_path.trim().to_string(),
+            character_save_fingerprint: self.imported_save_fingerprint.clone(),
             build_identity: build_identity(&request.build),
             main_skill: request.build.main_skill.clone().unwrap_or_default(),
             encounter: self.encounter.clone(),
@@ -611,6 +658,7 @@ impl Gui {
             && snapshot.data_fingerprint == format!("{:016x}", app.model().data_fingerprint())
             && snapshot.character_name == self.character_name
             && snapshot.save_path == self.save_path.trim()
+            && snapshot.character_save_fingerprint == self.imported_save_fingerprint
             && snapshot.build_identity == build_identity(build)
             && snapshot.main_skill == self.main_skill.trim()
             && snapshot.encounter == self.encounter
@@ -644,6 +692,9 @@ impl Gui {
     fn start_source_check(&mut self, save: Option<SaveAction>) {
         if let Some(save) = save {
             self.pending_save = Some(save);
+        }
+        if save.is_some() && !self.verify_imported_save() {
+            return;
         }
         if !self.owned_sources {
             self.source_freshness = SourceFreshness::Current;
@@ -702,6 +753,18 @@ impl Gui {
         };
         match receiver.try_recv() {
             Ok(Ok(identity)) => {
+                if self.owned_sources
+                    && !owned_player_fingerprint_matches_import(
+                        &identity.source_fingerprints,
+                        &self.imported_save_fingerprint,
+                    )
+                {
+                    self.invalidate_import_for_save(
+                        "The owned player save changed since import. Re-import the character."
+                            .into(),
+                    );
+                    return;
+                }
                 let matches = self.result_configuration_matches()
                     && self.completed_snapshot.as_ref().is_some_and(|snapshot| {
                         snapshot.source_fingerprints == identity.source_fingerprints
@@ -774,6 +837,7 @@ impl Gui {
         self.imported_save_fingerprint.clear();
         self.source_metadata = None;
         self.import_identity = None;
+        self.import_stale_reason = None;
         self.clear_result_context();
         self.error = None;
         self.state = RunState::Empty;
@@ -882,6 +946,7 @@ impl Gui {
                     self.build = Some(imported.build);
                     self.imported_save_fingerprint = imported.save_fingerprint;
                     self.import_identity = Some(self.current_import_identity());
+                    self.import_stale_reason = None;
                     self.state = RunState::Ready;
                     self.error = None;
                     self.status = format!(
@@ -1096,6 +1161,9 @@ impl Gui {
     }
 
     fn start(&mut self) {
+        if !self.verify_imported_save() {
+            return;
+        }
         let Some(app) = &self.app else {
             self.set_error("Load game data first.".into());
             return;
@@ -1103,6 +1171,9 @@ impl Gui {
         let request = match self.request() {
             Ok(request) => request,
             Err(error) => {
+                if !self.verify_imported_save() {
+                    return;
+                }
                 self.set_error(error.to_string());
                 return;
             }
@@ -1110,10 +1181,25 @@ impl Gui {
         let snapshot = match self.snapshot_for_request(&request) {
             Ok(snapshot) => snapshot,
             Err(error) => {
+                if !self.verify_imported_save() {
+                    return;
+                }
                 self.set_error(format!("Could not fingerprint search inputs: {error:#}"));
                 return;
             }
         };
+        if self.owned_sources
+            && !owned_player_fingerprint_matches_import(
+                &snapshot.source_fingerprints,
+                &self.imported_save_fingerprint,
+            )
+        {
+            self.invalidate_import_for_save(
+                "The owned player save changed during search setup. Re-import the character."
+                    .into(),
+            );
+            return;
+        }
         let request_metadata = serde_json::json!({
             "source": request.source_metadata.clone(),
             "policy": request.policy_metadata.clone(),
@@ -1599,12 +1685,21 @@ impl Gui {
                     for (slot_index, slot) in SLOTS.iter().enumerate() {
                         ui.label(pretty_slot(slot.name()));
                         let mut locked = self.locked_slots.iter().any(|name| name == slot.name());
+                        let lock_accessible_name = whole_slot_lock_accessible_name(slot.name());
                         let lock_response = ui
-                            .push_id((slot.name(), "whole-slot-lock"), |ui| {
-                                ui.checkbox(&mut locked, "Lock")
+                            .push_id((slot.name(), "whole-slot-lock"), |cell_ui| {
+                                cell_ui.add(egui::Checkbox::new(&mut locked, ""))
                             })
-                            .inner
-                            .on_hover_text(format!("Lock every layer in {}", pretty_slot(slot.name())));
+                            .inner;
+                        lock_response.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::Checkbox,
+                                ui.is_enabled(),
+                                locked,
+                                &lock_accessible_name,
+                            )
+                        });
+                        let lock_response = lock_response.on_hover_text(lock_accessible_name);
                         if lock_response.changed() {
                             if locked {
                                 self.locked_slots.push(slot.name().to_string());
@@ -2264,6 +2359,14 @@ impl Gui {
             == Some(self.selector_text.trim());
         let locks_match = metadata.get("locked_slots")
             == Some(&serde_json::to_value(&self.locked_slots).unwrap_or_default());
+        let owned_player_matches_import = !snapshot.owned_sources
+            || (owned_player_fingerprint_matches_import(
+                &snapshot.source_fingerprints,
+                &snapshot.character_save_fingerprint,
+            ) && owned_player_fingerprint_matches_import(
+                &result.product_assumptions.source_fingerprints,
+                &snapshot.character_save_fingerprint,
+            ));
         result.product_assumptions.encounter == self.encounter
             && result.product_assumptions.difficulty == difficulty
             && result.product_assumptions.aggregation == aggregation
@@ -2275,6 +2378,7 @@ impl Gui {
                 }
             && selector_matches
             && locks_match
+            && owned_player_matches_import
             && snapshot.source_fingerprints == result.product_assumptions.source_fingerprints
     }
 
@@ -2284,6 +2388,9 @@ impl Gui {
     }
 
     fn save_front(&mut self) {
+        if !self.verify_imported_save() {
+            return;
+        }
         if !self.result_matches_current_inputs() {
             self.set_error(
                 "Results are stale or canceled; run a successful search before saving.".into(),
@@ -2310,6 +2417,9 @@ impl Gui {
     }
 
     fn save_selected_build(&mut self) {
+        if !self.verify_imported_save() {
+            return;
+        }
         if !self.result_matches_current_inputs() {
             self.set_error(
                 "Results are stale or canceled; run a successful search before saving.".into(),
@@ -2358,6 +2468,7 @@ impl eframe::App for Gui {
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let page_before_update = self.page;
+        let operation_was_running = self.operation.is_some();
         self.poll_background();
         self.poll_operation();
         self.poll_source_check();
@@ -2386,8 +2497,15 @@ impl eframe::App for Gui {
                     Page::Results => self.draw_results(ui, wide),
                 });
         });
-        if page_before_update != self.page && self.page == Page::Results {
-            self.start_source_check(None);
+        if self.page == Page::Results
+            && (page_before_update != Page::Results
+                || (operation_was_running && self.operation.is_none() && self.result.is_some()))
+        {
+            if self.verify_imported_save() {
+                self.start_source_check(None);
+            }
+        } else if page_before_update != self.page && self.page == Page::Search {
+            self.verify_imported_save();
         }
         if let Some(save) = self.verified_save.take() {
             match save {
@@ -2624,6 +2742,19 @@ fn pretty_part(part: MutablePart) -> &'static str {
     }
 }
 
+fn whole_slot_lock_accessible_name(slot: &str) -> String {
+    format!("{} — lock all layers", pretty_slot(slot))
+}
+
+fn owned_player_fingerprint_matches_import(
+    source_fingerprints: &BTreeMap<String, String>,
+    imported_save_fingerprint: &str,
+) -> bool {
+    source_fingerprints
+        .get("player.gdc")
+        .is_some_and(|fingerprint| fingerprint == imported_save_fingerprint)
+}
+
 fn nearest_alternative(
     alternatives: &[gd_app::ProductAlternative],
     x: f64,
@@ -2734,6 +2865,32 @@ fn main() -> eframe::Result {
 mod tests {
     use super::*;
 
+    struct TempFile(PathBuf);
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    fn temp_save_path() -> (PathBuf, TempFile) {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let mut path = std::env::temp_dir();
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        path.push(format!("gdmm-gui-player-{unique}.gdc"));
+        (path.clone(), TempFile(path))
+    }
+
+    fn set_test_imported_save(gui: &mut Gui, path: &Path, data: &[u8]) {
+        std::fs::write(path, data).unwrap();
+        gui.save_path = path.display().to_string();
+        gui.imported_save_fingerprint = gd_data::provenance::sha256_hex(data);
+        gui.import_identity = Some(gui.current_import_identity());
+    }
+
     #[test]
     fn initial_state_requires_import_and_progress_is_empty() {
         let gui = Gui::default();
@@ -2741,6 +2898,95 @@ mod tests {
         assert!(gui.background.is_none());
         assert!(gui.operation.is_none());
         assert!(gui.result.is_none());
+    }
+
+    #[test]
+    fn unchanged_player_save_keeps_imported_build_on_fast_path() {
+        let (path, _cleanup) = temp_save_path();
+        let mut gui = fixture_gui();
+        set_test_imported_save(
+            &mut gui,
+            &path,
+            include_bytes!("../../../fixtures/import/sorcerer_fixture.gdc"),
+        );
+        let identity = gui.import_identity.clone();
+
+        assert!(gui.verify_imported_save());
+        assert!(gui.verify_imported_save());
+        assert!(gui.build.is_some());
+        assert_eq!(gui.import_identity, identity);
+        assert!(gui.search_disabled_reason().is_none());
+    }
+
+    fn replaced_player_save_disables_import(owned: bool) {
+        let (path, _cleanup) = temp_save_path();
+        let mut gui = fixture_gui();
+        gui.owned_sources = owned;
+        gui.imported_rolls = owned;
+        set_test_imported_save(
+            &mut gui,
+            &path,
+            include_bytes!("../../../fixtures/import/sorcerer_fixture.gdc"),
+        );
+        gui.last_request_metadata = Some(serde_json::json!({"previous": true}));
+
+        std::fs::write(
+            &path,
+            include_bytes!("../../../fixtures/import/sorcerer_v11_fixture.gdc"),
+        )
+        .unwrap();
+
+        assert!(!gui.verify_imported_save());
+        assert!(gui.build.is_none());
+        assert!(gui.import_identity.is_none());
+        assert!(gui.last_request_metadata.is_none());
+        assert!(gui.search_disabled_reason().is_some_and(|reason| {
+            reason.contains("changed since import") && reason.contains("Re-import")
+        }));
+    }
+
+    #[test]
+    fn same_path_save_replacement_invalidates_hypothetical_import() {
+        replaced_player_save_disables_import(false);
+    }
+
+    #[test]
+    fn same_path_save_replacement_invalidates_owned_import() {
+        replaced_player_save_disables_import(true);
+    }
+
+    #[test]
+    fn unreadable_player_save_disables_import_with_reimport_reason() {
+        let (path, cleanup) = temp_save_path();
+        let mut gui = fixture_gui();
+        set_test_imported_save(
+            &mut gui,
+            &path,
+            include_bytes!("../../../fixtures/import/sorcerer_fixture.gdc"),
+        );
+        std::fs::remove_file(&path).unwrap();
+
+        assert!(!gui.verify_imported_save());
+        assert!(gui.search_disabled_reason().is_some_and(|reason| {
+            reason.contains("Cannot read") && reason.contains("Re-import")
+        }));
+        drop(cleanup);
+    }
+
+    #[test]
+    fn owned_player_source_fingerprint_is_bound_to_imported_save() {
+        let expected = "imported-save";
+        let mut fingerprints = BTreeMap::from([("player.gdc".into(), expected.into())]);
+        assert!(owned_player_fingerprint_matches_import(
+            &fingerprints,
+            expected
+        ));
+
+        fingerprints.insert("player.gdc".into(), "replacement-save".into());
+        assert!(!owned_player_fingerprint_matches_import(
+            &fingerprints,
+            expected
+        ));
     }
 
     #[test]
@@ -3106,6 +3352,12 @@ mod tests {
     #[test]
     fn invalid_new_search_preserves_previous_selection_context() {
         let mut gui = fixture_gui();
+        let (path, _cleanup) = temp_save_path();
+        set_test_imported_save(
+            &mut gui,
+            &path,
+            include_bytes!("../../../fixtures/import/sorcerer_fixture.gdc"),
+        );
         gui.selected = Some(2);
         gui.selector_text.clear();
         gui.start();
@@ -3216,6 +3468,10 @@ mod tests {
         let snapshot = gui.snapshot_for_request(&request).unwrap();
         assert_eq!(snapshot.character_name, gui.character_name);
         assert_eq!(snapshot.main_skill, gui.main_skill);
+        assert_eq!(
+            snapshot.character_save_fingerprint,
+            gui.imported_save_fingerprint
+        );
         assert_eq!(snapshot.selectors, "base:Head,component:Ring1");
         assert_eq!(snapshot.locked_slots, vec!["Head"]);
         assert_eq!(snapshot.change_budgets[0], "2");
@@ -3281,5 +3537,17 @@ mod tests {
         assert_eq!(names.len(), SLOTS.len() * PARTS.len());
         assert!(names.contains("Base — Head: allow changes"));
         assert!(names.contains("Relic bonus — Relic: allow changes"));
+    }
+
+    #[test]
+    fn whole_slot_lock_accessibility_names_are_unique_and_descriptive() {
+        let names = SLOTS
+            .iter()
+            .map(|slot| whole_slot_lock_accessible_name(slot.name()))
+            .collect::<std::collections::HashSet<_>>();
+
+        assert_eq!(names.len(), SLOTS.len());
+        assert!(names.contains("Head — lock all layers"));
+        assert!(names.contains("Ring 1 — lock all layers"));
     }
 }
