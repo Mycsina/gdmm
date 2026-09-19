@@ -290,6 +290,12 @@ enum FreshnessAction {
     Save(SaveAction),
 }
 
+impl FreshnessAction {
+    fn checks_owned_sources(self) -> bool {
+        matches!(self, Self::ResultsPage | Self::Save(_))
+    }
+}
+
 #[derive(Default)]
 struct FreshnessCheckResult {
     player_save_fingerprint: Option<String>,
@@ -302,6 +308,7 @@ struct FreshnessCheckTask {
     receiver: Receiver<FreshnessCheckResult>,
     key: FreshnessCheckKey,
     actions: Vec<FreshnessAction>,
+    checks_owned_sources: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -570,14 +577,20 @@ impl Gui {
             }
             return;
         };
-        let model = if key.owned_sources {
+        let checks_owned_sources = action.checks_owned_sources();
+        let model = if key.owned_sources && checks_owned_sources {
             self.app.as_ref().map(Application::model_handle)
         } else {
             None
         };
         let worker_key = key.clone();
-        self.schedule_freshness_work(action, key, move || {
-            run_freshness_check(&worker_key, model.as_deref())
+        self.schedule_freshness_work(action, key, checks_owned_sources, move || {
+            run_freshness_check(
+                &worker_key,
+                model.as_deref(),
+                checks_owned_sources,
+                inventory_source_fingerprints,
+            )
         });
     }
 
@@ -585,6 +598,7 @@ impl Gui {
         &mut self,
         action: FreshnessAction,
         key: FreshnessCheckKey,
+        checks_owned_sources: bool,
         work: F,
     ) where
         F: FnOnce() -> FreshnessCheckResult + Send + 'static,
@@ -600,6 +614,7 @@ impl Gui {
             receiver,
             key,
             actions: vec![action],
+            checks_owned_sources,
         });
         self.source_freshness = SourceFreshness::Checking;
         self.error = None;
@@ -759,6 +774,31 @@ impl Gui {
                     }
                     return;
                 }
+                if task.key.owned_sources
+                    && !task.checks_owned_sources
+                    && task
+                        .actions
+                        .iter()
+                        .any(|action| action.checks_owned_sources())
+                {
+                    for action in task
+                        .actions
+                        .iter()
+                        .copied()
+                        .filter(|action| action.checks_owned_sources())
+                    {
+                        self.request_freshness_check(action);
+                    }
+                    for action in task
+                        .actions
+                        .iter()
+                        .copied()
+                        .filter(|action| !action.checks_owned_sources())
+                    {
+                        self.request_freshness_check(action);
+                    }
+                    return;
+                }
                 self.apply_freshness_check_result(result, task.actions, &task.key);
             }
             Err(TryRecvError::Empty) => self.source_check = Some(task),
@@ -781,20 +821,27 @@ impl Gui {
             self.invalidate_import_for_save(reason);
             return;
         }
-        let Some(player_fingerprint) = result.player_save_fingerprint.as_deref() else {
+        if let Some(player_fingerprint) = result.player_save_fingerprint.as_deref() {
+            if player_fingerprint != key.import.save_fingerprint {
+                self.invalidate_import_for_save(
+                    "The player save changed since import. Re-import the character.".into(),
+                );
+                return;
+            }
+        } else if result.source_error.is_none() {
             self.invalidate_import_for_save(
                 "Could not read or fingerprint the imported player save. Re-import the character after fixing the file.".into(),
-            );
-            return;
-        };
-        if player_fingerprint != key.import.save_fingerprint {
-            self.invalidate_import_for_save(
-                "The player save changed since import. Re-import the character.".into(),
             );
             return;
         }
         if let Some(error) = result.source_error {
             self.fail_freshness_check(error, actions);
+            return;
+        }
+        if result.player_save_fingerprint.is_none() {
+            self.invalidate_import_for_save(
+                "Could not read or fingerprint the imported player save. Re-import the character after fixing the file.".into(),
+            );
             return;
         }
         if key.owned_sources && result.inventory_identity.is_none() {
@@ -809,7 +856,7 @@ impl Gui {
                     self.status = "Imported player save matches this character.".into();
                 }
                 FreshnessAction::StartSearch => {
-                    self.start_after_freshness(result.inventory_identity.as_ref());
+                    self.start_after_freshness();
                 }
                 FreshnessAction::ResultsPage => {
                     self.accept_result_freshness(result.inventory_identity.as_ref());
@@ -1188,7 +1235,7 @@ impl Gui {
         self.request_freshness_check(FreshnessAction::StartSearch);
     }
 
-    fn start_after_freshness(&mut self, identity: Option<&InventorySourceIdentity>) {
+    fn start_after_freshness(&mut self) {
         if self.search_disabled_reason().is_some() {
             self.set_error(
                 self.search_disabled_reason()
@@ -1207,44 +1254,13 @@ impl Gui {
                 return;
             }
         };
-        let mut snapshot = match self.snapshot_for_request(&request) {
+        let snapshot = match self.snapshot_for_request(&request) {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 self.set_error(format!("Could not fingerprint search inputs: {error:#}"));
                 return;
             }
         };
-        if self.owned_sources {
-            let Some(identity) = identity else {
-                self.fail_freshness_check(
-                    "Owned inventory sources were not verified before search.".into(),
-                    vec![FreshnessAction::StartSearch],
-                );
-                return;
-            };
-            match bind_resolved_sources_to_snapshot(
-                &mut snapshot,
-                &identity.source_fingerprints,
-                &identity.envelope_fingerprint,
-            ) {
-                Ok(()) => {}
-                Err(SourceBindingError::PlayerSaveMismatch) => {
-                    self.invalidate_import_for_save(
-                        "The owned player save changed since import. Re-import the character."
-                            .into(),
-                    );
-                    return;
-                }
-                Err(SourceBindingError::OwnedSourcesChanged) => {
-                    self.fail_freshness_check(
-                        "Owned inventory changed before search setup; check the sources again."
-                            .into(),
-                        vec![FreshnessAction::StartSearch],
-                    );
-                    return;
-                }
-            }
-        }
         let request_metadata = serde_json::json!({
             "source": request.source_metadata.clone(),
             "policy": request.policy_metadata.clone(),
@@ -2672,29 +2688,45 @@ fn inventory_source_identity(
     ))
 }
 
-fn run_freshness_check(
+fn inventory_source_fingerprints(
+    model: &gd_app::LoadedModel,
+    sources: &gd_app::OwnedSources,
+) -> Result<InventorySourceIdentity> {
+    inventory_source_identity(model, sources).map(|(identity, _)| identity)
+}
+
+fn run_freshness_check<F>(
     key: &FreshnessCheckKey,
     model: Option<&gd_app::LoadedModel>,
-) -> FreshnessCheckResult {
+    checks_owned_sources: bool,
+    resolve_sources: F,
+) -> FreshnessCheckResult
+where
+    F: FnOnce(&gd_app::LoadedModel, &gd_app::OwnedSources) -> Result<InventorySourceIdentity>,
+{
     let save_path = PathBuf::from(&key.import.save_path);
-    if !key.owned_sources {
-        return match std::fs::read(&save_path) {
-            Ok(data) => FreshnessCheckResult {
-                player_save_fingerprint: Some(gd_data::provenance::sha256_hex(&data)),
-                ..Default::default()
-            },
-            Err(error) => FreshnessCheckResult {
+    let player_save_fingerprint = match std::fs::read(&save_path) {
+        Ok(data) => gd_data::provenance::sha256_hex(&data),
+        Err(error) => {
+            return FreshnessCheckResult {
                 player_save_error: Some(format!(
                     "Cannot read the imported player save at {}: {error}. Re-import the character after fixing the file.",
                     save_path.display()
                 )),
                 ..Default::default()
-            },
+            };
+        }
+    };
+    if !key.owned_sources || !checks_owned_sources {
+        return FreshnessCheckResult {
+            player_save_fingerprint: Some(player_save_fingerprint),
+            ..Default::default()
         };
     }
 
     let Some(model) = model else {
         return FreshnessCheckResult {
+            player_save_fingerprint: Some(player_save_fingerprint),
             source_error: Some("Game data is not loaded for owned-source verification.".into()),
             ..Default::default()
         };
@@ -2702,7 +2734,7 @@ fn run_freshness_check(
     let mut sources = gd_app::OwnedSources {
         envelope: None,
         envelope_path: None,
-        player: Some(save_path.clone()),
+        player: None,
         transfers: (!key.transfer_path.is_empty())
             .then(|| PathBuf::from(&key.transfer_path))
             .into_iter()
@@ -2722,50 +2754,28 @@ fn run_freshness_check(
         }
     }
 
-    match inventory_source_identity(model, &sources) {
-        Ok((identity, _)) => {
-            let player_save_fingerprint = identity.source_fingerprints.get("player.gdc").cloned();
+    match resolve_sources(model, &sources) {
+        Ok(identity) => {
+            let mut identity = identity;
+            identity
+                .source_fingerprints
+                .insert("player.gdc".into(), player_save_fingerprint.clone());
             FreshnessCheckResult {
-                player_save_error: player_save_fingerprint.is_none().then(|| {
-                    "Owned-source verification did not fingerprint player.gdc. Re-import the character.".into()
-                }),
-                player_save_fingerprint,
+                player_save_fingerprint: Some(player_save_fingerprint),
                 inventory_identity: Some(identity),
+                player_save_error: None,
                 source_error,
             }
         }
         Err(error) => {
             let formatted = format!("{error:#}");
-            if formatted.contains(&format!("player save {}", save_path.display())) {
-                FreshnessCheckResult {
-                    player_save_error: Some(format!(
-                        "Cannot read or parse the imported player save at {}: {formatted}. Re-import the character after fixing the file.",
-                        save_path.display()
-                    )),
-                    source_error,
-                    ..Default::default()
-                }
-            } else {
-                let player_save_fingerprint = match std::fs::read(&save_path) {
-                    Ok(data) => Some(gd_data::provenance::sha256_hex(&data)),
-                    Err(error) => {
-                        return FreshnessCheckResult {
-                            player_save_error: Some(format!(
-                                "Cannot read the imported player save at {}: {error}. Re-import the character after fixing the file.",
-                                save_path.display()
-                            )),
-                            ..Default::default()
-                        };
-                    }
-                };
-                FreshnessCheckResult {
-                    player_save_fingerprint,
-                    source_error: Some(match source_error {
-                        Some(envelope_error) => format!("{envelope_error}; {formatted}"),
-                        None => formatted,
-                    }),
-                    ..Default::default()
-                }
+            FreshnessCheckResult {
+                player_save_fingerprint: Some(player_save_fingerprint),
+                source_error: Some(match source_error {
+                    Some(envelope_error) => format!("{envelope_error}; {formatted}"),
+                    None => formatted,
+                }),
+                ..Default::default()
             }
         }
     }
@@ -3118,8 +3128,7 @@ mod tests {
         .unwrap();
 
         let key = gui.current_freshness_key().unwrap();
-        let model = owned.then(|| gui.app.as_ref().unwrap().model_handle());
-        let result = run_freshness_check(&key, model.as_deref());
+        let result = run_freshness_check(&key, None, false, inventory_source_fingerprints);
         gui.apply_freshness_check_result(result, vec![FreshnessAction::StartSearch], &key);
         assert!(gui.build.is_none());
         assert!(gui.import_identity.is_none());
@@ -3151,7 +3160,7 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
 
         let key = gui.current_freshness_key().unwrap();
-        let result = run_freshness_check(&key, None);
+        let result = run_freshness_check(&key, None, false, inventory_source_fingerprints);
         gui.apply_freshness_check_result(result, vec![FreshnessAction::ResultsPage], &key);
         assert!(gui.search_disabled_reason().is_some_and(|reason| {
             reason.contains("Cannot read") && reason.contains("Re-import")
@@ -3167,7 +3176,7 @@ mod tests {
         set_test_imported_save(&mut gui, &path, data);
         let key = gui.current_freshness_key().unwrap();
 
-        let result = run_freshness_check(&key, None);
+        let result = run_freshness_check(&key, None, false, inventory_source_fingerprints);
         assert_eq!(
             result.player_save_fingerprint.as_deref(),
             Some(key.import.save_fingerprint.as_str())
@@ -3195,18 +3204,14 @@ mod tests {
         let caller = std::thread::current().id();
         let runs = std::sync::Arc::new(AtomicUsize::new(0));
         let first_runs = runs.clone();
-        gui.schedule_freshness_work(FreshnessAction::SearchPage, key.clone(), move || {
+        gui.schedule_freshness_work(FreshnessAction::SearchPage, key.clone(), false, move || {
             assert_ne!(std::thread::current().id(), caller);
             first_runs.fetch_add(1, Ordering::SeqCst);
             FreshnessCheckResult::default()
         });
-        gui.schedule_freshness_work(
-            FreshnessAction::Save(SaveAction::SelectedBuild),
-            key,
-            || {
-                panic!("coalesced freshness check must not spawn duplicate work");
-            },
-        );
+        gui.schedule_freshness_work(FreshnessAction::StartSearch, key, false, || {
+            panic!("coalesced freshness check must not spawn duplicate work");
+        });
 
         let task = gui.source_check.take().unwrap();
         let result = task.receiver.recv().unwrap();
@@ -3214,11 +3219,115 @@ mod tests {
         assert_eq!(runs.load(Ordering::SeqCst), 1);
         assert_eq!(
             task.actions,
-            vec![
-                FreshnessAction::SearchPage,
-                FreshnessAction::Save(SaveAction::SelectedBuild)
-            ]
+            vec![FreshnessAction::SearchPage, FreshnessAction::StartSearch]
         );
+    }
+
+    #[test]
+    fn coalesced_results_check_upgrades_a_pending_search_check() {
+        let (path, _cleanup) = temp_save_path();
+        let mut gui = fixture_gui();
+        gui.owned_sources = true;
+        gui.imported_rolls = true;
+        set_test_imported_save(
+            &mut gui,
+            &path,
+            include_bytes!("../../../fixtures/import/sorcerer_fixture.gdc"),
+        );
+        let key = gui.current_freshness_key().unwrap();
+        let player_fingerprint = key.import.save_fingerprint.clone();
+        gui.schedule_freshness_work(
+            FreshnessAction::StartSearch,
+            key.clone(),
+            false,
+            move || FreshnessCheckResult {
+                player_save_fingerprint: Some(player_fingerprint),
+                ..Default::default()
+            },
+        );
+        gui.schedule_freshness_work(FreshnessAction::ResultsPage, key, true, || {
+            panic!("stronger coalesced check is rescheduled after the pending digest")
+        });
+
+        for _ in 0..1_000 {
+            gui.poll_source_check();
+            if gui
+                .source_check
+                .as_ref()
+                .is_some_and(|task| task.checks_owned_sources)
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let task = gui.source_check.as_ref().unwrap();
+        assert!(task.checks_owned_sources);
+        assert_eq!(
+            task.actions,
+            vec![FreshnessAction::ResultsPage, FreshnessAction::StartSearch]
+        );
+    }
+
+    #[test]
+    fn owned_freshness_collects_sources_only_for_results_and_save() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (path, _cleanup) = temp_save_path();
+        let mut gui = fixture_gui();
+        gui.owned_sources = true;
+        gui.imported_rolls = true;
+        gui.transfer_path = path
+            .with_file_name("missing-transfer.gst")
+            .display()
+            .to_string();
+        set_test_imported_save(
+            &mut gui,
+            &path,
+            include_bytes!("../../../fixtures/import/sorcerer_fixture.gdc"),
+        );
+        let key = gui.current_freshness_key().unwrap();
+        let model = gui.app.as_ref().unwrap().model_handle();
+        let actions = [
+            FreshnessAction::StartSearch,
+            FreshnessAction::ResultsPage,
+            FreshnessAction::Save(SaveAction::SelectedBuild),
+            FreshnessAction::Save(SaveAction::CompleteFront),
+        ];
+
+        for action in actions {
+            let calls = std::sync::Arc::new(AtomicUsize::new(0));
+            let resolver_calls = calls.clone();
+            let result = run_freshness_check(
+                &key,
+                Some(model.as_ref()),
+                action.checks_owned_sources(),
+                move |model, sources| {
+                    resolver_calls.fetch_add(1, Ordering::SeqCst);
+                    assert!(sources.player.is_none());
+                    inventory_source_fingerprints(model, sources)
+                },
+            );
+
+            let needs_owned_sources = action.checks_owned_sources();
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                usize::from(needs_owned_sources)
+            );
+            if needs_owned_sources {
+                assert_eq!(
+                    result.player_save_fingerprint.as_deref(),
+                    Some(key.import.save_fingerprint.as_str())
+                );
+                assert!(result.player_save_error.is_none());
+                assert!(result.source_error.is_some());
+            } else {
+                assert_eq!(
+                    result.player_save_fingerprint.as_deref(),
+                    Some(key.import.save_fingerprint.as_str())
+                );
+                assert!(result.source_error.is_none());
+            }
+        }
     }
 
     #[test]

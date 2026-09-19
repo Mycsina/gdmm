@@ -88,6 +88,21 @@ in the earlier branch save-identity review):
   passed. Existing dependency and test-initializer warnings remain. No
   workspace release or live acceptance was performed.
 
+Owned-source freshness scope correction:
+
+- Search entry/start hashes only the current player save. Owned inventory
+  collection for search remains in the application worker, whose returned
+  fingerprints bind the completed snapshot.
+- Results and Save checks hash the player save once, then collect transfer,
+  GDIA, and envelope fingerprints. The collector does not reread the player
+  save; an error from another source blocks freshness without triggering a
+  second player-save read.
+- Call-count tests show StartSearch skips owned-source collection and
+  ResultsPage plus both Save actions invoke it once. `cargo test -p gd-gui`:
+  38 passed, 0 failed. Coalesced Results checks upgrade a pending Search
+  digest check. Focused check, Clippy, formatting, and diff checks are
+  recorded with the implementation commit; no live/workspace gate was run.
+
 ## Interpretation
 
 The redesign removes the single vertically stacked request form and presents the product as setup, constrained search, and comparison. Visible allowed-change state now maps through the existing selector parser, while locks continue through the existing `UserPolicy`; the GUI does not create another semantic path. Raw selectors, budgets, provenance, and hashes are progressively disclosed.
