@@ -74,7 +74,8 @@ Expected control/evidence write set:
 
 - `tasks/M38-GUI-REDESIGN.md`.
 - `STATE.md` and `ROADMAP.md`.
-- `evidence/m38/gui-redesign.md` plus bounded visual acceptance artifacts.
+- `evidence/m38/gui-redesign.md`, `evidence/m38/skill-icons.md`, plus bounded
+  visual acceptance artifacts.
 
 Do not edit semantic crates unless the brief is amended after owner review.
 
@@ -89,6 +90,23 @@ Do not edit semantic crates unless the brief is amended after owner review.
   Suffix, Ascended, Component, Augment, and the Relic-only completion bonus.
   The matrix must round-trip through the existing canonical selector grammar;
   raw selectors remain an advanced escape hatch.
+- The latest user review adds player-facing acceptance for an allocated-skill
+  picker, explanatory aggregation help, grammar-backed selector/item-lock
+  completion, clear relic-bonus naming, readable scope/freshness/result copy,
+  and actionable unsupported-calculation errors. These are presentation and
+  workflow requirements; shared search/evaluation semantics remain
+  authoritative.
+- Skill-icon reverse engineering is complete for the current game data.
+  `evidence/m38/skill-icons.md` records the save-skill `skillUpBitmapName` to
+  installed `resources/UI.arc` entry mapping, a corpus census, and decoded
+  hashes. Icon implementation remains pending in M38: load the user's installed
+  archive at runtime, decode the verified uncompressed TEX variants, and cache
+  native textures. Do not bundle extracted game assets.
+- Live-save import diagnostics found a separate item-model/legality blocker for
+  `prefixunique` and Waist Woven Cord affixes. Its tracked read-only evidence is
+  `evidence/m38/live-import-blocker.md`. That blocker is `WAITING_FOR_EVIDENCE`
+  for a future `MODEL`/`LEGALITY` task and is not permission to add a GUI import
+  workaround or broaden M38 semantics.
 - M37 engineering results remain valid and must be retained, including the
   background-worker responsiveness fix and its accepted focused/full gates.
 - Full M37 import-to-plot interaction remained acceptance-pending because the
@@ -126,7 +144,13 @@ are hard to scan; result comparison competes for the same vertical stream; and
 restart loses filesystem configuration. Empty domain checkboxes also look like
 "nothing allowed" while the current empty selector means unrestricted search,
 which is a misleading presentation state that must be made explicit without
-changing request semantics.
+changing request semantics. The user review also found a typed main-skill field
+instead of a save-derived picker, aggregation choices without explanations, no
+selector/item-lock completion, an unexplained `Relic+` lock, a selector Apply
+button overlapping the search summary, scope copy that suggests gear changes
+when only add-ons are mutable, a noisy successful-import freshness message, a
+bounded-search disclaimer in setup, and an internal confidence-gate error
+shown as product copy. The updated acceptance below makes each issue testable.
 
 ### Planned files
 
@@ -152,6 +176,17 @@ architecture, state-management crate, async runtime, or web layer.
   unchanged `ProductImproveRequest`.
 - Focused typed-matrix canonical serialization/parse round-trip with Base,
   Prefix, Suffix, Ascended, Component, Augment, and Relic bonus coverage.
+- Focused picker test proving choices come from the imported character's
+  allocated skills and preserve canonical paths/ranks; verify icon assignment
+  against reverse-engineering evidence before accepting icon coverage.
+- Focused tests for aggregation labels/tooltips against each shared enum value,
+  selector and item-lock completion sources/validation, and multiline selector
+  apply layout at minimum and wide viewport sizes.
+- Focused installed-archive icon tests for path mapping, TEX v2 DDSR decoding of
+  BGRA32 and BGR24, and texture-cache reuse; visually verify allocated-skill
+  icons in the picker. Use generated test bytes rather than copied game assets.
+- Focused copy/state checks for scope summaries, quiet freshness, Results-only
+  bounded-search explanation, and structured unsupported-calculation details.
 - Focused tests for `Everything`, `Gear + add-ons`, `Add-ons only`, and `Clear`
   preset state plus the derived scope summary.
 - Existing request mapping, slot-lock, worker completion, cancellation, and
@@ -164,7 +199,8 @@ architecture, state-management crate, async runtime, or web layer.
 - Full discovery, manual build construction, or save-file mutation.
 - New evaluator, survival, policy, ranking, archive, or confidence formulas.
 - A Tauri/web frontend, local server, database, async runtime, state-management
-  framework, custom chart framework, or custom font/icon asset system.
+  framework, custom chart framework, or generic hand-authored icon set. Skill
+  icons come from the user's installed game data at runtime.
 - Computing baseline DPS/survival during import through a second evaluation
   path. Metrics appear when the shared improve result supplies them.
 - Packaging, installers, auto-update, telemetry, or cloud settings sync.
@@ -172,11 +208,21 @@ architecture, state-management crate, async runtime, or web layer.
 ### Stop conditions
 
 - The redesign requires changing a semantic crate or an undeclared impact
-  class.
+  class. In particular, the live-save `prefixunique`/Waist affix issue stays
+  outside M38 and must be handled by a separate `MODEL`/`LEGALITY` task.
 - Persisting settings would serialize loaded models, builds, operations,
   results, source contents, or credentials rather than path/preferences only.
 - The UI cannot represent current selector meaning without silently changing
   the request.
+- The installed `UI.arc` is missing or the referenced skill texture cannot be
+  decoded according to the verified TEX layout. Keep the readable skill name
+  and report the missing icon; do not substitute a guessed or generic icon.
+- Selector or item-lock completion cannot explain the referenced game item or
+  its effect from loaded data/parser contracts. Stop and report the missing
+  source instead of inventing a description.
+- The shared confidence report does not identify the unsupported effect and
+  reason needed by the player-facing error. Do not fabricate a GUI-only cause;
+  request a separately scoped shared-boundary change before claiming acceptance.
 - Responsive composition requires a second frontend framework or broad
   application rewrite.
 - A requested value is unavailable from the shared result and would need a
@@ -187,8 +233,10 @@ architecture, state-management crate, async runtime, or web layer.
 ### 1. Persistent Configuration tab
 
 - Add explicit top navigation for `Configuration`, `Search`, and `Results`.
-- Put game-data, character-save/main-skill, and optional owned-inventory paths
-  in grouped configuration sections.
+- Put the game-data path, character-save path, save-derived main-skill picker,
+  and optional owned-inventory path in grouped configuration sections. Populate
+  the picker from skills allocated in the selected save; do not ask the user to
+  type a skill name or canonical path.
 - Lay out every control group throughout the application with its label before
   its fields, choices, or actions. Do not use combo-box APIs that place the
   control before its label.
@@ -200,6 +248,13 @@ architecture, state-management crate, async runtime, or web layer.
   startup.
 - Do not persist the main-skill field. It is character/import context, not a
   filesystem preference, and must be resolved from each imported build.
+- After reading the selected save, offer a main-skill picker populated only
+  from its allocated abilities. Each choice uses a readable in-game name and
+  shows mastery and rank; the canonical path is secondary detail, not text the
+  player must type. Show the exact game icon identified by the skill's verified
+  `skillUpBitmapName`, read from the configured installation's `resources/UI.arc`
+  at runtime. Cache decoded native textures for the session; do not bundle
+  extracted game artwork or substitute guessed/generic icons.
 - Never persist runtime/search state.
 
 ### 2. Search tab and constraint workspace
@@ -217,14 +272,38 @@ architecture, state-management crate, async runtime, or web layer.
 - Make the typed matrix the normal allowed-scope editor. Serialize it in stable
   canonical order to the existing selector grammar and parse that grammar back
   to identical typed state. Invalid advanced text is visible and cannot start a
-  search. Raw selector text remains collapsed under Advanced.
+  search. Raw selector text remains a multiline editor under Advanced, with its
+  Apply action and search summary kept in separate layout regions so resizing
+  cannot overlap them.
+- Provide keyboard- and pointer-accessible completion while editing canonical
+  selectors and required-item fragments. Suggestions come from the shared
+  selector grammar and currently loaded game data; each explains the slot or
+  layer it targets and the resolved item's name/effect. Validate complete
+  selectors on apply, show the invalid fragment and reason, and keep item-lock
+  completion separate from change-scope completion. Never silently rewrite an
+  unrecognized path or fragment.
+- Label the `Relic+` matrix cell `Relic completion bonus` everywhere. Explain
+  that it permits changing the bonus attached to the equipped Relic; it is not
+  a second relic slot or an item-wide lock. It is available only on Relic.
+- Explain each scenario aggregation choice in plain language with adjacent
+  help: weighted average combines profile DPS by their weights; geometric mean
+  penalizes low and zero-scoring profiles; worst profile uses the lowest
+  profile score; CVaR 20% averages the lowest weighted fifth; primary with
+  floor scores the selected primary profile while applying the configured
+  minimum to every other profile. Labels/help must map to the existing enum
+  without changing calculations.
 - Provide `Everything`, `Gear + add-ons`, `Add-ons only`, and `Clear` presets.
   They update non-slot domains and every applicable matrix cell together. Show
   a concise scope summary with enabled systems, editable cell count, and any
   overriding whole-slot/item locks before Run Search.
 - Make unrestricted/all-domain behavior explicit. The visible state and request
   mapping must agree.
-- Keep progress, cancellation, errors, and bounded-search language visible.
+- Describe scope in player language, e.g. `This search may change your build`,
+  followed by enabled systems and locked items/slots. Do not summarize an
+  add-ons-only preset as if it can change equipment.
+- Keep progress and cancellation visible. Explain bounded five-preference
+  search and its lack of a global-optimum guarantee in Results, alongside the
+  returned alternatives, rather than in Search setup.
 
 ### 3. Results tab and comparison workspace
 
@@ -238,6 +317,18 @@ architecture, state-management crate, async runtime, or web layer.
 - Keep plot legend categories concise: baseline, alternatives, selected.
 - Order inspection by required changes, burst/recovery, confidence, then
   collapsed assumptions/provenance.
+- A successful import has no noisy `save matches character` freshness banner.
+  Show a freshness warning only when the selected save/build changed since
+  import and the user needs to re-import before running or inspecting a result.
+- Replace internal confidence gate wording with a structured, player-facing
+  explanation when no result can be produced: state that recommendations were
+  withheld because a named effect is not modeled well enough to compare builds,
+  identify that effect in plain language, and offer the technical game record
+  and reason under expandable details. Do not expose phrases such as `headline
+  confidence`, `unsupported baseline`, or `product result withheld` as the
+  primary message. Keep the existing fail-closed behavior.
+- Put the bounded five-preference/no-global-optimum note here, next to the
+  result and alternatives, rather than in Search setup.
 - Keep selected-build and complete-front save actions visible without changing
   their existing file contracts.
 
@@ -283,30 +374,68 @@ serializes to canonical selectors, parses back to the same cells, and produces
 the same shared request selection. Non-Relic relic-bonus cells are unavailable.
 The four presets produce their documented domain/cell sets, and the scope
 summary reports them accurately. Advanced raw selectors parse into the matrix;
-an invalid raw selector blocks search with a specific error.
+an invalid raw selector blocks search with a specific error. The multiline
+editor stays separate from the search summary at both supported widths.
+Canonical selector and item-lock completion shows grammar-backed choices,
+human-readable item names/effects, and the selector layer; malformed fragments
+remain visible with a specific reason and are not applied.
 
-### D. Responsive search
+The scope summary says that the search may change the build and lists enabled
+systems/locks accurately. It never implies that an add-ons-only preset can
+replace gear. Successful imports show no `save matches character` banner; stale
+input gets a clear re-import action. Search setup contains no global-optimum
+disclaimer. Results explain the five-preference bound without claiming global
+optimality. If a blocking unsupported effect prevents a result, the player sees
+a plain-language explanation and the named affected effect; technical
+record/reason are available in details while the fail-closed rule stays intact.
+
+### D. Skill picker and explanations
+
+The main-skill picker contains only abilities allocated in the imported save;
+it shows readable skill and mastery names plus rank without requiring a
+canonical path. It reads each icon through its verified game-data reference
+from the configured `resources/UI.arc`, decodes the supported texture formats,
+and reuses cached native textures. It does not bundle extracted game assets or
+use guessed icons. Evidence verifies Grenado's
+`records/skills/playerclass02/grenado1.dbr` field
+`skillUpBitmapName = ui/skills/icons/class02/skillicon_grenado1_up.tex` maps to
+`skills/icons/class02/skillicon_grenado1_up.tex` in the installed `UI.arc`
+after stripping the leading `ui/`. The mapping research is complete and
+tracked in `evidence/m38/skill-icons.md`; runtime extraction, decoding, cache,
+and visual acceptance remain implementation work.
+Each aggregation choice has help describing the current shared calculation in
+player terms. The Relic matrix cell is named and explained as the equipped
+Relic's completion bonus.
+
+### E. Responsive search
 
 At `1280x820`, constraints and search state are visible in separate panes
 without excessive empty space. Below the `1050 px` breakpoint, down to the
 `960x640` minimum, the same controls stack without clipping, overlap, or
 inaccessible actions. Background work never blocks window interaction.
 
-### E. Useful result comparison
+### F. Useful result comparison
 
 The Results view shows the baseline, the retained alternatives, and the
 existing named damage/balanced/survival choices on the shared damage-survival
 axes. Selecting a plot point, named recommendation, or list row selects the
 same candidate and updates DPS/survival deltas, required changes, burst,
 recovery, confidence, and provenance from the shared result.
+The five-preference and no-global-optimum explanation is shown beside the
+results.
 
-### F. Full live workflow
+### G. Full live workflow
 
 On the unlocked macOS console, run configuration through data load, character
 import, hypothetical or owned improve, cancellation where practical, plot
 selection, inspection, and JSON save. Capture wide and narrow views and record
-any platform-specific persistence path or dialog limitation. This closes the
-remaining M37 interaction gap only if the full redesigned workflow passes.
+any platform-specific persistence path or dialog limitation. The verified
+current-save import issue in `evidence/m38/live-import-blocker.md` is a separate
+`WAITING_FOR_EVIDENCE` item: exact-save acceptance cannot pass until a dedicated
+`MODEL`/`LEGALITY` task resolves prefixunique and Waist Woven Cord affix
+applicability. It does not authorize M38 to patch import/model semantics. The
+remaining GUI workflow may use a known-supported save fixture, with that
+limitation stated explicitly.
 
 ## Gates
 
@@ -323,7 +452,7 @@ Integration/checkpoint gates:
 - `cargo check --workspace --release`.
 - `cargo nextest run --release --profile fast --workspace --all-targets`.
 - Workspace documentation gate from `TESTING.md`.
-- Unlocked interactive acceptance for scenarios A-F.
+- Unlocked interactive acceptance for scenarios A-G.
 - `git diff --check` and final clean-tree/worktree verification.
 
 Do not run long search acceptance concurrently with the full compilation/test

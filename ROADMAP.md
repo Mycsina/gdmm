@@ -125,6 +125,27 @@ formats, and evaluator identity remain fixed. M37's engineering and live-launch
 evidence remain valid history; the pending unlocked full-workflow acceptance is
 performed against M38 rather than claimed from the first form.
 
+The updated M38 acceptance calls for a main-skill picker sourced from skills
+allocated in the imported save, readable mastery/name/rank, and exact game icons
+backed by verified reverse-engineering evidence. The mapping research is now
+complete: `evidence/m38/skill-icons.md` records the Grenado DBR-to-`UI.arc`
+path and the TEX v2 DDSR corpus formats. Runtime ARC extraction, TEX decoding,
+native texture caching, and GUI visual acceptance remain implementation work;
+no game artwork is bundled. The updated M38 acceptance also requires
+plain-language aggregation tooltips, grammar-backed selector and item-lock
+completion with explanations, an explicit Relic completion-bonus lock, clear
+scope/freshness messages, Results-only bounded-search language, and a
+player-facing explanation of any unsupported effect that blocks a result.
+
+The verified current-save import blocker is tracked at
+`evidence/m38/live-import-blocker.md` as `WAITING_FOR_EVIDENCE`. The 21,927-byte
+save contains a `prefixunique` affix not classified by the item loader; bypassing
+that record exposes inapplicable Waist Woven Cord prefix/suffix affixes. A
+separate `MODEL`/`LEGALITY` task must establish correct representation and
+applicability. M38 must not patch or work around these semantics; run its full
+GUI interaction against a known-supported save, then repeat the exact-save
+acceptance after the follow-up.
+
 ## Current data identity
 
 The operational data identity is Steam build `24825149` with fingerprint
@@ -136,11 +157,14 @@ semantic regression. The current Arcane Missile path is
 
 ## Next work and evidence debt
 
-1. Implement and run unlocked macOS acceptance for the M38 GUI redesign
-   (`tasks/M38-GUI-REDESIGN.md`).
-2. Implement narrow Bloody Pox finalization-path correctness after M38.
-3. Obtain the exact three-state live-sheet capture for sheet reconciliation.
-4. Revisit global improve topology only with genuine A/B inputs and a realistic,
+1. Implement and run unlocked macOS acceptance for the M38 GUI redesign against
+   a supported save (`tasks/M38-GUI-REDESIGN.md`); exact-current-save acceptance
+   waits for the separate item-model/legality work.
+2. Scope a `MODEL`/`LEGALITY` follow-up for `prefixunique` and Waist Woven Cord
+   affix applicability before changing import semantics.
+3. Implement narrow Bloody Pox finalization-path correctness after M38.
+4. Obtain the exact three-state live-sheet capture for sheet reconciliation.
+5. Revisit global improve topology only with genuine A/B inputs and a realistic,
    affordable work budget.
 
 Owner tooltip and roll captures are absent. Do not infer their values from

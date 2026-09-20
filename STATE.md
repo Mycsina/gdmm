@@ -187,6 +187,27 @@ evidence and acceptance limitation remain historical inputs; they must not be
 rewritten or discarded. The final unlocked import-to-plot acceptance now runs
 through the redesigned M38 workflow.
 
+The M38 player-facing acceptance now also requires selecting main skills from
+the imported character's allocated abilities, aggregation help, grammar-backed
+selector and item-lock completion with explanations, an explicit `Relic
+completion bonus` label, plain-language scope and freshness, a Results-only
+bounded-search note, and a specific player-facing reason when an unsupported
+effect blocks recommendations. Skill-icon mapping research is complete and
+recorded in `evidence/m38/skill-icons.md`: the Grenado DBR reference resolves
+to an icon in the installed `UI.arc`, and the skill-icon TEX corpus formats are
+known. Runtime archive extraction, texture decoding/cache, and GUI acceptance
+remain implementation work. No generic or guessed icon may stand in for the
+verified game icon.
+
+The current live save has a separately verified import blocker: the item loader
+does not classify `prefixunique` records, and removing those rows in memory
+exposes inapplicable Waist Woven Cord prefix/suffix affixes. The read-only
+identity and code-path report is `evidence/m38/live-import-blocker.md`. This is
+`WAITING_FOR_EVIDENCE` for a separate `MODEL`/`LEGALITY` task; it is not an M38
+semantic edit or GUI workaround. M38 can complete live interaction acceptance
+with a known-supported save, while acceptance against this exact save waits for
+that follow-on task.
+
 ## Parallel performance work
 
 M39 is active by owner direction at `tasks/M39-COHESION-PERFORMANCE.md`.
