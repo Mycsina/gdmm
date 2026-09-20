@@ -1,8 +1,9 @@
 # Allocated-skill icon evidence
 
-Status: mapping evidence satisfied; GUI implementation and visual acceptance
-remain pending. This is read-only game-data evidence. It does not change model,
-evaluation, or search behavior.
+Status: mapping evidence satisfied; GUI runtime implementation is integrated,
+while visual live acceptance remains pending. GUI implementation was pending
+when the original read-only game-data report below was written. This evidence
+does not change model, evaluation, or search behavior.
 
 ## Data identity
 
@@ -31,12 +32,14 @@ convert them to the native UI texture format.
 
 ## Implementation disposition
 
-`gd-data/src/arc.rs` already provides lazy ARC v3 access through `ArcIndex`,
-including on-demand `get` for one named entry. At this revision, the GUI has no
-runtime skill-icon extraction, TEX decoder, or icon cache. M38 implementation
-should resolve the verified DBR reference against the configured installation's
-`resources/UI.arc`, decode the payload, and cache the native texture for reuse.
-No game artwork needs to be bundled with the application.
+`gd-data/src/arc.rs` provides lazy ARC v3 access through `ArcIndex`, including
+on-demand `get` for one named entry. At the revision that produced this report,
+the GUI had no runtime skill-icon extraction, TEX decoder, or icon cache. The
+integrated M38 implementation now resolves the verified DBR reference against
+the configured installation's `resources/UI.arc`, decodes the payload, and
+caches the native texture. It does not bundle game artwork; see
+[`player-ux.md`](player-ux.md) for the integrated checkpoint and acceptance
+status.
 
 The extracted proof stayed at
 `/tmp/gdmm-skill-icon-evidence/grenado1-up.png`; it is deliberately not

@@ -1,6 +1,6 @@
 # M38-GUI-REDESIGN — usable baseline-improvement desktop workflow
 
-Status: ACTIVE
+Status: IMPLEMENTED / ACCEPTANCE-PENDING
 
 ## Why now
 
@@ -96,12 +96,12 @@ Do not edit semantic crates unless the brief is amended after owner review.
   and actionable unsupported-calculation errors. These are presentation and
   workflow requirements; shared search/evaluation semantics remain
   authoritative.
-- Skill-icon reverse engineering is complete for the current game data.
-  `evidence/m38/skill-icons.md` records the save-skill `skillUpBitmapName` to
-  installed `resources/UI.arc` entry mapping, a corpus census, and decoded
-  hashes. Icon implementation remains pending in M38: load the user's installed
-  archive at runtime, decode the verified uncompressed TEX variants, and cache
-  native textures. Do not bundle extracted game assets.
+- Skill-icon reverse engineering and runtime implementation are complete for
+  the current game data. `evidence/m38/skill-icons.md` records the save-skill
+  `skillUpBitmapName` to installed `resources/UI.arc` entry mapping, a corpus
+  census, and decoded hashes. The GUI reads the configured installation at
+  runtime and does not bundle extracted game assets. Full live GUI acceptance
+  remains pending.
 - Live-save import diagnostics found a separate item-model/legality blocker for
   `prefixunique` and Waist Woven Cord affixes. Its tracked read-only evidence is
   `evidence/m38/live-import-blocker.md`. That blocker is `WAITING_FOR_EVIDENCE`
@@ -294,8 +294,9 @@ architecture, state-management crate, async runtime, or web layer.
   without changing calculations.
 - Provide `Everything`, `Gear + add-ons`, `Add-ons only`, and `Clear` presets.
   They update non-slot domains and every applicable matrix cell together. Show
-  a concise scope summary with enabled systems, editable cell count, and any
-  overriding whole-slot/item locks before Run Search.
+  a concise scope summary with enabled systems and any overriding whole-slot or
+  item locks before Run Search. Do not show editable/frozen equipment-cell
+  counts; describe the search as one that may change the build.
 - Make unrestricted/all-domain behavior explicit. The visible state and request
   mapping must agree.
 - Describe scope in player language, e.g. `This search may change your build`,
@@ -373,7 +374,8 @@ component, Main Hand prefix, an Ascended cell, and the Relic completion bonus)
 serializes to canonical selectors, parses back to the same cells, and produces
 the same shared request selection. Non-Relic relic-bonus cells are unavailable.
 The four presets produce their documented domain/cell sets, and the scope
-summary reports them accurately. Advanced raw selectors parse into the matrix;
+summary reports enabled systems and locks without editable/frozen equipment-cell
+counts. Advanced raw selectors parse into the matrix;
 an invalid raw selector blocks search with a specific error. The multiline
 editor stays separate from the search summary at both supported widths.
 Canonical selector and item-lock completion shows grammar-backed choices,
@@ -381,11 +383,12 @@ human-readable item names/effects, and the selector layer; malformed fragments
 remain visible with a specific reason and are not applied.
 
 The scope summary says that the search may change the build and lists enabled
-systems/locks accurately. It never implies that an add-ons-only preset can
-replace gear. Successful imports show no `save matches character` banner; stale
-input gets a clear re-import action. Search setup contains no global-optimum
-disclaimer. Results explain the five-preference bound without claiming global
-optimality. If a blocking unsupported effect prevents a result, the player sees
+systems and locks accurately, without equipment-cell counts. It never implies
+that an add-ons-only preset can replace gear. Successful imports show no
+redundant freshness message; stale input gets a clear re-import action. Search
+setup contains no global-optimum disclaimer. Results explain the
+five-preference bound without claiming global optimality. If a blocking
+unsupported effect prevents a result, the player sees
 a plain-language explanation and the named affected effect; technical
 record/reason are available in details while the fail-closed rule stays intact.
 
@@ -401,8 +404,8 @@ use guessed icons. Evidence verifies Grenado's
 `skillUpBitmapName = ui/skills/icons/class02/skillicon_grenado1_up.tex` maps to
 `skills/icons/class02/skillicon_grenado1_up.tex` in the installed `UI.arc`
 after stripping the leading `ui/`. The mapping research is complete and
-tracked in `evidence/m38/skill-icons.md`; runtime extraction, decoding, cache,
-and visual acceptance remain implementation work.
+tracked in `evidence/m38/skill-icons.md`; runtime extraction, decoding, and
+cache are implemented. Visual live acceptance remains pending.
 Each aggregation choice has help describing the current shared calculation in
 player terms. The Relic matrix cell is named and explained as the equipped
 Relic's completion bonus.
@@ -482,3 +485,28 @@ Preserve `evidence/m37/gui-v1.md` and its raw artifacts as historical evidence.
 - evidence and screenshots;
 - platform and any remaining selector-matrix limitations;
 - `MERGE`, `DO_NOT_MERGE`, or `WAITING_FOR_EVIDENCE`.
+
+## Integrated checkpoint
+
+The player-facing implementation is merged on `main` through `2f0fb9b`
+(`redesign native GUI workflow`), `2d48011` (`extend M38 player UX acceptance`),
+and `b2f6269` (`make M38 controls player-facing`). Follow-up implementation
+commits include `4dc2c9b`, `70e50d2`, `2026a47`, and `ea023de`.
+
+Final engineering gates passed: workspace release nextest reported 1,320
+passed and 69 skipped; the focused integration run reported 656 passed and 52
+skipped. The focused GUI/application gates reported 53 GUI and 27 application
+tests before merge. Workspace release check, formatting, documentation, and
+Clippy passed. Code reviews approved the integrated changes. These gates do not
+replace manual GUI acceptance.
+
+The verified icon mapping and installed-archive implementation are recorded in
+`evidence/m38/skill-icons.md`. Exact-current-save acceptance remains blocked by
+the separate `prefixunique` and Waist Woven Cord applicability issue in
+`evidence/m38/live-import-blocker.md`; no M38 semantic workaround was made.
+The release GUI binary builds and launches, but the required live interaction
+acceptance could not be completed because `@oai/sky` Computer Use requires
+`NODE_REPL_TRUSTED_SERVICES`, which is unavailable in the current environment.
+Therefore M38 is `IMPLEMENTED / ACCEPTANCE-PENDING`, not complete. Run the full
+workflow with Computer Use available against a supported save, then repeat on
+the current save after the separate import blocker is resolved.
