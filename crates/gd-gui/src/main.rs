@@ -1,6 +1,9 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::sync::{
+    Arc, Mutex,
+    mpsc::{self, Receiver, TryRecvError},
+};
 
 use anyhow::{Context, Result, bail};
 use eframe::egui;
@@ -27,6 +30,19 @@ const PARTS: [MutablePart; 7] = [
     MutablePart::Components,
     MutablePart::Augments,
     MutablePart::RelicBonus,
+];
+
+const GLOBAL_PARTS: [MutablePart; 10] = [
+    MutablePart::Base,
+    MutablePart::Prefix,
+    MutablePart::Suffix,
+    MutablePart::Ascended,
+    MutablePart::Components,
+    MutablePart::Augments,
+    MutablePart::RelicBonus,
+    MutablePart::Attributes,
+    MutablePart::Devotions,
+    MutablePart::Skills,
 ];
 
 const SCENARIOS: [&str; 6] = [
@@ -155,7 +171,7 @@ impl ScopeMatrix {
         Ok(value)
     }
 
-    fn summary(&self, locked_slots: &[String], item_locks: &[LockSpec]) -> String {
+    fn summary(&self, locked_slots: &[String], item_locks: &[LockSpec]) -> Vec<String> {
         let locked_names = SLOTS
             .iter()
             .filter(|slot| {
@@ -168,20 +184,9 @@ impl ScopeMatrix {
         let systems = self
             .non_slot
             .iter()
-            .zip(["skills", "devotions", "attributes"])
+            .zip(["skill points", "Devotions", "attribute points"])
             .filter_map(|(enabled, name)| enabled.then_some(name))
             .collect::<Vec<_>>();
-        let editable = self
-            .cells
-            .iter()
-            .zip(SLOTS)
-            .filter(|(_, slot)| {
-                !locked_slots
-                    .iter()
-                    .any(|name| name.eq_ignore_ascii_case(slot.name()))
-            })
-            .map(|(row, _)| row.iter().filter(|enabled| **enabled).count())
-            .sum::<usize>();
         let active = |indices: &[usize]| {
             self.cells.iter().zip(SLOTS).any(|(row, slot)| {
                 !locked_slots
@@ -209,40 +214,31 @@ impl ScopeMatrix {
         if active(&[6]) {
             equipment.push("relic completion bonus");
         }
-        let mut summary = String::new();
+        let mut summary = Vec::new();
         if systems.is_empty() && equipment.is_empty() {
-            summary.push_str("No changes selected");
+            summary.push("No build parts are selected to change.".to_string());
         } else {
-            summary.push_str("May change ");
-            if !systems.is_empty() {
-                summary.push_str(&systems.join(", "));
-            }
-            if !systems.is_empty() && !equipment.is_empty() {
-                summary.push_str("; equipment: ");
-            } else if !equipment.is_empty() {
-                summary.push_str("equipment: ");
-            }
-            summary.push_str(&equipment.join(", "));
+            let parts = systems.into_iter().chain(equipment).collect::<Vec<_>>();
+            summary.push(format!(
+                "This search may change the build's {}.",
+                parts.join(", ")
+            ));
         }
-        let _ = write!(
-            summary,
-            " ({editable} editable equipment layers; {} frozen slot{}).",
-            locked_names.len(),
-            if locked_names.len() == 1 { "" } else { "s" }
-        );
         if !locked_names.is_empty() {
-            let _ = write!(summary, " Whole-slot locks: {}.", locked_names.join(", "));
+            summary.push(format!(
+                "Equipment slots kept unchanged: {}.",
+                locked_names.join(", ")
+            ));
         }
         if !item_locks.is_empty() {
             let required = item_locks
                 .iter()
-                .map(|lock| format!("{} × {}", lock.fragment, lock.count))
+                .map(|lock| format!("{} × {}", lock.count, lock.fragment))
                 .collect::<Vec<_>>();
-            let _ = write!(
-                summary,
-                " Required item fragments: {}.",
+            summary.push(format!(
+                "Keep these items equipped: {}.",
                 required.join(", ")
-            );
+            ));
         }
         summary
     }
@@ -250,11 +246,83 @@ impl ScopeMatrix {
 
 struct ImportedCharacter {
     character_name: String,
-    game_version: String,
     source_metadata: serde_json::Value,
     build: Build,
-    main_skill: String,
     save_fingerprint: String,
+    save_path: String,
+    main_skills: Vec<MainSkillChoice>,
+    decoded_icons: BTreeMap<String, Result<DecodedIcon, String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MainSkillChoice {
+    path: String,
+    name: String,
+    mastery: String,
+    hard_rank: u8,
+    hard_max: u8,
+    bitmap: Option<String>,
+    unavailable_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DecodedIcon {
+    width: usize,
+    height: usize,
+    rgba: Vec<u8>,
+}
+
+struct SkillIconState {
+    decoded: Option<DecodedIcon>,
+    texture: Option<egui::TextureHandle>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ItemLockInput {
+    item_path: Option<String>,
+    query: String,
+    count: String,
+}
+
+#[derive(Debug, Clone)]
+struct ItemSuggestion {
+    path: String,
+    name: String,
+    slot: String,
+    level: u8,
+    owned_count: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OwnedCatalogKey {
+    game_dir: String,
+    player_path: String,
+    transfer_path: String,
+    gdia_path: String,
+    envelope_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OwnedCatalogStamp(BTreeMap<String, String>);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OwnedCatalogStatus {
+    Unchecked,
+    Loading(OwnedCatalogKey),
+    Checking(OwnedCatalogKey),
+    Ready(OwnedCatalogKey, OwnedCatalogStamp),
+    Stale(OwnedCatalogKey, String),
+}
+
+struct OwnedCatalogTask {
+    key: OwnedCatalogKey,
+    receiver: Receiver<Result<(Vec<ItemSuggestion>, OwnedCatalogStamp)>>,
+}
+
+struct OwnedCatalogCheckTask {
+    key: OwnedCatalogKey,
+    expected: OwnedCatalogStamp,
+    receiver: Receiver<Result<OwnedCatalogStamp>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -347,13 +415,27 @@ struct InputSnapshot {
 }
 
 enum BackgroundTask {
-    Loading(Receiver<anyhow::Result<gd_app::LoadedModel>>),
-    Importing(Receiver<anyhow::Result<ImportedCharacter>>),
+    Loading(Receiver<anyhow::Result<LoadedGameData>>),
+    Inspecting(Receiver<anyhow::Result<ImportedCharacter>>),
+}
+
+struct LoadedGameData {
+    model: gd_app::LoadedModel,
+    ui_archives: Vec<Arc<Mutex<gd_data::arc::ArcIndex>>>,
+    item_catalog: Vec<ItemSuggestion>,
 }
 
 struct Gui {
     page: Page,
     app: Option<Application>,
+    ui_archives: Vec<Arc<Mutex<gd_data::arc::ArcIndex>>>,
+    item_catalog: Vec<ItemSuggestion>,
+    owned_item_catalog: Vec<ItemSuggestion>,
+    owned_catalog_status: OwnedCatalogStatus,
+    owned_catalog_task: Option<OwnedCatalogTask>,
+    owned_catalog_check_task: Option<OwnedCatalogCheckTask>,
+    owned_catalog_dirty: bool,
+    skill_icons: BTreeMap<String, SkillIconState>,
     loaded_game_dir: Option<String>,
     game_dir: String,
     save_path: String,
@@ -361,6 +443,8 @@ struct Gui {
     gdia_path: String,
     envelope_path: String,
     main_skill: String,
+    inspection: Option<ImportedCharacter>,
+    selected_main_skill: Option<String>,
     character_name: String,
     build: Option<Build>,
     imported_save_fingerprint: String,
@@ -381,7 +465,11 @@ struct Gui {
     selector_error: Option<String>,
     scope: ScopeMatrix,
     locked_slots: Vec<String>,
-    lock_fragments: String,
+    item_locks: Vec<ItemLockInput>,
+    lock_editor_error: Option<String>,
+    selector_suggestions_open: bool,
+    selector_filter: String,
+    start_after_owned_check: bool,
     budget_gear: String,
     budget_ascended: String,
     budget_skills: String,
@@ -405,6 +493,7 @@ struct Gui {
     verified_save: Option<SaveAction>,
     state: RunState,
     error: Option<String>,
+    technical_error: Option<String>,
     status: String,
     settings_dirty: bool,
 }
@@ -436,6 +525,14 @@ impl Gui {
         Self {
             page: Page::Configuration,
             app: None,
+            ui_archives: Vec::new(),
+            item_catalog: Vec::new(),
+            owned_item_catalog: Vec::new(),
+            owned_catalog_status: OwnedCatalogStatus::Unchecked,
+            owned_catalog_task: None,
+            owned_catalog_check_task: None,
+            owned_catalog_dirty: true,
+            skill_icons: BTreeMap::new(),
             loaded_game_dir: None,
             game_dir: String::new(),
             save_path: String::new(),
@@ -443,6 +540,8 @@ impl Gui {
             gdia_path: String::new(),
             envelope_path: String::new(),
             main_skill: String::new(),
+            inspection: None,
+            selected_main_skill: None,
             character_name: String::new(),
             build: None,
             imported_save_fingerprint: String::new(),
@@ -463,7 +562,11 @@ impl Gui {
             selector_error: None,
             scope: ScopeMatrix::preset(ScopePreset::Everything),
             locked_slots: Vec::new(),
-            lock_fragments: String::new(),
+            item_locks: Vec::new(),
+            lock_editor_error: None,
+            selector_suggestions_open: false,
+            selector_filter: String::new(),
+            start_after_owned_check: false,
             budget_gear: String::new(),
             budget_ascended: String::new(),
             budget_skills: String::new(),
@@ -487,6 +590,7 @@ impl Gui {
             verified_save: None,
             state: RunState::Empty,
             error: None,
+            technical_error: None,
             status: String::new(),
             settings_dirty: false,
         }
@@ -547,7 +651,7 @@ impl Gui {
             return Some("Import a character in Configuration first.".into());
         }
         if self.import_identity.as_ref() != Some(&self.current_import_identity()) {
-            return Some("Character, save, main-skill, or game-data identity changed. Import the character again.".into());
+            return Some("The character, save, chosen skill, or game-data path changed. Review the save in Configuration and import it again.".into());
         }
         None
     }
@@ -633,6 +737,7 @@ impl Gui {
         self.error = Some(reason.clone());
         self.status = reason;
         self.state = RunState::Error;
+        self.page = Page::Configuration;
     }
 
     fn refresh_import_staleness(&mut self) {
@@ -656,7 +761,7 @@ impl Gui {
         self.status = if game_path_changed {
             "Game-data path changed. Load data and import the character again.".into()
         } else {
-            "Character, save, or main-skill inputs changed. Import the character again.".into()
+            "The imported character context changed. Return to Configuration, inspect the current save, choose a main skill, and import again.".into()
         };
     }
 
@@ -693,7 +798,7 @@ impl Gui {
             envelope_fingerprint: String::new(),
             selectors: request.only.clone().unwrap_or_default(),
             locked_slots,
-            lock_fragments: self.lock_fragments.trim().to_string(),
+            lock_fragments: self.lock_specs_for_summary(),
             change_budgets: [
                 self.budget_gear.clone(),
                 self.budget_ascended.clone(),
@@ -741,7 +846,7 @@ impl Gui {
             && snapshot.envelope_path == self.envelope_path.trim()
             && snapshot.selectors == self.selector_text.trim()
             && snapshot.locked_slots == locked_slots
-            && snapshot.lock_fragments == self.lock_fragments.trim()
+            && snapshot.lock_fragments == self.lock_specs_for_summary()
             && snapshot.change_budgets
                 == [
                     self.budget_gear.clone(),
@@ -817,20 +922,22 @@ impl Gui {
         actions: Vec<FreshnessAction>,
         key: &FreshnessCheckKey,
     ) {
-        if let Some(reason) = result.player_save_error {
-            self.invalidate_import_for_save(reason);
+        if result.player_save_error.is_some() {
+            self.invalidate_import_for_save(
+                "The imported player save could not be read. Check the save path, inspect it in Configuration, then import again.".into(),
+            );
             return;
         }
         if let Some(player_fingerprint) = result.player_save_fingerprint.as_deref() {
             if player_fingerprint != key.import.save_fingerprint {
                 self.invalidate_import_for_save(
-                    "The player save changed since import. Re-import the character.".into(),
+                    "Your player save changed after import. Open Configuration, inspect the updated save, choose a main skill, and import again.".into(),
                 );
                 return;
             }
         } else if result.source_error.is_none() {
             self.invalidate_import_for_save(
-                "Could not read or fingerprint the imported player save. Re-import the character after fixing the file.".into(),
+                "The imported player save could not be read. Check the save path, inspect it in Configuration, then import again.".into(),
             );
             return;
         }
@@ -840,7 +947,7 @@ impl Gui {
         }
         if result.player_save_fingerprint.is_none() {
             self.invalidate_import_for_save(
-                "Could not read or fingerprint the imported player save. Re-import the character after fixing the file.".into(),
+                "The imported player save could not be read. Check the save path, inspect it in Configuration, then import again.".into(),
             );
             return;
         }
@@ -853,7 +960,7 @@ impl Gui {
             match action {
                 FreshnessAction::SearchPage => {
                     self.source_freshness = SourceFreshness::Current;
-                    self.status = "Imported player save matches this character.".into();
+                    self.clear_freshness_status();
                 }
                 FreshnessAction::StartSearch => {
                     self.start_after_freshness();
@@ -898,12 +1005,14 @@ impl Gui {
             return false;
         }
         self.source_freshness = SourceFreshness::Current;
-        self.status = if self.owned_sources {
-            "Owned inventory sources match this result.".into()
-        } else {
-            "Imported player save matches this result.".into()
-        };
+        self.clear_freshness_status();
         true
+    }
+
+    fn clear_freshness_status(&mut self) {
+        if self.status.starts_with("Checking the imported save") {
+            self.status.clear();
+        }
     }
 
     fn fail_freshness_check(&mut self, error: String, actions: Vec<FreshnessAction>) {
@@ -940,6 +1049,284 @@ impl Gui {
 }
 
 impl Gui {
+    fn current_owned_catalog_key(&self) -> OwnedCatalogKey {
+        OwnedCatalogKey {
+            game_dir: self.game_dir.trim().to_string(),
+            player_path: self.save_path.trim().to_string(),
+            transfer_path: self.transfer_path.trim().to_string(),
+            gdia_path: self.gdia_path.trim().to_string(),
+            envelope_path: self.envelope_path.trim().to_string(),
+        }
+    }
+
+    fn owned_catalog_error(&self) -> Option<String> {
+        if !self.owned_sources {
+            return None;
+        }
+        let current = self.current_owned_catalog_key();
+        match &self.owned_catalog_status {
+            OwnedCatalogStatus::Ready(key, _) if key == &current => None,
+            OwnedCatalogStatus::Loading(key) if key == &current => Some(
+                "Checking the selected owned inventory sources. Wait for this check to finish."
+                    .into(),
+            ),
+            OwnedCatalogStatus::Checking(key) if key == &current => Some(
+                "Confirming the selected owned inventory is current. Wait for this check to finish."
+                    .into(),
+            ),
+            OwnedCatalogStatus::Stale(key, reason) if key == &current => {
+                Some(format!("Selected owned inventory is unavailable: {reason}"))
+            }
+            _ => Some("Selected owned inventory changed and is being checked.".into()),
+        }
+    }
+
+    fn poll_owned_catalog(&mut self) {
+        let Some(task) = self.owned_catalog_task.take() else {
+            return;
+        };
+        match task.receiver.try_recv() {
+            Ok(Ok((items, stamp))) => {
+                if self.owned_sources && task.key == self.current_owned_catalog_key() {
+                    self.owned_item_catalog = items;
+                    self.owned_catalog_status = OwnedCatalogStatus::Ready(task.key, stamp);
+                }
+            }
+            Ok(Err(error)) => {
+                if self.owned_sources && task.key == self.current_owned_catalog_key() {
+                    self.owned_item_catalog.clear();
+                    self.owned_catalog_status =
+                        OwnedCatalogStatus::Stale(task.key, format!("{error:#}"));
+                }
+            }
+            Err(TryRecvError::Empty) => self.owned_catalog_task = Some(task),
+            Err(TryRecvError::Disconnected) => {
+                if self.owned_sources && task.key == self.current_owned_catalog_key() {
+                    self.owned_catalog_status = OwnedCatalogStatus::Stale(
+                        task.key,
+                        "Inventory check stopped before returning a result.".into(),
+                    );
+                }
+            }
+        }
+    }
+
+    fn poll_owned_catalog_check(&mut self) {
+        let Some(task) = self.owned_catalog_check_task.take() else {
+            return;
+        };
+        match task.receiver.try_recv() {
+            Ok(Ok(stamp)) if self.owned_sources && task.key == self.current_owned_catalog_key() => {
+                let unchanged = stamp == task.expected;
+                if unchanged {
+                    self.owned_catalog_status = OwnedCatalogStatus::Ready(task.key, stamp);
+                    if self.start_after_owned_check && self.page == Page::Search {
+                        self.start_after_owned_check = false;
+                        self.status = "Owned inventory is current. Starting the search…".into();
+                        self.start();
+                    } else {
+                        self.start_after_owned_check = false;
+                    }
+                } else {
+                    self.owned_catalog_status = OwnedCatalogStatus::Stale(
+                        task.key,
+                        "The selected inventory changed. Refreshing suggestions and rechecking item locks.".into(),
+                    );
+                    self.owned_catalog_dirty = true;
+                    self.start_after_owned_check = false;
+                }
+            }
+            Ok(Ok(_)) => self.start_after_owned_check = false,
+            Ok(Err(error)) => {
+                if self.owned_sources && task.key == self.current_owned_catalog_key() {
+                    self.owned_catalog_status = OwnedCatalogStatus::Stale(
+                        task.key,
+                        format!("could not confirm source freshness: {error:#}"),
+                    );
+                }
+                self.start_after_owned_check = false;
+            }
+            Err(TryRecvError::Empty) => self.owned_catalog_check_task = Some(task),
+            Err(TryRecvError::Disconnected) => {
+                if self.owned_sources && task.key == self.current_owned_catalog_key() {
+                    self.owned_catalog_status = OwnedCatalogStatus::Stale(
+                        task.key,
+                        "The source freshness check stopped before returning a result.".into(),
+                    );
+                }
+                self.start_after_owned_check = false;
+            }
+        }
+    }
+
+    fn check_owned_catalog_then_start(&mut self) {
+        let key = self.current_owned_catalog_key();
+        let OwnedCatalogStatus::Ready(catalog_key, expected) = &self.owned_catalog_status else {
+            return;
+        };
+        if catalog_key != &key || self.owned_catalog_check_task.is_some() {
+            return;
+        }
+        let expected = expected.clone();
+        let worker_key = key.clone();
+        let (sender, receiver) = mpsc::channel();
+        self.owned_catalog_status = OwnedCatalogStatus::Checking(key.clone());
+        self.owned_catalog_check_task = Some(OwnedCatalogCheckTask {
+            key,
+            expected,
+            receiver,
+        });
+        self.start_after_owned_check = true;
+        self.status = "Confirming the selected owned inventory before searching…".into();
+        std::thread::spawn(move || {
+            let _ = sender.send(owned_catalog_stamp(&worker_key));
+        });
+    }
+
+    fn sync_owned_catalog(&mut self) {
+        if !self.owned_sources {
+            self.owned_item_catalog.clear();
+            self.owned_catalog_task = None;
+            self.owned_catalog_check_task = None;
+            self.owned_catalog_status = OwnedCatalogStatus::Unchecked;
+            self.owned_catalog_dirty = true;
+            self.start_after_owned_check = false;
+            return;
+        }
+        if self.page != Page::Search {
+            self.owned_catalog_dirty = true;
+            return;
+        }
+        if self.owned_catalog_task.is_some() {
+            return;
+        }
+        if self.owned_catalog_check_task.is_some() {
+            return;
+        }
+        let key = self.current_owned_catalog_key();
+        if !self.owned_catalog_dirty
+            && matches!(&self.owned_catalog_status,
+                OwnedCatalogStatus::Loading(current) | OwnedCatalogStatus::Checking(current) | OwnedCatalogStatus::Ready(current, _) | OwnedCatalogStatus::Stale(current, _) if current == &key
+            )
+        {
+            return;
+        }
+        self.owned_item_catalog.clear();
+        if self.loaded_game_dir.as_deref() != Some(key.game_dir.as_str()) {
+            self.owned_catalog_status = OwnedCatalogStatus::Stale(
+                key,
+                "Reload game data after changing the game-data path.".into(),
+            );
+            return;
+        }
+        let Some(app) = self.app.as_ref() else {
+            self.owned_catalog_status = OwnedCatalogStatus::Stale(
+                key,
+                "Load game data before checking owned inventory.".into(),
+            );
+            return;
+        };
+        let model = app.model_handle();
+        let worker_key = key.clone();
+        let (sender, receiver) = mpsc::channel();
+        self.owned_catalog_status = OwnedCatalogStatus::Loading(key.clone());
+        self.owned_catalog_task = Some(OwnedCatalogTask { key, receiver });
+        self.owned_catalog_dirty = false;
+        std::thread::spawn(move || {
+            let _ = sender.send(owned_item_catalog(&model, &worker_key));
+        });
+    }
+
+    fn item_lock_specs(&self) -> Result<Vec<LockSpec>> {
+        let Some(app) = self.app.as_ref() else {
+            return if self
+                .item_locks
+                .iter()
+                .all(|row| row.item_path.is_none() && row.query.is_empty())
+            {
+                Ok(Vec::new())
+            } else {
+                bail!("load game data before choosing required items")
+            };
+        };
+        let mut totals = BTreeMap::<String, (String, u32)>::new();
+        for row in &self.item_locks {
+            if row.item_path.is_none() && row.query.trim().is_empty() && row.count.trim().is_empty()
+            {
+                bail!("choose an item and required copy count, or remove this row");
+            }
+            let path = row
+                .item_path
+                .as_deref()
+                .context("choose an item from the suggestions")?;
+            let item = app
+                .model()
+                .items
+                .by_path
+                .get(path)
+                .and_then(|id| app.model().items.items.get(*id as usize))
+                .filter(|item| app.model().items.is_player_usable(&item.path))
+                .context("selected item is not a player-usable base item")?;
+            if self.owned_sources {
+                if let Some(error) = self.owned_catalog_error() {
+                    bail!("{error}");
+                }
+                if !self
+                    .owned_item_catalog
+                    .iter()
+                    .any(|candidate| candidate.path == item.path)
+                {
+                    bail!("selected item is not present in the selected owned inventory sources");
+                }
+            }
+            let count = parse_u64(&row.count, "required item count")?;
+            let count =
+                u32::try_from(count).context("required item count must fit a 32-bit number")?;
+            if count == 0 {
+                bail!("required item count must be at least 1");
+            }
+            let key = item.name.to_ascii_lowercase();
+            let entry = totals.entry(key).or_insert_with(|| (item.name.clone(), 0));
+            entry.1 = entry
+                .1
+                .checked_add(count)
+                .context("combined required item count is too large")?;
+        }
+        let locks = totals
+            .into_values()
+            .map(|(fragment, count)| LockSpec { fragment, count })
+            .collect::<Vec<_>>();
+        if self.owned_sources {
+            for lock in &locks {
+                let available = self.owned_item_match_count(&lock.fragment);
+                if lock.count as usize > available {
+                    bail!(
+                        "selected owned sources contain {available} matching copies of {}; the lock requires {}",
+                        lock.fragment,
+                        lock.count
+                    );
+                }
+            }
+        }
+        Ok(locks)
+    }
+
+    fn can_start_search(&self) -> bool {
+        self.selector_error.is_none()
+            && self.scope.canonical().is_some()
+            && self.item_lock_specs().is_ok()
+            && self.owned_catalog_error().is_none()
+    }
+
+    fn lock_specs_for_summary(&self) -> String {
+        self.item_lock_specs()
+            .map(|mut locks| {
+                locks.sort_by(|a, b| a.fragment.cmp(&b.fragment));
+                serde_json::to_string(&locks).unwrap_or_default()
+            })
+            .unwrap_or_else(|_| "invalid required items".into())
+    }
+
     fn ensure_scenario(&mut self) {
         if self.encounter.is_empty() {
             self.encounter = "sustained-boss".to_string();
@@ -949,6 +1336,9 @@ impl Gui {
     fn invalidate_context(&mut self) {
         self.build = None;
         self.character_name.clear();
+        self.main_skill.clear();
+        self.inspection = None;
+        self.selected_main_skill = None;
         self.imported_save_fingerprint.clear();
         self.source_metadata = None;
         self.import_identity = None;
@@ -983,6 +1373,15 @@ impl Gui {
             return;
         }
         self.app = None;
+        self.ui_archives.clear();
+        self.item_catalog.clear();
+        self.owned_item_catalog.clear();
+        self.owned_catalog_task = None;
+        self.owned_catalog_check_task = None;
+        self.owned_catalog_status = OwnedCatalogStatus::Unchecked;
+        self.owned_catalog_dirty = true;
+        self.start_after_owned_check = false;
+        self.skill_icons.clear();
         self.loaded_game_dir = None;
         self.invalidate_context();
         let game_dir = PathBuf::from(self.game_dir.trim());
@@ -990,16 +1389,26 @@ impl Gui {
         self.background = Some(BackgroundTask::Loading(receiver));
         self.state = RunState::Loading;
         self.error = None;
-        self.status = "Loading game data in the background…".into();
+        self.status = "Loading game data and skill icons in the background…".into();
         std::thread::spawn(move || {
-            let result = gd_app::load_model(&game_dir);
+            let result = gd_app::load_model(&game_dir).map(|model| {
+                let ui_archives = open_ui_archives(&game_dir);
+                let item_catalog = player_item_catalog(&model);
+                LoadedGameData {
+                    model,
+                    ui_archives,
+                    item_catalog,
+                }
+            });
             let _ = sender.send(result);
         });
     }
 
-    fn import_character(&mut self) {
+    fn inspect_save(&mut self) {
         if self.operation.is_some() || self.background.is_some() {
-            self.set_error("Cancel the active search and wait for it to finish before importing another character.".into());
+            self.set_error(
+                "Wait for the current operation to finish before inspecting another save.".into(),
+            );
             return;
         }
         if self.app.is_none() {
@@ -1010,23 +1419,62 @@ impl Gui {
             self.set_error("The game-data path changed. Load game data again.".into());
             return;
         }
-        self.invalidate_context();
+        self.inspection = None;
+        self.selected_main_skill = None;
         let model = self.app.as_ref().expect("checked above").model_handle();
         let save_path = PathBuf::from(self.save_path.trim());
-        let main_skill = self.main_skill.trim().to_string();
+        let ui_archives = self.ui_archives.clone();
+        let cached_icons = self
+            .skill_icons
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
         let (sender, receiver) = mpsc::channel();
-        self.background = Some(BackgroundTask::Importing(receiver));
+        self.background = Some(BackgroundTask::Inspecting(receiver));
         self.state = RunState::Loading;
         self.error = None;
-        self.status = "Importing the character in the background…".into();
+        self.status = "Reading the save and finding skills used by this character…".into();
         std::thread::spawn(move || {
-            let result = import_character_with_model(
-                &model,
-                &save_path,
-                (!main_skill.is_empty()).then_some(main_skill.as_str()),
-            );
+            let result =
+                inspect_character_with_model(&model, &save_path, &ui_archives, &cached_icons);
             let _ = sender.send(result);
         });
+    }
+
+    fn import_character(&mut self) {
+        let Some(mut inspected) = self.inspection.take() else {
+            self.set_error("Inspect the player save before importing the character.".into());
+            return;
+        };
+        let Some(path) = self.selected_main_skill.clone() else {
+            self.inspection = Some(inspected);
+            self.set_error("Choose one of the character's invested skills first.".into());
+            return;
+        };
+        if inspected.save_path != self.save_path.trim()
+            || !inspected
+                .main_skills
+                .iter()
+                .any(|choice| choice.path == path && choice.unavailable_reason.is_none())
+        {
+            self.inspection = Some(inspected);
+            self.selected_main_skill = None;
+            self.set_error("The save or selected skill changed. Inspect the save again.".into());
+            return;
+        }
+        inspected.build.main_skill = Some(path.clone());
+        self.invalidate_context();
+        self.character_name = inspected.character_name;
+        self.main_skill = path;
+        self.source_metadata = Some(inspected.source_metadata);
+        self.build = Some(inspected.build);
+        self.imported_save_fingerprint = inspected.save_fingerprint;
+        self.import_identity = Some(self.current_import_identity());
+        self.import_stale_reason = None;
+        self.state = RunState::Ready;
+        self.error = None;
+        self.status = format!("{} is ready to improve.", self.character_name);
+        self.page = Page::Search;
     }
 
     fn poll_background(&mut self) {
@@ -1035,8 +1483,11 @@ impl Gui {
         };
         match task {
             BackgroundTask::Loading(receiver) => match receiver.try_recv() {
-                Ok(Ok(model)) => {
-                    self.app = Some(Application::new(model));
+                Ok(Ok(loaded)) => {
+                    self.app = Some(Application::new(loaded.model));
+                    self.ui_archives = loaded.ui_archives;
+                    self.item_catalog = loaded.item_catalog;
+                    self.owned_catalog_status = OwnedCatalogStatus::Unchecked;
                     self.loaded_game_dir = Some(self.game_dir.trim().to_string());
                     self.state = RunState::Empty;
                     self.error = None;
@@ -1052,33 +1503,34 @@ impl Gui {
                     self.set_error("Game-data loader stopped before returning a result.".into());
                 }
             },
-            BackgroundTask::Importing(receiver) => match receiver.try_recv() {
-                Ok(Ok(imported)) => {
-                    self.character_name = imported.character_name;
-                    self.main_skill = imported.main_skill;
-                    self.source_metadata = Some(imported.source_metadata);
-                    self.build = Some(imported.build);
-                    self.imported_save_fingerprint = imported.save_fingerprint;
-                    self.import_identity = Some(self.current_import_identity());
-                    self.import_stale_reason = None;
-                    self.state = RunState::Ready;
-                    self.error = None;
-                    self.status = format!(
-                        "Imported {} (game data {}).",
-                        self.character_name, imported.game_version
-                    );
-                    self.page = Page::Search;
+            BackgroundTask::Inspecting(receiver) => {
+                match receiver.try_recv() {
+                    Ok(Ok(imported)) => {
+                        let mut imported = imported;
+                        for (bitmap, decoded) in std::mem::take(&mut imported.decoded_icons) {
+                            let decoded = decoded.ok();
+                            self.skill_icons.entry(bitmap).or_insert(SkillIconState {
+                                decoded,
+                                texture: None,
+                            });
+                        }
+                        self.selected_main_skill = None;
+                        self.inspection = Some(imported);
+                        self.state = RunState::Empty;
+                        self.error = None;
+                        self.status = "Save read. Choose a skill shown in the character's build, then import.".into();
+                    }
+                    Ok(Err(error)) => {
+                        self.set_error(format!("Could not read the player save: {error:#}"));
+                    }
+                    Err(TryRecvError::Empty) => {
+                        self.background = Some(BackgroundTask::Inspecting(receiver));
+                    }
+                    Err(TryRecvError::Disconnected) => {
+                        self.set_error("Save reader stopped before returning a result.".into());
+                    }
                 }
-                Ok(Err(error)) => {
-                    self.set_error(format!("Could not import player save: {error:#}"));
-                }
-                Err(TryRecvError::Empty) => {
-                    self.background = Some(BackgroundTask::Importing(receiver));
-                }
-                Err(TryRecvError::Disconnected) => {
-                    self.set_error("Character importer stopped before returning a result.".into());
-                }
-            },
+            }
         }
     }
 
@@ -1091,29 +1543,10 @@ impl Gui {
                 "Owned inventory requires Imported exact rolls; Hypothetical mode requires nominal rolls."
             );
         }
-        let mut build = self.build.clone().context("import a player save first")?;
+        let build = self.build.clone().context("import a player save first")?;
         if build.main_skill.is_none() || self.main_skill.trim().is_empty() {
-            bail!("choose a main skill before searching");
+            bail!("choose a skill from the imported character first");
         }
-        let model = self.app.as_ref().context("load game data first")?.model();
-        let fragment = self.main_skill.trim();
-        let resolved_skill = model
-            .trees
-            .iter()
-            .filter(|tree| tree.id == build.classes[0] || tree.id == build.classes[1])
-            .flat_map(|tree| tree.skills.iter())
-            .find(|skill| {
-                skill.path == fragment
-                    || skill
-                        .name
-                        .to_ascii_lowercase()
-                        .contains(&fragment.to_ascii_lowercase())
-            })
-            .map(|skill| skill.path.clone())
-            .ok_or_else(|| {
-                anyhow::anyhow!("main skill does not match an imported skill: {fragment:?}")
-            })?;
-        build.main_skill = Some(resolved_skill);
         let budget = parse_u64(&self.budget, "evaluation budget")?;
         let timeout = parse_u64(&self.timeout, "timeout")?;
         let floor = if self.floor.trim().is_empty() {
@@ -1135,13 +1568,7 @@ impl Gui {
                 freeze_slot(&mut policy, slot.name());
             }
         }
-        policy.gear.legacy_locks = self
-            .lock_fragments
-            .split(',')
-            .map(str::trim)
-            .filter(|fragment| !fragment.is_empty())
-            .map(parse_lock)
-            .collect::<Result<Vec<_>>>()?;
+        policy.gear.legacy_locks = self.item_lock_specs()?;
         let raw_only = self.selector_text.trim();
         if raw_only.is_empty() {
             bail!("select at least one allowed change before searching");
@@ -1270,7 +1697,7 @@ impl Gui {
                 .as_ref()
                 .map(|subsystems| subsystems.iter().map(|subsystem| subsystem.name()).collect::<Vec<_>>()),
             "locked_slots": self.locked_slots.clone(),
-            "legacy_locks": self.lock_fragments.clone(),
+            "legacy_locks": request.policy.gear.legacy_locks.clone(),
             "budgets": {
                 "evaluations": self.budget.clone(),
                 "timeout_seconds": self.timeout.clone(),
@@ -1302,7 +1729,8 @@ impl Gui {
                 self.progress = None;
                 self.state = RunState::Running;
                 self.error = None;
-                self.status = "Searching the five bounded preferences…".into();
+                self.technical_error = None;
+                self.status = "Searching for build improvements…".into();
             }
             Err(error) => {
                 self.selected = self.selected_before_run.take().or(self.selected);
@@ -1437,23 +1865,12 @@ impl Gui {
                 Err(error) => {
                     self.pending_snapshot = None;
                     self.pending_request_metadata = None;
-                    if self.result.is_some() {
-                        self.selected = self.selected_before_run.take();
-                        self.state = RunState::Complete;
-                        self.result_stale = retained_result_is_stale(
-                            self.result_stale,
-                            self.completed_result_is_current(),
-                        );
-                        self.error = Some(format!("Search failed: {error:#}"));
-                        self.status = if self.result_stale {
-                            "The previous result is retained but stale.".into()
-                        } else {
-                            "The previous completed result is retained.".into()
-                        };
-                    } else {
-                        self.selected = None;
-                        self.set_error(format!("Search failed: {error:#}"));
-                    }
+                    self.selected = self.selected_before_run.take().or(self.selected);
+                    self.result_stale = retained_result_is_stale(
+                        self.result_stale,
+                        self.completed_result_is_current(),
+                    );
+                    self.set_search_error(error);
                 }
             }
         }
@@ -1461,12 +1878,156 @@ impl Gui {
 
     fn set_error(&mut self, error: String) {
         self.error = Some(error);
+        self.technical_error = None;
         self.state = RunState::Error;
         self.status = if self.result.is_some() {
             "The previous completed result is still available.".into()
         } else {
             "No result was created.".into()
         };
+    }
+
+    fn set_search_error(&mut self, error: anyhow::Error) {
+        if let Some(gd_app::ProductError::BaselineUsesUnsupportedEffects { effects }) =
+            error.downcast_ref::<gd_app::ProductError>()
+        {
+            let mut effects_text = effects
+                .iter()
+                .map(|effect| {
+                    let name = self
+                        .localized_effect_name(&effect.record)
+                        .unwrap_or_else(|| "An effect on this character".into());
+                    if effect.relevance == gd_evaluator::confidence::Relevance::Headline {
+                        format!(
+                            "{name} affects damage, but gdmm does not calculate this effect yet."
+                        )
+                    } else {
+                        format!("{name} is not calculated by gdmm yet.")
+                    }
+                })
+                .collect::<Vec<_>>();
+            effects_text.sort();
+            effects_text.dedup();
+            let affected = if effects_text.is_empty() {
+                "The character includes at least one effect gdmm cannot model yet.".to_string()
+            } else {
+                format!(
+                    "Effects gdmm cannot model yet:\n• {}",
+                    effects_text.join("\n• ")
+                )
+            };
+            self.error = Some(format!(
+                "gdmm could not calculate part of this character's effects, so it did not make recommendations.\n{affected}\nTry a different character/build or wait for support for the listed effect."
+            ));
+            self.technical_error = Some(
+                effects
+                    .iter()
+                    .map(|effect| {
+                        format!(
+                            "{} | {} | {} | {}",
+                            effect.record,
+                            effect.mechanic,
+                            effect.relevance.label(),
+                            effect.reason,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+        } else {
+            self.error = Some(format!("Search could not finish: {error:#}"));
+            self.technical_error = None;
+        }
+        self.state = RunState::Error;
+        self.status = if self.result.is_some() {
+            "Your previous recommendations remain available. No new recommendations were made."
+                .into()
+        } else {
+            "No recommendations were made.".into()
+        };
+    }
+
+    fn localized_effect_name(&self, record_path: &str) -> Option<String> {
+        let model = self.app.as_ref()?.model();
+        if let Some(skill) = model
+            .trees
+            .iter()
+            .flat_map(|tree| &tree.skills)
+            .find(|skill| skill.path == record_path)
+            && let Some(name) = skill
+                .name_tag
+                .as_deref()
+                .and_then(|tag| model.store.display_name(tag))
+        {
+            return Some(name.to_string());
+        }
+        if let Some(item) = model
+            .items
+            .items
+            .iter()
+            .chain(&model.items.augments)
+            .chain(&model.items.components)
+            .chain(&model.items.prefixes)
+            .chain(&model.items.suffixes)
+            .chain(&model.items.relic_bonuses)
+            .find(|item| item.path == record_path)
+        {
+            return Some(item.name.clone());
+        }
+        let record = model.store.get(record_path)?;
+        ["skillDisplayName", "itemName", "displayName"]
+            .iter()
+            .find_map(|field_name| {
+                record
+                    .fields
+                    .iter()
+                    .find(|field| field.name == *field_name)
+                    .and_then(|field| {
+                        field.values.iter().find_map(|value| match value {
+                            gd_data::record::FieldValue::Str(tag) => {
+                                model.store.display_name(tag).map(str::to_string)
+                            }
+                            _ => None,
+                        })
+                    })
+            })
+    }
+
+    fn confidence_player_summary(
+        &self,
+        report: &gd_evaluator::confidence::ConfidenceReport,
+    ) -> (&'static str, String) {
+        use gd_evaluator::confidence::Confidence;
+
+        let confidence = report.absolute();
+        let label = match confidence {
+            Confidence::Unsupported => "Unable to verify",
+            Confidence::Approximate => "Approximate",
+            Confidence::CaptureValidated | Confidence::RuleValidated | Confidence::Modeled => {
+                "Supported"
+            }
+        };
+        let reason = match confidence {
+            Confidence::Unsupported | Confidence::Approximate => report
+                .components()
+                .iter()
+                .find(|component| component.confidence == confidence)
+                .and_then(|component| self.localized_effect_name(&component.record))
+                .map(|name| match confidence {
+                    Confidence::Unsupported => format!(
+                        "gdmm cannot calculate part of {name}'s effect yet, so this result may be incomplete."
+                    ),
+                    _ => format!(
+                        "gdmm estimates part of {name}'s effect, so this result may differ from the game."
+                    ),
+                })
+                .unwrap_or_else(|| match confidence {
+                    Confidence::Unsupported => "gdmm cannot calculate part of this build's effects yet, so this result may be incomplete.".into(),
+                    _ => "gdmm estimates part of this build's effects, so this result may differ from the game.".into(),
+                }),
+            _ => "No approximate or uncalculated effect was found for this result.".into(),
+        };
+        (label, reason)
     }
 
     fn draw_navigation(&mut self, ui: &mut egui::Ui) {
@@ -1555,6 +2116,124 @@ impl Gui {
         changed
     }
 
+    fn draw_main_skill_picker(&mut self, ui: &mut egui::Ui) {
+        let Some(inspection) = &self.inspection else {
+            return;
+        };
+        if inspection.save_path != self.save_path.trim() {
+            return;
+        }
+        ui.separator();
+        ui.label("Choose an active damaging attack used by this character");
+        ui.small(format!(
+            "{} · level {}",
+            inspection.character_name, inspection.build.level
+        ));
+        let available = inspection
+            .main_skills
+            .iter()
+            .filter(|choice| choice.unavailable_reason.is_none())
+            .cloned()
+            .collect::<Vec<_>>();
+        let unavailable = inspection
+            .main_skills
+            .iter()
+            .filter(|choice| choice.unavailable_reason.is_some())
+            .cloned()
+            .collect::<Vec<_>>();
+        if available.is_empty() && unavailable.is_empty() {
+            ui.colored_label(
+                egui::Color32::YELLOW,
+                "No invested, unlocked damaging attack skills were found in this character's masteries.",
+            );
+            return;
+        }
+        let mut by_mastery = BTreeMap::<String, Vec<MainSkillChoice>>::new();
+        for choice in available {
+            by_mastery
+                .entry(choice.mastery.clone())
+                .or_default()
+                .push(choice);
+        }
+        for (mastery, choices) in by_mastery {
+            ui.group(|ui| {
+                ui.strong(mastery);
+                ui.horizontal_wrapped(|ui| {
+                    for choice in choices {
+                        self.draw_skill_icon(ui, choice.bitmap.as_deref());
+                        let selected =
+                            self.selected_main_skill.as_deref() == Some(choice.path.as_str());
+                        let label =
+                            format!("{} · {}/{}", choice.name, choice.hard_rank, choice.hard_max);
+                        if ui.selectable_label(selected, label).clicked() {
+                            self.selected_main_skill = Some(choice.path.clone());
+                        }
+                    }
+                });
+            });
+        }
+        if !unavailable.is_empty() {
+            ui.collapsing("Active attacks unavailable", |ui| {
+                for choice in unavailable {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{} · {}", choice.name, choice.mastery));
+                        ui.colored_label(
+                            egui::Color32::YELLOW,
+                            choice.unavailable_reason.as_deref().unwrap_or_default(),
+                        );
+                    });
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            let ready = self.selected_main_skill.as_deref().is_some_and(|path| {
+                self.inspection.as_ref().is_some_and(|inspection| {
+                    inspection
+                        .main_skills
+                        .iter()
+                        .any(|skill| skill.path == path && skill.unavailable_reason.is_none())
+                })
+            });
+            if ui
+                .add_enabled(ready, egui::Button::new("Import character"))
+                .clicked()
+            {
+                self.import_character();
+            }
+            ui.small("Only invested, unlocked skills with verified attack damage can be selected.");
+        });
+    }
+
+    fn draw_skill_icon(&mut self, ui: &mut egui::Ui, bitmap: Option<&str>) {
+        const SIZE: f32 = 32.0;
+        let Some(bitmap) = bitmap else {
+            draw_missing_skill_icon(ui, SIZE);
+            return;
+        };
+        let Some(state) = self.skill_icons.get_mut(bitmap) else {
+            draw_missing_skill_icon(ui, SIZE);
+            return;
+        };
+        if state.texture.is_none()
+            && let Some(decoded) = &state.decoded
+        {
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [decoded.width, decoded.height],
+                &decoded.rgba,
+            );
+            state.texture = Some(ui.ctx().load_texture(
+                format!("skill-icon:{bitmap}"),
+                image,
+                egui::TextureOptions::LINEAR,
+            ));
+        }
+        if let Some(texture) = &state.texture {
+            ui.add(egui::Image::new((texture.id(), egui::vec2(SIZE, SIZE))));
+        } else {
+            draw_missing_skill_icon(ui, SIZE);
+        }
+    }
+
     fn draw_configuration(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         ui.heading("Configuration");
         ui.label(
@@ -1588,18 +2267,27 @@ impl Gui {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.heading("Character");
-                self.settings_dirty |= Self::path_row(ui, "Character save (player.gdc)", &mut self.save_path, false, "gdc");
-                ui.label("Main skill");
+                let save_changed = Self::path_row(ui, "Character save (player.gdc)", &mut self.save_path, false, "gdc");
+                self.settings_dirty |= save_changed;
+                if save_changed {
+                    self.inspection = None;
+                    self.selected_main_skill = None;
+                }
                 ui.horizontal(|ui| {
-                    let field_width = (ui.available_width() - 130.0).max(120.0);
-                    ui.add(egui::TextEdit::singleline(&mut self.main_skill).desired_width(field_width));
-                    if ui.button("Import character").clicked() {
-                        self.import_character();
+                    if ui.button("Inspect save").clicked() {
+                        self.inspect_save();
+                    }
+                    if self.background.is_some() {
+                        ui.spinner();
                     }
                 });
-                ui.small("The imported build resolves the skill. This field is not saved as a preference.");
+                if let Some(reason) = &self.import_stale_reason {
+                    ui.colored_label(egui::Color32::YELLOW, reason);
+                    ui.small("Choose Inspect save to read the updated character, then choose its main skill and import again.");
+                }
+                self.draw_main_skill_picker(ui);
                 if !self.character_name.is_empty() {
-                    ui.colored_label(egui::Color32::LIGHT_GREEN, format!("Imported: {}", self.character_name));
+                    ui.colored_label(egui::Color32::LIGHT_GREEN, format!("Ready to improve: {}", self.character_name));
                 }
             });
             ui.add_space(8.0);
@@ -1669,7 +2357,9 @@ impl Gui {
             ui.set_width(ui.available_width());
             ui.heading("Encounter");
             self.ensure_scenario();
-            ui.label("Selected encounter");
+            ui.label("Selected encounter").on_hover_text(
+                "This encounter provides the survival score. The optional minimum applies only to this encounter.",
+            );
             egui::ComboBox::from_id_salt("encounter")
                 .selected_text(pretty_scenario(&self.encounter))
                 .show_ui(ui, |ui| {
@@ -1695,32 +2385,28 @@ impl Gui {
                     }
                 });
             egui::CollapsingHeader::new("Advanced encounter settings").show(ui, |ui| {
-                ui.label("Scenario aggregation");
+                ui.horizontal(|ui| {
+                    ui.label("How survival across encounters is scored");
+                    ui.button("?")
+                        .on_hover_text(aggregation_description(self.aggregation));
+                });
                 egui::ComboBox::from_id_salt("aggregation")
-                    .selected_text(
-                        [
-                            "Worst profile",
-                            "Weighted average",
-                            "Geometric mean",
-                            "CVaR 20",
-                            "Primary with floor",
-                        ][self.aggregation.min(4)],
-                    )
+                    .selected_text(aggregation_label(self.aggregation))
                     .show_ui(ui, |ui| {
-                        for (index, label) in [
-                            "Worst profile",
-                            "Weighted average",
-                            "Geometric mean",
-                            "CVaR 20",
-                            "Primary with floor",
-                        ]
-                        .iter()
-                        .enumerate()
-                        {
-                            ui.selectable_value(&mut self.aggregation, index, *label);
+                        for index in 0..5 {
+                            ui.selectable_value(
+                                &mut self.aggregation,
+                                index,
+                                aggregation_label(index),
+                            );
                         }
                     });
-                ui.small("Execution uses the shared practical profile.");
+                ui.small(format!(
+                    "{}. The results plot shows the selected encounter individually: {}.",
+                    aggregation_description(self.aggregation),
+                    pretty_scenario(&self.encounter)
+                ));
+                ui.small("Damage execution uses the shared practical profile.");
             });
         });
     }
@@ -1764,7 +2450,7 @@ impl Gui {
     fn draw_matrix(&mut self, ui: &mut egui::Ui) {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.heading("Equipment locks and editable layers");
+            ui.heading("Equipment parts and slot locks");
             ui.horizontal(|ui| {
                 if ui.button("Lock all slots").clicked() {
                     self.locked_slots = SLOTS.iter().map(|slot| slot.name().to_string()).collect();
@@ -1775,8 +2461,11 @@ impl Gui {
             });
             egui::ScrollArea::horizontal().id_salt("scope_matrix_scroll").show(ui, |ui| {
                 egui::Grid::new("scope_matrix").striped(true).show(ui, |ui| {
-                    for label in ["Slot", "Lock", "Base", "Pre", "Suf", "Asc", "Comp", "Aug", "Relic+"] {
-                        ui.strong(label);
+                    for label in ["Slot", "Lock", "Base", "Pre", "Suf", "Asc", "Comp", "Aug", "Relic completion bonus"] {
+                        let response = ui.strong(label);
+                        if label == "Relic completion bonus" {
+                            response.on_hover_text("The optional completion bonus attached to a Relic. It can only change on the Relic slot.");
+                        }
                     }
                     ui.end_row();
                     let mut matrix_changed = false;
@@ -1825,8 +2514,13 @@ impl Gui {
                                         &accessible_name,
                                     )
                                 });
+                                let tooltip = if part == MutablePart::RelicBonus {
+                                    "Change the optional completion bonus attached to this Relic. Other slots cannot use it.".to_string()
+                                } else {
+                                    accessible_name
+                                };
                                 matrix_changed |= response
-                                    .on_hover_text(accessible_name)
+                                    .on_hover_text(tooltip)
                                     .changed();
                             });
                         }
@@ -1835,36 +2529,69 @@ impl Gui {
                     if matrix_changed { self.sync_selector_from_scope(); }
                 });
             });
-            ui.small("Checked layers may change. A whole-slot lock overrides every checked layer in that row.");
+            ui.small("Selected parts may change. Locking a slot keeps all of its parts unchanged.");
         });
     }
 
     fn draw_advanced_search(&mut self, ui: &mut egui::Ui) {
         egui::CollapsingHeader::new("Advanced selectors and item locks").show(ui, |ui| {
-            ui.label("Canonical selectors");
+            ui.label("Advanced allowed-change selectors");
+            let response = ui.add(
+                egui::TextEdit::multiline(&mut self.selector_text)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY),
+            );
+            let request_suggestions = response.has_focus()
+                && ui.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::Space));
+            if request_suggestions {
+                self.selector_suggestions_open = true;
+            }
             ui.horizontal(|ui| {
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut self.selector_text)
-                            .desired_width(f32::INFINITY),
-                    )
-                    .changed()
-                {
-                    match ScopeMatrix::parse(self.selector_text.trim()) {
-                        Ok(scope) => {
-                            self.scope = scope;
-                            self.selector_error = None;
-                        }
-                        Err(error) => self.selector_error = Some(error.to_string()),
-                    }
+                if ui.button("Browse selectors").clicked() {
+                    self.selector_suggestions_open = !self.selector_suggestions_open;
                 }
-                if ui.button("Apply").clicked() {
+                ui.small("Ctrl+Space opens selector suggestions while this field is focused.");
+            });
+            if response.changed() {
+                self.selector_suggestions_open = false;
+                match ScopeMatrix::parse(self.selector_text.trim()) {
+                    Ok(scope) => {
+                        self.scope = scope;
+                        self.selector_error = None;
+                    }
+                    Err(error) => self.selector_error = Some(error.to_string()),
+                }
+            }
+            let current_token = self.selector_text.rsplit(',').next().unwrap_or_default().trim();
+            if response.has_focus() && !current_token.is_empty() {
+                let suggestions = selector_suggestions(current_token, 8);
+                if !suggestions.is_empty() {
+                    ui.label("Suggestions");
+                    for suggestion in suggestions {
+                        ui.horizontal(|ui| {
+                            let response = ui.button(&suggestion.value);
+                            let response = response.on_hover_text(&suggestion.description);
+                            if response.clicked() {
+                                self.selector_text = replace_current_selector(
+                                    &self.selector_text,
+                                    &suggestion.value,
+                                );
+                                self.selector_suggestions_open = false;
+                                self.apply_selector_text();
+                            }
+                            ui.small(&suggestion.description);
+                        });
+                    }
+                } else {
+                    ui.small("No matching selector. Check the part name or slot, or browse the selector list.");
+                }
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Apply selectors").clicked() {
                     self.apply_selector_text();
                 }
+                ui.small("Choose a suggestion or type comma-separated selectors.");
             });
-            ui.small(
-                "Examples: base:Head, component:Ring1, skills. Invalid text cannot start a search.",
-            );
             if let Some(error) = &self.selector_error {
                 ui.colored_label(egui::Color32::LIGHT_RED, error);
             }
@@ -1874,10 +2601,11 @@ impl Gui {
             ) {
                 ui.colored_label(egui::Color32::YELLOW, warning);
             }
-            ui.label("Required item fragments");
-            ui.text_edit_singleline(&mut self.lock_fragments);
-            ui.small("Use fragment or fragment:count, separated by commas.");
+            self.draw_item_locks(ui);
         });
+        if self.selector_suggestions_open {
+            self.draw_selector_browser(ui.ctx());
+        }
         egui::CollapsingHeader::new("Change limits").show(ui, |ui| {
             ui.small("Leave a maximum blank for no limit.");
             egui::Grid::new("change_budgets")
@@ -1920,6 +2648,194 @@ impl Gui {
         });
     }
 
+    fn draw_selector_browser(&mut self, ctx: &egui::Context) {
+        let mut open = self.selector_suggestions_open;
+        let mut selected = None;
+        egui::Window::new("Browse allowed-change selectors")
+            .id(egui::Id::new("selector_browser"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size(egui::vec2(560.0, 380.0))
+            .show(ctx, |ui| {
+                ui.label("Filter by selector or description");
+                ui.text_edit_singleline(&mut self.selector_filter);
+                let query = self.selector_filter.trim().to_ascii_lowercase();
+                let choices = selector_catalog()
+                    .into_iter()
+                    .filter(|choice| {
+                        query.is_empty()
+                            || choice.value.to_ascii_lowercase().contains(&query)
+                            || choice.description.to_ascii_lowercase().contains(&query)
+                    })
+                    .collect::<Vec<_>>();
+                let has_choices = !choices.is_empty();
+                egui::ScrollArea::vertical()
+                    .max_height(280.0)
+                    .show(ui, |ui| {
+                        for choice in choices {
+                            ui.horizontal(|ui| {
+                                if ui.button(&choice.value).clicked() {
+                                    selected = Some(choice.value.clone());
+                                }
+                                ui.label(&choice.description);
+                            });
+                        }
+                        if !has_choices {
+                            ui.label("No matching selectors.");
+                        }
+                    });
+            });
+        self.selector_suggestions_open = open;
+        if let Some(value) = selected {
+            self.selector_text = replace_current_selector(&self.selector_text, &value);
+            self.selector_suggestions_open = false;
+            self.selector_filter.clear();
+            self.apply_selector_text();
+        }
+    }
+
+    fn draw_item_locks(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
+        ui.label("Keep specific equipment items equipped");
+        ui.small(
+            "Choose a name and set how many matching items must remain equipped. The item lock matches base items whose in-game name contains the selected name.",
+        );
+        let suggestions = if self.owned_sources {
+            self.owned_item_catalog.clone()
+        } else {
+            self.item_catalog.clone()
+        };
+        if self.owned_sources {
+            let refreshing =
+                self.owned_catalog_task.is_some() || self.owned_catalog_check_task.is_some();
+            if ui
+                .add_enabled(!refreshing, egui::Button::new("Refresh owned inventory"))
+                .clicked()
+            {
+                self.owned_catalog_dirty = true;
+                self.status = "Refreshing the selected owned inventory…".into();
+            }
+        }
+        if let Some(error) = self.owned_catalog_error() {
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        }
+        let mut remove_row = None;
+        for index in 0..self.item_locks.len() {
+            let row = &self.item_locks[index];
+            let matches = if row.item_path.is_some() {
+                suggestions
+                    .iter()
+                    .find(|item| Some(item.path.as_str()) == row.item_path.as_deref())
+                    .map(|item| {
+                        if self.owned_sources {
+                            self.owned_item_match_count(&item.name)
+                        } else {
+                            self.equipped_item_match_count(&item.name)
+                        }
+                    })
+            } else {
+                None
+            };
+            ui.group(|ui| {
+                ui.label("Item name to match");
+                let changed = ui.text_edit_singleline(&mut self.item_locks[index].query).changed();
+                if changed {
+                    self.item_locks[index].item_path = None;
+                }
+                ui.label("Minimum copies to keep equipped");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.item_locks[index].count).desired_width(64.0));
+                    if ui.small_button("Remove").clicked() {
+                        remove_row = Some(index);
+                    }
+                });
+                let query = self.item_locks[index].query.trim().to_ascii_lowercase();
+                if self.item_locks[index].item_path.is_none() && !query.is_empty() {
+                    let hits = suggestions
+                        .iter()
+                        .filter(|item| item.name.to_ascii_lowercase().contains(&query))
+                        .take(8)
+                        .collect::<Vec<_>>();
+                    for item in hits {
+                        let owned_suffix = item
+                            .owned_count
+                            .map(|count| format!("  ·  {count} owned"))
+                            .unwrap_or_default();
+                        if ui
+                            .button(format!("{}  ·  {}  ·  level {}{}", item.name, item.slot, item.level, owned_suffix))
+                            .on_hover_text("Player-usable base item. Its name becomes the match used by the existing item-lock rule.")
+                            .clicked()
+                        {
+                            self.item_locks[index].item_path = Some(item.path.clone());
+                            self.item_locks[index].query = item.name.clone();
+                        }
+                    }
+                }
+                if let Some(equipped) = matches {
+                    if let Ok(count) = self.item_locks[index].count.trim().parse::<u32>() {
+                        ui.small(if self.owned_sources {
+                            format!("Selected owned sources: {equipped} copies; required: {count}.")
+                        } else {
+                            format!("Current character: {equipped} name matches equipped; required: {count}.")
+                        });
+                        if count as usize > equipped {
+                            ui.colored_label(egui::Color32::YELLOW, format!("Only {equipped} matching copies are available; the lock requires {count}."));
+                        }
+                    } else {
+                        ui.small("Enter a whole number for the required copies.");
+                    }
+                } else if self.item_locks[index].item_path.is_none() {
+                    ui.small("Choose a listed item name to use it as a requirement.");
+                }
+            });
+        }
+        if let Some(index) = remove_row {
+            self.item_locks.remove(index);
+        }
+        if ui.button("Add required item").clicked() {
+            self.item_locks.push(ItemLockInput {
+                count: "1".into(),
+                ..Default::default()
+            });
+        }
+        match self.item_lock_specs() {
+            Ok(_) => self.lock_editor_error = None,
+            Err(error) => {
+                self.lock_editor_error = Some(error.to_string());
+            }
+        }
+        if let Some(error) = &self.lock_editor_error {
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        }
+    }
+
+    fn equipped_item_match_count(&self, fragment: &str) -> usize {
+        let Some(build) = &self.build else { return 0 };
+        let Some(app) = &self.app else { return 0 };
+        build
+            .gear
+            .items
+            .values()
+            .filter(|path| {
+                app.model()
+                    .items
+                    .by_path
+                    .get(*path)
+                    .and_then(|id| app.model().items.items.get(*id as usize))
+                    .is_some_and(|item| lock_name_matches(&item.name, fragment))
+            })
+            .count()
+    }
+
+    fn owned_item_match_count(&self, fragment: &str) -> usize {
+        self.owned_item_catalog
+            .iter()
+            .filter(|item| lock_name_matches(&item.name, fragment))
+            .map(|item| item.owned_count.unwrap_or_default())
+            .sum()
+    }
+
     fn draw_search_summary(&mut self, ui: &mut egui::Ui) {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1932,24 +2848,24 @@ impl Gui {
             });
             ui.label(format!("Encounter: {}", pretty_scenario(&self.encounter)));
             ui.separator();
-            let item_locks = self
-                .lock_fragments
-                .split(',')
-                .map(str::trim)
-                .filter(|fragment| !fragment.is_empty())
-                .filter_map(|fragment| parse_lock(fragment).ok())
-                .collect::<Vec<_>>();
-            ui.label(self.scope.summary(&self.locked_slots, &item_locks));
-            if item_locks.len()
-                != self
-                    .lock_fragments
-                    .split(',')
-                    .filter(|s| !s.trim().is_empty())
-                    .count()
-            {
+            let (item_locks, item_lock_error) = match self.item_lock_specs() {
+                Ok(locks) => (locks, None),
+                Err(error) => (Vec::new(), Some(error.to_string())),
+            };
+            for line in self.scope.summary(&self.locked_slots, &item_locks) {
+                ui.label(line);
+            }
+            if let Some(error) = &item_lock_error {
                 ui.colored_label(
-                    egui::Color32::YELLOW,
-                    "One or more item locks are invalid; fix them before searching.",
+                    egui::Color32::LIGHT_RED,
+                    format!("Required items need attention: {error}"),
+                );
+            }
+            let owned_catalog_error = self.owned_catalog_error();
+            if let Some(error) = &owned_catalog_error {
+                ui.colored_label(
+                    egui::Color32::LIGHT_RED,
+                    format!("Owned inventory needs attention: {error}"),
                 );
             }
             ui.add_space(8.0);
@@ -1963,12 +2879,16 @@ impl Gui {
                 }
             } else if ui
                 .add_enabled(
-                    self.selector_error.is_none() && self.scope.canonical().is_some(),
+                    self.can_start_search(),
                     egui::Button::new("Run improvement search"),
                 )
                 .clicked()
             {
-                self.start();
+                if self.owned_sources {
+                    self.check_owned_catalog_then_start();
+                } else {
+                    self.start();
+                }
             }
             if self.scope.canonical().is_none() {
                 ui.colored_label(egui::Color32::YELLOW, "Select at least one allowed change.");
@@ -1988,12 +2908,14 @@ impl Gui {
             if let Some(error) = &self.error {
                 ui.colored_label(egui::Color32::LIGHT_RED, error);
             }
+            if let Some(details) = &self.technical_error {
+                egui::CollapsingHeader::new("Technical details").show(ui, |ui| {
+                    ui.monospace(details);
+                });
+            }
             if !self.status.is_empty() {
                 ui.label(&self.status);
             }
-            ui.small(
-                "This is a bounded five-preference search. It does not claim a global optimum.",
-            );
         });
     }
 
@@ -2272,24 +3194,24 @@ impl Gui {
             });
         }
         let energy = &alternative.inspection.constraint.energy;
-        ui.label(format!(
-            "Energy recovery: {:.1}s · cost {:.1}/s · sustained feasible: {}",
-            energy.recovery_seconds, energy.sustained_cost_per_sec, energy.sustained_feasible
-        ));
-        ui.heading("Confidence");
-        let confidence = alternative.inspection.confidence.relative();
-        let confidence_color = if confidence.is_blocking() {
-            egui::Color32::LIGHT_RED
-        } else if confidence.is_flagged() {
-            egui::Color32::YELLOW
-        } else {
-            egui::Color32::LIGHT_GREEN
-        };
-        ui.colored_label(
-            confidence_color,
-            format!("Baseline-relative: {}", confidence.label()),
+        let (sustain_status, energy_cost, recovery_time) = energy_player_copy(
+            energy.sustained_feasible,
+            energy.sustained_cost_per_sec,
+            energy.recovery_seconds,
         );
-        ui.label(alternative.inspection.confidence.render());
+        ui.strong(sustain_status);
+        ui.label(energy_cost);
+        ui.label(recovery_time);
+        ui.heading("Confidence");
+        let confidence = &alternative.inspection.confidence;
+        let (reliability, reason) = self.confidence_player_summary(confidence);
+        let reliability_color = match confidence.absolute() {
+            gd_evaluator::confidence::Confidence::Unsupported => egui::Color32::LIGHT_RED,
+            gd_evaluator::confidence::Confidence::Approximate => egui::Color32::YELLOW,
+            _ => egui::Color32::LIGHT_GREEN,
+        };
+        ui.colored_label(reliability_color, reliability);
+        ui.label(reason);
         egui::CollapsingHeader::new("All encounter scenarios").show(ui, |ui| {
             egui::Grid::new("scenario_details")
                 .striped(true)
@@ -2317,6 +3239,12 @@ impl Gui {
                 "Identity {:016x}; build {:016x}",
                 alternative.identity_hash, alternative.inspection.canonical_build_hash
             ));
+            ui.label(format!(
+                "Confidence: absolute {} / baseline-relative {}",
+                confidence.absolute().label(),
+                confidence.relative().label()
+            ));
+            ui.monospace(confidence.render());
             ui.monospace(
                 serde_json::to_string_pretty(&alternative.inspection.provenance)
                     .unwrap_or_default(),
@@ -2379,6 +3307,7 @@ impl Gui {
                 self.request_freshness_check(FreshnessAction::Save(SaveAction::CompleteFront));
             }
         });
+        ui.small("These recommendations come from a bounded search across five damage and survival preferences. They are useful options, not a guarantee of the strongest possible build.");
         if !result_configuration_matches
             && !matches!(self.source_freshness, SourceFreshness::Stale(_))
         {
@@ -2401,9 +3330,6 @@ impl Gui {
             }
             SourceFreshness::Unchecked if self.owned_sources && result_configuration_matches => {
                 ui.label("Owned inventory sources have not been rechecked yet.");
-            }
-            SourceFreshness::Current if self.owned_sources => {
-                ui.label("Owned inventory sources verified against the completed search.");
             }
             _ => {}
         }
@@ -2547,6 +3473,146 @@ impl Gui {
     }
 }
 
+fn player_item_catalog(model: &gd_app::LoadedModel) -> Vec<ItemSuggestion> {
+    let mut items = model
+        .items
+        .items
+        .iter()
+        .filter(|item| model.items.is_player_usable(&item.path))
+        .map(|item| ItemSuggestion {
+            path: item.path.clone(),
+            name: item.name.clone(),
+            slot: pretty_slot(item.slot.name()).to_string(),
+            level: item.level,
+            owned_count: None,
+        })
+        .collect::<Vec<_>>();
+    items.sort_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then(left.slot.cmp(&right.slot))
+            .then(left.level.cmp(&right.level))
+            .then(left.path.cmp(&right.path))
+    });
+    items
+}
+
+fn owned_item_catalog(
+    model: &gd_app::LoadedModel,
+    key: &OwnedCatalogKey,
+) -> Result<(Vec<ItemSuggestion>, OwnedCatalogStamp)> {
+    let initial_stamp = owned_catalog_stamp(key)?;
+    let player = (!key.player_path.is_empty()).then(|| PathBuf::from(&key.player_path));
+    let transfers = (!key.transfer_path.is_empty())
+        .then(|| PathBuf::from(&key.transfer_path))
+        .into_iter()
+        .collect::<Vec<_>>();
+    let gdia = (!key.gdia_path.is_empty()).then(|| PathBuf::from(&key.gdia_path));
+    let mut snapshot = if player.is_some() || !transfers.is_empty() || gdia.is_some() {
+        let (snapshot, report) = gd_app::collect_inventory(
+            player.as_deref(),
+            &transfers,
+            gdia.as_deref(),
+            Some(&model.items),
+        )?;
+        if report.unresolved > 0 || !snapshot.unresolved.is_empty() {
+            bail!(
+                "{} owned inventory row(s) could not be matched to a player-usable base item",
+                report.unresolved.max(snapshot.unresolved.len())
+            );
+        }
+        snapshot
+    } else {
+        gd_model::inventory::InventorySnapshot::default()
+    };
+    if !key.envelope_path.is_empty() {
+        let envelope = std::fs::read_to_string(&key.envelope_path)
+            .with_context(|| format!("reading inventory envelope {}", key.envelope_path))?;
+        let physical = gd_search::item_pool::resolve_physical_pool(&envelope, &model.items)
+            .map_err(anyhow::Error::msg)?;
+        if physical.source_fingerprints.is_empty() || !physical.unresolved.is_empty() {
+            bail!("inventory envelope has incomplete source fingerprints or unresolved rows");
+        }
+        if physical
+            .items
+            .iter()
+            .all(|item| item.base_record.is_empty())
+        {
+            bail!("inventory envelope contains no owned base items");
+        }
+        snapshot
+            .try_extend(&physical.into_inventory_snapshot())
+            .map_err(|error| anyhow::anyhow!("merging owned inventory sources: {error}"))?;
+    }
+    if snapshot.items.is_empty() {
+        bail!("selected inventory sources contain no owned items");
+    }
+
+    let mut owned_counts = BTreeMap::<String, usize>::new();
+    for owned in &snapshot.items {
+        if owned.base_record.is_empty() || !model.items.is_player_usable(&owned.base_record) {
+            continue;
+        }
+        let copies = owned.stack_count.max(1) as usize;
+        *owned_counts.entry(owned.base_record.clone()).or_default() += copies;
+    }
+    let mut items = model
+        .items
+        .items
+        .iter()
+        .filter(|item| model.items.is_player_usable(&item.path))
+        .filter_map(|item| {
+            let owned_count = owned_counts.get(&item.path).copied()?;
+            Some(ItemSuggestion {
+                path: item.path.clone(),
+                name: item.name.clone(),
+                slot: pretty_slot(item.slot.name()).to_string(),
+                level: item.level,
+                owned_count: Some(owned_count),
+            })
+        })
+        .collect::<Vec<_>>();
+    items.sort_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then(left.slot.cmp(&right.slot))
+            .then(left.level.cmp(&right.level))
+            .then(left.path.cmp(&right.path))
+    });
+    if items.is_empty() {
+        bail!("selected inventory sources contain no player-usable base items");
+    }
+    let final_stamp = owned_catalog_stamp(key)?;
+    if initial_stamp != final_stamp {
+        bail!("selected inventory sources changed while their suggestions were being refreshed");
+    }
+    Ok((items, final_stamp))
+}
+
+fn owned_catalog_stamp(key: &OwnedCatalogKey) -> Result<OwnedCatalogStamp> {
+    let mut files = BTreeMap::new();
+    for path in [
+        key.player_path.as_str(),
+        key.transfer_path.as_str(),
+        key.gdia_path.as_str(),
+        key.envelope_path.as_str(),
+    ]
+    .into_iter()
+    .filter(|path| !path.is_empty())
+    {
+        let bytes =
+            std::fs::read(path).with_context(|| format!("reading inventory source {path}"))?;
+        files.insert(path.to_string(), gd_data::provenance::sha256_hex(&bytes));
+    }
+    Ok(OwnedCatalogStamp(files))
+}
+
+fn lock_name_matches(item_name: &str, fragment: &str) -> bool {
+    item_name
+        .to_ascii_lowercase()
+        .contains(&fragment.to_ascii_lowercase())
+}
+
 impl eframe::App for Gui {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.settings().store(storage);
@@ -2558,6 +3624,8 @@ impl eframe::App for Gui {
         self.poll_background();
         self.poll_operation();
         self.poll_source_check();
+        self.poll_owned_catalog();
+        self.poll_owned_catalog_check();
         self.refresh_import_staleness();
         egui::TopBottomPanel::top("navigation").show(ctx, |ui| {
             ui.add_space(6.0);
@@ -2583,6 +3651,7 @@ impl eframe::App for Gui {
                     Page::Results => self.draw_results(ui, wide),
                 });
         });
+        self.sync_owned_catalog();
         if self.page == Page::Results
             && (page_before_update != Page::Results
                 || (operation_was_running && self.operation.is_none() && self.result.is_some()))
@@ -2597,23 +3666,44 @@ impl eframe::App for Gui {
                 SaveAction::CompleteFront => self.save_front(),
             }
         }
-        if self.operation.is_some() || self.background.is_some() || self.source_check.is_some() {
+        if self.operation.is_some()
+            || self.background.is_some()
+            || self.source_check.is_some()
+            || self.owned_catalog_task.is_some()
+            || self.owned_catalog_check_task.is_some()
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
 }
 
-fn import_character_with_model(
+fn open_ui_archives(game_dir: &Path) -> Vec<Arc<Mutex<gd_data::arc::ArcIndex>>> {
+    let paths = [
+        game_dir.join("gdx3/resources/UI.arc"),
+        game_dir.join("gdx2/resources/UI.arc"),
+        game_dir.join("gdx1/resources/UI.arc"),
+        game_dir.join("resources/UI.arc"),
+    ];
+    paths
+        .into_iter()
+        .filter(|path| path.is_file())
+        .filter_map(|path| gd_data::arc::ArcIndex::open(&path).ok())
+        .map(|index| Arc::new(Mutex::new(index)))
+        .collect()
+}
+
+fn inspect_character_with_model(
     model: &gd_app::LoadedModel,
     save_path: &Path,
-    main_skill: Option<&str>,
+    ui_archives: &[Arc<Mutex<gd_data::arc::ArcIndex>>],
+    cached_icons: &std::collections::BTreeSet<String>,
 ) -> anyhow::Result<ImportedCharacter> {
     let data = std::fs::read(save_path)
         .with_context(|| format!("reading player save {}", save_path.display()))?;
-    let imported = gd_app::import_save_spec(model, &data, save_path, main_skill)?;
+    let imported = gd_app::import_save_spec(model, &data, save_path, None)?;
     let mut vocab = gd_model::vocab::StatVocab::new();
     let mut trees = model.trees.clone();
-    let (build, parsed_skill, _, _) = gd_app::parse_build_spec(
+    let (build, _parsed_skill, _, _) = gd_app::parse_build_spec(
         &imported.spec,
         &model.store,
         &mut vocab,
@@ -2622,18 +3712,436 @@ fn import_character_with_model(
         &model.devotions,
     )
     .context("parsing imported save as a usable build")?;
+    let main_skills = allocated_main_skills(&build, &model.trees, &model.store);
+    let mut decoded_icons = BTreeMap::new();
+    for bitmap in main_skills
+        .iter()
+        .filter_map(|skill| skill.bitmap.as_ref())
+        .filter(|bitmap| !cached_icons.contains(*bitmap))
+    {
+        if decoded_icons.contains_key(bitmap) {
+            continue;
+        }
+        decoded_icons.insert(bitmap.clone(), load_skill_icon(ui_archives, bitmap));
+    }
     Ok(ImportedCharacter {
         character_name: imported.character.name,
-        game_version: imported.game_version,
         source_metadata: imported
             .spec
             .get("source")
             .cloned()
             .unwrap_or(serde_json::Value::Null),
         build,
-        main_skill: parsed_skill.unwrap_or_default(),
         save_fingerprint: gd_data::provenance::sha256_hex(&data),
+        save_path: save_path.display().to_string(),
+        main_skills,
+        decoded_icons,
     })
+}
+
+fn allocated_main_skills(
+    build: &Build,
+    trees: &[gd_model::skills::ClassTree],
+    store: &gd_model::store::Store,
+) -> Vec<MainSkillChoice> {
+    let mut choices = Vec::new();
+    for (class_slot, class_id) in build.classes.iter().enumerate() {
+        let Some(tree) = trees.iter().find(|tree| tree.id == *class_id) else {
+            continue;
+        };
+        for skill in &tree.skills {
+            let hard_rank = build.skills.points.get(&skill.path).copied().unwrap_or(0);
+            if hard_rank == 0 || skill.mastery_req > build.mastery[class_slot] as u8 {
+                continue;
+            }
+            let type_is_attack = skill.type_name.starts_with("Skill_Attack")
+                || skill.type_name == "Skill_WeaponPool_BasicAttack";
+            let active_button = matches!(
+                gd_model::skills::button_class(skill),
+                gd_model::skills::ButtonClass::HeldMain
+                    | gd_model::skills::ButtonClass::Rotation
+                    | gd_model::skills::ButtonClass::Movement
+                    | gd_model::skills::ButtonClass::Debuff
+                    | gd_model::skills::ButtonClass::Reactive
+                    | gd_model::skills::ButtonClass::Transformation
+            );
+            if !type_is_attack || !active_button {
+                continue;
+            }
+            let has_damage = skill_record_chain_has_damage(store, &skill.path);
+            let bitmap = skill_up_bitmap_name(store, &skill.path);
+            choices.push(MainSkillChoice {
+                path: skill.path.clone(),
+                name: skill.name.clone(),
+                mastery: tree.name.clone(),
+                hard_rank,
+                hard_max: skill.max_level,
+                bitmap,
+                unavailable_reason: (!has_damage).then(|| {
+                    "Attack damage could not be verified from the loaded game data.".into()
+                }),
+            });
+        }
+    }
+    choices.sort_by(|a, b| {
+        a.mastery
+            .cmp(&b.mastery)
+            .then(
+                a.unavailable_reason
+                    .is_some()
+                    .cmp(&b.unavailable_reason.is_some()),
+            )
+            .then(a.name.cmp(&b.name))
+    });
+    choices.dedup_by(|a, b| a.path == b.path);
+    choices
+}
+
+fn skill_record_chain_has_damage(store: &gd_model::store::Store, skill_path: &str) -> bool {
+    let mut pending = Some(skill_path);
+    let mut seen = std::collections::HashSet::new();
+    while let Some(path) = pending {
+        if !seen.insert(path) {
+            break;
+        }
+        let Some(record) = store.get(path) else {
+            break;
+        };
+        let damage = gd_model::procs::has_damage_payload(record)
+            || record.fields.iter().any(|field| {
+                field.name == "skillDamagePercentage"
+                    && field.values.iter().any(|value| match value {
+                        gd_data::record::FieldValue::Float(value) => *value != 0.0,
+                        gd_data::record::FieldValue::UInt(value) => *value != 0,
+                        gd_data::record::FieldValue::Str(_) => false,
+                    })
+            });
+        if damage {
+            return true;
+        }
+        pending = gd_model::skills::string_values(record, "buffSkillName")
+            .into_iter()
+            .find(|target| store.get(target).is_some());
+    }
+    false
+}
+
+fn skill_up_bitmap_name(store: &gd_model::store::Store, skill_path: &str) -> Option<String> {
+    store
+        .get(skill_path)
+        .and_then(|record| {
+            record
+                .fields
+                .iter()
+                .find(|field| field.name == "skillUpBitmapName")
+        })
+        .and_then(|field| {
+            field.values.iter().find_map(|value| match value {
+                gd_data::record::FieldValue::Str(value) if !value.is_empty() => Some(value.clone()),
+                _ => None,
+            })
+        })
+}
+
+fn load_skill_icon(
+    archives: &[Arc<Mutex<gd_data::arc::ArcIndex>>],
+    bitmap: &str,
+) -> Result<DecodedIcon, String> {
+    let entry = skill_icon_archive_entry(bitmap);
+    let bytes = archives
+        .iter()
+        .find_map(|archive| {
+            let index = archive.lock().ok()?;
+            index
+                .contains(&entry)
+                .then(|| index.get(&entry).ok())
+                .flatten()
+        })
+        .ok_or_else(|| "not available in the installed UI archives".to_string())?;
+    decode_tex_v2_ddsr(&bytes)
+}
+
+fn skill_icon_archive_entry(bitmap: &str) -> String {
+    bitmap
+        .replace('\\', "/")
+        .to_ascii_lowercase()
+        .trim_start_matches("ui/")
+        .to_string()
+}
+
+fn decode_tex_v2_ddsr(data: &[u8]) -> Result<DecodedIcon, String> {
+    const TEX_HEADER: usize = 12;
+    const DDS_PAYLOAD: usize = TEX_HEADER + 128;
+    const WIDTH: usize = 32;
+    const HEIGHT: usize = 32;
+    if data.len() < DDS_PAYLOAD {
+        return Err("truncated texture header".into());
+    }
+    if data.get(..3) != Some(b"TEX") || data[3] != 2 {
+        return Err("unsupported TEX version".into());
+    }
+    if data.get(TEX_HEADER..TEX_HEADER + 4) != Some(b"DDSR")
+        || read_u32_le(data, TEX_HEADER + 4) != Some(124)
+    {
+        return Err("unsupported DDSR header".into());
+    }
+    let declared_size = read_u32_le(data, 8).ok_or("missing TEX payload size")? as usize;
+    if declared_size != data.len() - TEX_HEADER {
+        return Err("TEX payload size does not match the file".into());
+    }
+    let height = read_u32_le(data, TEX_HEADER + 12).ok_or("missing texture height")? as usize;
+    let width = read_u32_le(data, TEX_HEADER + 16).ok_or("missing texture width")? as usize;
+    if [width, height] != [WIDTH, HEIGHT] {
+        return Err("unsupported skill icon dimensions".into());
+    }
+    // Audited real 24-bit and 32-bit Grim Dawn icons both mark RGB with zero
+    // channel masks; their pixel bytes are BGR and BGRA, respectively.
+    let pixel_format = TEX_HEADER + 76;
+    if read_u32_le(data, pixel_format) != Some(32)
+        || read_u32_le(data, pixel_format + 4) != Some(0x40)
+        || read_u32_le(data, pixel_format + 8) != Some(0)
+        || [16, 20, 24, 28]
+            .into_iter()
+            .any(|offset| read_u32_le(data, pixel_format + offset) != Some(0))
+    {
+        return Err("unsupported or compressed DDSR pixel format".into());
+    }
+    let bits = read_u32_le(data, pixel_format + 12).ok_or("missing pixel format")?;
+    let bytes_per_pixel = match bits {
+        24 => 3,
+        32 => 4,
+        _ => return Err("unsupported DDSR pixel depth".into()),
+    };
+    let source_len = width
+        .checked_mul(height)
+        .and_then(|pixels| pixels.checked_mul(bytes_per_pixel))
+        .ok_or("texture dimensions overflow")?;
+    if data.len() != DDS_PAYLOAD + source_len {
+        return Err("uncompressed pixel data has an invalid length".into());
+    }
+    let mut rgba = Vec::with_capacity(width * height * 4);
+    for pixel in data[DDS_PAYLOAD..].chunks_exact(bytes_per_pixel) {
+        rgba.extend_from_slice(&[
+            pixel[2],
+            pixel[1],
+            pixel[0],
+            pixel.get(3).copied().unwrap_or(255),
+        ]);
+    }
+    Ok(DecodedIcon {
+        width,
+        height,
+        rgba,
+    })
+}
+
+fn read_u32_le(data: &[u8], offset: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(
+        data.get(offset..offset.checked_add(4)?)?.try_into().ok()?,
+    ))
+}
+
+fn draw_missing_skill_icon(ui: &mut egui::Ui, size: f32) {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    ui.painter()
+        .rect_filled(rect, 4.0, egui::Color32::from_rgb(70, 74, 84));
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "?",
+        egui::FontId::proportional(size * 0.6),
+        egui::Color32::LIGHT_GRAY,
+    );
+    response.on_hover_text("This skill icon is missing or uses an unsupported texture format.");
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SelectorSuggestion {
+    value: String,
+    description: String,
+}
+
+fn selector_catalog() -> Vec<SelectorSuggestion> {
+    let mut options = Vec::new();
+    for subsystem in Subsystem::ALL {
+        let value = subsystem.name().to_string();
+        if parse_only_selectors(&value).is_ok() {
+            options.push(SelectorSuggestion {
+                value,
+                description: subsystem_description(subsystem).to_string(),
+            });
+        }
+    }
+    for part in GLOBAL_PARTS {
+        let value = part.name().to_string();
+        if parse_only_selectors(&value).is_ok() {
+            options.push(SelectorSuggestion {
+                value,
+                description: part_description(part).to_string(),
+            });
+        }
+    }
+    for part in PARTS {
+        for slot in SLOTS {
+            if part == MutablePart::RelicBonus && slot.name() != "Relic" {
+                continue;
+            }
+            let value = format!("{}:{}", part.name(), slot.name());
+            if parse_only_selectors(&value).is_ok() {
+                options.push(SelectorSuggestion {
+                    value,
+                    description: part_slot_description(part, *slot),
+                });
+            }
+        }
+    }
+    for slot in SLOTS {
+        let value = slot.name().to_string();
+        if parse_only_selectors(&value).is_ok() {
+            options.push(SelectorSuggestion {
+                value,
+                description: slot_selector_description(*slot).to_string(),
+            });
+        }
+    }
+    options.sort_by(|a, b| a.value.cmp(&b.value));
+    options.dedup_by(|a, b| a.value.eq_ignore_ascii_case(&b.value));
+    options
+}
+
+fn selector_suggestions(token: &str, limit: usize) -> Vec<SelectorSuggestion> {
+    let token = canonical_selector_prefix(token.trim().to_ascii_lowercase());
+    selector_catalog()
+        .into_iter()
+        .filter(|option| {
+            let value = option.value.to_ascii_lowercase();
+            token.is_empty() || value.starts_with(&token) || value.contains(&token)
+        })
+        .take(limit)
+        .collect()
+}
+
+fn canonical_selector_prefix(token: String) -> String {
+    let Some((domain, remainder)) = token.split_once(':') else {
+        return token;
+    };
+    let canonical_domain = match domain.trim_end_matches('s') {
+        "component" => "components",
+        "augment" => "augments",
+        "devotion" => "devotions",
+        "skill" => "skills",
+        "attribute" => "attributes",
+        _ => domain,
+    };
+    format!("{canonical_domain}:{remainder}")
+}
+
+fn replace_current_selector(text: &str, value: &str) -> String {
+    match text.rsplit_once(',') {
+        Some((prefix, _)) if !prefix.trim().is_empty() => format!("{}, {value}", prefix.trim_end()),
+        Some(_) | None => value.to_string(),
+    }
+}
+
+fn subsystem_description(subsystem: Subsystem) -> &'static str {
+    match subsystem {
+        Subsystem::Skills => "Changes skill points.",
+        Subsystem::Devotions => "Changes Devotion stars and constellations.",
+        Subsystem::Attributes => "Changes attribute points.",
+        Subsystem::Components => "Changes socketed components across equipment slots.",
+        Subsystem::Augments => "Changes socketed augments across equipment slots.",
+        Subsystem::Ascended => "Changes Ascended bonuses across equipment slots.",
+        Subsystem::Gear => {
+            "Changes base items, prefixes, and suffixes across equipment slots, plus the completion bonus on Relics; excludes Ascended bonuses, components, and augments."
+        }
+    }
+}
+
+fn part_description(part: MutablePart) -> &'static str {
+    match part {
+        MutablePart::Base => "Changes base items across all equipment slots.",
+        MutablePart::Prefix => "Changes prefixes across all equipment slots.",
+        MutablePart::Suffix => "Changes suffixes across all equipment slots.",
+        MutablePart::Ascended => "Changes Ascended bonuses across all equipment slots.",
+        MutablePart::Components => "Changes socketed components across equipment slots.",
+        MutablePart::Augments => "Changes socketed augments across equipment slots.",
+        MutablePart::RelicBonus => "Changes the optional completion bonus on Relics only.",
+        MutablePart::Attributes => "Changes attribute points.",
+        MutablePart::Devotions => "Changes Devotion stars and constellations.",
+        MutablePart::Skills => "Changes skill points.",
+    }
+}
+
+fn part_slot_description(part: MutablePart, slot: gd_model::items::Slot) -> String {
+    if part == MutablePart::RelicBonus {
+        return "Changes the optional completion bonus on Relics only.".into();
+    }
+    let layer = match part {
+        MutablePart::Base => "base item",
+        MutablePart::Prefix => "prefix",
+        MutablePart::Suffix => "suffix",
+        MutablePart::Ascended => "Ascended bonus",
+        MutablePart::Components => "socketed component",
+        MutablePart::Augments => "socketed augment",
+        MutablePart::RelicBonus
+        | MutablePart::Attributes
+        | MutablePart::Devotions
+        | MutablePart::Skills => unreachable!(),
+    };
+    format!(
+        "Changes the {layer} in the {} slot only.",
+        pretty_slot(slot.name())
+    )
+}
+
+fn slot_selector_description(slot: gd_model::items::Slot) -> String {
+    if slot == gd_model::items::Slot::Relic {
+        "Changes the Relic base, prefix, suffix, Ascended bonus, and relic bonus; excludes components and augments.".into()
+    } else {
+        format!(
+            "Changes the base item, prefix, suffix, and Ascended bonus in the {} slot; excludes components and augments.",
+            pretty_slot(slot.name())
+        )
+    }
+}
+
+fn aggregation_label(index: usize) -> &'static str {
+    match index {
+        0 => "Toughest encounter",
+        1 => "Weighted average",
+        2 => "Geometric average",
+        3 => "Worst 20%",
+        _ => "Selected encounter only",
+    }
+}
+
+fn aggregation_description(index: usize) -> &'static str {
+    match index {
+        0 => "Scores survival by the encounter where this build survives for the least time.",
+        1 => {
+            "Averages survival across encounters using their weights; the built-in encounters currently have equal weights."
+        }
+        2 => {
+            "Uses a geometric average of survival across encounters, which penalizes a very low result."
+        }
+        3 => "Averages survival across the weakest 20% of weighted encounter results.",
+        _ => "Scores survival in the selected encounter only.",
+    }
+}
+
+fn energy_player_copy(
+    can_sustain: bool,
+    cost_per_second: f32,
+    recovery_seconds: f32,
+) -> (String, String, String) {
+    (
+        format!(
+            "Can sustain this skill: {}",
+            if can_sustain { "Yes" } else { "No" }
+        ),
+        format!("Energy cost: {cost_per_second:.1} energy per second"),
+        format!("Energy recovery time: {recovery_seconds:.1} seconds"),
+    )
 }
 
 fn inventory_source_identity(
@@ -2799,28 +4307,6 @@ fn parse_opt_u32(value: &str, label: &str) -> Result<Option<u32>> {
         .map(Some)
 }
 
-fn parse_lock(value: &str) -> Result<LockSpec> {
-    let (fragment, count) = value
-        .rsplit_once(':')
-        .map_or((value, "1"), |(fragment, count)| {
-            if count.parse::<u32>().is_ok() {
-                (fragment, count)
-            } else {
-                (value, "1")
-            }
-        });
-    let fragment = fragment.trim();
-    if fragment.is_empty() {
-        bail!("item lock fragment cannot be empty");
-    }
-    Ok(LockSpec {
-        fragment: fragment.to_string(),
-        count: count
-            .parse()
-            .context("item lock count must be a non-negative integer")?,
-    })
-}
-
 fn freeze_slot(policy: &mut UserPolicy, slot: &str) {
     policy.gear.slots.insert(
         slot.to_string(),
@@ -2874,7 +4360,7 @@ fn frozen_selector_warning(only: Option<&str>, locked_slots: &[String]) -> Resul
         Ok(None)
     } else {
         Ok(Some(format!(
-            "Selector includes frozen slot(s) {}. Frozen locks win; those layers stay unchanged.",
+            "Your selectors include locked equipment slots: {}. Those slots stay unchanged.",
             conflicts.join(", ")
         )))
     }
@@ -2912,7 +4398,7 @@ fn pretty_part(part: MutablePart) -> &'static str {
         MutablePart::Ascended => "Ascended",
         MutablePart::Components => "Component",
         MutablePart::Augments => "Augment",
-        MutablePart::RelicBonus => "Relic bonus",
+        MutablePart::RelicBonus => "Relic completion bonus",
         MutablePart::Attributes => "Attributes",
         MutablePart::Devotions => "Devotions",
         MutablePart::Skills => "Skills",
@@ -2920,7 +4406,7 @@ fn pretty_part(part: MutablePart) -> &'static str {
 }
 
 fn whole_slot_lock_accessible_name(slot: &str) -> String {
-    format!("{} — lock all layers", pretty_slot(slot))
+    format!("{} — lock all equipment changes", pretty_slot(slot))
 }
 
 fn owned_player_fingerprint_matches_import(
@@ -3134,7 +4620,7 @@ mod tests {
         assert!(gui.import_identity.is_none());
         assert!(gui.last_request_metadata.is_none());
         assert!(gui.search_disabled_reason().is_some_and(|reason| {
-            reason.contains("changed since import") && reason.contains("Re-import")
+            reason.contains("changed after import") && reason.contains("import again")
         }));
     }
 
@@ -3163,7 +4649,7 @@ mod tests {
         let result = run_freshness_check(&key, None, false, inventory_source_fingerprints);
         gui.apply_freshness_check_result(result, vec![FreshnessAction::ResultsPage], &key);
         assert!(gui.search_disabled_reason().is_some_and(|reason| {
-            reason.contains("Cannot read") && reason.contains("Re-import")
+            reason.contains("could not be read") && reason.contains("import again")
         }));
         drop(cleanup);
     }
@@ -3381,46 +4867,66 @@ mod tests {
     }
 
     #[test]
-    fn background_import_completion_preserves_paths_and_applies_result() {
+    fn save_inspection_requires_a_skill_choice_before_import() {
         let (sender, receiver) = mpsc::channel();
         sender
             .send(Ok(ImportedCharacter {
                 character_name: "Carlos".into(),
-                game_version: "test".into(),
                 source_metadata: serde_json::json!({"save": "fixture"}),
                 build: Build::default(),
-                main_skill: "records/skills/grenado.dbr".into(),
                 save_fingerprint: "save-hash".into(),
+                save_path: "/owned/player.gdc".into(),
+                main_skills: vec![MainSkillChoice {
+                    path: "records/skills/grenado.dbr".into(),
+                    name: "Grenado".into(),
+                    mastery: "Demolitionist".into(),
+                    hard_rank: 3,
+                    hard_max: 16,
+                    bitmap: None,
+                    unavailable_reason: None,
+                }],
+                decoded_icons: BTreeMap::new(),
             }))
             .unwrap();
         let mut gui = Gui::default();
         gui.save_path = "/owned/player.gdc".into();
-        gui.main_skill = "grenado".into();
-        gui.background = Some(BackgroundTask::Importing(receiver));
+        gui.background = Some(BackgroundTask::Inspecting(receiver));
         gui.state = RunState::Loading;
 
         gui.poll_background();
 
         assert!(gui.background.is_none());
-        assert_eq!(gui.state, RunState::Ready);
+        assert_eq!(gui.state, RunState::Empty);
         assert_eq!(gui.save_path, "/owned/player.gdc");
+        assert!(gui.main_skill.is_empty());
+        assert!(gui.build.is_none());
+        assert!(gui.inspection.is_some());
+        assert!(gui.status.contains("Choose a skill"));
+
+        gui.selected_main_skill = Some("records/skills/grenado.dbr".into());
+        gui.import_character();
+
+        assert_eq!(gui.state, RunState::Ready);
         assert_eq!(gui.main_skill, "records/skills/grenado.dbr");
         assert_eq!(gui.character_name, "Carlos");
-        assert!(gui.build.is_some());
-        assert!(gui.status.contains("Imported Carlos"));
+        assert_eq!(
+            gui.build.as_ref().unwrap().main_skill.as_deref(),
+            Some("records/skills/grenado.dbr")
+        );
+        assert!(gui.inspection.is_none());
+        assert!(gui.status.contains("ready to improve"));
         assert_eq!(gui.page, Page::Search);
     }
 
     #[test]
-    fn background_import_error_is_visible_without_losing_input_paths() {
+    fn save_inspection_error_is_visible_without_losing_input_paths() {
         let (sender, receiver) = mpsc::channel();
         sender
             .send(Err(anyhow::anyhow!("bad player save")))
             .unwrap();
         let mut gui = Gui::default();
         gui.save_path = "/owned/player.gdc".into();
-        gui.main_skill = "grenado".into();
-        gui.background = Some(BackgroundTask::Importing(receiver));
+        gui.background = Some(BackgroundTask::Inspecting(receiver));
         gui.state = RunState::Loading;
 
         gui.poll_background();
@@ -3428,7 +4934,6 @@ mod tests {
         assert!(gui.background.is_none());
         assert_eq!(gui.state, RunState::Error);
         assert_eq!(gui.save_path, "/owned/player.gdc");
-        assert_eq!(gui.main_skill, "grenado");
         assert!(gui.error.as_deref().unwrap().contains("bad player save"));
     }
 
@@ -3438,8 +4943,6 @@ mod tests {
         assert!(parse_u64("", "budget").is_err());
         assert!(parse_u64("-1", "budget").is_err());
         assert_eq!(parse_opt_u32("3", "changes").unwrap(), Some(3));
-        assert_eq!(parse_lock("Ring:2").unwrap().count, 2);
-        assert_eq!(parse_lock("Head").unwrap().fragment, "Head");
     }
 
     #[test]
@@ -3529,14 +5032,6 @@ mod tests {
         .unwrap();
         let skill_path = fixture["main_skill"].as_str().unwrap().to_string();
         let mut vocab = gd_model::vocab::StatVocab::new();
-        let store = Store {
-            records: std::collections::HashMap::new(),
-            tags: std::collections::HashMap::new(),
-            anim_durations: std::collections::HashMap::new(),
-            duplicate_paths: 0,
-            parse_errors: 0,
-            provenance: Default::default(),
-        };
         let record = Record {
             path: skill_path.clone(),
             type_name: "Skill_AttackSpell".into(),
@@ -3550,6 +5045,10 @@ mod tests {
                     values: vec![FieldValue::Float(20.0)],
                 },
                 Field {
+                    name: "skillDisplayName".into(),
+                    values: vec![FieldValue::Str("TAG_TEST_GRENADE".into())],
+                },
+                Field {
                     name: "offensivePhysicalMin".into(),
                     values: vec![FieldValue::Float(10.0)],
                 },
@@ -3558,6 +5057,14 @@ mod tests {
                     values: vec![FieldValue::Float(20.0)],
                 },
             ],
+        };
+        let store = Store {
+            records: std::collections::HashMap::from([(skill_path.clone(), record.clone())]),
+            tags: std::collections::HashMap::from([("TAG_TEST_GRENADE".into(), "Grenado".into())]),
+            anim_durations: std::collections::HashMap::new(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
         };
         let skill = gd_model::skills::parse_skill(&record, &store, &mut vocab);
         let model = gd_app::LoadedModel {
@@ -3656,11 +5163,14 @@ mod tests {
     }
 
     #[test]
-    fn selector_warning_explains_that_frozen_locks_win() {
+    fn selector_warning_explains_that_locked_slots_stay_unchanged() {
         let warning = frozen_selector_warning(Some("base:Head,component:Ring1"), &["Head".into()])
             .unwrap()
             .unwrap();
-        assert!(warning.contains("Frozen locks win"));
+        assert!(warning.contains("locked equipment slots"));
+        assert!(warning.contains("Those slots stay unchanged"));
+        assert!(!warning.contains("frozen"));
+        assert!(!warning.contains("layers"));
     }
 
     #[test]
@@ -3698,7 +5208,12 @@ mod tests {
                 .iter()
                 .all(|row| row[..6].iter().all(|v| *v))
         );
-        assert!(everything.summary(&[], &[]).contains("equipment layers"));
+        assert!(
+            everything
+                .summary(&[], &[])
+                .join(" ")
+                .contains("base items")
+        );
 
         let gear = ScopeMatrix::preset(ScopePreset::GearAddons);
         assert_eq!(gear.non_slot, [false; 3]);
@@ -3917,11 +5432,11 @@ mod tests {
     #[test]
     fn scope_summary_names_enabled_systems_and_effective_equipment_categories() {
         let scope = ScopeMatrix::preset(ScopePreset::Everything);
-        let summary = scope.summary(&[], &[]);
+        let summary = scope.summary(&[], &[]).join(" ");
         for label in [
-            "skills",
-            "devotions",
-            "attributes",
+            "skill points",
+            "Devotions",
+            "attribute points",
             "base items",
             "affixes",
             "Ascended bonuses",
@@ -3931,22 +5446,45 @@ mod tests {
         ] {
             assert!(summary.contains(label), "missing {label} in {summary}");
         }
+
+        let add_ons = ScopeMatrix::preset(ScopePreset::Addons)
+            .summary(&[], &[])
+            .join(" ");
+        assert!(
+            add_ons.contains("This search may change the build's components, augments."),
+            "{add_ons}"
+        );
+        assert!(!add_ons.contains("equipment"), "{add_ons}");
+        assert!(!add_ons.contains("layers"), "{add_ons}");
+        assert!(!add_ons.contains("frozen"), "{add_ons}");
     }
 
     #[test]
     fn scope_summary_counts_effective_locks_and_required_item_fragments() {
         let scope = ScopeMatrix::preset(ScopePreset::Everything);
         let locks = vec!["Head".into(), "Head".into()];
-        let item_locks = vec![parse_lock("Ring1:2").unwrap()];
+        let item_locks = vec![LockSpec {
+            fragment: "Signet of the Ring".into(),
+            count: 2,
+        }];
 
-        let summary = scope.summary(&locks, &item_locks);
+        let summary = scope.summary(&locks, &item_locks).join(" ");
 
-        assert!(summary.contains("1 frozen slot"), "{summary}");
-        assert!(summary.contains("Whole-slot locks: Head"), "{summary}");
         assert!(
-            summary.contains("Required item fragments: Ring1 × 2"),
+            summary.contains("Equipment slots kept unchanged: Head"),
             "{summary}"
         );
+        assert!(
+            summary.contains("Keep these items equipped: 2 × Signet of the Ring"),
+            "{summary}"
+        );
+    }
+
+    #[test]
+    fn required_item_preview_uses_the_existing_name_match_rule() {
+        assert!(lock_name_matches("Barrelsmith's Salvo", "BARRELSMITH"));
+        assert!(lock_name_matches("Barrelsmith's Salvo", "salvo"));
+        assert!(!lock_name_matches("Barrelsmith's Salvo", "stormshroud"));
     }
 
     #[test]
@@ -3962,7 +5500,7 @@ mod tests {
 
         assert_eq!(names.len(), SLOTS.len() * PARTS.len());
         assert!(names.contains("Base — Head: allow changes"));
-        assert!(names.contains("Relic bonus — Relic: allow changes"));
+        assert!(names.contains("Relic completion bonus — Relic: allow changes"));
     }
 
     #[test]
@@ -3973,7 +5511,532 @@ mod tests {
             .collect::<std::collections::HashSet<_>>();
 
         assert_eq!(names.len(), SLOTS.len());
-        assert!(names.contains("Head — lock all layers"));
-        assert!(names.contains("Ring 1 — lock all layers"));
+        assert!(names.contains("Head — lock all equipment changes"));
+        assert!(names.contains("Ring 1 — lock all equipment changes"));
+    }
+
+    fn tex_fixture(bits: u32, pixel: &[u8]) -> Vec<u8> {
+        let bytes_per_pixel = (bits / 8) as usize;
+        assert_eq!(pixel.len(), bytes_per_pixel);
+        let payload_size = 32 * 32 * bytes_per_pixel;
+        let mut data = vec![0; 140 + payload_size];
+        data[..4].copy_from_slice(b"TEX\x02");
+        data[12..16].copy_from_slice(b"DDSR");
+        data[16..20].copy_from_slice(&124u32.to_le_bytes());
+        data[20..24].copy_from_slice(&0x1007u32.to_le_bytes());
+        data[24..28].copy_from_slice(&32u32.to_le_bytes());
+        data[28..32].copy_from_slice(&32u32.to_le_bytes());
+        data[88..92].copy_from_slice(&32u32.to_le_bytes());
+        data[92..96].copy_from_slice(&0x40u32.to_le_bytes());
+        data[100..104].copy_from_slice(&bits.to_le_bytes());
+        let declared_size = (data.len() - 12) as u32;
+        data[8..12].copy_from_slice(&declared_size.to_le_bytes());
+        for chunk in data[140..].chunks_exact_mut(bytes_per_pixel) {
+            chunk.copy_from_slice(pixel);
+        }
+        data
+    }
+
+    #[test]
+    fn tex_decoder_converts_verified_uncompressed_channel_orders() {
+        let bgra = decode_tex_v2_ddsr(&tex_fixture(32, &[10, 20, 30, 40])).unwrap();
+        assert_eq!((bgra.width, bgra.height), (32, 32));
+        assert_eq!(&bgra.rgba[..4], &[30, 20, 10, 40]);
+        assert_eq!(bgra.rgba.len(), 32 * 32 * 4);
+
+        let bgr = decode_tex_v2_ddsr(&tex_fixture(24, &[5, 10, 15])).unwrap();
+        assert_eq!(&bgr.rgba[..4], &[15, 10, 5, 255]);
+        assert_eq!(bgr.rgba.len(), 32 * 32 * 4);
+    }
+
+    #[test]
+    fn skill_icon_lookup_uses_the_raw_dbr_reference_and_normalizes_the_arc_entry() {
+        use gd_data::record::{Field, FieldValue, Record};
+        use gd_model::store::Store;
+
+        let skill = "records/skills/playerclass02/grenado1.dbr";
+        let store = Store {
+            records: [(
+                skill.to_string(),
+                Record {
+                    path: skill.to_string(),
+                    type_name: "Skill_AttackSpell".to_string(),
+                    fields: vec![Field {
+                        name: "skillUpBitmapName".to_string(),
+                        values: vec![FieldValue::Str(
+                            "ui/skills/icons/class02/skillicon_grenado1_up.tex".to_string(),
+                        )],
+                    }],
+                },
+            )]
+            .into(),
+            tags: Default::default(),
+            anim_durations: Default::default(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+
+        let bitmap = skill_up_bitmap_name(&store, skill).unwrap();
+        assert_eq!(
+            skill_icon_archive_entry(&bitmap),
+            "skills/icons/class02/skillicon_grenado1_up.tex"
+        );
+        assert_eq!(
+            skill_icon_archive_entry(r"UI\Skills\Icons\Class02\Grenado1.tex"),
+            "skills/icons/class02/grenado1.tex"
+        );
+    }
+
+    #[test]
+    fn tex_decoder_rejects_truncation_corruption_compression_and_unbounded_dimensions() {
+        let valid = tex_fixture(32, &[1, 2, 3, 4]);
+        for malformed in [
+            valid[..100].to_vec(),
+            {
+                let mut value = valid.clone();
+                value[3] = 1;
+                value
+            },
+            {
+                let mut value = valid.clone();
+                value[12..16].copy_from_slice(b"DDS ");
+                value
+            },
+            {
+                let mut value = valid.clone();
+                value[96..100].copy_from_slice(b"DXT1");
+                value
+            },
+            {
+                let mut value = valid.clone();
+                value[92..96].copy_from_slice(&0x41u32.to_le_bytes());
+                value
+            },
+            {
+                let mut value = valid.clone();
+                value[104..108].copy_from_slice(&0x00ff0000u32.to_le_bytes());
+                value
+            },
+            {
+                let mut value = valid.clone();
+                value[100..104].copy_from_slice(&8u32.to_le_bytes());
+                value
+            },
+            {
+                let mut value = valid.clone();
+                value[24..28].copy_from_slice(&u32::MAX.to_le_bytes());
+                value
+            },
+            {
+                let mut value = valid.clone();
+                value.pop();
+                let size = (value.len() - 12) as u32;
+                value[8..12].copy_from_slice(&size.to_le_bytes());
+                value
+            },
+        ] {
+            assert!(decode_tex_v2_ddsr(&malformed).is_err());
+        }
+    }
+
+    #[test]
+    fn selector_suggestions_are_valid_grammar_entries_with_descriptions() {
+        let options = selector_catalog();
+        assert!(options.iter().any(|item| item.value == "base:Head"));
+        assert!(options.iter().any(|item| item.value == "relic-bonus:Relic"));
+        for selector in [
+            "skills",
+            "devotions",
+            "attributes",
+            "components",
+            "augments",
+            "ascended",
+            "gear",
+            "base",
+            "prefix",
+            "suffix",
+            "relic-bonus",
+        ] {
+            assert!(
+                options.iter().any(|item| item.value == selector),
+                "missing {selector}"
+            );
+        }
+        for slot in SLOTS {
+            assert!(
+                options.iter().any(|item| item.value == slot.name()),
+                "missing slot selector {}",
+                slot.name()
+            );
+            for part in PARTS {
+                let selector = format!("{}:{}", part.name(), slot.name());
+                if parse_only_selectors(&selector).is_ok() {
+                    assert!(
+                        options.iter().any(|item| item.value == selector),
+                        "missing {selector}"
+                    );
+                }
+            }
+        }
+        assert!(options.iter().all(|item| {
+            !item.description.is_empty() && parse_only_selectors(&item.value).is_ok()
+        }));
+        assert!(
+            selector_suggestions("component:ri", 8)
+                .iter()
+                .any(|item| item.value == "components:Ring 1")
+        );
+        assert_eq!(
+            replace_current_selector("skills, component:Ri", "components:Ring 1"),
+            "skills, components:Ring 1"
+        );
+        assert!(selector_catalog().len() > selector_suggestions("", 8).len());
+        let gear = options.iter().find(|item| item.value == "gear").unwrap();
+        for layer in [
+            "base items",
+            "prefixes",
+            "suffixes",
+            "completion bonus on Relics",
+        ] {
+            assert!(gear.description.contains(layer));
+        }
+        for excluded in ["Ascended bonuses", "components", "augments"] {
+            assert!(gear.description.contains(excluded));
+        }
+        let head = options.iter().find(|item| item.value == "Head").unwrap();
+        for layer in ["base item", "prefix", "suffix", "Ascended bonus"] {
+            assert!(head.description.contains(layer));
+        }
+        assert!(
+            head.description
+                .contains("excludes components and augments")
+        );
+        assert!(aggregation_description(4).contains("selected encounter only"));
+        assert!(slot_selector_description(gd_model::items::Slot::Relic).contains("relic bonus"));
+    }
+
+    #[test]
+    fn aggregation_choices_explain_survival_across_encounters() {
+        assert_eq!(
+            (0..5).map(aggregation_label).collect::<Vec<_>>(),
+            [
+                "Toughest encounter",
+                "Weighted average",
+                "Geometric average",
+                "Worst 20%",
+                "Selected encounter only"
+            ]
+        );
+        for index in 0..5 {
+            assert!(!aggregation_label(index).is_empty());
+            assert!(aggregation_description(index).contains("survival"));
+        }
+        assert!(aggregation_description(0).contains("least time"));
+        assert!(aggregation_description(4).contains("selected encounter"));
+    }
+
+    #[test]
+    fn unsupported_baseline_confidence_has_player_copy_and_technical_disclosure() {
+        let mut gui = fixture_gui();
+        gui.set_search_error(anyhow::Error::new(
+            gd_app::ProductError::BaselineUsesUnsupportedEffects {
+                effects: vec![gd_app::UnsupportedBaselineEffect {
+                    record: "records/skills/playerclass02/grenado1.dbr".into(),
+                    mechanic: "chance to trigger weapon damage proc".into(),
+                    relevance: gd_evaluator::confidence::Relevance::Headline,
+                    reason: "The effect's trigger is not included in evaluated damage.".into(),
+                }],
+            },
+        ));
+
+        let player_copy = gui.error.as_deref().unwrap();
+        assert!(player_copy.contains("could not calculate part of this character's effects"));
+        assert!(player_copy.contains("Grenado"));
+        assert!(player_copy.contains("gdmm does not calculate this effect yet"));
+        assert!(player_copy.contains("Try a different character/build"));
+        assert!(!player_copy.contains("chance to trigger weapon damage proc"));
+        assert!(!player_copy.contains("headline"));
+        let technical = gui.technical_error.as_deref().unwrap();
+        assert!(technical.contains("records/skills/playerclass02/grenado1.dbr"));
+        assert!(technical.contains("chance to trigger weapon damage proc"));
+        assert!(technical.contains("not included in evaluated damage"));
+
+        let report = gd_evaluator::confidence::ConfidenceReport::new(vec![
+            gd_evaluator::confidence::ComponentConfidence::new(
+                "records/skills/playerclass02/grenado1.dbr",
+                "chance to trigger weapon damage proc",
+                gd_evaluator::confidence::Relevance::Headline,
+                gd_evaluator::confidence::Confidence::Unsupported,
+                "internal confidence reason",
+            ),
+        ]);
+        let (label, reason) = gui.confidence_player_summary(&report);
+        assert_eq!(label, "Unable to verify");
+        assert!(reason.contains("Grenado"));
+        assert!(reason.contains("gdmm cannot calculate"));
+        assert!(!reason.contains("chance to trigger"));
+        assert!(!reason.contains("internal confidence reason"));
+    }
+
+    #[test]
+    fn results_energy_copy_uses_clear_player_labels_and_units() {
+        assert_eq!(
+            energy_player_copy(true, 2.5, 4.0),
+            (
+                "Can sustain this skill: Yes".into(),
+                "Energy cost: 2.5 energy per second".into(),
+                "Energy recovery time: 4.0 seconds".into(),
+            )
+        );
+        assert_eq!(
+            energy_player_copy(false, 3.0, 6.5).0,
+            "Can sustain this skill: No"
+        );
+    }
+
+    #[test]
+    fn allocated_skill_choices_require_points_and_mastery_unlock() {
+        let gui = fixture_gui();
+        let model = gui.app.as_ref().unwrap().model();
+        let mut trees = model.trees.clone();
+        let tree = trees.iter_mut().find(|tree| tree.id == 2).unwrap();
+        tree.skills[0].mastery_req = 6;
+        let path = tree.skills[0].path.clone();
+        let mut build = gui.build.clone().unwrap();
+        build.skills.points.insert(path.clone(), 3);
+        build.mastery[0] = 5;
+        assert!(allocated_main_skills(&build, &trees, &model.store).is_empty());
+
+        build.mastery[0] = 6;
+        let choices = allocated_main_skills(&build, &trees, &model.store);
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].path, path);
+        assert_eq!(choices[0].mastery, "Fixture class");
+        assert_eq!((choices[0].hard_rank, choices[0].hard_max), (3, 16));
+    }
+
+    #[test]
+    fn main_skill_picker_excludes_non_attacks_and_marks_unverified_attack_damage() {
+        let gui = fixture_gui();
+        let model = gui.app.as_ref().unwrap().model();
+        let mut trees = model.trees.clone();
+        let tree = trees.iter_mut().find(|tree| tree.id == 2).unwrap();
+        let base = tree.skills[0].clone();
+        let mut passive = base.clone();
+        passive.path = "records/skills/test/passive.dbr".into();
+        passive.type_name = "Skill_Passive".into();
+        tree.skills.push(passive.clone());
+        let mut toggle = base.clone();
+        toggle.path = "records/skills/test/toggle.dbr".into();
+        toggle.type_name = "Skill_BuffSelfToggled".into();
+        tree.skills.push(toggle.clone());
+        let mut unknown = base.clone();
+        unknown.path = "records/skills/test/unclassified_attack.dbr".into();
+        tree.skills.push(unknown.clone());
+
+        let mut build = Build::default();
+        build.classes[0] = tree.id;
+        build.mastery[0] = 20;
+        for skill in [&base, &passive, &toggle, &unknown] {
+            build.skills.points.insert(skill.path.clone(), 1);
+        }
+
+        let choices = allocated_main_skills(&build, &trees, &model.store);
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[0].path, base.path);
+        assert_eq!(choices[0].unavailable_reason, None);
+        assert_eq!(choices[0].name, "Grenado");
+        assert_eq!(choices[1].path, unknown.path);
+        assert!(
+            choices[1]
+                .unavailable_reason
+                .as_deref()
+                .unwrap()
+                .contains("could not be verified")
+        );
+
+        let mut basic_trees = trees.clone();
+        basic_trees
+            .iter_mut()
+            .find(|tree| tree.id == 2)
+            .unwrap()
+            .skills[0]
+            .type_name = "Skill_WeaponPool_BasicAttack".into();
+        let basic_choices = allocated_main_skills(&build, &basic_trees, &model.store);
+        assert!(
+            basic_choices
+                .iter()
+                .any(|choice| choice.path == base.path && choice.unavailable_reason.is_none())
+        );
+    }
+
+    #[test]
+    fn main_skill_damage_check_follows_the_typed_buff_record_chain() {
+        use gd_data::record::{Field, FieldValue, Record};
+        use gd_model::store::Store;
+
+        let attack_path = "records/skills/test/attack_wrapper.dbr";
+        let payload_path = "records/skills/test/attack_payload.dbr";
+        let store = Store {
+            records: std::collections::HashMap::from([
+                (
+                    attack_path.into(),
+                    Record {
+                        path: attack_path.into(),
+                        type_name: "Skill_AttackSpell".into(),
+                        fields: vec![Field {
+                            name: "buffSkillName".into(),
+                            values: vec![FieldValue::Str(payload_path.into())],
+                        }],
+                    },
+                ),
+                (
+                    payload_path.into(),
+                    Record {
+                        path: payload_path.into(),
+                        type_name: "SkillBuff".into(),
+                        fields: vec![Field {
+                            name: "offensivePhysicalMin".into(),
+                            values: vec![FieldValue::Float(1.0)],
+                        }],
+                    },
+                ),
+            ]),
+            tags: Default::default(),
+            anim_durations: Default::default(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        assert!(skill_record_chain_has_damage(&store, attack_path));
+    }
+
+    #[test]
+    fn invalid_item_lock_disables_search_and_owned_counts_use_owned_catalog() {
+        let mut gui = fixture_gui();
+        gui.item_locks.push(ItemLockInput {
+            count: "1".into(),
+            ..Default::default()
+        });
+        assert!(gui.item_lock_specs().is_err());
+        assert!(!gui.can_start_search());
+        gui.item_locks[0].count.clear();
+        assert!(
+            gui.item_lock_specs()
+                .unwrap_err()
+                .to_string()
+                .contains("remove this row")
+        );
+
+        gui.item_locks.clear();
+        gui.owned_item_catalog = vec![
+            ItemSuggestion {
+                path: "records/items/gear/ring_a.dbr".into(),
+                name: "Signet of the Ashen Grove".into(),
+                slot: "Ring".into(),
+                level: 50,
+                owned_count: Some(2),
+            },
+            ItemSuggestion {
+                path: "records/items/gear/ring_b.dbr".into(),
+                name: "Signet of the Ashen Grove (Mythical)".into(),
+                slot: "Ring".into(),
+                level: 94,
+                owned_count: Some(1),
+            },
+        ];
+        gui.item_catalog.clear();
+        assert_eq!(gui.owned_item_match_count("Signet of the Ashen Grove"), 3);
+    }
+
+    #[test]
+    fn owned_catalog_loading_is_async_and_source_errors_become_validation() {
+        let mut gui = fixture_gui();
+        gui.owned_sources = true;
+        gui.page = Page::Search;
+        gui.sync_owned_catalog();
+        assert!(matches!(
+            gui.owned_catalog_status,
+            OwnedCatalogStatus::Loading(_)
+        ));
+        assert!(gui.owned_catalog_task.is_some());
+
+        for _ in 0..100 {
+            gui.poll_owned_catalog();
+            if !matches!(gui.owned_catalog_status, OwnedCatalogStatus::Loading(_)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(matches!(
+            &gui.owned_catalog_status,
+            OwnedCatalogStatus::Stale(_, reason) if reason.contains("no owned items")
+        ));
+        assert!(
+            gui.owned_catalog_error()
+                .is_some_and(|reason| reason.contains("unavailable"))
+        );
+    }
+
+    #[test]
+    fn owned_source_stamp_detects_same_path_content_changes() {
+        let (path, _cleanup) = temp_save_path();
+        std::fs::write(&path, b"first inventory").unwrap();
+        let key = OwnedCatalogKey {
+            game_dir: String::new(),
+            player_path: path.display().to_string(),
+            transfer_path: String::new(),
+            gdia_path: String::new(),
+            envelope_path: String::new(),
+        };
+        let first = owned_catalog_stamp(&key).unwrap();
+        assert_eq!(first, owned_catalog_stamp(&key).unwrap());
+        std::fs::write(&path, b"other inventory").unwrap();
+        assert_ne!(first, owned_catalog_stamp(&key).unwrap());
+    }
+
+    #[test]
+    fn unchanged_owned_source_check_keeps_catalog_without_reloading_it() {
+        let (path, _cleanup) = temp_save_path();
+        std::fs::write(&path, b"inventory").unwrap();
+        let mut gui = fixture_gui();
+        gui.owned_sources = true;
+        gui.page = Page::Search;
+        gui.owned_catalog_dirty = false;
+        gui.owned_item_catalog = vec![ItemSuggestion {
+            path: "records/items/gear/kept.dbr".into(),
+            name: "Kept item".into(),
+            slot: "Ring".into(),
+            level: 1,
+            owned_count: Some(1),
+        }];
+        let key = OwnedCatalogKey {
+            game_dir: gui.game_dir.clone(),
+            player_path: path.display().to_string(),
+            transfer_path: String::new(),
+            gdia_path: String::new(),
+            envelope_path: String::new(),
+        };
+        gui.save_path = key.player_path.clone();
+        let stamp = owned_catalog_stamp(&key).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        sender.send(Ok(stamp.clone())).unwrap();
+        gui.owned_catalog_status = OwnedCatalogStatus::Checking(key.clone());
+        gui.owned_catalog_check_task = Some(OwnedCatalogCheckTask {
+            key: key.clone(),
+            expected: stamp.clone(),
+            receiver,
+        });
+
+        gui.poll_owned_catalog_check();
+
+        assert_eq!(
+            gui.owned_catalog_status,
+            OwnedCatalogStatus::Ready(key, stamp)
+        );
+        assert_eq!(gui.owned_item_catalog[0].name, "Kept item");
+        assert!(gui.owned_catalog_task.is_none());
+        assert!(!gui.owned_catalog_dirty);
     }
 }

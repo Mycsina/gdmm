@@ -119,3 +119,13 @@ Keep native `eframe`/`egui`. The original failure was hierarchy and state presen
 - Capture final wide and narrow screenshots only after those checks pass.
 
 Recommendation: `WAITING_FOR_EVIDENCE` until the final unlocked live workflow passes. The implementation and focused gates are merge-ready for integration review.
+
+## M38 player-facing UX follow-up
+
+The earlier statement that the production diff is limited to `gd-gui`, its
+dependency lockfile, and this report describes the initial GUI redesign only.
+It is superseded for the player-facing UX follow-up: that change also updates
+`gd-app/src/product.rs` and `gd-app/src/lib.rs` to carry typed unsupported
+baseline-effect context to the GUI. The change only affects error typing and
+presentation; evaluator numbers and search semantics remain unchanged. See
+[`player-ux.md`](player-ux.md) for the follow-up implementation and gates.
