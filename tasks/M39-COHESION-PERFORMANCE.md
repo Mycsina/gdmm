@@ -164,7 +164,7 @@ Recommendation: `WAITING_FOR_EVIDENCE` (fixture direction needs parent review be
 After M39 merged through `39192f6`, the owner approved two shared-application policy fixes.
 This follow-up adds `POLICY` and `INTERACTION` scope only for selector composition in `gd-app`.
 It does not expand the independent M38 GUI task or alter the performance evidence above.
-The isolated branch is `perf/m39-gui-policy`. Implementation commit: `7bd479d`.
+Initial implementation commit: `7bd479d`.
 
 Preflight identified two defects in `compose_selector_policy`:
 
@@ -195,20 +195,19 @@ Serial release gates on the corrected tree passed:
 
 Clippy reported existing warnings, with none in the new code.
 One combined command timed out during CLI compilation. The subsequent complete CLI run passed.
-The existing integration gates below remain unchanged and still apply before integration acceptance.
 
 The user-permitted candidate subset changes as intended. Selected add-ons become admissible, and omitted-domain mutations become inadmissible.
 This changes policy-constrained reachability, not search operators, search coverage rules, game legality, evaluation numbers, or ranking.
 Evaluator identity remains `v11`. Persisted schemas, data identity, and existing benchmark identities remain unchanged. No fixture was repinned.
 No speed claim follows from this policy correction.
-GUI-side selector/lock wiring and live acceptance remain with M38. This branch does not inspect or alter its dirty worktree.
-Recommendation: `MERGE` for integration review, not a claim of completed GUI acceptance. No merge or push occurred.
+GUI-side selector/lock wiring and live acceptance remain with M38 and are separate from this application correction.
+The initial implementation was subsequently reviewed and corrected; the final integration status is recorded below.
 
 ## Policy review correction
 
 Independent review rejected `7bd479d` for two remaining lock-preservation defects.
-This supersedes its merge recommendation, not its recorded test outcomes.
-Correction commit `c044e4d` remains on `perf/m39-gui-policy` for independent review.
+This supersedes the initial integration recommendation, not its recorded test outcomes.
+Correction commit `c044e4d` is integrated into `main` through merge `95eae19`.
 Scope remains `POLICY + INTERACTION`. The speed acceptance gates apply to performance work, not this policy correction.
 
 The app now resolves gear-policy keys with the compiler's case-insensitive slot matching.
@@ -236,9 +235,8 @@ This is a remaining CLI issue, not a compiler rule or a behavior to copy into th
 The owner requested inspection and disclosure as an alternative to changing CLI behavior in this patch.
 No complete CLI/app equivalence claim is made.
 
-The branch requires independent review and the existing integration gates. No merge or push occurred.
-Live GUI acceptance and dirty M38 wiring remain outside this branch. No owner evidence was inferred.
-Recommendation: `WAITING_FOR_EVIDENCE` from independent review before integration.
+Integration is complete through `95eae19`. The disclosed CLI composition issue remains separate from this correction.
+Live GUI acceptance remains outside this task. No owner evidence was inferred.
 
 ## Owned-source single-resolution correction
 
