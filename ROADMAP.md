@@ -127,7 +127,11 @@ performed against M38 rather than claimed from the first form.
 
 The updated M38 acceptance calls for a main-skill picker sourced from skills
 allocated in the imported save, readable mastery/name/rank, and exact game icons
-only when verified by current reverse-engineering evidence. It also requires
+backed by verified reverse-engineering evidence. The mapping research is now
+complete: `evidence/m38/skill-icons.md` records the Grenado DBR-to-`UI.arc`
+path and the TEX v2 DDSR corpus formats. Runtime ARC extraction, TEX decoding,
+native texture caching, and GUI visual acceptance remain implementation work;
+no game artwork is bundled. The updated M38 acceptance also requires
 plain-language aggregation tooltips, grammar-backed selector and item-lock
 completion with explanations, an explicit Relic completion-bonus lock, clear
 scope/freshness messages, Results-only bounded-search language, and a

@@ -74,7 +74,8 @@ Expected control/evidence write set:
 
 - `tasks/M38-GUI-REDESIGN.md`.
 - `STATE.md` and `ROADMAP.md`.
-- `evidence/m38/gui-redesign.md` plus bounded visual acceptance artifacts.
+- `evidence/m38/gui-redesign.md`, `evidence/m38/skill-icons.md`, plus bounded
+  visual acceptance artifacts.
 
 Do not edit semantic crates unless the brief is amended after owner review.
 
@@ -95,6 +96,12 @@ Do not edit semantic crates unless the brief is amended after owner review.
   and actionable unsupported-calculation errors. These are presentation and
   workflow requirements; shared search/evaluation semantics remain
   authoritative.
+- Skill-icon reverse engineering is complete for the current game data.
+  `evidence/m38/skill-icons.md` records the save-skill `skillUpBitmapName` to
+  installed `resources/UI.arc` entry mapping, a corpus census, and decoded
+  hashes. Icon implementation remains pending in M38: load the user's installed
+  archive at runtime, decode the verified uncompressed TEX variants, and cache
+  native textures. Do not bundle extracted game assets.
 - Live-save import diagnostics found a separate item-model/legality blocker for
   `prefixunique` and Waist Woven Cord affixes. Its tracked read-only evidence is
   `evidence/m38/live-import-blocker.md`. That blocker is `WAITING_FOR_EVIDENCE`
@@ -175,6 +182,9 @@ architecture, state-management crate, async runtime, or web layer.
 - Focused tests for aggregation labels/tooltips against each shared enum value,
   selector and item-lock completion sources/validation, and multiline selector
   apply layout at minimum and wide viewport sizes.
+- Focused installed-archive icon tests for path mapping, TEX v2 DDSR decoding of
+  BGRA32 and BGR24, and texture-cache reuse; visually verify allocated-skill
+  icons in the picker. Use generated test bytes rather than copied game assets.
 - Focused copy/state checks for scope summaries, quiet freshness, Results-only
   bounded-search explanation, and structured unsupported-calculation details.
 - Focused tests for `Everything`, `Gear + add-ons`, `Add-ons only`, and `Clear`
@@ -189,7 +199,8 @@ architecture, state-management crate, async runtime, or web layer.
 - Full discovery, manual build construction, or save-file mutation.
 - New evaluator, survival, policy, ranking, archive, or confidence formulas.
 - A Tauri/web frontend, local server, database, async runtime, state-management
-  framework, custom chart framework, or custom font/icon asset system.
+  framework, custom chart framework, or generic hand-authored icon set. Skill
+  icons come from the user's installed game data at runtime.
 - Computing baseline DPS/survival during import through a second evaluation
   path. Metrics appear when the shared improve result supplies them.
 - Packaging, installers, auto-update, telemetry, or cloud settings sync.
@@ -203,10 +214,9 @@ architecture, state-management crate, async runtime, or web layer.
   results, source contents, or credentials rather than path/preferences only.
 - The UI cannot represent current selector meaning without silently changing
   the request.
-- Skill icons cannot be tied to the exact allocated skill through verified
-  game/save data. In that case, keep the picker backed by allocated skills and
-  readable names, and leave icon acceptance explicitly waiting on the current
-  reverse-engineering evidence; do not substitute guessed or generic icons.
+- The installed `UI.arc` is missing or the referenced skill texture cannot be
+  decoded according to the verified TEX layout. Keep the readable skill name
+  and report the missing icon; do not substitute a guessed or generic icon.
 - Selector or item-lock completion cannot explain the referenced game item or
   its effect from loaded data/parser contracts. Stop and report the missing
   source instead of inventing a description.
@@ -241,9 +251,10 @@ architecture, state-management crate, async runtime, or web layer.
 - After reading the selected save, offer a main-skill picker populated only
   from its allocated abilities. Each choice uses a readable in-game name and
   shows mastery and rank; the canonical path is secondary detail, not text the
-  player must type. Use a game icon only when current reverse-engineering work
-  verifies the exact save-skill-to-icon mapping. Never show generic or guessed
-  icons as if they identify the skill.
+  player must type. Show the exact game icon identified by the skill's verified
+  `skillUpBitmapName`, read from the configured installation's `resources/UI.arc`
+  at runtime. Cache decoded native textures for the session; do not bundle
+  extracted game artwork or substitute guessed/generic icons.
 - Never persist runtime/search state.
 
 ### 2. Search tab and constraint workspace
@@ -382,9 +393,16 @@ record/reason are available in details while the fail-closed rule stays intact.
 
 The main-skill picker contains only abilities allocated in the imported save;
 it shows readable skill and mastery names plus rank without requiring a
-canonical path. Verified game icons appear beside corresponding skills. Until
-the icon mapping is backed by current reverse-engineering evidence, that part
-of acceptance remains `WAITING_FOR_EVIDENCE`; no guessed icon is accepted.
+canonical path. It reads each icon through its verified game-data reference
+from the configured `resources/UI.arc`, decodes the supported texture formats,
+and reuses cached native textures. It does not bundle extracted game assets or
+use guessed icons. Evidence verifies Grenado's
+`records/skills/playerclass02/grenado1.dbr` field
+`skillUpBitmapName = ui/skills/icons/class02/skillicon_grenado1_up.tex` maps to
+`skills/icons/class02/skillicon_grenado1_up.tex` in the installed `UI.arc`
+after stripping the leading `ui/`. The mapping research is complete and
+tracked in `evidence/m38/skill-icons.md`; runtime extraction, decoding, cache,
+and visual acceptance remain implementation work.
 Each aggregation choice has help describing the current shared calculation in
 player terms. The Relic matrix cell is named and explained as the equipped
 Relic's completion bonus.

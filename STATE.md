@@ -192,9 +192,12 @@ the imported character's allocated abilities, aggregation help, grammar-backed
 selector and item-lock completion with explanations, an explicit `Relic
 completion bonus` label, plain-language scope and freshness, a Results-only
 bounded-search note, and a specific player-facing reason when an unsupported
-effect blocks recommendations. Skill icon mapping is conditional on current
-reverse-engineering evidence; no generic or guessed icon may stand in for an
-exact game icon.
+effect blocks recommendations. Skill-icon mapping research is complete and
+recorded in `evidence/m38/skill-icons.md`: the Grenado DBR reference resolves
+to an icon in the installed `UI.arc`, and the skill-icon TEX corpus formats are
+known. Runtime archive extraction, texture decoding/cache, and GUI acceptance
+remain implementation work. No generic or guessed icon may stand in for the
+verified game icon.
 
 The current live save has a separately verified import blocker: the item loader
 does not classify `prefixunique` records, and removing those rows in memory
