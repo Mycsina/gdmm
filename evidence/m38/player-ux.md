@@ -74,6 +74,46 @@ interactive import-to-Results check against the configured Grim Dawn install.
 checks its exact size; this is scoped to the user-selected installed game data
 directory and was not changed in the shared archive reader.
 
+## M38 player-review blocker follow-up
+
+This follow-up supersedes the aggregation, main-skill, selector-shortcut,
+item-lock, owned-item-source, and confidence-copy bullets above:
+
+- The aggregation heading and all five choices describe survival across
+  encounters. The selected-encounter description states that other encounter
+  floors still apply, and the Results plot note says it shows the selected
+  encounter individually.
+- The import picker admits only invested, unlocked, active attack templates
+  with nonzero damage data in the loaded DBR record. Mastery bars, passive and
+  modifier nodes, toggles, buffs, pet summons, and other nonattack skills are
+  excluded. An active attack without verifiable DBR damage appears in a
+  separate unavailable group with a reason. Available choices are grouped by
+  mastery.
+- The selector editor has a visible `Browse selectors` button that opens the
+  complete grammar catalog. Ctrl+Space opens that list while the editor is
+  focused; the platform-specific Command shortcut copy was removed.
+- Required-item rows are validated before the Run control is enabled. An
+  incomplete row shows its inline reason and blocks Search until it is fixed or
+  removed.
+- Hypothetical item autocomplete uses the player-usable catalog. Owned mode
+  asynchronously collects the selected save, transfer, GDIA, and envelope
+  sources, then derives suggestions and match counts only from those rows.
+  Unreadable, unresolved, or empty selected sources show a validation state;
+  source reads stay on the worker thread. Owned lock counts preserve the
+  existing case-insensitive substring rule.
+- Unsupported-effect player copy resolves known records to localized skill or
+  item names and says that gdmm does not calculate the effect yet. Raw record
+  paths, mechanics, and reasons remain in Technical details.
+
+Focused follow-up coverage includes exact survival labels and descriptions,
+attack filtering and unavailable classification, complete selector-catalog
+availability, invalid-row Run gating, owned catalog substring counts and
+asynchronous source-error state, and localized confidence copy. See the
+follow-up commit's gate output for the passing test count: 50 GUI tests and 27
+application tests passed; Clippy, formatting, and diff checks passed with
+existing workspace warnings. No live character import/search or visual
+wide/narrow-window acceptance was performed.
+
 ## BGR24 sample update
 
 The review after the initial implementation commit located a real BGR24 icon
