@@ -73,3 +73,15 @@ interactive import-to-Results check against the configured Grim Dawn install.
 `ArcIndex::get` materializes a named local archive entry before the TEX decoder
 checks its exact size; this is scoped to the user-selected installed game data
 directory and was not changed in the shared archive reader.
+
+## BGR24 sample update
+
+The review after the initial implementation commit located a real BGR24 icon
+in the installed base `resources/UI.arc`:
+`skills/icons/class01/skillicon_blitz1_down.tex`. It is 3,212 bytes with a
+3,200-byte TEX payload. Its header matches the real BGRA32 sample: 32x32,
+DDSR header size 124, pixel-format size 32, RGB flag `0x40`, zero FourCC, and
+zero R/G/B/A masks. Its bit depth is 24. This supersedes the earlier statement
+that no raw BGR24 sample was available. The decoder now rejects nonzero channel
+masks, and the adversarial test covers that rejection. The installed archive
+was inspected read-only; no asset was copied into the repository.

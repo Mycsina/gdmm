@@ -2324,7 +2324,7 @@ impl Gui {
                     .by_path
                     .get(*path)
                     .and_then(|id| app.model().items.items.get(*id as usize))
-                    .is_some_and(|item| lock_name_matches(&item.name, &fragment))
+                    .is_some_and(|item| lock_name_matches(&item.name, fragment))
             })
             .count()
     }
@@ -3195,12 +3195,15 @@ fn decode_tex_v2_ddsr(data: &[u8]) -> Result<DecodedIcon, String> {
     if [width, height] != [WIDTH, HEIGHT] {
         return Err("unsupported skill icon dimensions".into());
     }
-    // Grim Dawn's audited skill textures mark RGB with zero channel masks;
-    // the game stores 24-bit pixels as BGR and 32-bit pixels as BGRA.
+    // Audited real 24-bit and 32-bit Grim Dawn icons both mark RGB with zero
+    // channel masks; their pixel bytes are BGR and BGRA, respectively.
     let pixel_format = TEX_HEADER + 76;
     if read_u32_le(data, pixel_format) != Some(32)
         || read_u32_le(data, pixel_format + 4) != Some(0x40)
         || read_u32_le(data, pixel_format + 8) != Some(0)
+        || [16, 20, 24, 28]
+            .into_iter()
+            .any(|offset| read_u32_le(data, pixel_format + offset) != Some(0))
     {
         return Err("unsupported or compressed DDSR pixel format".into());
     }
@@ -4840,6 +4843,11 @@ mod tests {
             {
                 let mut value = valid.clone();
                 value[92..96].copy_from_slice(&0x41u32.to_le_bytes());
+                value
+            },
+            {
+                let mut value = valid.clone();
+                value[104..108].copy_from_slice(&0x00ff0000u32.to_le_bytes());
                 value
             },
             {
