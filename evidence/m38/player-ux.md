@@ -160,3 +160,11 @@ Clippy passed with `cargo clippy -p gd-gui --no-deps -- -D warnings`; the
 all-targets strict check also passed with the existing test-only
 `field_reassign_with_default` lint allowed. `cargo fmt --all -- --check` and
 `git diff --check` passed. No live import/search or visual acceptance was run.
+
+## Results energy copy follow-up
+
+Results show `Can sustain this skill: Yes/No` prominently, then report energy
+cost in energy per second and recovery time in seconds. The UI does not expose
+the raw internal feasibility boolean. The focused copy test covers both
+feasibility labels and the units. `cargo test -p gd-gui` passed all 53 tests;
+formatting passed.

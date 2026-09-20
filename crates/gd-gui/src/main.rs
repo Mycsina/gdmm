@@ -3194,10 +3194,14 @@ impl Gui {
             });
         }
         let energy = &alternative.inspection.constraint.energy;
-        ui.label(format!(
-            "Energy recovery: {:.1}s · cost {:.1}/s · sustained feasible: {}",
-            energy.recovery_seconds, energy.sustained_cost_per_sec, energy.sustained_feasible
-        ));
+        let (sustain_status, energy_cost, recovery_time) = energy_player_copy(
+            energy.sustained_feasible,
+            energy.sustained_cost_per_sec,
+            energy.recovery_seconds,
+        );
+        ui.strong(sustain_status);
+        ui.label(energy_cost);
+        ui.label(recovery_time);
         ui.heading("Confidence");
         let confidence = &alternative.inspection.confidence;
         let (reliability, reason) = self.confidence_player_summary(confidence);
@@ -4123,6 +4127,21 @@ fn aggregation_description(index: usize) -> &'static str {
         3 => "Averages survival across the weakest 20% of weighted encounter results.",
         _ => "Scores survival in the selected encounter only.",
     }
+}
+
+fn energy_player_copy(
+    can_sustain: bool,
+    cost_per_second: f32,
+    recovery_seconds: f32,
+) -> (String, String, String) {
+    (
+        format!(
+            "Can sustain this skill: {}",
+            if can_sustain { "Yes" } else { "No" }
+        ),
+        format!("Energy cost: {cost_per_second:.1} energy per second"),
+        format!("Energy recovery time: {recovery_seconds:.1} seconds"),
+    )
 }
 
 fn inventory_source_identity(
@@ -5758,6 +5777,22 @@ mod tests {
         assert!(reason.contains("gdmm cannot calculate"));
         assert!(!reason.contains("chance to trigger"));
         assert!(!reason.contains("internal confidence reason"));
+    }
+
+    #[test]
+    fn results_energy_copy_uses_clear_player_labels_and_units() {
+        assert_eq!(
+            energy_player_copy(true, 2.5, 4.0),
+            (
+                "Can sustain this skill: Yes".into(),
+                "Energy cost: 2.5 energy per second".into(),
+                "Energy recovery time: 4.0 seconds".into(),
+            )
+        );
+        assert_eq!(
+            energy_player_copy(false, 3.0, 6.5).0,
+            "Can sustain this skill: No"
+        );
     }
 
     #[test]
