@@ -32,6 +32,19 @@ const PARTS: [MutablePart; 7] = [
     MutablePart::RelicBonus,
 ];
 
+const GLOBAL_PARTS: [MutablePart; 10] = [
+    MutablePart::Base,
+    MutablePart::Prefix,
+    MutablePart::Suffix,
+    MutablePart::Ascended,
+    MutablePart::Components,
+    MutablePart::Augments,
+    MutablePart::RelicBonus,
+    MutablePart::Attributes,
+    MutablePart::Devotions,
+    MutablePart::Skills,
+];
+
 const SCENARIOS: [&str; 6] = [
     "trash-aoe",
     "fast-small-hits",
@@ -290,16 +303,26 @@ struct OwnedCatalogKey {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct OwnedCatalogStamp(BTreeMap<String, String>);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum OwnedCatalogStatus {
     Unchecked,
     Loading(OwnedCatalogKey),
-    Ready(OwnedCatalogKey),
+    Checking(OwnedCatalogKey),
+    Ready(OwnedCatalogKey, OwnedCatalogStamp),
     Stale(OwnedCatalogKey, String),
 }
 
 struct OwnedCatalogTask {
     key: OwnedCatalogKey,
-    receiver: Receiver<Result<Vec<ItemSuggestion>>>,
+    receiver: Receiver<Result<(Vec<ItemSuggestion>, OwnedCatalogStamp)>>,
+}
+
+struct OwnedCatalogCheckTask {
+    key: OwnedCatalogKey,
+    expected: OwnedCatalogStamp,
+    receiver: Receiver<Result<OwnedCatalogStamp>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -410,6 +433,7 @@ struct Gui {
     owned_item_catalog: Vec<ItemSuggestion>,
     owned_catalog_status: OwnedCatalogStatus,
     owned_catalog_task: Option<OwnedCatalogTask>,
+    owned_catalog_check_task: Option<OwnedCatalogCheckTask>,
     owned_catalog_dirty: bool,
     skill_icons: BTreeMap<String, SkillIconState>,
     loaded_game_dir: Option<String>,
@@ -444,6 +468,8 @@ struct Gui {
     item_locks: Vec<ItemLockInput>,
     lock_editor_error: Option<String>,
     selector_suggestions_open: bool,
+    selector_filter: String,
+    start_after_owned_check: bool,
     budget_gear: String,
     budget_ascended: String,
     budget_skills: String,
@@ -504,6 +530,7 @@ impl Gui {
             owned_item_catalog: Vec::new(),
             owned_catalog_status: OwnedCatalogStatus::Unchecked,
             owned_catalog_task: None,
+            owned_catalog_check_task: None,
             owned_catalog_dirty: true,
             skill_icons: BTreeMap::new(),
             loaded_game_dir: None,
@@ -538,6 +565,8 @@ impl Gui {
             item_locks: Vec::new(),
             lock_editor_error: None,
             selector_suggestions_open: false,
+            selector_filter: String::new(),
+            start_after_owned_check: false,
             budget_gear: String::new(),
             budget_ascended: String::new(),
             budget_skills: String::new(),
@@ -1036,9 +1065,13 @@ impl Gui {
         }
         let current = self.current_owned_catalog_key();
         match &self.owned_catalog_status {
-            OwnedCatalogStatus::Ready(key) if key == &current => None,
+            OwnedCatalogStatus::Ready(key, _) if key == &current => None,
             OwnedCatalogStatus::Loading(key) if key == &current => Some(
                 "Checking the selected owned inventory sources. Wait for this check to finish."
+                    .into(),
+            ),
+            OwnedCatalogStatus::Checking(key) if key == &current => Some(
+                "Confirming the selected owned inventory is current. Wait for this check to finish."
                     .into(),
             ),
             OwnedCatalogStatus::Stale(key, reason) if key == &current => {
@@ -1053,10 +1086,10 @@ impl Gui {
             return;
         };
         match task.receiver.try_recv() {
-            Ok(Ok(items)) => {
+            Ok(Ok((items, stamp))) => {
                 if self.owned_sources && task.key == self.current_owned_catalog_key() {
                     self.owned_item_catalog = items;
-                    self.owned_catalog_status = OwnedCatalogStatus::Ready(task.key);
+                    self.owned_catalog_status = OwnedCatalogStatus::Ready(task.key, stamp);
                 }
             }
             Ok(Err(error)) => {
@@ -1078,22 +1111,102 @@ impl Gui {
         }
     }
 
+    fn poll_owned_catalog_check(&mut self) {
+        let Some(task) = self.owned_catalog_check_task.take() else {
+            return;
+        };
+        match task.receiver.try_recv() {
+            Ok(Ok(stamp)) if self.owned_sources && task.key == self.current_owned_catalog_key() => {
+                let unchanged = stamp == task.expected;
+                if unchanged {
+                    self.owned_catalog_status = OwnedCatalogStatus::Ready(task.key, stamp);
+                    if self.start_after_owned_check && self.page == Page::Search {
+                        self.start_after_owned_check = false;
+                        self.status = "Owned inventory is current. Starting the search…".into();
+                        self.start();
+                    } else {
+                        self.start_after_owned_check = false;
+                    }
+                } else {
+                    self.owned_catalog_status = OwnedCatalogStatus::Stale(
+                        task.key,
+                        "The selected inventory changed. Refreshing suggestions and rechecking item locks.".into(),
+                    );
+                    self.owned_catalog_dirty = true;
+                    self.start_after_owned_check = false;
+                }
+            }
+            Ok(Ok(_)) => self.start_after_owned_check = false,
+            Ok(Err(error)) => {
+                if self.owned_sources && task.key == self.current_owned_catalog_key() {
+                    self.owned_catalog_status = OwnedCatalogStatus::Stale(
+                        task.key,
+                        format!("could not confirm source freshness: {error:#}"),
+                    );
+                }
+                self.start_after_owned_check = false;
+            }
+            Err(TryRecvError::Empty) => self.owned_catalog_check_task = Some(task),
+            Err(TryRecvError::Disconnected) => {
+                if self.owned_sources && task.key == self.current_owned_catalog_key() {
+                    self.owned_catalog_status = OwnedCatalogStatus::Stale(
+                        task.key,
+                        "The source freshness check stopped before returning a result.".into(),
+                    );
+                }
+                self.start_after_owned_check = false;
+            }
+        }
+    }
+
+    fn check_owned_catalog_then_start(&mut self) {
+        let key = self.current_owned_catalog_key();
+        let OwnedCatalogStatus::Ready(catalog_key, expected) = &self.owned_catalog_status else {
+            return;
+        };
+        if catalog_key != &key || self.owned_catalog_check_task.is_some() {
+            return;
+        }
+        let expected = expected.clone();
+        let worker_key = key.clone();
+        let (sender, receiver) = mpsc::channel();
+        self.owned_catalog_status = OwnedCatalogStatus::Checking(key.clone());
+        self.owned_catalog_check_task = Some(OwnedCatalogCheckTask {
+            key,
+            expected,
+            receiver,
+        });
+        self.start_after_owned_check = true;
+        self.status = "Confirming the selected owned inventory before searching…".into();
+        std::thread::spawn(move || {
+            let _ = sender.send(owned_catalog_stamp(&worker_key));
+        });
+    }
+
     fn sync_owned_catalog(&mut self) {
         if !self.owned_sources {
             self.owned_item_catalog.clear();
             self.owned_catalog_task = None;
+            self.owned_catalog_check_task = None;
             self.owned_catalog_status = OwnedCatalogStatus::Unchecked;
             self.owned_catalog_dirty = true;
+            self.start_after_owned_check = false;
             return;
         }
         if self.page != Page::Search {
             self.owned_catalog_dirty = true;
             return;
         }
+        if self.owned_catalog_task.is_some() {
+            return;
+        }
+        if self.owned_catalog_check_task.is_some() {
+            return;
+        }
         let key = self.current_owned_catalog_key();
         if !self.owned_catalog_dirty
             && matches!(&self.owned_catalog_status,
-                OwnedCatalogStatus::Loading(current) | OwnedCatalogStatus::Ready(current) | OwnedCatalogStatus::Stale(current, _) if current == &key
+                OwnedCatalogStatus::Loading(current) | OwnedCatalogStatus::Checking(current) | OwnedCatalogStatus::Ready(current, _) | OwnedCatalogStatus::Stale(current, _) if current == &key
             )
         {
             return;
@@ -1264,8 +1377,10 @@ impl Gui {
         self.item_catalog.clear();
         self.owned_item_catalog.clear();
         self.owned_catalog_task = None;
+        self.owned_catalog_check_task = None;
         self.owned_catalog_status = OwnedCatalogStatus::Unchecked;
         self.owned_catalog_dirty = true;
+        self.start_after_owned_check = false;
         self.skill_icons.clear();
         self.loaded_game_dir = None;
         self.invalidate_context();
@@ -1802,7 +1917,7 @@ impl Gui {
                 )
             };
             self.error = Some(format!(
-                "gdmm stopped before making recommendations because it could not model part of this character reliably.\n{affected}"
+                "gdmm could not calculate part of this character's effects, so it did not make recommendations.\n{affected}\nTry a different character/build or wait for support for the listed effect."
             ));
             self.technical_error = Some(
                 effects
@@ -1839,14 +1954,12 @@ impl Gui {
             .iter()
             .flat_map(|tree| &tree.skills)
             .find(|skill| skill.path == record_path)
-        {
-            if let Some(name) = skill
+            && let Some(name) = skill
                 .name_tag
                 .as_deref()
                 .and_then(|tag| model.store.display_name(tag))
-            {
-                return Some(name.to_string());
-            }
+        {
+            return Some(name.to_string());
         }
         if let Some(item) = model
             .items
@@ -1878,6 +1991,43 @@ impl Gui {
                         })
                     })
             })
+    }
+
+    fn confidence_player_summary(
+        &self,
+        report: &gd_evaluator::confidence::ConfidenceReport,
+    ) -> (&'static str, String) {
+        use gd_evaluator::confidence::Confidence;
+
+        let confidence = report.absolute();
+        let label = match confidence {
+            Confidence::Unsupported => "Unable to verify",
+            Confidence::Approximate => "Approximate",
+            Confidence::CaptureValidated | Confidence::RuleValidated | Confidence::Modeled => {
+                "Supported"
+            }
+        };
+        let reason = match confidence {
+            Confidence::Unsupported | Confidence::Approximate => report
+                .components()
+                .iter()
+                .find(|component| component.confidence == confidence)
+                .and_then(|component| self.localized_effect_name(&component.record))
+                .map(|name| match confidence {
+                    Confidence::Unsupported => format!(
+                        "gdmm cannot calculate part of {name}'s effect yet, so this result may be incomplete."
+                    ),
+                    _ => format!(
+                        "gdmm estimates part of {name}'s effect, so this result may differ from the game."
+                    ),
+                })
+                .unwrap_or_else(|| match confidence {
+                    Confidence::Unsupported => "gdmm cannot calculate part of this build's effects yet, so this result may be incomplete.".into(),
+                    _ => "gdmm estimates part of this build's effects, so this result may differ from the game.".into(),
+                }),
+            _ => "No approximate or uncalculated effect was found for this result.".into(),
+        };
+        (label, reason)
     }
 
     fn draw_navigation(&mut self, ui: &mut egui::Ui) {
@@ -2207,7 +2357,9 @@ impl Gui {
             ui.set_width(ui.available_width());
             ui.heading("Encounter");
             self.ensure_scenario();
-            ui.label("Selected encounter");
+            ui.label("Selected encounter").on_hover_text(
+                "This encounter provides the survival score. The optional minimum applies only to this encounter.",
+            );
             egui::ComboBox::from_id_salt("encounter")
                 .selected_text(pretty_scenario(&self.encounter))
                 .show_ui(ui, |ui| {
@@ -2411,14 +2563,8 @@ impl Gui {
                 }
             }
             let current_token = self.selector_text.rsplit(',').next().unwrap_or_default().trim();
-            if (response.has_focus() && !current_token.is_empty())
-                || self.selector_suggestions_open
-            {
-                let suggestions = if self.selector_suggestions_open {
-                    selector_catalog()
-                } else {
-                    selector_suggestions(current_token, 8)
-                };
+            if response.has_focus() && !current_token.is_empty() {
+                let suggestions = selector_suggestions(current_token, 8);
                 if !suggestions.is_empty() {
                     ui.label("Suggestions");
                     for suggestion in suggestions {
@@ -2457,6 +2603,9 @@ impl Gui {
             }
             self.draw_item_locks(ui);
         });
+        if self.selector_suggestions_open {
+            self.draw_selector_browser(ui.ctx());
+        }
         egui::CollapsingHeader::new("Change limits").show(ui, |ui| {
             ui.small("Leave a maximum blank for no limit.");
             egui::Grid::new("change_budgets")
@@ -2499,6 +2648,53 @@ impl Gui {
         });
     }
 
+    fn draw_selector_browser(&mut self, ctx: &egui::Context) {
+        let mut open = self.selector_suggestions_open;
+        let mut selected = None;
+        egui::Window::new("Browse allowed-change selectors")
+            .id(egui::Id::new("selector_browser"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size(egui::vec2(560.0, 380.0))
+            .show(ctx, |ui| {
+                ui.label("Filter by selector or description");
+                ui.text_edit_singleline(&mut self.selector_filter);
+                let query = self.selector_filter.trim().to_ascii_lowercase();
+                let choices = selector_catalog()
+                    .into_iter()
+                    .filter(|choice| {
+                        query.is_empty()
+                            || choice.value.to_ascii_lowercase().contains(&query)
+                            || choice.description.to_ascii_lowercase().contains(&query)
+                    })
+                    .collect::<Vec<_>>();
+                let has_choices = !choices.is_empty();
+                egui::ScrollArea::vertical()
+                    .max_height(280.0)
+                    .show(ui, |ui| {
+                        for choice in choices {
+                            ui.horizontal(|ui| {
+                                if ui.button(&choice.value).clicked() {
+                                    selected = Some(choice.value.clone());
+                                }
+                                ui.label(&choice.description);
+                            });
+                        }
+                        if !has_choices {
+                            ui.label("No matching selectors.");
+                        }
+                    });
+            });
+        self.selector_suggestions_open = open;
+        if let Some(value) = selected {
+            self.selector_text = replace_current_selector(&self.selector_text, &value);
+            self.selector_suggestions_open = false;
+            self.selector_filter.clear();
+            self.apply_selector_text();
+        }
+    }
+
     fn draw_item_locks(&mut self, ui: &mut egui::Ui) {
         ui.separator();
         ui.label("Keep specific equipment items equipped");
@@ -2510,6 +2706,17 @@ impl Gui {
         } else {
             self.item_catalog.clone()
         };
+        if self.owned_sources {
+            let refreshing =
+                self.owned_catalog_task.is_some() || self.owned_catalog_check_task.is_some();
+            if ui
+                .add_enabled(!refreshing, egui::Button::new("Refresh owned inventory"))
+                .clicked()
+            {
+                self.owned_catalog_dirty = true;
+                self.status = "Refreshing the selected owned inventory…".into();
+            }
+        }
         if let Some(error) = self.owned_catalog_error() {
             ui.colored_label(egui::Color32::LIGHT_RED, error);
         }
@@ -2677,7 +2884,11 @@ impl Gui {
                 )
                 .clicked()
             {
-                self.start();
+                if self.owned_sources {
+                    self.check_owned_catalog_then_start();
+                } else {
+                    self.start();
+                }
             }
             if self.scope.canonical().is_none() {
                 ui.colored_label(egui::Color32::YELLOW, "Select at least one allowed change.");
@@ -2988,19 +3199,15 @@ impl Gui {
             energy.recovery_seconds, energy.sustained_cost_per_sec, energy.sustained_feasible
         ));
         ui.heading("Confidence");
-        let confidence = alternative.inspection.confidence.relative();
-        let confidence_color = if confidence.is_blocking() {
-            egui::Color32::LIGHT_RED
-        } else if confidence.is_flagged() {
-            egui::Color32::YELLOW
-        } else {
-            egui::Color32::LIGHT_GREEN
+        let confidence = &alternative.inspection.confidence;
+        let (reliability, reason) = self.confidence_player_summary(confidence);
+        let reliability_color = match confidence.absolute() {
+            gd_evaluator::confidence::Confidence::Unsupported => egui::Color32::LIGHT_RED,
+            gd_evaluator::confidence::Confidence::Approximate => egui::Color32::YELLOW,
+            _ => egui::Color32::LIGHT_GREEN,
         };
-        ui.colored_label(
-            confidence_color,
-            format!("Baseline-relative: {}", confidence.label()),
-        );
-        ui.label(alternative.inspection.confidence.render());
+        ui.colored_label(reliability_color, reliability);
+        ui.label(reason);
         egui::CollapsingHeader::new("All encounter scenarios").show(ui, |ui| {
             egui::Grid::new("scenario_details")
                 .striped(true)
@@ -3028,6 +3235,12 @@ impl Gui {
                 "Identity {:016x}; build {:016x}",
                 alternative.identity_hash, alternative.inspection.canonical_build_hash
             ));
+            ui.label(format!(
+                "Confidence: absolute {} / baseline-relative {}",
+                confidence.absolute().label(),
+                confidence.relative().label()
+            ));
+            ui.monospace(confidence.render());
             ui.monospace(
                 serde_json::to_string_pretty(&alternative.inspection.provenance)
                     .unwrap_or_default(),
@@ -3283,7 +3496,8 @@ fn player_item_catalog(model: &gd_app::LoadedModel) -> Vec<ItemSuggestion> {
 fn owned_item_catalog(
     model: &gd_app::LoadedModel,
     key: &OwnedCatalogKey,
-) -> Result<Vec<ItemSuggestion>> {
+) -> Result<(Vec<ItemSuggestion>, OwnedCatalogStamp)> {
+    let initial_stamp = owned_catalog_stamp(key)?;
     let player = (!key.player_path.is_empty()).then(|| PathBuf::from(&key.player_path));
     let transfers = (!key.transfer_path.is_empty())
         .then(|| PathBuf::from(&key.transfer_path))
@@ -3364,7 +3578,29 @@ fn owned_item_catalog(
     if items.is_empty() {
         bail!("selected inventory sources contain no player-usable base items");
     }
-    Ok(items)
+    let final_stamp = owned_catalog_stamp(key)?;
+    if initial_stamp != final_stamp {
+        bail!("selected inventory sources changed while their suggestions were being refreshed");
+    }
+    Ok((items, final_stamp))
+}
+
+fn owned_catalog_stamp(key: &OwnedCatalogKey) -> Result<OwnedCatalogStamp> {
+    let mut files = BTreeMap::new();
+    for path in [
+        key.player_path.as_str(),
+        key.transfer_path.as_str(),
+        key.gdia_path.as_str(),
+        key.envelope_path.as_str(),
+    ]
+    .into_iter()
+    .filter(|path| !path.is_empty())
+    {
+        let bytes =
+            std::fs::read(path).with_context(|| format!("reading inventory source {path}"))?;
+        files.insert(path.to_string(), gd_data::provenance::sha256_hex(&bytes));
+    }
+    Ok(OwnedCatalogStamp(files))
 }
 
 fn lock_name_matches(item_name: &str, fragment: &str) -> bool {
@@ -3385,6 +3621,7 @@ impl eframe::App for Gui {
         self.poll_operation();
         self.poll_source_check();
         self.poll_owned_catalog();
+        self.poll_owned_catalog_check();
         self.refresh_import_staleness();
         egui::TopBottomPanel::top("navigation").show(ctx, |ui| {
             ui.add_space(6.0);
@@ -3429,6 +3666,7 @@ impl eframe::App for Gui {
             || self.background.is_some()
             || self.source_check.is_some()
             || self.owned_catalog_task.is_some()
+            || self.owned_catalog_check_task.is_some()
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
@@ -3725,11 +3963,17 @@ fn selector_catalog() -> Vec<SelectorSuggestion> {
         let value = subsystem.name().to_string();
         if parse_only_selectors(&value).is_ok() {
             options.push(SelectorSuggestion {
-                value: value.clone(),
-                description: format!(
-                    "Allow changes across the {} part of the build.",
-                    subsystem_description(subsystem)
-                ),
+                value,
+                description: subsystem_description(subsystem).to_string(),
+            });
+        }
+    }
+    for part in GLOBAL_PARTS {
+        let value = part.name().to_string();
+        if parse_only_selectors(&value).is_ok() {
+            options.push(SelectorSuggestion {
+                value,
+                description: part_description(part).to_string(),
             });
         }
     }
@@ -3742,11 +3986,7 @@ fn selector_catalog() -> Vec<SelectorSuggestion> {
             if parse_only_selectors(&value).is_ok() {
                 options.push(SelectorSuggestion {
                     value,
-                    description: format!(
-                        "Allow changes to {} on {} items.",
-                        pretty_part(part),
-                        pretty_slot(slot.name())
-                    ),
+                    description: part_slot_description(part, *slot),
                 });
             }
         }
@@ -3756,10 +3996,7 @@ fn selector_catalog() -> Vec<SelectorSuggestion> {
         if parse_only_selectors(&value).is_ok() {
             options.push(SelectorSuggestion {
                 value,
-                description: format!(
-                    "Allow changes to equipment in the {} slot.",
-                    pretty_slot(slot.name())
-                ),
+                description: slot_selector_description(*slot).to_string(),
             });
         }
     }
@@ -3804,13 +4041,63 @@ fn replace_current_selector(text: &str, value: &str) -> String {
 
 fn subsystem_description(subsystem: Subsystem) -> &'static str {
     match subsystem {
-        Subsystem::Skills => "skill points",
-        Subsystem::Devotions => "Devotions",
-        Subsystem::Attributes => "attribute points",
-        Subsystem::Components => "components",
-        Subsystem::Augments => "augments",
-        Subsystem::Ascended => "Ascended bonuses",
-        Subsystem::Gear => "equipment",
+        Subsystem::Skills => "Changes skill points.",
+        Subsystem::Devotions => "Changes Devotion stars and constellations.",
+        Subsystem::Attributes => "Changes attribute points.",
+        Subsystem::Components => "Changes socketed components across equipment slots.",
+        Subsystem::Augments => "Changes socketed augments across equipment slots.",
+        Subsystem::Ascended => "Changes Ascended bonuses across equipment slots.",
+        Subsystem::Gear => {
+            "Changes base items, prefixes, and suffixes across equipment slots, plus the completion bonus on Relics; excludes Ascended bonuses, components, and augments."
+        }
+    }
+}
+
+fn part_description(part: MutablePart) -> &'static str {
+    match part {
+        MutablePart::Base => "Changes base items across all equipment slots.",
+        MutablePart::Prefix => "Changes prefixes across all equipment slots.",
+        MutablePart::Suffix => "Changes suffixes across all equipment slots.",
+        MutablePart::Ascended => "Changes Ascended bonuses across all equipment slots.",
+        MutablePart::Components => "Changes socketed components across equipment slots.",
+        MutablePart::Augments => "Changes socketed augments across equipment slots.",
+        MutablePart::RelicBonus => "Changes the optional completion bonus on Relics only.",
+        MutablePart::Attributes => "Changes attribute points.",
+        MutablePart::Devotions => "Changes Devotion stars and constellations.",
+        MutablePart::Skills => "Changes skill points.",
+    }
+}
+
+fn part_slot_description(part: MutablePart, slot: gd_model::items::Slot) -> String {
+    if part == MutablePart::RelicBonus {
+        return "Changes the optional completion bonus on Relics only.".into();
+    }
+    let layer = match part {
+        MutablePart::Base => "base item",
+        MutablePart::Prefix => "prefix",
+        MutablePart::Suffix => "suffix",
+        MutablePart::Ascended => "Ascended bonus",
+        MutablePart::Components => "socketed component",
+        MutablePart::Augments => "socketed augment",
+        MutablePart::RelicBonus
+        | MutablePart::Attributes
+        | MutablePart::Devotions
+        | MutablePart::Skills => unreachable!(),
+    };
+    format!(
+        "Changes the {layer} in the {} slot only.",
+        pretty_slot(slot.name())
+    )
+}
+
+fn slot_selector_description(slot: gd_model::items::Slot) -> String {
+    if slot == gd_model::items::Slot::Relic {
+        "Changes the Relic base, prefix, suffix, Ascended bonus, and relic bonus; excludes components and augments.".into()
+    } else {
+        format!(
+            "Changes the base item, prefix, suffix, and Ascended bonus in the {} slot; excludes components and augments.",
+            pretty_slot(slot.name())
+        )
     }
 }
 
@@ -3834,9 +4121,7 @@ fn aggregation_description(index: usize) -> &'static str {
             "Uses a geometric average of survival across encounters, which penalizes a very low result."
         }
         3 => "Averages survival across the weakest 20% of weighted encounter results.",
-        _ => {
-            "Scores survival in the selected encounter, subject to any minimum survival floor on other encounters."
-        }
+        _ => "Scores survival in the selected encounter only.",
     }
 }
 
@@ -5341,6 +5626,40 @@ mod tests {
         let options = selector_catalog();
         assert!(options.iter().any(|item| item.value == "base:Head"));
         assert!(options.iter().any(|item| item.value == "relic-bonus:Relic"));
+        for selector in [
+            "skills",
+            "devotions",
+            "attributes",
+            "components",
+            "augments",
+            "ascended",
+            "gear",
+            "base",
+            "prefix",
+            "suffix",
+            "relic-bonus",
+        ] {
+            assert!(
+                options.iter().any(|item| item.value == selector),
+                "missing {selector}"
+            );
+        }
+        for slot in SLOTS {
+            assert!(
+                options.iter().any(|item| item.value == slot.name()),
+                "missing slot selector {}",
+                slot.name()
+            );
+            for part in PARTS {
+                let selector = format!("{}:{}", part.name(), slot.name());
+                if parse_only_selectors(&selector).is_ok() {
+                    assert!(
+                        options.iter().any(|item| item.value == selector),
+                        "missing {selector}"
+                    );
+                }
+            }
+        }
         assert!(options.iter().all(|item| {
             !item.description.is_empty() && parse_only_selectors(&item.value).is_ok()
         }));
@@ -5354,6 +5673,28 @@ mod tests {
             "skills, components:Ring 1"
         );
         assert!(selector_catalog().len() > selector_suggestions("", 8).len());
+        let gear = options.iter().find(|item| item.value == "gear").unwrap();
+        for layer in [
+            "base items",
+            "prefixes",
+            "suffixes",
+            "completion bonus on Relics",
+        ] {
+            assert!(gear.description.contains(layer));
+        }
+        for excluded in ["Ascended bonuses", "components", "augments"] {
+            assert!(gear.description.contains(excluded));
+        }
+        let head = options.iter().find(|item| item.value == "Head").unwrap();
+        for layer in ["base item", "prefix", "suffix", "Ascended bonus"] {
+            assert!(head.description.contains(layer));
+        }
+        assert!(
+            head.description
+                .contains("excludes components and augments")
+        );
+        assert!(aggregation_description(4).contains("selected encounter only"));
+        assert!(slot_selector_description(gd_model::items::Slot::Relic).contains("relic bonus"));
     }
 
     #[test]
@@ -5391,15 +5732,32 @@ mod tests {
         ));
 
         let player_copy = gui.error.as_deref().unwrap();
-        assert!(player_copy.contains("could not model part of this character reliably"));
+        assert!(player_copy.contains("could not calculate part of this character's effects"));
         assert!(player_copy.contains("Grenado"));
         assert!(player_copy.contains("gdmm does not calculate this effect yet"));
+        assert!(player_copy.contains("Try a different character/build"));
         assert!(!player_copy.contains("chance to trigger weapon damage proc"));
-        assert!(!player_copy.contains("baseline headline confidence is unsupported"));
+        assert!(!player_copy.contains("headline"));
         let technical = gui.technical_error.as_deref().unwrap();
         assert!(technical.contains("records/skills/playerclass02/grenado1.dbr"));
         assert!(technical.contains("chance to trigger weapon damage proc"));
         assert!(technical.contains("not included in evaluated damage"));
+
+        let report = gd_evaluator::confidence::ConfidenceReport::new(vec![
+            gd_evaluator::confidence::ComponentConfidence::new(
+                "records/skills/playerclass02/grenado1.dbr",
+                "chance to trigger weapon damage proc",
+                gd_evaluator::confidence::Relevance::Headline,
+                gd_evaluator::confidence::Confidence::Unsupported,
+                "internal confidence reason",
+            ),
+        ]);
+        let (label, reason) = gui.confidence_player_summary(&report);
+        assert_eq!(label, "Unable to verify");
+        assert!(reason.contains("Grenado"));
+        assert!(reason.contains("gdmm cannot calculate"));
+        assert!(!reason.contains("chance to trigger"));
+        assert!(!reason.contains("internal confidence reason"));
     }
 
     #[test]
@@ -5584,5 +5942,66 @@ mod tests {
             gui.owned_catalog_error()
                 .is_some_and(|reason| reason.contains("unavailable"))
         );
+    }
+
+    #[test]
+    fn owned_source_stamp_detects_same_path_content_changes() {
+        let (path, _cleanup) = temp_save_path();
+        std::fs::write(&path, b"first inventory").unwrap();
+        let key = OwnedCatalogKey {
+            game_dir: String::new(),
+            player_path: path.display().to_string(),
+            transfer_path: String::new(),
+            gdia_path: String::new(),
+            envelope_path: String::new(),
+        };
+        let first = owned_catalog_stamp(&key).unwrap();
+        assert_eq!(first, owned_catalog_stamp(&key).unwrap());
+        std::fs::write(&path, b"other inventory").unwrap();
+        assert_ne!(first, owned_catalog_stamp(&key).unwrap());
+    }
+
+    #[test]
+    fn unchanged_owned_source_check_keeps_catalog_without_reloading_it() {
+        let (path, _cleanup) = temp_save_path();
+        std::fs::write(&path, b"inventory").unwrap();
+        let mut gui = fixture_gui();
+        gui.owned_sources = true;
+        gui.page = Page::Search;
+        gui.owned_catalog_dirty = false;
+        gui.owned_item_catalog = vec![ItemSuggestion {
+            path: "records/items/gear/kept.dbr".into(),
+            name: "Kept item".into(),
+            slot: "Ring".into(),
+            level: 1,
+            owned_count: Some(1),
+        }];
+        let key = OwnedCatalogKey {
+            game_dir: gui.game_dir.clone(),
+            player_path: path.display().to_string(),
+            transfer_path: String::new(),
+            gdia_path: String::new(),
+            envelope_path: String::new(),
+        };
+        gui.save_path = key.player_path.clone();
+        let stamp = owned_catalog_stamp(&key).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        sender.send(Ok(stamp.clone())).unwrap();
+        gui.owned_catalog_status = OwnedCatalogStatus::Checking(key.clone());
+        gui.owned_catalog_check_task = Some(OwnedCatalogCheckTask {
+            key: key.clone(),
+            expected: stamp.clone(),
+            receiver,
+        });
+
+        gui.poll_owned_catalog_check();
+
+        assert_eq!(
+            gui.owned_catalog_status,
+            OwnedCatalogStatus::Ready(key, stamp)
+        );
+        assert_eq!(gui.owned_item_catalog[0].name, "Kept item");
+        assert!(gui.owned_catalog_task.is_none());
+        assert!(!gui.owned_catalog_dirty);
     }
 }

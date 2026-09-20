@@ -125,3 +125,38 @@ zero R/G/B/A masks. Its bit depth is 24. This supersedes the earlier statement
 that no raw BGR24 sample was available. The decoder now rejects nonzero channel
 masks, and the adversarial test covers that rejection. The installed archive
 was inspected read-only; no asset was copied into the repository.
+
+## Final player-review follow-up
+
+This follow-up supersedes the prior confidence-presentation, selector-browser,
+selected-encounter scoring/tooltip, and owned-catalog freshness descriptions
+above:
+
+- Results now show one plain reliability label (`Supported`, `Approximate`, or
+  `Unable to verify`) with a short player-facing reason. Raw absolute/relative
+  labels, capture classifications, mechanics, record paths, relevance, and
+  internal reasons appear only under `Technical details`. Unsupported baseline
+  effects retain localized names, state that gdmm cannot calculate the effect
+  yet, and suggest trying another character/build or waiting for support.
+- `Browse selectors` opens a bounded, searchable palette with its own filter
+  and scroll area. Entries are generated from the shared subsystem/part/slot
+  enums and accepted only when the shared parser accepts them. Descriptions
+  identify changed layers: `gear` covers base items, prefixes, suffixes, and
+  the completion bonus on Relics while excluding Ascended bonuses, components, and augments;
+  bare slots follow the parser's base/prefix/suffix/Ascended behavior, with the
+  relic bonus added only for Relic.
+- The selected-encounter tooltip says that the selected encounter supplies the
+  survival score and that its optional minimum applies only to that encounter.
+- Owned catalog refresh records SHA-256 content stamps for the selected source
+  files. Search entry and the visible refresh action perform collection on a
+  worker. Before an owned search, a worker rechecks source hashes: unchanged
+  sources proceed without recollecting inventory; changed sources refresh the
+  suggestions and revalidate locks before the Run button is available again.
+  Source read failures remain visible validation errors.
+- The GUI's collapsible nested `if let` was replaced with a let-chain.
+
+Verification: `cargo test -p gd-gui` passed all 52 GUI tests. Strict package
+Clippy passed with `cargo clippy -p gd-gui --no-deps -- -D warnings`; the
+all-targets strict check also passed with the existing test-only
+`field_reassign_with_default` lint allowed. `cargo fmt --all -- --check` and
+`git diff --check` passed. No live import/search or visual acceptance was run.
