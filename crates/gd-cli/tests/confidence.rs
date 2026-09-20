@@ -132,11 +132,10 @@ fn owner_build_flags_every_unsupported_grant_live_data() {
     }
 }
 
-/// Rotation mode schedules the modeled trigger streams (attack/crit
-/// bound on the ledger; when-hit procs on the documented encounter
-/// assumptions as approximate components), so only the genuinely
-/// unmodelable grants (the WPS attacks under a non-WPS main) stay in the
-/// unsupported list.
+/// Rotation mode schedules trigger streams, and the practical filler plan
+/// distinguishes an executed zero from a missing WPS outcome. Positive
+/// filler swings remain approximate; a missing plan or row remains
+/// unsupported.
 #[test]
 fn rotation_explain_keeps_evaluated_procs_out_of_the_flagged_list_live_data() {
     let Some(game_dir) = game_dir() else {
@@ -146,16 +145,37 @@ fn rotation_explain_keeps_evaluated_procs_out_of_the_flagged_list_live_data() {
     let (ok, stdout) = explain(&game_dir, &acceptance_spec(), true);
     assert!(ok, "explain --rotation failed:\n{stdout}");
     let confidence_section = &stdout[stdout.find("== confidence ==").unwrap()..];
-    // The three weapon-pool attacks have no modeled stream in any mode.
+    let (build_ok, build_stdout) = build(&game_dir, &acceptance_spec(), true);
+    assert!(build_ok, "build --rotation failed:\n{build_stdout}");
+    let granted = &build_stdout[build_stdout.find("== granted skills ==").unwrap()..];
     for record in [
         "records/skills/itemskills/legendary/item_barrelsmithcrossfire.dbr",
         "records/skills/itemskills/legendary/item_barrelsmithsalvo.dbr",
         "records/skills/itemskills/legendary/item_duelist.dbr",
     ] {
-        assert!(
-            confidence_section.contains(record),
-            "unsupported grant {record} must surface in rotation mode:\n{confidence_section}"
-        );
+        let state = granted
+            .lines()
+            .skip_while(|line| !line.contains(record))
+            .take(4)
+            .find(|line| line.contains("state:"))
+            .unwrap_or_else(|| panic!("{record} has no grant state:\n{granted}"));
+        if state.contains("evaluated: trigger-stream DPS 0.0") {
+            assert!(
+                !confidence_section.contains(record),
+                "a known-zero grant is not flagged unsupported:\n{confidence_section}"
+            );
+        } else if state.contains("approximate: trigger-stream DPS") {
+            assert!(state.contains("cadence assumption"), "{state}");
+            let confidence = confidence_section
+                .lines()
+                .find(|line| line.contains(record))
+                .unwrap_or_else(|| {
+                    panic!("positive filler WPS must surface as approximate:\n{confidence_section}")
+                });
+            assert!(confidence.contains("cadence assumption"), "{confidence}");
+        } else {
+            panic!("unexpected WPS grant state in practical rotation: {state}");
+        }
     }
     for record in EVALUATED_PROCS {
         assert!(

@@ -298,10 +298,9 @@ pub struct ProcStreamOutcomes {
     /// Granted-skill record path -> the documented rate assumption behind
     /// its number (present = APPROXIMATE, absent + DPS present = Modeled).
     pub approximations: HashMap<String, String>,
-    /// The default-attack filler stream: present
-    /// when the evaluation scheduled idle-window weapon attacks whose
-    /// swings roll the weapon-pool chances. `None` on paths without a
-    /// timeline (static mode) or when the filler is disabled.
+    /// The default-attack filler stream: present when a valid rotation
+    /// filler plan and simulator stream exist, including a stream with zero
+    /// executed swings. `None` on static paths or when no plan exists.
     pub filler: Option<FillerStreamOutcomes>,
 }
 

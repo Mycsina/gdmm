@@ -1660,6 +1660,31 @@ mod tests {
     }
 
     #[test]
+    fn evaluator_semantics_change_rejects_v11_local_checkpoint() {
+        let path = checkpoint_path("v11-semantics");
+        let v11 = gd_evaluator::hashes::combine(
+            gd_evaluator::hashes::hash_str(
+                0x51E7_3A44_7E2C_1D39,
+                "gd-evaluator-semantics-2026-09-09-v11",
+            ),
+            0,
+        );
+        let v12 = gd_evaluator::hashes::semantics_identity_hash(0);
+        assert_ne!(v11, v12, "v12 must not reuse v11 evaluator identities");
+        let identity = |semantic| {
+            serde_json::json!({
+                "assumptions": {
+                    "provenance": {"evaluator_semantic_identity": semantic}
+                }
+            })
+        };
+        write_atomic(&path, &empty_local(identity(v11), "LocalCompleted")).unwrap();
+        let error = load_local(&path, &identity(v12)).unwrap_err();
+        assert!(error.to_string().contains("CheckpointIdentityMismatch"));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn incomplete_local_checkpoint_is_not_reused() {
         let path = checkpoint_path("incomplete");
         let identity = serde_json::json!({"seed": 17});

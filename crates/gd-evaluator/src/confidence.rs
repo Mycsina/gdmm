@@ -869,7 +869,7 @@ fn build_confidence_components_prepared(
     // surface per grant as Approximate so no rate assumption upgrades
     // itself to modeled; evaluated grants aggregate by class.
     let mut evaluated_procs = 0usize;
-    let mut evaluated_others = 0usize;
+    let mut evaluated_grants = 0usize;
     let mut evaluated_headline = false;
     let resolved = ev.resolved_grants(build);
     for report in &result.grants {
@@ -905,7 +905,7 @@ fn build_confidence_components_prepared(
                 }
                 match class {
                     Some(gd_model::procs::GrantClass::AutoProc) => evaluated_procs += 1,
-                    _ => evaluated_others += 1,
+                    _ => evaluated_grants += 1,
                 }
             }
         }
@@ -924,23 +924,23 @@ fn build_confidence_components_prepared(
              trigger rates.",
         ));
     }
-    if evaluated_others > 0 {
+    if evaluated_grants > 0 {
         components.push(ComponentConfidence::new(
             "granted skills",
-            "evaluated toggles, pressables, passives",
+            "evaluated non-proc grants",
             if evaluated_headline {
                 Relevance::Headline
             } else {
                 Relevance::Supporting
             },
             Confidence::RuleValidated,
-            "Folded or scheduled like the native equivalent.",
+            "Folded or scheduled through the native-equivalent or explicit filler-stream path.",
         ));
     }
 
-    // Default-attack filler stream. The WPS
-    // grants riding it already surface per grant as Approximate above; the
-    // filler's own DPS term (the basic-attack share plus any allocated
+    // Default-attack filler stream. Positive-cadence WPS grants riding it
+    // surface per grant as Approximate above; a known-zero grant is Evaluated.
+    // The filler's own DPS term (the basic-attack share plus any allocated
     // tree-WPS share) gets an explicit component so a candidate that gains
     // DPS from idle-window weapon attacks cannot rank as fully validated.
     if let Some(rotation) = &result.rotation

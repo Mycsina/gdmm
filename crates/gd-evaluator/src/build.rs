@@ -1250,24 +1250,23 @@ impl<'a> Evaluator<'a> {
     }
 
     /// The precise reason a weapon-pool grant is not credited on this
-    /// path. `rotation` distinguishes the timeline
-    /// modes; `filler_ran` marks a rotation evaluation that scheduled no
-    /// filler (disabled or no idle windows) yet still cannot credit the
-    /// grant — e.g. its record resolved without an authored pool chance.
-    pub fn wps_unsupported_reason(rotation: bool, filler_ran: bool) -> String {
+    /// path. `rotation` distinguishes the timeline modes;
+    /// `filler_stream_present` distinguishes a completed filler stream whose
+    /// plan lacks this grant from a rotation with no available filler stream.
+    pub fn wps_unsupported_reason(rotation: bool, filler_stream_present: bool) -> String {
         if !rotation {
             "fires on default weapon attacks; static evaluation has no \
              timeline, so there is no default-attack filler stream on \
              this path; rotation mode schedules it"
                 .to_string()
-        } else if filler_ran {
+        } else if filler_stream_present {
             "fires on default weapon attacks; its record resolved with no \
              authored weapon-pool chance, so it cannot join the \
              default-attack filler stream"
                 .to_string()
         } else {
-            "fires on default weapon attacks; this evaluation scheduled no \
-             default-attack filler stream (--no-filler disables it)"
+            "fires on default weapon attacks; no default-attack filler \
+             stream was available in this rotation"
                 .to_string()
         }
     }
@@ -2876,22 +2875,40 @@ impl<'a> Evaluator<'a> {
                             // cadence assumption that produced it.
                             Some(filler) => match filler.dps_by_grant.get(&grant.skill) {
                                 Some(dps) => {
+                                    let (status, proc_dps) =
+                                        if filler.attacks_per_sec == 0.0 && *dps == 0.0 {
+                                            (gd_model::procs::GrantStatus::Evaluated, Some(0.0))
+                                        } else if filler.attacks_per_sec > 0.0 {
+                                            (
+                                                gd_model::procs::GrantStatus::Approximate(format!(
+                                                    "cadence assumption: {:.3} default attacks/s \
+                                                     across the simulated idle windows; each swing \
+                                                     rolls the weapon-pool chances ({})",
+                                                    filler.attacks_per_sec, filler.assumption
+                                                )),
+                                                (*dps > 0.0).then_some(*dps as f32),
+                                            )
+                                        } else {
+                                            (
+                                                gd_model::procs::GrantStatus::Unsupported(
+                                                    "filler outcome has damage without a valid \
+                                                     executed attack rate"
+                                                        .to_string(),
+                                                ),
+                                                None,
+                                            )
+                                        };
                                     return GrantReport {
                                         record: grant.skill.clone(),
                                         source: grant.source.clone(),
                                         level: grant.level,
                                         mechanic,
                                         relevance,
-                                        status: gd_model::procs::GrantStatus::Approximate(format!(
-                                            "cadence assumption: {:.3} default attacks/s \
-                                             across the simulated idle windows; each swing \
-                                             rolls the weapon-pool chances ({})",
-                                            filler.attacks_per_sec, filler.assumption
-                                        )),
-                                        proc_dps: (*dps > 0.0).then_some(*dps as f32),
+                                        status,
+                                        proc_dps,
                                     };
                                 }
-                                None => Self::wps_unsupported_reason(false, true),
+                                None => Self::wps_unsupported_reason(rotation, true),
                             },
                             None => Self::wps_unsupported_reason(rotation, false),
                         };

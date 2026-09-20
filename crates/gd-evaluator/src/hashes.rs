@@ -149,13 +149,14 @@ pub fn roll_identity_hash_with_vocab(
 }
 
 /// Evaluator semantic version: the compile-time identity of the evaluator's
-/// evaluation semantics. Bump this string (and only this string) whenever a
-/// rule change makes the evaluator produce a different result for the same
-/// inputs: every evaluation-cache key mixes
+/// result semantics, including report and confidence fields. Bump this string
+/// (and only this string) whenever a rule change makes the evaluator produce
+/// a different result for the same inputs, even when numeric metrics stay the
+/// same: every evaluation-cache key mixes
 /// [`evaluator_semantics_fingerprint`] in, so a bump invalidates every
 /// in-process entry instead of serving results computed under the old
 /// semantics.
-pub const EVALUATOR_SEMANTIC_VERSION: &str = "gd-evaluator-semantics-2026-09-09-v11";
+pub const EVALUATOR_SEMANTIC_VERSION: &str = "gd-evaluator-semantics-2026-09-20-v12";
 
 /// The semantic fingerprint of the evaluator code in this binary.
 pub fn evaluator_semantics_fingerprint() -> u64 {

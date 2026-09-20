@@ -40,10 +40,10 @@ pub enum ActionKind {
     FillerAttack,
 }
 
-/// The default-attack filler stream of one schedule:
-/// the idle-window attacks woven between the scheduled skills. Target
-/// independent; the per-target DPS terms live in the skills ledger under
-/// the `"default-attack filler"` path.
+/// The default-attack filler stream of one schedule. It is present when the
+/// simulator has a valid filler plan, even if no idle-window attack fits.
+/// Target independent; the per-target DPS terms live in the skills ledger
+/// under the `"default-attack filler"` path.
 #[derive(Debug, Clone)]
 pub struct FillerStreamReport {
     /// The filler's attack cadence: one attack every `weapon_aps` interval
@@ -193,9 +193,9 @@ pub struct RotationReport {
     /// per-cast reset rolls' achieved mean interval next to the
     /// closed-form expectation. Empty without reset passives.
     pub reset_simulation: Vec<ResetRateRow>,
-    /// The default-attack filler stream: present
-    /// when the schedule wove idle-window weapon attacks (`use_filler`
-    /// and a non-weapon-pool main); `None` otherwise.
+    /// The default-attack filler stream: present when `use_filler` and a
+    /// non-weapon-pool main produced a valid plan, including zero swings;
+    /// `None` otherwise.
     pub filler: Option<FillerStreamReport>,
 }
 

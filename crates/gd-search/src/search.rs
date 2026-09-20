@@ -21964,7 +21964,8 @@ mod tests {
     /// skills, attributes, and roll seeds) and verify
     /// that every granted skill is either evaluated through the shared
     /// machinery or explicitly reported unsupported — no headline-relevant
-    /// item skill is silently zero.
+    /// item skill is silently zero. WPS grants follow the actual filler plan
+    /// and stream, including a known-zero result when no swing executes.
     #[test]
     fn owner_build_granted_skills_are_reported_not_silently_zero_live_data() {
         if std::env::var("GDMM_REAL_TEST").is_err() {
@@ -22118,25 +22119,45 @@ mod tests {
         .into_iter()
         .next()
         .expect("rotation result");
-        let bindings = result
+        let filler = result
             .rotation
             .as_ref()
-            .and_then(|report| report.procs.first())
-            .expect("rotation proc bindings");
-        let outcomes = gd_rotation::proc_outcomes_from_bindings(bindings);
-        let reports = ev.grant_reports(&build, true, &outcomes);
+            .expect("rotation report")
+            .filler
+            .as_ref();
+        let reports = &result.grants;
         let crossfire = reports
             .iter()
             .find(|g| g.record.contains("item_barrelsmithcrossfire"))
             .expect("crossfire is reported");
-        assert!(
-            matches!(
-                &crossfire.status,
-                gd_model::procs::GrantStatus::Unsupported(reason)
-                    if reason.contains("default weapon attacks")
-            ),
-            "a WPS under a non-WPS main is explicitly unsupported"
-        );
+        match (filler, &crossfire.status) {
+            (Some(stream), gd_model::procs::GrantStatus::Evaluated) => {
+                assert_eq!(stream.attacks, 0, "only an empty stream is exact zero");
+                assert_eq!(crossfire.proc_dps, Some(0.0));
+            }
+            (Some(stream), gd_model::procs::GrantStatus::Approximate(reason)) => {
+                assert!(stream.attacks > 0, "approximation requires executed swings");
+                assert!(reason.contains("cadence assumption"), "{reason}");
+                assert!(crossfire.proc_dps.is_some_and(|dps| dps > 0.0));
+            }
+            (Some(stream), gd_model::procs::GrantStatus::Unsupported(reason)) => {
+                assert!(
+                    stream.attacks > 0,
+                    "missing row is distinct from zero swings"
+                );
+                assert!(
+                    reason.contains("no authored weapon-pool chance"),
+                    "{reason}"
+                );
+            }
+            (None, gd_model::procs::GrantStatus::Unsupported(reason)) => {
+                assert!(
+                    reason.contains("no default-attack filler stream"),
+                    "{reason}"
+                );
+            }
+            other => panic!("unexpected WPS confidence state: {other:?}"),
+        }
         let chain = reports
             .iter()
             .find(|g| g.record.contains("item_lightningchain_01"))

@@ -818,7 +818,7 @@ P0-C fixed the evaluator cache identity problem. `EvalIdentity` includes the
 roll mode, actual imported slot rolls, and game-data fingerprint
 (`crates/gd-evaluator/src/cache.rs`). Every evaluator cache key also mixes
 the evaluator semantic fingerprint, currently
-`gd-evaluator-semantics-2026-09-09-v11`
+`gd-evaluator-semantics-2026-09-20-v12`
 (`crates/gd-evaluator/src/hashes.rs`). Cache hits compare the full
 identity and exact signatures, so a different roll, data fingerprint, or
 semantic version produces a miss rather than a stale result. The separate

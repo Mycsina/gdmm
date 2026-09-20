@@ -1426,13 +1426,12 @@ pub fn evaluate_rotation_targets(
         .map(|r| r.pet_uptime.clone())
         .unwrap_or_default();
     // The target-independent filler summary (the per-target DPS
-    // terms live in each ledger under `FILLER_LABEL`).
-    let filler_report = stream.filler.and_then(|(interval, attacks)| {
-        (attacks > 0).then(|| FillerStreamReport {
-            attacks_per_sec: attacks as f64 / stream.window,
-            attacks,
-            filled_seconds: attacks as f64 * interval,
-        })
+    // terms live in each ledger under `FILLER_LABEL`). Presence means the
+    // simulator had a valid filler plan, including a zero-swing stream.
+    let filler_report = stream.filler.map(|(interval, attacks)| FillerStreamReport {
+        attacks_per_sec: attacks as f64 / stream.window,
+        attacks,
+        filled_seconds: attacks as f64 * interval,
     });
     per_target
         .into_iter()
@@ -2224,30 +2223,42 @@ fn rotation_target_dps(
         }
     }
     // The filler outcomes ride alongside — each granted WPS in
-    // the mix reports its DPS share next to the cadence assumption. The
-    // same outcomes drive the leech-exclusion pass below.
+    // the mix reports its DPS share, including an explicit zero when the
+    // valid simulator stream executed no swings. The same outcomes drive
+    // the leech-exclusion pass below.
     let mut grant_outcomes = proc_outcomes_from_bindings(&bindings);
-    if filler_rate > 0.0 {
+    if let (Some(plan), Some((_, attacks))) = (filler_plan, stream.filler) {
         let crit = damage::crit_mult(sheet.oa, target.da, sheet.crit_damage_pct) as f64;
         let mut filler_outcomes = std::collections::HashMap::new();
         for grant in ev.resolved_grants(build) {
             if !matches!(grant.class, gd_model::procs::GrantClass::Wps) {
                 continue;
             }
-            if let Some((_path, direct)) = filler_rows.iter().find(|(p, _)| *p == grant.skill) {
-                let dps = direct * crit * filler_rate;
-                filler_outcomes.insert(grant.skill.clone(), dps);
+            if !plan.mix.iter().any(|row| row.path == grant.skill) {
+                continue;
             }
+            let dps = if attacks == 0 {
+                0.0
+            } else if let Some((_, direct)) = filler_rows.iter().find(|(p, _)| *p == grant.skill) {
+                direct * crit * filler_rate
+            } else {
+                continue;
+            };
+            filler_outcomes.insert(grant.skill.clone(), dps);
         }
         if !filler_outcomes.is_empty() {
             grant_outcomes.set_filler(gd_evaluator::procstream::FillerStreamOutcomes {
                 attacks_per_sec: filler_rate,
                 dps_by_grant: filler_outcomes,
-                assumption: format!(
-                    "the player fills every simulated idle window with weapon attacks \
-                     at the {:.3}/s default-attack cadence",
-                    filler_rate
-                ),
+                assumption: if attacks == 0 {
+                    "valid filler plan; the simulator executed zero idle-window attacks".into()
+                } else {
+                    format!(
+                        "the player fills every simulated idle window with weapon attacks \
+                         at the {:.3}/s default-attack cadence",
+                        filler_rate
+                    )
+                },
             });
         }
     }
@@ -4757,7 +4768,7 @@ mod tests {
     /// outcome channel and the grant reports Approximate with the
     /// cadence assumption instead of unsupported.
     #[test]
-    fn granted_wps_joins_the_filler_mix_of_a_non_wps_main() {
+    fn granted_wps_filler_outcomes_distinguish_positive_zero_and_missing() {
         let vocab = test_vocab();
         let main = dmg_skill(
             "skills/main.dbr",
@@ -4914,6 +4925,143 @@ mod tests {
             .find(|t| t.path == FILLER_LABEL)
             .expect("the filler ledger term");
         assert!(term.dps > 0.0 && (term.rate - filler_report.attacks_per_sec).abs() < 1e-9);
+
+        // A valid plan with a 0.6-second window has no idle gap long enough
+        // for one default attack (the first cast occupies 0.5 seconds).
+        let zero = run_rotation_result(
+            &ev,
+            &build,
+            "skills/main.dbr",
+            &RotationConfig {
+                duration_seconds: 0.6,
+                ..RotationConfig::default()
+            },
+        );
+        let filler = zero
+            .rotation
+            .as_ref()
+            .and_then(|rotation| rotation.filler.as_ref())
+            .expect("valid zero-swing filler stream is explicit");
+        assert_eq!(filler.attacks, 0);
+        let crossfire = zero
+            .grants
+            .iter()
+            .find(|grant| grant.record == "items/crossfire.dbr")
+            .expect("crossfire is reported");
+        assert!(
+            matches!(crossfire.status, gd_model::procs::GrantStatus::Evaluated),
+            "known zero-swing WPS is evaluated: {:?}",
+            crossfire.status
+        );
+        assert_eq!(crossfire.proc_dps, Some(0.0));
+        let confidence = gd_evaluator::confidence::ConfidenceReport::new(
+            gd_evaluator::confidence::build_confidence_components(
+                &ev,
+                &build,
+                Some("skills/main.dbr"),
+                &zero,
+            ),
+        );
+        assert!(
+            !confidence.absolute().is_blocking(),
+            "the known-zero WPS outcome clears its unsupported confidence block"
+        );
+        assert!(!zero.leech.terms.iter().any(|term| {
+            term.damage_source == "items/crossfire.dbr"
+                && term.damage_kind == LeechDamageKind::Unknown
+        }));
+
+        // Disabling the plan keeps the outcome unknown and fail-closed.
+        let disabled = run_rotation_result(
+            &ev,
+            &build,
+            "skills/main.dbr",
+            &RotationConfig {
+                duration_seconds: 0.6,
+                use_filler: false,
+                ..RotationConfig::default()
+            },
+        );
+        assert!(disabled.rotation.as_ref().unwrap().filler.is_none());
+        let crossfire = disabled
+            .grants
+            .iter()
+            .find(|grant| grant.record == "items/crossfire.dbr")
+            .expect("crossfire is reported");
+        assert!(
+            matches!(
+                &crossfire.status,
+                gd_model::procs::GrantStatus::Unsupported(reason)
+                    if reason.contains("no default-attack filler stream")
+            ),
+            "disabled filler remains unsupported: {:?}",
+            crossfire.status
+        );
+        let gd_model::procs::GrantStatus::Unsupported(reason) = &crossfire.status else {
+            unreachable!("unsupported state asserted above");
+        };
+        assert!(
+            !reason.contains("--no-filler"),
+            "the reason must not infer which condition removed the stream: {reason}"
+        );
+        assert_eq!(zero.dps, disabled.dps);
+        assert_eq!(zero.sheet_dps, disabled.sheet_dps);
+        assert_eq!(zero.dps_total(), disabled.dps_total());
+        assert_eq!(
+            zero.rotation.as_ref().unwrap().per_target_dps,
+            disabled.rotation.as_ref().unwrap().per_target_dps
+        );
+        assert_eq!(
+            zero.leech.direct_damage_per_second,
+            disabled.leech.direct_damage_per_second
+        );
+        assert_eq!(
+            zero.leech.health_per_second,
+            disabled.leech.health_per_second
+        );
+        let static_crossfire = ev
+            .grant_reports(
+                &build,
+                false,
+                &gd_evaluator::procstream::ProcStreamOutcomes::none(),
+            )
+            .into_iter()
+            .find(|grant| grant.record == "items/crossfire.dbr")
+            .expect("crossfire is reported in static mode");
+        assert!(matches!(
+            &static_crossfire.status,
+            gd_model::procs::GrantStatus::Unsupported(reason)
+                if reason.contains("static evaluation has no timeline")
+        ));
+
+        // A positive filler stream with no outcome row remains unsupported;
+        // its leech exclusion also remains explicit.
+        let mut missing = gd_evaluator::procstream::ProcStreamOutcomes::none();
+        missing.set_filler(gd_evaluator::procstream::FillerStreamOutcomes {
+            attacks_per_sec: 1.0,
+            dps_by_grant: std::collections::HashMap::new(),
+            assumption: "test positive stream".into(),
+        });
+        let crossfire = ev
+            .grant_reports(&build, true, &missing)
+            .into_iter()
+            .find(|grant| grant.record == "items/crossfire.dbr")
+            .expect("crossfire is reported");
+        assert!(
+            matches!(
+                &crossfire.status,
+                gd_model::procs::GrantStatus::Unsupported(reason)
+                    if reason.contains("no authored weapon-pool chance")
+            ),
+            "missing positive-stream row remains unsupported: {:?}",
+            crossfire.status
+        );
+        let mut leech = gd_model::leech::LeechReport::default();
+        ev.add_unmodeled_item_skill_leech_exclusions(&build, &mut leech, true, &missing);
+        assert!(leech.terms.iter().any(|term| {
+            term.damage_source == "items/crossfire.dbr"
+                && term.damage_kind == LeechDamageKind::Unknown
+        }));
     }
 
     /// On-crit procs use the bound skill's crit rate on the target: the

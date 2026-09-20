@@ -228,6 +228,17 @@ M39 is active by owner direction at `tasks/M39-COHESION-PERFORMANCE.md`.
 It starts with measured signature allocation improvements, then profiles search before broader preparation and SIMD work.
 Owner redirection requires current-main versus candidate SEARCH measurements, not standalone build evaluation.
 Confidence support work is parked outside M39. This supersedes the requirement to unblock default portfolio confidence before performance work.
+The owner separately authorized M40 to correct the practical zero-swing filler
+confidence case. It remains an independent `CONFIDENCE`, `INTERACTION`,
+`SEARCH_COVERAGE`, `PERSISTENCE`, and `EVIDENCE` task at
+`tasks/M40-ZERO-SWING-CONFIDENCE.md`. M39 scope and evidence are unchanged.
+M40 is implemented on an isolated branch with focused confidence, rotation,
+search, checkpoint, and three-save nominal improve evidence. The known-zero
+grant clears the prior unsupported baseline gate; positive swings remain
+approximate, and missing filler outcomes remain unsupported. Numeric evaluator
+fixtures were not repinned; semantic identity is v12. Exact-owned improve
+remains unverified because the available physical inventory has unresolved
+rows. See `evidence/m40/zero-swing-confidence.md`; integration is pending.
 The full-input `improve --single-objective` pilot reached the search route but failed in both versions with the same change-cost error.
 Four failed pilots produced no usable front or work counters. No search speedup or default GUI/portfolio gain is established.
 Historical failed-improve evidence: `evidence/m39/search-comparison.md`.
