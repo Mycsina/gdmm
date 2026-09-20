@@ -13,6 +13,7 @@ use std::sync::{
 };
 use std::thread::JoinHandle;
 use std::time::Instant;
+use std::{error::Error as StdError, fmt};
 
 use anyhow::{Context, Result, bail};
 
@@ -33,6 +34,35 @@ use gd_search::archive::{
 };
 use gd_search::search::{SearchConfig, SearchEngine, SearchSource};
 use gd_session::{EvaluationSession, SessionContext};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsupportedBaselineEffect {
+    pub record: String,
+    pub mechanic: String,
+    pub relevance: gd_evaluator::confidence::Relevance,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProductError {
+    BaselineUsesUnsupportedEffects {
+        effects: Vec<UnsupportedBaselineEffect>,
+    },
+}
+
+impl fmt::Display for ProductError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BaselineUsesUnsupportedEffects { effects } => write!(
+                formatter,
+                "baseline uses {} effect(s) that gdmm does not model",
+                effects.len()
+            ),
+        }
+    }
+}
+
+impl StdError for ProductError {}
 
 /// All physical sources accepted by the product operation.
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -698,7 +728,21 @@ impl Application {
             .work_snapshot()
             .saturating_delta(projection_work_start);
         if baseline.confidence.absolute().is_blocking() {
-            bail!("baseline headline confidence is unsupported; product result is withheld");
+            let effects = baseline
+                .confidence
+                .components()
+                .iter()
+                .filter(|component| component.confidence.is_blocking())
+                .map(|component| UnsupportedBaselineEffect {
+                    record: component.record.clone(),
+                    mechanic: component.mechanic.clone(),
+                    relevance: component.relevance,
+                    reason: component.reason.clone(),
+                })
+                .collect();
+            return Err(anyhow::Error::new(
+                ProductError::BaselineUsesUnsupportedEffects { effects },
+            ));
         }
         for (scenario, floor) in &survival.floors {
             let score = baseline

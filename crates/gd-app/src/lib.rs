@@ -14,9 +14,9 @@ pub mod product;
 pub use import::{character_spec, import_save_spec};
 pub use parser::parse_build_spec;
 pub use product::{
-    OwnedSources, ProductAlternative, ProductAssumptions, ProductImproveRequest,
+    OwnedSources, ProductAlternative, ProductAssumptions, ProductError, ProductImproveRequest,
     ProductImproveResult, ProductInspection, ProductOperationHandle, ProductPlotMetrics,
-    ProductRunStatus, ProductTelemetry, ProductWork,
+    ProductRunStatus, ProductTelemetry, ProductWork, UnsupportedBaselineEffect,
 };
 
 /// One loaded typed game model. The owner retains the store because its

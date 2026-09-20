@@ -1,0 +1,75 @@
+# M38 player-facing import and search UX
+
+Implementation evidence for the save-derived skill picker, runtime skill icons,
+player-language search controls, and typed baseline-confidence error handling.
+This change preserves the shared search, policy, and evaluator semantics.
+
+## Implemented behavior
+
+- Save reading runs in a background worker. The GUI lists only invested skills
+  whose mastery requirement is met; the player selects a localized name, icon,
+  mastery, and hard rank before the Import action becomes available. The
+  canonical skill path remains internal to the search request.
+- Skill icons come from the configured installation's expansion/base
+  `resources/UI.arc` archives. The GUI reads the raw `skillUpBitmapName`, strips
+  the leading `ui/`, and resolves the lower-case ARC entry through `ArcIndex`.
+  No game artwork is copied into the repository. Native textures are cached per
+  session. Unsupported or absent images use the labeled generic fallback.
+- The TEX decoder accepts only TEX v2 / DDSR, the exact audited RGB pixel flag,
+  zero FourCC, 32x32 dimensions, 24- or 32-bit pixels, a matching declared file
+  length, and exact uncompressed pixel length. It converts BGR24 to opaque RGBA
+  and the audited 32-bit Grim Dawn layout to RGBA. Corrupt dimensions and
+  compressed/unsupported declarations are rejected before pixel conversion.
+- Damage aggregation options have readable labels and descriptions. The
+  selected encounter is explicitly identified as the survival value shown in
+  the Results plot.
+- Advanced selectors use a multiline editor, grammar-derived suggestions,
+  plain descriptions, inline validation, and an Apply action below the editor.
+  Singular domain prefixes can find canonical plural suggestions. The shortcut
+  is Ctrl+Space on non-Mac platforms and Command+Space on Mac.
+- Required-item locks use rows and autocomplete from localized,
+  player-usable base-item names. Counts and current equipped name matches are
+  shown. Preview and explanatory copy follow the existing `LockSpec` substring
+  matching behavior; no new exact-path lock semantics were introduced.
+- The Relic-only cell is labeled “Relic completion bonus” and explains its
+  scope. Summary and lock copy describe build parts and unchanged slots without
+  “editable layer” or “frozen slot” jargon.
+- Successful freshness checks are quiet. Changed/unreadable save states give a
+  direct instruction to inspect and import the current save again. The bounded
+  five-preference explanation appears in Results.
+- `gd-app` returns a typed unsupported-baseline-effect error with effect names,
+  relevance, record, and reason. The GUI shows player-facing copy and keeps
+  technical record/reason details behind disclosure; error handling does not
+  parse arbitrary diagnostic strings.
+
+## Verification
+
+- `cargo check -p gd-gui`: passed.
+- `cargo test -p gd-gui -p gd-app`: 46 GUI tests and 27 application tests
+  passed; no failures.
+- `cargo clippy -p gd-gui -p gd-app --all-targets`: passed with existing
+  workspace warnings; no errors.
+- `cargo fmt --all -- --check` and `git diff --check`: passed.
+- Focused cases cover two-stage import, mastery unlock/rank listing, raw DBR
+  icon mapping, ARC path normalization, generated BGRA32/BGR24 decode bytes,
+  malformed texture rejection, selector suggestion grammar, scope copy, item
+  match preview, save invalidation copy, and typed confidence-error disclosure.
+
+The inherited icon audit at
+`/Volumes/Projects/gd/gdmm-worktrees/m38-player-acceptance/evidence/m38/skill-icons.md`
+records the installed-data identity, Grenado DBR-to-ARC mapping, a real 32-bit
+texture header, and the 1,391-icon format census. It reports 1,099 BGRA32 and
+292 BGR24 files. The real Grenado header has `DDPF_RGB` (`0x40`) and zero
+channel masks; the decoder therefore uses the observed Grim Dawn byte layout
+rather than requiring standard DDS channel masks. A raw BGR24 texture was not
+available in that audit work area; BGR24 conversion is covered with generated
+bytes and the corpus census.
+
+## Remaining acceptance
+
+No live character import/search or visual wide/narrow-window acceptance was
+performed for this implementation. The existing task still requires an
+interactive import-to-Results check against the configured Grim Dawn install.
+`ArcIndex::get` materializes a named local archive entry before the TEX decoder
+checks its exact size; this is scoped to the user-selected installed game data
+directory and was not changed in the shared archive reader.
