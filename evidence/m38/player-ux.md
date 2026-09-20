@@ -168,3 +168,33 @@ cost in energy per second and recovery time in seconds. The UI does not expose
 the raw internal feasibility boolean. The focused copy test covers both
 feasibility labels and the units. `cargo test -p gd-gui` passed all 53 tests;
 formatting passed.
+
+## Integrated M38 checkpoint
+
+The player-facing implementation is merged on `main` through `2f0fb9b`
+(`redesign native GUI workflow`), `2d48011` (`extend M38 player UX acceptance`),
+and `b2f6269` (`make M38 controls player-facing`). Follow-up implementation
+commits include `4dc2c9b`, `70e50d2`, `2026a47`, and `ea023de`. The current
+scope copy says that the search may change the build; it omits equipment-cell
+counts. Reviews of the integrated changes were approved.
+
+Final engineering gates passed: workspace release nextest reported 1,320
+passed and 69 skipped; the focused integration run reported 656 passed and 52
+skipped. Focused GUI/application gates reported 53 GUI tests and 27 application
+tests before merge. Workspace release check, formatting, documentation, and
+Clippy passed. The verified skill-icon mapping and installed-archive runtime
+implementation are recorded in `skill-icons.md`.
+
+The release GUI binary builds and launches. Live interaction acceptance remains
+pending because `@oai/sky` Computer Use requires `NODE_REPL_TRUSTED_SERVICES`,
+which is unavailable in the current environment. Thus import, improve,
+responsive layout, result inspection, settings restart, and JSON-save
+interaction have not been accepted through the live GUI in this checkpoint.
+This is an environment/tooling blocker, not evidence that those paths passed.
+
+The exact current save also remains unsupported by the separate
+`prefixunique`/Waist Woven Cord import applicability issue documented in
+`live-import-blocker.md`. Do not change M38 GUI semantics to bypass it. Current
+status: `IMPLEMENTED / ACCEPTANCE-PENDING`; complete live acceptance against a
+known-supported save when Computer Use is available, then rerun the exact save
+after the separate `MODEL`/`LEGALITY` work.

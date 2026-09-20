@@ -109,33 +109,30 @@ import-to-plot acceptance is still pending because the macOS console was
 locked during the final interaction pass; no additional code blocker is known.
 Do not mark M37 complete until that retest succeeds with the console unlocked.
 
-M38 GUI redesign is now active by explicit user direction. The first live M37
+M38 GUI redesign is integrated after direct user review. The first live M37
 screenshot established that the vertically stacked developer form is not a
 usable product surface. M38 retains native `eframe`/`egui`, `egui_plot`, `rfd`,
 and the shared `gd-app` operation boundary. It introduces a
 Configuration/Search/Results information architecture, local persistence for
 path/preferences only, responsive split search and result workspaces, a typed
 per-slot/per-part allowed-change matrix over the existing canonical selectors,
-and a clearer recommendation/inspection hierarchy. The active scope and gates
+and a clearer recommendation/inspection hierarchy. The scope and gates
 are in `tasks/M38-GUI-REDESIGN.md`.
 
-M38 changes `INTERACTION` and local GUI `PERSISTENCE` only. Evaluator numbers,
+M38 changed `INTERACTION` and local GUI `PERSISTENCE` only. Evaluator numbers,
 legality, policy meaning, ranking, search coverage, build/front/checkpoint
 formats, and evaluator identity remain fixed. M37's engineering and live-launch
-evidence remain valid history; the pending unlocked full-workflow acceptance is
-performed against M38 rather than claimed from the first form.
+evidence remain valid history. Unlocked full-workflow acceptance is still
+pending on M38; it is not claimed from the first form.
 
-The updated M38 acceptance calls for a main-skill picker sourced from skills
-allocated in the imported save, readable mastery/name/rank, and exact game icons
-backed by verified reverse-engineering evidence. The mapping research is now
-complete: `evidence/m38/skill-icons.md` records the Grenado DBR-to-`UI.arc`
-path and the TEX v2 DDSR corpus formats. Runtime ARC extraction, TEX decoding,
-native texture caching, and GUI visual acceptance remain implementation work;
-no game artwork is bundled. The updated M38 acceptance also requires
-plain-language aggregation tooltips, grammar-backed selector and item-lock
-completion with explanations, an explicit Relic completion-bonus lock, clear
-scope/freshness messages, Results-only bounded-search language, and a
-player-facing explanation of any unsupported effect that blocks a result.
+The player-facing M38 requirements are implemented: save-derived allocated
+skill selection with verified game icons; aggregation explanations; grammar-
+backed selector and item-lock completion; a clearly explained Relic completion
+bonus; player-language scope/freshness; bounded-search copy in Results; and
+actionable explanations for unsupported effects. The scope summary says the
+search may change the build and omits editable/frozen equipment-cell counts.
+Icon research and installed-archive implementation are recorded in
+`evidence/m38/skill-icons.md`; no game artwork is bundled.
 
 The verified current-save import blocker is tracked at
 `evidence/m38/live-import-blocker.md` as `WAITING_FOR_EVIDENCE`. The 21,927-byte
@@ -145,6 +142,16 @@ separate `MODEL`/`LEGALITY` task must establish correct representation and
 applicability. M38 must not patch or work around these semantics; run its full
 GUI interaction against a known-supported save, then repeat the exact-save
 acceptance after the follow-up.
+
+M38 status is `IMPLEMENTED / ACCEPTANCE-PENDING`. Final engineering gates
+passed: workspace release nextest reported 1,320 passed and 69 skipped; the
+focused integration run reported 656 passed and 52 skipped; focused
+GUI/application gates reported 53 GUI and 27 application tests before merge.
+Workspace release check, formatting, documentation, and Clippy passed, and code
+reviews approved the integrated changes. The release GUI builds and launches,
+but live interaction could not be completed because `@oai/sky` Computer Use
+requires `NODE_REPL_TRUSTED_SERVICES`, unavailable in the current environment.
+See `evidence/m38/player-ux.md` for details.
 
 ## Current data identity
 
@@ -157,9 +164,10 @@ semantic regression. The current Arcane Missile path is
 
 ## Next work and evidence debt
 
-1. Implement and run unlocked macOS acceptance for the M38 GUI redesign against
-   a supported save (`tasks/M38-GUI-REDESIGN.md`); exact-current-save acceptance
-   waits for the separate item-model/legality work.
+1. Run unlocked macOS acceptance for the implemented M38 GUI against a
+   supported save (`tasks/M38-GUI-REDESIGN.md`) when Computer Use is available;
+   exact-current-save acceptance also waits for the separate item-model/
+   legality work.
 2. Scope a `MODEL`/`LEGALITY` follow-up for `prefixunique` and Waist Woven Cord
    affix applicability before changing import semantics.
 3. Implement narrow Bloody Pox finalization-path correctness after M38.

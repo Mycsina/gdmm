@@ -167,8 +167,8 @@ raw report and screenshots are retained at
 `target/m37-gui-acceptance-20260915/acceptance-report.md`; generated target
 artifacts are not part of the control-plane commit.
 
-M38 is now the active GUI task by explicit user direction. The first live
-screenshot showed that M37's single vertically stacked form is not an
+M38 GUI redesign is integrated after the user's direct product review. The
+first live screenshot showed that M37's single vertically stacked form is not an
 acceptable product interface: setup, constraints, execution, results, and raw
 diagnostics compete in one window; labels do not consistently precede
 controls; and filesystem paths are not retained. M38 keeps native
@@ -180,24 +180,22 @@ canonical selectors, and a clearer comparison/inspection hierarchy. Raw
 selectors remain an advanced control. Its task brief is
 `tasks/M38-GUI-REDESIGN.md`.
 
-M38 is restricted to `INTERACTION` and local GUI `PERSISTENCE`. It does not
+M38 was restricted to `INTERACTION` and local GUI `PERSISTENCE`. It did not
 authorize evaluator, model, legality, policy, ranking, search-coverage,
 build/front/checkpoint schema, or semantic identity changes. M37's engineering
 evidence and acceptance limitation remain historical inputs; they must not be
-rewritten or discarded. The final unlocked import-to-plot acceptance now runs
-through the redesigned M38 workflow.
+rewritten or discarded. The remaining unlocked import-to-plot acceptance is
+scoped to the redesigned M38 workflow and has not passed.
 
-The M38 player-facing acceptance now also requires selecting main skills from
-the imported character's allocated abilities, aggregation help, grammar-backed
-selector and item-lock completion with explanations, an explicit `Relic
-completion bonus` label, plain-language scope and freshness, a Results-only
-bounded-search note, and a specific player-facing reason when an unsupported
-effect blocks recommendations. Skill-icon mapping research is complete and
-recorded in `evidence/m38/skill-icons.md`: the Grenado DBR reference resolves
-to an icon in the installed `UI.arc`, and the skill-icon TEX corpus formats are
-known. Runtime archive extraction, texture decoding/cache, and GUI acceptance
-remain implementation work. No generic or guessed icon may stand in for the
-verified game icon.
+M38 implements the player-facing acceptance: main skills are selected from
+the imported character's allocated attacks with verified installed-game icons;
+aggregation choices have explanations; selectors and item locks have
+completion; the Relic completion bonus is explained; scope and freshness are
+plainly stated; bounded-search language is in Results; and unsupported-effect
+errors name the affected effect in player language. The scope summary says that
+the search may change the build and does not show editable/frozen equipment-cell
+counts. Icon mapping and runtime implementation evidence are recorded in
+`evidence/m38/skill-icons.md`; no game artwork is bundled.
 
 The current live save has a separately verified import blocker: the item loader
 does not classify `prefixunique` records, and removing those rows in memory
@@ -207,6 +205,22 @@ identity and code-path report is `evidence/m38/live-import-blocker.md`. This is
 semantic edit or GUI workaround. M38 can complete live interaction acceptance
 with a known-supported save, while acceptance against this exact save waits for
 that follow-on task.
+
+The integrated player-facing implementation is on `main` through `2f0fb9b`,
+`2d48011`, and `b2f6269`, with implementation follow-ups `4dc2c9b`, `70e50d2`,
+`2026a47`, and `ea023de`. Final engineering gates passed: workspace release
+nextest reported 1,320 passed and 69 skipped; the focused integration run
+reported 656 passed and 52 skipped; focused GUI/application gates reported 53
+GUI and 27 application tests before merge. Workspace release check, formatting,
+documentation, and Clippy passed. Code reviews approved the integrated code.
+
+M38 status is `IMPLEMENTED / ACCEPTANCE-PENDING`. The release GUI binary builds
+and launches, but interactive acceptance is blocked because `@oai/sky` Computer
+Use requires `NODE_REPL_TRUSTED_SERVICES`, unavailable in the current
+environment. The full workflow against a supported save still needs live
+interaction; exact-current-save acceptance also awaits the separate
+`prefixunique`/Waist Woven Cord `MODEL`/`LEGALITY` follow-up. See
+`evidence/m38/player-ux.md` for the checkpoint and exact acceptance limit.
 
 ## Parallel performance work
 
@@ -295,9 +309,11 @@ recorded in `tasks/M33-ASCENDED-SURVIVAL-SEMANTICS.md`,
   result. The live owner grant acceptance now runs the complete build-spec
   inverse through the production rotation binder and passes with 11 grants.
 - M37 GUI v1 is implementation-complete history with retained evidence at
-  `tasks/M37-GUI-V1.md` and `evidence/m37/gui-v1.md`. Its remaining live
-  acceptance gap is carried into active M38 rather than silently closed.
-- M38 GUI redesign is active at `tasks/M38-GUI-REDESIGN.md`.
+  `tasks/M37-GUI-V1.md` and `evidence/m37/gui-v1.md`. Its live acceptance gap
+  remains open; M38 implementation is complete but its own live acceptance is
+  pending at `tasks/M38-GUI-REDESIGN.md`.
+- M38 GUI redesign is `IMPLEMENTED / ACCEPTANCE-PENDING`; Computer Use is
+  unavailable in the current environment. See `evidence/m38/player-ux.md`.
 - Bloody Pox finalization-path correctness remains queued after M38.
 - Keep live-sheet and improve-topology evidence separate from both.
 
