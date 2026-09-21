@@ -1,0 +1,93 @@
+# M41 — player-facing required-change item previews
+
+Status: IMPLEMENTED / GATES-PASSED; live UI acceptance pending
+
+## Why now
+
+Live M38 Results acceptance exposed that required-change rows show canonical
+record paths, for example `slot.Head: records/items/gearhead/...`. This does
+not tell a player which item changed or let them inspect its relevant details.
+
+## Decision/question
+
+Can Results show localized item names and useful hover previews for every
+item-layer change while keeping other categories readable and preserving the
+shared delta and build semantics?
+
+## Impact classes
+
+`INTERACTION`, `EVIDENCE`
+
+## Preflight
+
+- Current behavior: `draw_inspection` sends all structural categories to
+  `structural_change_group`, which prints raw `path`, `current`, and
+  `candidate` values. `ActionableDelta` distinguishes base gear, affixes and
+  Ascended bonuses, components, augments, skills, devotions, attributes, and
+  rotation changes.
+- Relevant model/presentation data: `gd_app::LoadedModel` owns localized
+  `Item.name`, item pools and stats, `StatVocab`, localized `Skill.name`,
+  devotion names, and the Store. Candidate and baseline inspections retain
+  their ordinary `Build` values. No equipment icon or item-preview UI helper
+  currently exists.
+- Invariants: `INV-INT-01`, `INV-INT-02`, `INV-INT-03`, `INV-SEM-01`,
+  `INV-ENG-03`, `INV-ENG-05`, and `INV-EPI-03`.
+- Evidence inputs: `tasks/M38-GUI-REDESIGN.md`, `evidence/m38/player-ux.md`,
+  `evidence/m38/gui-redesign.md`, `tasks/M40-ZERO-SWING-CONFIDENCE.md`,
+  `evidence/m40/zero-swing-confidence.md`, and current Results/delta/model
+  code.
+- Exact gap: player-facing Results expose canonical DBR paths as primary
+  labels, and old/new item-layer entries have no hover details.
+- Planned files: `crates/gd-gui/src/main.rs`, this brief, `STATE.md`, and
+  `evidence/m41/item-delta-previews.md`.
+- Semantic disposition: no evaluator numbers, legality or policy universe,
+  ranking, search coverage, persistent schema, evaluator identity, or benchmark
+  identity changes. The existing canonical delta remains authoritative.
+- Tests and gates: focused tests for item-name resolution and fallback, item
+  layer routing, and preview data construction; `cargo test -p gd-gui -p
+  gd-app`, package check/Clippy, formatting, and diff checks.
+- Non-goals: new item/model types, delta schema changes, item asset/icon
+  extraction, build editing, or localization beyond labels already present in
+  the loaded model. Do not add a numeric item-stat or roll formatter.
+- Stop conditions: if the required preview needs new shared model semantics,
+  evaluation, or a separate item asset pipeline, stop and report that scope
+  change rather than adding it here.
+
+## Scope
+
+- Render base gear, prefix, suffix, Ascended, component, augment, and Relic
+  completion-bonus changes by readable slot/layer and localized old/new names.
+- Hovering each present item name shows item level, classification, and
+  requirements. Base-gear hovers represent the actual old/new equipped slot
+  state, including attached layers from the corresponding baseline/candidate
+  build. Numeric stat lines are omitted because loaded values do not capture
+  all roll and slot semantics.
+- Keep skills, devotions, attributes, mastery points, button skills, and
+  rotation changes legible; equipment previews apply only to item-layer deltas.
+- Preserve a readable fallback when a loaded record lacks a localized name.
+- Show individual item previews for affix, Ascended, component, augment, and
+  Relic completion-bonus rows. Base equipment previews also show the matching
+  build's attached layers.
+- Keep non-item delta rendering on its existing path.
+
+## Acceptance
+
+- Each item-layer row identifies its slot/layer and shows old/new localized
+  names. Hovering either present name shows a useful preview. A base gear hover
+  includes the actual old/new equipped slot layers when available.
+- A literal `none` is shown as a clear empty state and has no preview.
+- No canonical DBR path is used as the primary Results row label or value.
+- Components, augments, affixes, Ascended bonuses, skills, devotions, Relic
+  completion bonuses, attributes, and mastery changes remain identifiable and
+  readable.
+- Missing, blank, `?`, or filename-stem item-name data falls back to a
+  human-readable record name; a full path may appear only as hover detail.
+- Focused tests cover name resolution, fallback, preview composition, and
+  routing so only item-layer changes receive item previews.
+- Semantic and persisted identities remain unchanged.
+
+## Handoff
+
+Record commit SHA, impact classes, changed files, invariants touched, focused
+gate counts, semantic/fingerprint disposition, known limitations, remaining
+owner acceptance, and `MERGE`, `DO_NOT_MERGE`, or `WAITING_FOR_EVIDENCE`.

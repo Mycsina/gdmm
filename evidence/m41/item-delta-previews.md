@@ -1,0 +1,56 @@
+# M41 Results item-delta previews
+
+## Observation
+
+Results inspection printed structural delta paths and values directly. A gear
+replacement could appear as `slot.Head: records/items/... -> records/items/...`
+without naming the item or showing its details.
+
+## Implementation
+
+Item delta rows now identify the equipment slot and layer, resolve names from
+the loaded `Item` pools, and show `Empty` for an absent item. If a record is not
+available in the item model, the row uses a readable filename; the full record
+path appears only in that item's hover details.
+
+Hovering a base item shows the matching baseline or candidate slot: the base
+item's level, classification, requirements, and any loaded prefix, suffix,
+Ascended bonus, component, augment, or Relic completion bonus. Each non-base
+item-layer row has its own localized name and item details on hover. Blank,
+`?`, or filename-stem item names use the readable filename, with the canonical
+path kept in the hover detail. True localized names remain unchanged. Skills,
+devotions, attributes, and other non-item changes stay on the existing delta
+renderer.
+
+Numeric item stat lines are omitted. Loaded `Item.stats` can contain weighted
+armor contributions, omit exact imported `Build.rolls`, and lack complete
+units. Showing those values as player-facing item stats would imply precision
+the current model does not provide.
+
+The GUI has no equipment-icon renderer, so previews use existing loaded names,
+basic item details, and build layers as text. No item asset or parallel item
+model was introduced.
+
+## Verification
+
+Initial implementation gates:
+
+- `cargo test -p gd-gui item_delta_`: 2 passed.
+- `cargo test -p gd-gui -p gd-app`: 55 GUI and 27 application tests passed.
+- `cargo check -p gd-gui -p gd-app`: passed.
+- `cargo clippy -p gd-gui -p gd-app --all-targets`: passed with existing
+  workspace and GUI test-style warnings; no new GUI production warning remains.
+
+After the review adjustment:
+
+- `cargo test -p gd-gui item_delta_`: 2 passed.
+- `cargo fmt --all -- --check`: passed.
+- `git diff --check`: passed.
+
+## Limits
+
+No live Results-window interaction or visual capture was performed. Confirm the
+old/new hover content and narrow-window wrapping in the owner acceptance run.
+The change affects `INTERACTION` and `EVIDENCE` only: evaluator numbers,
+legality, policy, ranking, search coverage, persisted schemas, fingerprints,
+and evaluator semantic identity are unchanged.

@@ -222,6 +222,15 @@ interaction; exact-current-save acceptance also awaits the separate
 `prefixunique`/Waist Woven Cord `MODEL`/`LEGALITY` follow-up. See
 `evidence/m38/player-ux.md` for the checkpoint and exact acceptance limit.
 
+The M38 Results review also exposed raw record paths in required-change rows.
+M41 implements localized names and hover previews for base gear, affixes,
+Ascended bonuses, components, augments, and Relic completion bonuses. Base-item
+previews include the matching baseline or candidate slot layers. This is
+`INTERACTION`/`EVIDENCE` only and leaves evaluator, policy, ranking, search, and
+persistence semantics unchanged. Focused GUI/application gates passed; live
+hover and narrow-window acceptance remains pending. See
+`tasks/M41-RESULT-ITEM-PREVIEWS.md` and `evidence/m41/item-delta-previews.md`.
+
 ## Parallel performance work
 
 M39 is active by owner direction at `tasks/M39-COHESION-PERFORMANCE.md`.

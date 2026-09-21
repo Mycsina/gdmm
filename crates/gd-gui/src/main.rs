@@ -3160,10 +3160,50 @@ impl Gui {
         ui.separator();
         ui.heading("Required changes");
         let structural = &alternative.delta.structural;
-        structural_change_group(ui, "Gear", &structural.gear_base);
-        structural_change_group(ui, "Affixes and Ascended bonuses", &structural.gear_affixes);
-        structural_change_group(ui, "Components", &structural.components);
-        structural_change_group(ui, "Augments", &structural.augments);
+        let model = self.app.as_ref().map(Application::model);
+        if let Some(model) = model {
+            item_change_group(
+                ui,
+                "Gear",
+                &structural.gear_base,
+                ItemChangeGroup::BaseGear,
+                model,
+                &result.baseline.build,
+                &alternative.inspection.build,
+            );
+            item_change_group(
+                ui,
+                "Affixes and Ascended bonuses",
+                &structural.gear_affixes,
+                ItemChangeGroup::Affixes,
+                model,
+                &result.baseline.build,
+                &alternative.inspection.build,
+            );
+            item_change_group(
+                ui,
+                "Components",
+                &structural.components,
+                ItemChangeGroup::Components,
+                model,
+                &result.baseline.build,
+                &alternative.inspection.build,
+            );
+            item_change_group(
+                ui,
+                "Augments",
+                &structural.augments,
+                ItemChangeGroup::Augments,
+                model,
+                &result.baseline.build,
+                &alternative.inspection.build,
+            );
+        } else {
+            structural_change_group(ui, "Gear", &structural.gear_base);
+            structural_change_group(ui, "Affixes and Ascended bonuses", &structural.gear_affixes);
+            structural_change_group(ui, "Components", &structural.components);
+            structural_change_group(ui, "Augments", &structural.augments);
+        }
         structural_change_group(ui, "Skills", &structural.skills);
         structural_change_group(ui, "Devotions", &structural.devotions);
         structural_change_group(ui, "Attributes", &structural.attributes);
@@ -4525,6 +4565,125 @@ fn metric_card(ui: &mut egui::Ui, label: &str, value: f32, delta: f32, unit: &st
     });
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItemChangeGroup {
+    BaseGear,
+    Affixes,
+    Components,
+    Augments,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItemLayer {
+    Base,
+    Prefix,
+    Suffix,
+    Ascended,
+    Component,
+    Augment,
+    RelicBonus,
+}
+
+impl ItemLayer {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Base => "base item",
+            Self::Prefix => "prefix",
+            Self::Suffix => "suffix",
+            Self::Ascended => "Ascended bonus",
+            Self::Component => "component",
+            Self::Augment => "augment",
+            Self::RelicBonus => "Relic completion bonus",
+        }
+    }
+}
+
+fn item_layer_for_change(
+    group: ItemChangeGroup,
+    path: &str,
+) -> Option<(ItemLayer, Option<gd_model::items::Slot>)> {
+    use gd_model::items::Slot;
+
+    let slot = || {
+        let (_, name) = path.split_once('.')?;
+        SLOTS.iter().copied().find(|slot| slot.name() == name)
+    };
+    match group {
+        ItemChangeGroup::BaseGear if path == "relic_bonus" => {
+            Some((ItemLayer::RelicBonus, Some(Slot::Relic)))
+        }
+        ItemChangeGroup::BaseGear => Some((ItemLayer::Base, Some(slot()?))),
+        ItemChangeGroup::Affixes => {
+            let layer = match path.split_once('.')?.0 {
+                "prefix" => ItemLayer::Prefix,
+                "suffix" => ItemLayer::Suffix,
+                "ascended" => ItemLayer::Ascended,
+                _ => return None,
+            };
+            Some((layer, slot()))
+        }
+        ItemChangeGroup::Components => Some((ItemLayer::Component, Some(slot()?))),
+        ItemChangeGroup::Augments => Some((ItemLayer::Augment, Some(slot()?))),
+    }
+}
+
+fn item_change_group(
+    ui: &mut egui::Ui,
+    label: &str,
+    changes: &[gd_search::delta::StructuralChange],
+    group: ItemChangeGroup,
+    model: &gd_app::LoadedModel,
+    current_build: &Build,
+    candidate_build: &Build,
+) {
+    if changes.is_empty() {
+        return;
+    }
+    ui.strong(label);
+    for change in changes {
+        let Some((layer, slot)) = item_layer_for_change(group, &change.path) else {
+            ui.label(format!(
+                "• {}: {} → {}",
+                readable_identifier(&change.path),
+                item_value_name(model, &change.current),
+                item_value_name(model, &change.candidate)
+            ));
+            continue;
+        };
+        let subject = match (layer, slot) {
+            (ItemLayer::RelicBonus, _) => "Relic completion bonus".to_string(),
+            (_, Some(slot)) => format!("{} {}", pretty_slot(slot.name()), layer.label()),
+            (_, None) => layer.label().to_string(),
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("• {subject}:"));
+            for (side, (value, build)) in [
+                (&change.current, current_build),
+                (&change.candidate, candidate_build),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let name = item_value_name(model, value);
+                let response = ui.label(name);
+                if !is_empty_item(value) {
+                    let preview = if layer == ItemLayer::Base {
+                        slot.map(|slot| slot_preview(model, build, slot, value))
+                    } else {
+                        Some(item_preview(model, value, layer))
+                    };
+                    if let Some(preview) = preview {
+                        response.on_hover_text(preview);
+                    }
+                }
+                if side == 0 {
+                    ui.label("→");
+                }
+            }
+        });
+    }
+}
+
 fn structural_change_group(
     ui: &mut egui::Ui,
     label: &str,
@@ -4539,6 +4698,163 @@ fn structural_change_group(
             "• {}: {} → {}",
             change.path, change.current, change.candidate
         ));
+    }
+}
+
+fn is_empty_item(value: &str) -> bool {
+    value.is_empty() || value == "none" || value == "-"
+}
+
+fn item_name(model: &gd_app::LoadedModel, path: &str) -> String {
+    item_for_path(model, path)
+        .map(|item| item_display_name(item, path).0)
+        .unwrap_or_else(|| readable_identifier(path))
+}
+
+fn item_display_name(item: &gd_model::items::Item, path: &str) -> (String, bool) {
+    let name = item.name.trim();
+    let file_stem = path
+        .rsplit('/')
+        .next()
+        .unwrap_or(path)
+        .trim_end_matches(".dbr");
+    let fallback = name.is_empty() || name == "?" || name == file_stem;
+    (
+        if fallback {
+            readable_identifier(path)
+        } else {
+            name.to_owned()
+        },
+        fallback,
+    )
+}
+
+fn item_value_name(model: &gd_app::LoadedModel, value: &str) -> String {
+    if is_empty_item(value) {
+        "Empty".into()
+    } else {
+        item_name(model, value)
+    }
+}
+
+fn item_for_path<'a>(
+    model: &'a gd_app::LoadedModel,
+    path: &str,
+) -> Option<&'a gd_model::items::Item> {
+    model
+        .items
+        .items
+        .iter()
+        .chain(&model.items.prefixes)
+        .chain(&model.items.suffixes)
+        .chain(&model.items.components)
+        .chain(&model.items.augments)
+        .chain(&model.items.relic_bonuses)
+        .find(|item| item.path == path)
+}
+
+fn readable_identifier(value: &str) -> String {
+    let value = value
+        .rsplit('/')
+        .next()
+        .unwrap_or(value)
+        .trim_end_matches(".dbr")
+        .replace(['_', '-'], " ");
+    let mut readable = String::with_capacity(value.len() + 4);
+    let mut previous_lower = false;
+    for character in value.chars() {
+        if character.is_ascii_uppercase() && previous_lower {
+            readable.push(' ');
+        }
+        if character.is_ascii_alphanumeric() {
+            if readable.is_empty() || readable.ends_with(' ') {
+                readable.extend(character.to_uppercase());
+            } else {
+                readable.push(character);
+            }
+        } else if !readable.is_empty() && !readable.ends_with(' ') {
+            readable.push(' ');
+        }
+        previous_lower = character.is_ascii_lowercase() || character.is_ascii_digit();
+    }
+    readable.trim().to_string()
+}
+
+fn item_preview(model: &gd_app::LoadedModel, path: &str, layer: ItemLayer) -> String {
+    let mut lines = Vec::new();
+    append_item_preview(model, path, layer.label(), &mut lines);
+    lines.join("\n")
+}
+
+fn slot_preview(
+    model: &gd_app::LoadedModel,
+    build: &Build,
+    slot: gd_model::items::Slot,
+    base: &str,
+) -> String {
+    let mut lines = vec![format!("{} equipment", pretty_slot(slot.name()))];
+    append_item_preview(model, base, "Base", &mut lines);
+    for (layer, path) in [
+        (ItemLayer::Prefix, build.gear.prefix.get(&slot)),
+        (ItemLayer::Suffix, build.gear.suffix.get(&slot)),
+        (ItemLayer::Ascended, build.gear.ascended.get(&slot)),
+        (ItemLayer::Component, build.gear.component.get(&slot)),
+        (ItemLayer::Augment, build.gear.augment.get(&slot)),
+    ] {
+        if let Some(path) = path {
+            append_item_preview(model, path, layer.label(), &mut lines);
+        }
+    }
+    if slot == gd_model::items::Slot::Relic
+        && let Some(path) = &build.gear.relic_bonus
+    {
+        append_item_preview(model, path, ItemLayer::RelicBonus.label(), &mut lines);
+    }
+    lines.join("\n")
+}
+
+fn append_item_preview(
+    model: &gd_app::LoadedModel,
+    path: &str,
+    role: &str,
+    lines: &mut Vec<String>,
+) {
+    let Some(item) = item_for_path(model, path) else {
+        lines.push(format!("{role}: {}", readable_identifier(path)));
+        lines.push(format!("Record: {path}"));
+        return;
+    };
+    let (name, fallback) = item_display_name(item, path);
+    lines.push(format!("{role}: {name}"));
+    if fallback {
+        lines.push(format!("Record: {path}"));
+    }
+    let mut details = Vec::new();
+    if item.level > 0 {
+        details.push(format!("Level {}", item.level));
+    }
+    if item.classification != gd_model::items::Classification::Other {
+        details.push(format!("{:?}", item.classification));
+    }
+    if !details.is_empty() {
+        lines.push(details.join(" · "));
+    }
+    let [level, physique, cunning, spirit] = item.reqs;
+    let mut requirements = Vec::new();
+    if level > 0 {
+        requirements.push(format!("level {level}"));
+    }
+    for (value, label) in [
+        (physique, "Physique"),
+        (cunning, "Cunning"),
+        (spirit, "Spirit"),
+    ] {
+        if value > 0 {
+            requirements.push(format!("{value} {label}"));
+        }
+    }
+    if !requirements.is_empty() {
+        lines.push(format!("Requires {}", requirements.join(", ")));
     }
 }
 
@@ -5485,6 +5801,227 @@ mod tests {
         assert!(lock_name_matches("Barrelsmith's Salvo", "BARRELSMITH"));
         assert!(lock_name_matches("Barrelsmith's Salvo", "salvo"));
         assert!(!lock_name_matches("Barrelsmith's Salvo", "stormshroud"));
+    }
+
+    fn item_preview_model() -> gd_app::LoadedModel {
+        use gd_data::record::{Field, FieldValue, Record};
+        use gd_model::devotions::DevotionDb;
+        use gd_model::store::Store;
+
+        let path = "records/items/gearhead/test_head.dbr";
+        let record = Record {
+            path: path.into(),
+            type_name: "ArmorProtective_Head".into(),
+            fields: vec![
+                Field {
+                    name: "itemNameTag".into(),
+                    values: vec![FieldValue::Str("TAG_TEST_HEAD".into())],
+                },
+                Field {
+                    name: "itemLevel".into(),
+                    values: vec![FieldValue::Float(94.0)],
+                },
+                Field {
+                    name: "itemClassification".into(),
+                    values: vec![FieldValue::Str("Legendary".into())],
+                },
+                Field {
+                    name: "levelRequirement".into(),
+                    values: vec![FieldValue::Float(84.0)],
+                },
+                Field {
+                    name: "offensiveFireModifier".into(),
+                    values: vec![FieldValue::Float(12.0)],
+                },
+            ],
+        };
+        let store = Store {
+            records: std::collections::HashMap::from([(path.into(), record.clone())]),
+            tags: std::collections::HashMap::from([(
+                "TAG_TEST_HEAD".into(),
+                "Dawnshard Helm".into(),
+            )]),
+            anim_durations: Default::default(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let mut vocab = gd_model::vocab::StatVocab::new();
+        let base = gd_model::items::parse_item(&record, &store, &mut vocab).unwrap();
+        let mut items = gd_model::items::ItemDb::default();
+        items.by_path.insert(path.into(), 0);
+        items.items.push(base.clone());
+        for (pool, item_path, name) in [
+            (0, "records/items/lootaffixes/prefix/test.dbr", "Stormrider"),
+            (
+                1,
+                "records/items/lootaffixes/suffix/test.dbr",
+                "of the Ashen Star",
+            ),
+            (
+                2,
+                "records/items/lootaffixes/ascended/test.dbr",
+                "Ascended Might",
+            ),
+            (3, "records/items/components/test.dbr", "Scaled Hide"),
+            (4, "records/items/augments/test.dbr", "Survivor's Ingenuity"),
+            (
+                5,
+                "records/items/lootaffixes/completionrelics/test.dbr",
+                "of the Wilds",
+            ),
+        ] {
+            let mut item = base.clone();
+            item.path = item_path.into();
+            item.name = name.into();
+            match pool {
+                0 | 2 => items.prefixes.push(item),
+                1 => items.suffixes.push(item),
+                3 => items.components.push(item),
+                4 => items.augments.push(item),
+                5 => items.relic_bonuses.push(item),
+                _ => unreachable!(),
+            }
+        }
+        gd_app::LoadedModel {
+            store,
+            vocab,
+            trees: Vec::new(),
+            items,
+            devotions: DevotionDb {
+                constellations: Default::default(),
+                names: Default::default(),
+                star_stats: Default::default(),
+                affinity: Default::default(),
+                procs: Default::default(),
+            },
+        }
+    }
+
+    #[test]
+    fn item_delta_names_use_localization_and_readable_missing_record_fallback() {
+        let mut model = item_preview_model();
+        assert_eq!(
+            item_value_name(&model, "records/items/gearhead/test_head.dbr"),
+            "Dawnshard Helm"
+        );
+        model.items.items[0].path = "records/items/gearhead/c211_head.dbr".into();
+        model.items.items[0].name = "c211_head".into();
+        assert_eq!(
+            item_value_name(&model, "records/items/gearhead/c211_head.dbr"),
+            "C211 Head"
+        );
+        let preview = item_preview(
+            &model,
+            "records/items/gearhead/c211_head.dbr",
+            ItemLayer::Base,
+        );
+        assert!(preview.contains("base item: C211 Head"));
+        assert!(preview.contains("Record: records/items/gearhead/c211_head.dbr"));
+        assert_eq!(item_value_name(&model, "none"), "Empty");
+        assert!(
+            !item_value_name(&model, "records/items/gearhead/c211_head.dbr")
+                .contains("records/items")
+        );
+        model.items.items[0].path = "records/items/gearhead/test_head.dbr".into();
+        model.items.items[0].name = "?".into();
+        assert_eq!(
+            item_value_name(&model, "records/items/gearhead/test_head.dbr"),
+            "Test Head"
+        );
+        let preview = item_preview(
+            &model,
+            "records/items/gearhead/test_head.dbr",
+            ItemLayer::Base,
+        );
+        assert!(preview.contains("base item: Test Head"));
+        assert!(preview.contains("Record: records/items/gearhead/test_head.dbr"));
+        model.items.items[0].name = "  ".into();
+        assert_eq!(
+            item_value_name(&model, "records/items/gearhead/test_head.dbr"),
+            "Test Head"
+        );
+    }
+
+    #[test]
+    fn item_delta_preview_routes_only_item_layers_and_composes_equipped_slot() {
+        use gd_model::items::Slot;
+
+        assert_eq!(
+            item_layer_for_change(ItemChangeGroup::BaseGear, "slot.Head"),
+            Some((ItemLayer::Base, Some(Slot::Head)))
+        );
+        assert_eq!(
+            item_layer_for_change(ItemChangeGroup::Affixes, "ascended.Head"),
+            Some((ItemLayer::Ascended, Some(Slot::Head)))
+        );
+        assert_eq!(
+            item_layer_for_change(ItemChangeGroup::BaseGear, "relic_bonus"),
+            Some((ItemLayer::RelicBonus, Some(Slot::Relic)))
+        );
+        assert_eq!(
+            item_layer_for_change(ItemChangeGroup::Components, "slot.Head").map(|(layer, _)| layer),
+            Some(ItemLayer::Component)
+        );
+        assert_eq!(
+            item_layer_for_change(ItemChangeGroup::Augments, "slot.Head").map(|(layer, _)| layer),
+            Some(ItemLayer::Augment)
+        );
+        assert_eq!(
+            item_layer_for_change(ItemChangeGroup::BaseGear, "skill.test"),
+            None
+        );
+
+        let model = item_preview_model();
+        let mut build = Build::default();
+        build.gear.prefix.insert(
+            Slot::Head,
+            "records/items/lootaffixes/prefix/test.dbr".into(),
+        );
+        build.gear.suffix.insert(
+            Slot::Head,
+            "records/items/lootaffixes/suffix/test.dbr".into(),
+        );
+        build.gear.ascended.insert(
+            Slot::Head,
+            "records/items/lootaffixes/ascended/test.dbr".into(),
+        );
+        build
+            .gear
+            .component
+            .insert(Slot::Head, "records/items/components/test.dbr".into());
+        build
+            .gear
+            .augment
+            .insert(Slot::Head, "records/items/augments/test.dbr".into());
+        let preview = slot_preview(
+            &model,
+            &build,
+            Slot::Head,
+            "records/items/gearhead/test_head.dbr",
+        );
+        for detail in [
+            "Base: Dawnshard Helm",
+            "Level 94 · Legendary",
+            "Requires level 84",
+            "prefix: Stormrider",
+            "suffix: of the Ashen Star",
+            "Ascended bonus: Ascended Might",
+            "component: Scaled Hide",
+            "augment: Survivor's Ingenuity",
+        ] {
+            assert!(preview.contains(detail), "missing {detail:?} in {preview}");
+        }
+        assert!(!preview.contains("Fire Damage Bonus"));
+        assert!(!preview.contains("+12.0"));
+        assert!(
+            item_preview(
+                &model,
+                "records/items/lootaffixes/completionrelics/test.dbr",
+                ItemLayer::RelicBonus
+            )
+            .contains("Relic completion bonus: of the Wilds")
+        );
     }
 
     #[test]
