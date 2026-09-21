@@ -129,3 +129,27 @@ It is superseded for the player-facing UX follow-up: that change also updates
 baseline-effect context to the GUI. The change only affects error typing and
 presentation; evaluator numbers and search semantics remain unchanged. See
 [`player-ux.md`](player-ux.md) for the follow-up implementation and gates.
+
+## Live acceptance attempt — 2026-09-21
+
+### Observations
+
+- Current `main` and `origin/main` both resolved to `12cfc68324277ce4e0895cab3a3f68c329c7c7f6` before the documentation-only worktree was created. The isolated release GUI built successfully.
+- A temporary minimal `.app` wrapper was needed for Sky accessibility. The installed Steam data directory loaded. The supported `fixtures/import/sorcerer_v11_fixture.gdc` save exposed Canister Bomb, Flashbang, and Grenado in the save-derived picker; Grenado `12/16` was selected and import moved to Search. The picker screenshot shows the icons.
+- The broad hypothetical/nominal scope allowed Devotions and all equipment item layers (Base, Prefix, Suffix, Ascended, Components, Augments, and Relic completion bonus); Skills and Attributes were locked. At 128 evaluations/30 seconds, Results contained only the baseline: 155,707 practical DPS and 300.0 seconds survival. No alternatives were retained.
+- The same scope at 512 evaluations/60 seconds also returned baseline only. The targeted Gear-only 512/60 run with Devotions, Skills, and Attributes locked returned baseline only again. No additional search was run after that.
+- The Results plot showed the baseline point and values. Its hover displayed the baseline coordinates; the inspection pane remained at “Select a recommendation, plot point, or table row.” The selected-build Save action did not open a dialog without a selected alternative.
+- The complete-front Save action wrote a temporary JSON file through the GUI. Python's standard JSON parser accepted it; its format was `gdmm-front-v1`, kind `improvement`, with a baseline and zero improvements. The temporary JSON was then deleted. No selected-build JSON could be produced.
+- Sky screenshots measured 1199x768. Drag attempts at the visible lower-right and right edges did not resize the window; those locations were at the capture boundary/scrollbar. The 960x640 layout could not be reached in this environment.
+
+### Interpretation and disposition
+
+The supported fixture imports and reaches Results, and the save-derived Grenado picker is visibly usable. The requested result inspection could not proceed because every bounded search retained zero alternatives. This leaves named-recommendation/list/alternative plot consistency, burst/recovery, required-change, confidence, energy-sustain, and item-hover acceptance unverified. M38 remains `IMPLEMENTED / ACCEPTANCE-PENDING`; the exact-current-save `prefixunique`/Waist legality issue and exact-owned inventory remain separate.
+
+The installed binary and acceptance screenshots are under the ignored
+`target/m38-gui-acceptance/m41-20260921/` directory. Relevant captures include
+`02-save-skills.png`, `03-import-result.png`, `05-search-budget.png`,
+`09-results-current.png`, `11-search-budget-512-60.png`,
+`14-targeted-gear-scope.png`, `15-targeted-budget-512-60.png`, and
+`17-gear-only-result.png`. This run does not supersede M37 history or claim
+exact-current-save or owned-source acceptance.

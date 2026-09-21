@@ -91,3 +91,15 @@ shared delta and build semantics?
 Record commit SHA, impact classes, changed files, invariants touched, focused
 gate counts, semantic/fingerprint disposition, known limitations, remaining
 owner acceptance, and `MERGE`, `DO_NOT_MERGE`, or `WAITING_FOR_EVIDENCE`.
+
+## Live acceptance attempt — 2026-09-21
+
+The installed-data GUI imported the supported Grenado fixture, but the broad
+128/30 and 512/60 searches and the targeted Gear-only 512/60 search all
+returned zero alternatives. Results contained only the baseline; therefore no
+old/new item delta rows or hovers were available to inspect. The baseline plot
+point displayed its coordinates, while the inspection pane still asked for a
+recommendation, plot point, or table row. M41 remains live-acceptance-pending;
+this run does not establish either pass or failure of localized row names or
+hover composition. See `evidence/m41/item-delta-previews.md` and the retained
+screenshots under `target/m38-gui-acceptance/m41-20260921/`.

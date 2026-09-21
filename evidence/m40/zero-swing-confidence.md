@@ -107,3 +107,16 @@ Final gates passed: `cargo fmt --all -- --check`, `cargo check --workspace`,
 `cargo clippy -p gd-rotation -p gd-evaluator -p gd-search -p gd-cli
 --all-targets`, and `git diff --check`. Clippy and workspace check emitted
 existing warnings in unrelated code; both commands exited successfully.
+
+## Current-main GUI smoke — 2026-09-21
+
+The integrated release GUI imported `fixtures/import/sorcerer_v11_fixture.gdc`
+with Grenado using installed Steam data and hypothetical/nominal items. Three
+bounded searches reached Results: broad scope at 128 evaluations/30 seconds,
+the same broad scope at 512/60, and targeted Gear-only at 512/60. Each showed
+the baseline (155,707 practical DPS; 300.0 seconds survival) and zero
+alternatives. Reaching Results shows that this fixture/request combination was
+not rejected by the baseline confidence gate. The GUI did not expose filler
+outcome rows, so this is not direct evidence for the M40 zero-swing WPS rule;
+the focused rotation/evaluator and live CLI confidence tests above remain the
+direct evidence. The implementation is integrated at `eda5e04`.

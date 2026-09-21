@@ -510,3 +510,27 @@ acceptance could not be completed because `@oai/sky` Computer Use requires
 Therefore M38 is `IMPLEMENTED / ACCEPTANCE-PENDING`, not complete. Run the full
 workflow with Computer Use available against a supported save, then repeat on
 the current save after the separate import blocker is resolved.
+
+## Live acceptance attempt — 2026-09-21
+
+Computer Use was available for this run, superseding the tooling limitation
+above. The installed Steam data loaded and
+`fixtures/import/sorcerer_v11_fixture.gdc` imported with Grenado (`12/16`)
+selected from the save-derived attack picker. The picker visibly showed the
+three available attacks with icons. Hypothetical/nominal searches used the
+requested Gear + Ascended + Components + Augments + Devotions scope with
+Skills and Attributes locked, first at 128 evaluations/30 seconds and then at
+512/60. A targeted Gear-only 512/60 pass preserved the item-layer cells while
+locking Devotions, Skills, and Attributes. All three completed with the
+baseline only (155,707 practical DPS; 300.0 seconds survival) and zero retained
+alternatives. No candidate selection, comparison details, or item-change
+inspection was available. See `evidence/m38/gui-redesign.md` and
+`evidence/m41/item-delta-previews.md` for exact limits and screenshots.
+
+The complete-front JSON action saved a temporary valid `gdmm-front-v1` file
+with a baseline and zero improvements; it was deleted after validation. The
+selected-build action did not open a save dialog because no recommendation was
+selectable. Sky captured the app at 1199x768 and edge drags did not resize it,
+so 960x640 acceptance could not be attempted. M38 remains
+`IMPLEMENTED / ACCEPTANCE-PENDING`; exact-current-save and exact-owned evidence
+remain separate.

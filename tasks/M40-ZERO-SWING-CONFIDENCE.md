@@ -1,6 +1,6 @@
 # M40 — distinguish zero filler swings from missing filler support
 
-Status: IMPLEMENTED / GATES-PASSED; pending integration
+Status: IMPLEMENTED / GATES-PASSED; integrated on `main` via `eda5e04`
 
 Owner authorization: separate confidence work after the M39 pilot. M39 remains
 `SEARCH_PERF` and `EVIDENCE`; this task does not change its scope or evidence.
@@ -123,3 +123,15 @@ historical evidence.
 Record commit SHA, impact classes, invariants, changed files, exact gate counts,
 three-save smoke outcomes, numeric and identity disposition, limitations,
 remaining owner evidence, and `MERGE` / `DO_NOT_MERGE` / `WAITING_FOR_EVIDENCE`.
+
+## Integration and GUI smoke — 2026-09-21
+
+Current `main` (`12cfc683`) descends from the implementation commit
+`eda5e04`, so the integration-pending status above is superseded. During the
+M38/M41 live acceptance run, the current release GUI loaded installed Steam
+data and imported `sorcerer_v11_fixture.gdc` with Grenado in hypothetical /
+nominal mode. Three bounded searches reached Results, so this fixture did not
+hit a baseline confidence rejection under the exercised requests. Each result
+had zero alternatives. The GUI run did not show filler outcome rows and does
+not add evidence for the zero/positive/missing WPS classification itself; the
+focused M40 and CLI evidence above remains the direct proof for that behavior.

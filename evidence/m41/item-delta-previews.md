@@ -54,3 +54,21 @@ old/new hover content and narrow-window wrapping in the owner acceptance run.
 The change affects `INTERACTION` and `EVIDENCE` only: evaluator numbers,
 legality, policy, ranking, search coverage, persisted schemas, fingerprints,
 and evaluator semantic identity are unchanged.
+
+## Live acceptance attempt — 2026-09-21
+
+The current release GUI imported the supported Grenado fixture and completed
+three searches: broad scope at 128/30 and 512/60, then Gear-only at 512/60.
+All returned baseline only (155,707 practical DPS, 300.0 seconds survival).
+No item delta was available to hover. Clicking the baseline plot point exposed
+its coordinates, but the inspection pane remained unselected. Therefore this
+run neither verifies nor falsifies localized required-change names, item hover
+details, fallback names, or composed baseline/candidate layers; M41 remains
+live-acceptance-pending.
+
+Screenshots preserving the picker/import and search scopes/results are in the
+ignored `target/m38-gui-acceptance/m41-20260921/` directory, including
+`02-save-skills.png`, `05-search-budget.png`, `09-results-current.png`,
+`14-targeted-gear-scope.png`, `15-targeted-budget-512-60.png`, and
+`17-gear-only-result.png`. No production code, game data, or character save
+was modified.

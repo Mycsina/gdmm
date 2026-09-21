@@ -214,13 +214,14 @@ reported 656 passed and 52 skipped; focused GUI/application gates reported 53
 GUI and 27 application tests before merge. Workspace release check, formatting,
 documentation, and Clippy passed. Code reviews approved the integrated code.
 
-M38 status is `IMPLEMENTED / ACCEPTANCE-PENDING`. The release GUI binary builds
-and launches, but interactive acceptance is blocked because `@oai/sky` Computer
-Use requires `NODE_REPL_TRUSTED_SERVICES`, unavailable in the current
-environment. The full workflow against a supported save still needs live
-interaction; exact-current-save acceptance also awaits the separate
+M38 status is `IMPLEMENTED / ACCEPTANCE-PENDING`. A live run on 2026-09-21
+used the supported Grenado fixture and reached Results in three bounded
+searches, but all returned baseline only, so candidate comparison and item
+inspection were unavailable. Required detail and screenshots are recorded in
+`evidence/m38/gui-redesign.md`; the earlier Computer Use tooling blocker is
+superseded. Exact-current-save acceptance still awaits the separate
 `prefixunique`/Waist Woven Cord `MODEL`/`LEGALITY` follow-up. See
-`evidence/m38/player-ux.md` for the checkpoint and exact acceptance limit.
+`evidence/m38/player-ux.md` for the implementation checkpoint.
 
 The M38 Results review also exposed raw record paths in required-change rows.
 M41 implements localized names and hover previews for base gear, affixes,
@@ -228,7 +229,8 @@ Ascended bonuses, components, augments, and Relic completion bonuses. Base-item
 previews include the matching baseline or candidate slot layers. This is
 `INTERACTION`/`EVIDENCE` only and leaves evaluator, policy, ranking, search, and
 persistence semantics unchanged. Focused GUI/application gates passed; live
-hover and narrow-window acceptance remains pending. See
+hover and narrow-window acceptance remains pending. The 2026-09-21 run reached
+Results but retained no alternatives, so no item hover was available. See
 `tasks/M41-RESULT-ITEM-PREVIEWS.md` and `evidence/m41/item-delta-previews.md`.
 
 ## Parallel performance work
@@ -241,13 +243,15 @@ The owner separately authorized M40 to correct the practical zero-swing filler
 confidence case. It remains an independent `CONFIDENCE`, `INTERACTION`,
 `SEARCH_COVERAGE`, `PERSISTENCE`, and `EVIDENCE` task at
 `tasks/M40-ZERO-SWING-CONFIDENCE.md`. M39 scope and evidence are unchanged.
-M40 is implemented on an isolated branch with focused confidence, rotation,
+M40 was implemented on an isolated branch with focused confidence, rotation,
 search, checkpoint, and three-save nominal improve evidence. The known-zero
 grant clears the prior unsupported baseline gate; positive swings remain
 approximate, and missing filler outcomes remain unsupported. Numeric evaluator
 fixtures were not repinned; semantic identity is v12. Exact-owned improve
 remains unverified because the available physical inventory has unresolved
-rows. See `evidence/m40/zero-swing-confidence.md`; integration is pending.
+rows. Implementation commit `eda5e04` is integrated on current `main`. See
+`evidence/m40/zero-swing-confidence.md` for its focused proof and a later GUI
+smoke that does not directly inspect WPS outcome classification.
 The full-input `improve --single-objective` pilot reached the search route but failed in both versions with the same change-cost error.
 Four failed pilots produced no usable front or work counters. No search speedup or default GUI/portfolio gain is established.
 Historical failed-improve evidence: `evidence/m39/search-comparison.md`.
@@ -328,8 +332,9 @@ recorded in `tasks/M33-ASCENDED-SURVIVAL-SEMANTICS.md`,
   `tasks/M37-GUI-V1.md` and `evidence/m37/gui-v1.md`. Its live acceptance gap
   remains open; M38 implementation is complete but its own live acceptance is
   pending at `tasks/M38-GUI-REDESIGN.md`.
-- M38 GUI redesign is `IMPLEMENTED / ACCEPTANCE-PENDING`; Computer Use is
-  unavailable in the current environment. See `evidence/m38/player-ux.md`.
+- M38 GUI redesign is `IMPLEMENTED / ACCEPTANCE-PENDING`; the 2026-09-21
+  supported-save run reached Results but retained no alternatives. See
+  `evidence/m38/gui-redesign.md` and `evidence/m38/player-ux.md`.
 - Bloody Pox finalization-path correctness remains queued after M38.
 - Keep live-sheet and improve-topology evidence separate from both.
 
