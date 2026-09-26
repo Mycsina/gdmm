@@ -2900,10 +2900,17 @@ impl Gui {
                     progress.chains_completed as f32 / progress.chains_total as f32
                 };
                 ui.add(egui::ProgressBar::new(fraction).show_percentage());
-                ui.label(format!(
-                    "{} · {} search evaluations · {} total evaluator requests",
-                    progress.phase, progress.search_evals, progress.total_evaluator_requests
-                ));
+                let label = match progress.total_evaluator_requests {
+                    Some(requests) => format!(
+                        "{} · {} candidate evaluations · {} full evaluator requests",
+                        progress.phase, progress.search_evals, requests
+                    ),
+                    None => format!(
+                        "{} · {} candidate evaluations",
+                        progress.phase, progress.search_evals
+                    ),
+                };
+                ui.label(label);
             }
             if let Some(error) = &self.error {
                 ui.colored_label(egui::Color32::LIGHT_RED, error);
@@ -5292,7 +5299,7 @@ mod tests {
         gui.progress = Some(gd_app::ProductTelemetry {
             phase: "search".into(),
             search_evals: 3,
-            total_evaluator_requests: 4,
+            total_evaluator_requests: Some(4),
             evals: 3,
             chains_completed: 1,
             chains_total: 5,

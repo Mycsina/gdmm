@@ -368,9 +368,10 @@ pub struct SearchConfig {
     pub classes: [u8; 2],
     /// Path of the main skill (damage source).
     pub main_skill: Option<String>,
-    /// Hard stop once the engine's own evaluation counter reaches this
-    /// value. `None` keeps pure wall-clock termination. The configured limit
-    /// gives each run a fixed amount of search work.
+    /// Soft target for complete-build candidate evaluations counted by the
+    /// search engine. Atomic initialization or operator steps can overshoot
+    /// it before the next stop check. `None` keeps pure wall-clock
+    /// termination.
     pub budget_evals: Option<u64>,
     pub objective: Objective,
     /// Baseline used by the `Balanced` objective (ignored otherwise).

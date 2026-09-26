@@ -264,9 +264,10 @@ enum Command {
         /// mode.
         #[arg(long = "survival-floor")]
         survival_floor: Vec<String>,
-        /// Optional total search evaluator-request budget for the five-chain
-        /// portfolio. It is divided across preferences; baseline and
-        /// post-processing work are reported separately in saved metadata.
+        /// Optional soft target for complete-build candidate evaluations
+        /// across the five-chain portfolio. It is divided across preferences;
+        /// atomic steps can overshoot. Full evaluator requests are reported
+        /// separately from candidate evaluations.
         #[arg(long = "portfolio-candidate-evals", alias = "portfolio-evals")]
         portfolio_candidate_evals: Option<u64>,
         /// Minimum practical DPS as a percent of the baseline (0..=100).

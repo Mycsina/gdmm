@@ -223,6 +223,7 @@ pub struct ProductImproveRequest {
     /// Selected encounter used for the plot and primary survival score.
     pub selected_encounter: Option<String>,
     pub owned: Option<OwnedSources>,
+    /// Soft target for complete-build candidate evaluations across portfolio chains.
     pub budget_evals: Option<u64>,
     pub timeout: std::time::Duration,
     pub top_n: usize,
@@ -301,10 +302,10 @@ pub struct ProductAlternative {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ProductTelemetry {
     pub phase: String,
-    /// Evaluations consumed by the bounded search portfolio.
+    /// Complete-build candidate evaluations consumed by the portfolio.
     pub search_evals: u64,
-    /// All explicit candidate evaluator calls completed so far.
-    pub total_evaluator_requests: u64,
+    /// Categorized full-evaluator requests, available after work collection.
+    pub total_evaluator_requests: Option<u64>,
     /// Legacy alias for `search_evals`.
     pub evals: u64,
     pub chains_completed: usize,
@@ -313,15 +314,15 @@ pub struct ProductTelemetry {
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ProductWork {
-    /// Baseline evaluator calls: session baseline plus projection baseline.
+    /// Complete-build evaluations for the session and projection baselines.
     pub baseline_evals: u64,
-    /// Candidate evaluator calls consumed by the bounded search portfolio.
+    /// Complete-build candidate evaluations consumed by the bounded portfolio.
     pub search_evals: u64,
-    /// Candidate evaluator calls made while materializing retained entries.
+    /// Complete-build candidate evaluations made while materializing entries.
     pub postprocess_evals: u64,
-    /// Backward-compatible sum of the three call counts.
+    /// Sum of baseline, search, and postprocess candidate evaluations.
     pub total_evals: u64,
-    /// Explicit name for the total candidate evaluator request count.
+    /// Full evaluator API requests in the categorized work snapshots.
     pub total_evaluator_requests: u64,
     pub baseline: gd_evaluator::cache::WorkSnapshot,
     pub search: gd_evaluator::cache::WorkSnapshot,
@@ -347,14 +348,18 @@ fn product_work(
         total_evals: baseline_evals
             .saturating_add(search_evals)
             .saturating_add(postprocess_evals),
-        total_evaluator_requests: baseline_evals
-            .saturating_add(search_evals)
-            .saturating_add(postprocess_evals),
+        total_evaluator_requests: total.full_evaluator_requests,
         baseline,
         search,
         postprocess,
         total,
     }
+}
+
+fn portfolio_candidate_evals(chains: &[gd_search::diverse::ChainOutcome]) -> u64 {
+    chains.iter().fold(0u64, |total, chain| {
+        total.saturating_add(chain.candidate_evals)
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -512,22 +517,21 @@ impl Application {
         read: &mut impl FnMut(&std::path::Path) -> std::io::Result<Vec<u8>>,
     ) -> Result<ProductImproveResult> {
         let operation_deadline = Instant::now() + request.timeout;
-        let update =
-            |phase: &str, search_evals: u64, done: usize, total: usize, total_requests: u64| {
-                if let Some(progress) = &progress
-                    && let Ok(mut value) = progress.lock()
-                {
-                    *value = Some(ProductTelemetry {
-                        phase: phase.to_string(),
-                        search_evals,
-                        total_evaluator_requests: total_requests,
-                        evals: search_evals,
-                        chains_completed: done,
-                        chains_total: total,
-                    });
-                }
-            };
-        update("preparing", 0, 0, 5, 0);
+        let update = |phase: &str, search_evals: u64, done: usize, total: usize| {
+            if let Some(progress) = &progress
+                && let Ok(mut value) = progress.lock()
+            {
+                *value = Some(ProductTelemetry {
+                    phase: phase.to_string(),
+                    search_evals,
+                    total_evaluator_requests: None,
+                    evals: search_evals,
+                    chains_completed: done,
+                    chains_total: total,
+                });
+            }
+        };
+        update("preparing", 0, 0, 5);
         let resolved = request
             .owned
             .as_ref()
@@ -686,6 +690,7 @@ impl Application {
         let projection = SearchEngine::try_new(runtime.fork_evaluator(), projection_cfg)
             .map_err(anyhow::Error::msg)?;
         let projection_work_start = projection.work_snapshot();
+        let session_work_start = runtime.evaluator().cache.work_snapshot();
         let mut session = EvaluationSession::new(
             &mut runtime,
             request.build.clone(),
@@ -693,18 +698,24 @@ impl Application {
             Some(policy.clone()),
         )
         .map_err(anyhow::Error::msg)?;
-        let mut baseline_evaluator_requests = 1u64;
+        let mut baseline_candidate_evals = 1u64;
         let _session_baseline = session.evaluate().map_err(anyhow::Error::msg)?;
+        let session_work = session
+            .runtime()
+            .evaluator()
+            .cache
+            .work_snapshot()
+            .saturating_delta(session_work_start);
         let assumptions = session.assumptions().clone();
         let baseline_eval = if let Some(candidate) = &candidate {
-            baseline_evaluator_requests += 1;
+            baseline_candidate_evals += 1;
             projection
                 .evaluate_candidate_once(candidate)
                 .map_err(anyhow::Error::msg)?
         } else {
             let candidate = CandidateBuild::new(request.build.clone());
             let build_hash = projection.ev.build_hash(&candidate.build);
-            baseline_evaluator_requests += 1;
+            baseline_candidate_evals += 1;
             gd_search::search::CandidateEvaluation {
                 outcome: projection.evaluate_once(&candidate.build),
                 identity: format!("{build_hash:016x}:{}", candidate.provenance_identity()),
@@ -724,9 +735,10 @@ impl Application {
             practical.as_ref(),
             &main_skill,
         )?;
-        let baseline_work = projection
+        let mut baseline_work = projection
             .work_snapshot()
             .saturating_delta(projection_work_start);
+        baseline_work.add_assign(session_work);
         if baseline.confidence.absolute().is_blocking() {
             let effects = baseline
                 .confidence
@@ -756,7 +768,7 @@ impl Application {
                 bail!("baseline violates --survival-floor {scenario}={floor}: {score:.3}");
             }
         }
-        update("searching", 0, 0, 5, baseline_evaluator_requests);
+        update("searching", 0, 0, 5);
         let archive_config = ArchiveConfig::default();
         let base_point = projection
             .archive_point_for_build(&baseline_eval.candidate.build, &baseline_eval.outcome)
@@ -856,7 +868,7 @@ impl Application {
                         *output = Some(ProductTelemetry {
                             phase: "search".into(),
                             search_evals: snapshot.evals,
-                            total_evaluator_requests: baseline_evaluator_requests + snapshot.evals,
+                            total_evaluator_requests: None,
                             evals: snapshot.evals,
                             chains_completed: snapshot.chains_completed,
                             chains_total: snapshot.chains_total,
@@ -878,21 +890,9 @@ impl Application {
             let _ = monitor.join();
         }
         let diverse_outcome = search_result.map_err(anyhow::Error::msg)?;
-        let total_evals = diverse_outcome.chains.iter().map(|chain| chain.evals).sum();
-        if request
-            .budget_evals
-            .is_some_and(|budget| total_evals > budget)
-        {
-            bail!("product improve consumed {total_evals} evaluations, above requested budget");
-        }
+        let search_evals = portfolio_candidate_evals(&diverse_outcome.chains);
         let chain_count = diverse_outcome.chains.len();
-        update(
-            "searching",
-            total_evals,
-            chain_count,
-            5,
-            baseline_evaluator_requests + total_evals,
-        );
+        update("searching", search_evals, chain_count, 5);
         let search_work = diverse_outcome.chains.iter().fold(
             gd_evaluator::cache::WorkSnapshot::default(),
             |mut total, chain| {
@@ -901,6 +901,14 @@ impl Application {
             },
         );
         if cancel.load(Ordering::Acquire) || Instant::now() >= operation_deadline {
+            let work = product_work(
+                baseline_work,
+                search_work,
+                Default::default(),
+                baseline_candidate_evals,
+                search_evals,
+                0,
+            );
             return Ok(ProductImproveResult {
                 status: ProductRunStatus::Canceled,
                 baseline,
@@ -912,30 +920,33 @@ impl Application {
                 chains: diverse_outcome.chains,
                 telemetry: ProductTelemetry {
                     phase: "canceled".into(),
-                    search_evals: total_evals,
-                    total_evaluator_requests: baseline_evaluator_requests + total_evals,
-                    evals: total_evals,
+                    search_evals,
+                    total_evaluator_requests: Some(work.total_evaluator_requests),
+                    evals: search_evals,
                     chains_completed: chain_count,
                     chains_total: 5,
                 },
                 assumptions,
                 product_assumptions,
-                work: product_work(
-                    baseline_work,
-                    search_work,
-                    Default::default(),
-                    baseline_evaluator_requests,
-                    total_evals,
-                    0,
-                ),
+                work,
             });
         }
         let mut alternatives = Vec::new();
         let mut deltas = std::collections::HashMap::new();
-        let mut postprocess_evaluator_requests = 0u64;
+        let mut postprocess_candidate_evals = 0u64;
         let postprocess_work_start = projection.work_snapshot();
         for entry in diverse_outcome.compacted.entries() {
             if cancel.load(Ordering::Acquire) || Instant::now() >= operation_deadline {
+                let work = product_work(
+                    baseline_work,
+                    search_work,
+                    projection
+                        .work_snapshot()
+                        .saturating_delta(postprocess_work_start),
+                    baseline_candidate_evals,
+                    search_evals,
+                    postprocess_candidate_evals,
+                );
                 return Ok(ProductImproveResult {
                     status: ProductRunStatus::Canceled,
                     baseline,
@@ -947,26 +958,15 @@ impl Application {
                     chains: diverse_outcome.chains,
                     telemetry: ProductTelemetry {
                         phase: "canceled".into(),
-                        search_evals: total_evals,
-                        total_evaluator_requests: baseline_evaluator_requests
-                            + total_evals
-                            + postprocess_evaluator_requests,
-                        evals: total_evals,
+                        search_evals,
+                        total_evaluator_requests: Some(work.total_evaluator_requests),
+                        evals: search_evals,
                         chains_completed: chain_count,
                         chains_total: 5,
                     },
                     assumptions,
                     product_assumptions: product_assumptions.clone(),
-                    work: product_work(
-                        baseline_work,
-                        search_work,
-                        projection
-                            .work_snapshot()
-                            .saturating_delta(postprocess_work_start),
-                        baseline_evaluator_requests,
-                        total_evals,
-                        postprocess_evaluator_requests,
-                    ),
+                    work,
                 });
             }
             let candidate = diverse_outcome
@@ -983,7 +983,7 @@ impl Application {
                     )
                 }
             };
-            postprocess_evaluator_requests += 1;
+            postprocess_candidate_evals += 1;
             let evaluated = projection
                 .evaluate_candidate_once(&candidate)
                 .map_err(anyhow::Error::msg)?;
@@ -1037,9 +1037,9 @@ impl Application {
             baseline_work,
             search_work,
             postprocess_work,
-            baseline_evaluator_requests,
-            total_evals,
-            postprocess_evaluator_requests,
+            baseline_candidate_evals,
+            search_evals,
+            postprocess_candidate_evals,
         );
         if cancel.load(Ordering::Acquire) || Instant::now() >= operation_deadline {
             return Ok(ProductImproveResult {
@@ -1053,9 +1053,9 @@ impl Application {
                 chains: diverse_outcome.chains,
                 telemetry: ProductTelemetry {
                     phase: "canceled".into(),
-                    search_evals: total_evals,
-                    total_evaluator_requests: work.total_evaluator_requests,
-                    evals: total_evals,
+                    search_evals,
+                    total_evaluator_requests: Some(work.total_evaluator_requests),
+                    evals: search_evals,
                     chains_completed: chain_count,
                     chains_total: 5,
                 },
@@ -1076,7 +1076,9 @@ impl Application {
                 .or_else(|| serde_json::to_value(&request.policy).ok()),
             &deltas,
         );
-        file.product = Some(serde_json::json!({
+        // Keep the outer ImprovementFile format at v1; this marker versions
+        // only the accounting semantics in product metadata.
+        let mut product = serde_json::json!({
             "encounter": product_assumptions.encounter,
             "scenarios": product_assumptions.scenarios,
             "floors": product_assumptions.floors,
@@ -1085,13 +1087,16 @@ impl Application {
             "portfolio": ["damage", "damage-lean", "balanced", "survival-lean", "survival"],
             "normalization": {"dps_scale": dps_scale, "survival_scale": survival_scale},
             "requested_evals": request.budget_evals,
-            "actual_evals": total_evals,
+            "actual_evals": search_evals,
             "search_budget_evals": request.budget_evals,
-            "search_actual_evals": total_evals,
+            "search_actual_evals": search_evals,
+            "budget_overrun_evals": request
+                .budget_evals
+                .map(|budget| search_evals.saturating_sub(budget)),
             "total_evaluator_requests": work.total_evaluator_requests,
             "legacy_evals_meaning": {
-                "requested_evals": "search budget evaluations",
-                "actual_evals": "search evaluations consumed",
+                "requested_evals": "soft search candidate-evaluation target",
+                "actual_evals": "search candidate evaluations consumed",
             },
             "work": work,
             "timeout_seconds": request.timeout.as_secs_f64(),
@@ -1125,6 +1130,8 @@ impl Application {
             "chains": diverse_outcome.chains.iter().map(|chain| serde_json::json!({
                 "name": chain.name,
                 "evals": chain.evals,
+                "candidate_evals": chain.candidate_evals,
+                "full_evaluator_requests": chain.work.full_evaluator_requests,
                 "work": chain.work,
                 "iterations": chain.iterations,
                 "accepted": chain.accepted,
@@ -1164,7 +1171,12 @@ impl Application {
                 "selected_subsystems": request.improve_subsystems.as_ref().map(|subsystems| subsystems.iter().map(|subsystem| subsystem.name()).collect::<Vec<_>>()),
                 "legacy_lock_count": policy.gear.legacy_locks.len(),
             },
-        }));
+        });
+        product
+            .as_object_mut()
+            .expect("product metadata is a JSON object")
+            .insert("accounting_version".into(), serde_json::Value::from(2));
+        file.product = Some(product);
         let file = Some(file);
         Ok(ProductImproveResult {
             status: ProductRunStatus::Completed,
@@ -1177,9 +1189,9 @@ impl Application {
             chains: diverse_outcome.chains,
             telemetry: ProductTelemetry {
                 phase: "completed".into(),
-                search_evals: total_evals,
-                total_evaluator_requests: work.total_evaluator_requests,
-                evals: total_evals,
+                search_evals,
+                total_evaluator_requests: Some(work.total_evaluator_requests),
+                evals: search_evals,
                 chains_completed: chain_count,
                 chains_total: 5,
             },
@@ -1715,6 +1727,57 @@ fn make_inspection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portfolio_budget_counts_candidate_evaluations_separately() {
+        let chain = gd_search::diverse::ChainOutcome {
+            name: "synthetic".into(),
+            evals: 11_702,
+            candidate_evals: 128,
+            work: gd_evaluator::cache::WorkSnapshot {
+                full_evaluator_requests: 174,
+                ..Default::default()
+            },
+            iterations: 0,
+            accepted: 0,
+            initializations_started: 0,
+            initializations_completed: 0,
+            infeasible_initializations: 0,
+            candidates_generated: 0,
+            infeasible_candidates: 0,
+            projection_skips: 0,
+            initialization_runtime: Default::default(),
+            search_runtime: Default::default(),
+            inserts: 0,
+            bias_events: 0,
+            reseeds: 0,
+            best_fitness: f32::NEG_INFINITY,
+            report_alns: None,
+        };
+
+        assert_eq!(portfolio_candidate_evals(&[chain.clone()]), 128);
+        assert_eq!(chain.work.full_evaluator_requests, 174);
+        assert_eq!(
+            chain.evals, 11_702,
+            "outcome work remains distinct from candidate and evaluator counts"
+        );
+    }
+
+    #[test]
+    fn product_returns_completed_result_when_atomic_search_overshoots_target() {
+        let app = tiny_application();
+        let mut request = tiny_request();
+        request.budget_evals = Some(5);
+        let result = app.improve_product(request).expect("soft candidate target");
+        assert_eq!(result.status, ProductRunStatus::Completed);
+        assert!(result.work.search_evals > 5);
+        let product = result.file.unwrap().product.unwrap();
+        assert_eq!(product["search_budget_evals"], 5);
+        assert_eq!(
+            product["budget_overrun_evals"].as_u64(),
+            Some(result.work.search_evals - 5)
+        );
+    }
 
     fn tiny_application() -> Application {
         use gd_data::record::{Field, FieldValue, Record};
@@ -2749,12 +2812,26 @@ mod tests {
         assert!(result.baseline.constraint.energy.sustained_cost_per_sec >= 0.0);
         assert!(result.baseline.constraint.burst_deficit >= 0.0);
         assert!(result.baseline.constraint.recovery_deficit >= 0.0);
-        assert!(result.chains.iter().map(|chain| chain.evals).sum::<u64>() <= 50);
-        assert!(result.work.search_evals <= 50);
+        assert_eq!(
+            result.work.search_evals,
+            result
+                .chains
+                .iter()
+                .map(|chain| chain.candidate_evals)
+                .sum::<u64>()
+        );
+        assert_eq!(
+            result.work.search.full_evaluator_requests,
+            result
+                .chains
+                .iter()
+                .map(|chain| chain.work.full_evaluator_requests)
+                .sum::<u64>()
+        );
         assert_eq!(result.work.baseline_evals, 2);
         assert_eq!(
             result.work.total_evaluator_requests,
-            result.work.baseline_evals + result.work.search_evals + result.work.postprocess_evals
+            result.work.total.full_evaluator_requests
         );
         for alternative in &result.alternatives {
             let entry = result
@@ -2783,6 +2860,7 @@ mod tests {
         }
         let file = result.file.expect("serialized product front");
         let product = file.product.as_ref().expect("product metadata");
+        assert_eq!(product["accounting_version"], 2);
         assert_eq!(product["assumptions"]["encounter"], "sustained-boss");
         assert!(product["named_recommendations"].is_array());
         assert_eq!(product["requested_evals"], 50);
@@ -2794,6 +2872,16 @@ mod tests {
         assert_eq!(
             product["total_evaluator_requests"].as_u64(),
             Some(result.work.total_evaluator_requests)
+        );
+        let first_chain = &result.chains[0];
+        assert_eq!(product["chains"][0]["evals"], first_chain.evals);
+        assert_eq!(
+            product["chains"][0]["candidate_evals"],
+            first_chain.candidate_evals
+        );
+        assert_eq!(
+            product["chains"][0]["full_evaluator_requests"],
+            first_chain.work.full_evaluator_requests
         );
         assert_eq!(product["work"]["baseline_evals"], 2);
         assert_eq!(

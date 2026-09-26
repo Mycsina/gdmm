@@ -63,9 +63,17 @@ their product constraints.
 Use `--single-objective` only when you need the older bounded single-objective
 workflow. Its `--only`, `--axes`, and `--change-cost` options remain available
 there. The portfolio accepts exactly two axes, `practical_dps` and `survival`.
-Use `--portfolio-candidate-evals` to set a soft target for full evaluator
-requests across the five chains. Search steps are atomic and can overshoot the
-target; saved output reports actual use and the overrun.
+Use `--portfolio-candidate-evals` to set a soft target for complete-build
+candidate evaluations across the five chains. Atomic search steps can overshoot
+the target. Saved output reports candidate evaluations, the overrun, and full
+evaluator API requests as separate measures.
+The product metadata records `accounting_version: 2`: version 1 used legacy
+outcome work for `actual_evals` and `search_actual_evals`, and derived
+`total_evaluator_requests` by arithmetic. Version 2 uses engine candidate
+evaluations for the actual-evaluation fields and categorized full evaluator
+calls for the request field. The outer `ImprovementFile.version` stays at 1
+because its structure is unchanged. Only the current product accounting format
+is supported; no migration from version 1 is provided.
 Use `--practical-dps-floor P` to set a baseline-relative practical DPS floor
 for retained candidates.
 

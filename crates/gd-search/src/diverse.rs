@@ -410,9 +410,9 @@ pub struct DiverseConfig {
     pub init_budget_seconds: Option<f64>,
 }
 
-/// Coarse live progress for a product portfolio. Evaluation counts are read
-/// from the active chain's real telemetry; the product publishes no front
-/// until all postprocessing completes.
+/// Coarse live progress for a product portfolio. Counts are complete-build
+/// candidate evaluations; the product publishes no front until postprocessing
+/// completes.
 #[derive(Debug, Clone, Default)]
 pub struct PortfolioProgress {
     pub chains_completed: usize,
@@ -1390,9 +1390,11 @@ fn hv_recursive(points: &mut [Vec<f64>], dim: usize) -> f64 {
 #[derive(Debug, Clone)]
 pub struct ChainOutcome {
     pub name: String,
-    /// Evaluator requests consumed by this chain, bounded by its assigned
-    /// `SearchConfig::budget_evals` when a product portfolio declares one.
+    /// Legacy ALNS outcome-work counter. It is neither candidate evaluations
+    /// nor categorized evaluator requests.
     pub evals: u64,
+    /// Complete-build evaluations counted by `SearchEngine::evals_used`.
+    pub candidate_evals: u64,
     /// Raw evaluator work performed by this chain's private evaluator meter.
     /// The product caller aggregates these snapshots into its search phase;
     /// they cannot be read from the parent evaluator because chains fork
@@ -1597,7 +1599,7 @@ pub fn run_diverse_search_with_policy_and_chains_and_stop_progress(
             let completed_evals = results
                 .iter()
                 .filter_map(|result: &Result<ChainOutcome, String>| result.as_ref().ok())
-                .map(|report| report.evals)
+                .map(|report| report.candidate_evals)
                 .sum::<u64>();
             let result = run((index, chain, completed_evals));
             if let (Some(progress), Ok(report)) = (&progress, &result)
@@ -1610,9 +1612,9 @@ pub fn run_diverse_search_with_policy_and_chains_and_stop_progress(
                     evals: results
                         .iter()
                         .filter_map(|result: &Result<ChainOutcome, String>| result.as_ref().ok())
-                        .map(|report| report.evals)
+                        .map(|report| report.candidate_evals)
                         .sum::<u64>()
-                        + report.evals,
+                        + report.candidate_evals,
                 });
             }
             results.push(result);
@@ -1840,6 +1842,7 @@ fn run_chain(
         .build()
         .expect("chain pool")
         .install(|| engine.run(items));
+    let candidate_evals = engine.evals_used();
     monitor_done.store(true, std::sync::atomic::Ordering::Release);
     if let Some(monitor) = monitor {
         let _ = monitor.join();
@@ -1854,6 +1857,7 @@ fn run_chain(
     Ok(ChainOutcome {
         name: spec.name.to_string(),
         evals: outcome.evals,
+        candidate_evals,
         work: outcome.work,
         iterations: stats.iterations,
         accepted: stats.accepted,
