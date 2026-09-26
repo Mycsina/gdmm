@@ -3132,7 +3132,7 @@ impl Gui {
         let Some(result) = &self.result else { return };
         let Some(index) = self.selected else {
             ui.heading("Inspect a build");
-            ui.label("Select a recommendation, plot point, or table row.");
+            ui.label(inspection_prompt(!result.alternatives.is_empty()));
             return;
         };
         let Some(alternative) = result.alternatives.get(index) else {
@@ -4557,6 +4557,14 @@ fn pretty_recommendation(value: &str) -> String {
     pretty_scenario(&value.replace('_', "-"))
 }
 
+fn inspection_prompt(has_alternatives: bool) -> &'static str {
+    if has_alternatives {
+        "Select a recommendation or an alternative in the plot or table."
+    } else {
+        "No alternative builds were retained. The baseline is shown for reference."
+    }
+}
+
 fn metric_card(ui: &mut egui::Ui, label: &str, value: f32, delta: f32, unit: &str) {
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.label(label);
@@ -4875,6 +4883,18 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspection_prompt_matches_available_selection_options() {
+        assert_eq!(
+            inspection_prompt(false),
+            "No alternative builds were retained. The baseline is shown for reference."
+        );
+        assert_eq!(
+            inspection_prompt(true),
+            "Select a recommendation or an alternative in the plot or table."
+        );
+    }
 
     struct TempFile(PathBuf);
 
