@@ -153,3 +153,15 @@ The installed binary and acceptance screenshots are under the ignored
 `14-targeted-gear-scope.png`, `15-targeted-budget-512-60.png`, and
 `17-gear-only-result.png`. This run does not supersede M37 history or claim
 exact-current-save or owned-source acceptance.
+
+## Live acceptance update — 2026-09-26
+
+The supported Sorcerer fixture imported with Canister Bomb selected. Two GUI
+runs each retained one alternative. Alternative selection and inspection,
+old/new Head hovers, both JSON save actions, and path/preference restart
+persistence passed. Search and Results stacked and remained scrollable at
+961x769; exact 960x640 and transitions among distinct alternatives remain
+untested. This supersedes the 2026-09-21 zero-alternative result for the
+supported fixture only. Exact-current-save legality and exact-owned inventory
+remain separate. Full details and raw artifacts are indexed in
+[`../m42/gui-acceptance.md`](../m42/gui-acceptance.md).

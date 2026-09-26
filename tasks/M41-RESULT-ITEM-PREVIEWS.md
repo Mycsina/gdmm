@@ -1,6 +1,6 @@
 # M41 — player-facing required-change item previews
 
-Status: IMPLEMENTED / GATES-PASSED; live UI acceptance pending
+Status: IMPLEMENTED / GATES-PASSED; base Head preview accepted; full live acceptance pending
 
 ## Why now
 
@@ -103,3 +103,15 @@ recommendation, plot point, or table row. M41 remains live-acceptance-pending;
 this run does not establish either pass or failure of localized row names or
 hover composition. See `evidence/m41/item-delta-previews.md` and the retained
 screenshots under `target/m38-gui-acceptance/m41-20260921/`.
+
+## Live acceptance update — 2026-09-26
+
+The M42 supported-save run selected Canister Bomb and retained one alternative
+in each of two runs. For the first run, the old and new base Head names opened
+localized previews showing item level, rarity, requirements, and the actual
+slot's component and augment. This accepts the observed base-Head preview path.
+It does not verify other base slots, standalone affix/Ascended/component/
+augment/Relic rows, fallback names, or narrow-window wrapping. Full M41 live
+acceptance remains pending. See [`../evidence/m42/gui-acceptance.md`](../evidence/m42/gui-acceptance.md)
+and ignored screenshots `08-item-preview-old.png` and `09-item-preview-new.png`
+under `target/m38-gui-acceptance/m42-20260926/`.

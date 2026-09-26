@@ -184,8 +184,9 @@ M38 was restricted to `INTERACTION` and local GUI `PERSISTENCE`. It did not
 authorize evaluator, model, legality, policy, ranking, search-coverage,
 build/front/checkpoint schema, or semantic identity changes. M37's engineering
 evidence and acceptance limitation remain historical inputs; they must not be
-rewritten or discarded. The remaining unlocked import-to-plot acceptance is
-scoped to the redesigned M38 workflow and has not passed.
+rewritten or discarded. The 2026-09-26 supported-save run passed the import to
+alternative-inspection and save path. M38 remains acceptance-pending for the
+unreached 960x640 viewport and transitions among distinct alternatives.
 
 M38 implements the player-facing acceptance: main skills are selected from
 the imported character's allocated attacks with verified installed-game icons;
@@ -214,24 +215,41 @@ reported 656 passed and 52 skipped; focused GUI/application gates reported 53
 GUI and 27 application tests before merge. Workspace release check, formatting,
 documentation, and Clippy passed. Code reviews approved the integrated code.
 
-M38 status is `IMPLEMENTED / ACCEPTANCE-PENDING`. A live run on 2026-09-21
-used the supported Grenado fixture and reached Results in three bounded
-searches, but all returned baseline only, so candidate comparison and item
-inspection were unavailable. Required detail and screenshots are recorded in
-`evidence/m38/gui-redesign.md`; the earlier Computer Use tooling blocker is
-superseded. Exact-current-save acceptance still awaits the separate
-`prefixunique`/Waist Woven Cord `MODEL`/`LEGALITY` follow-up. See
-`evidence/m38/player-ux.md` for the implementation checkpoint.
+M38 status is `IMPLEMENTED / ACCEPTANCE-PENDING`. The 2026-09-26 run on the
+supported Sorcerer fixture imported Canister Bomb and retained one real
+alternative in each of two runs. Plot/table/recommendation selection,
+comparison/inspection, old/new Head hovers, complete-front and selected-build
+JSON saves, and path/preference restart persistence passed. Search/Results
+stacked and scrolled at 961x769; exact 960x640 and transitions among distinct
+alternatives remain untested. Exact-current-save import/legality and
+exact-owned inventory remain separate blockers. See `evidence/m42/gui-acceptance.md`.
 
 The M38 Results review also exposed raw record paths in required-change rows.
 M41 implements localized names and hover previews for base gear, affixes,
 Ascended bonuses, components, augments, and Relic completion bonuses. Base-item
 previews include the matching baseline or candidate slot layers. This is
 `INTERACTION`/`EVIDENCE` only and leaves evaluator, policy, ranking, search, and
-persistence semantics unchanged. Focused GUI/application gates passed; live
-hover and narrow-window acceptance remains pending. The 2026-09-21 run reached
-Results but retained no alternatives, so no item hover was available. See
+persistence semantics unchanged. The 2026-09-26 run verified old and new base
+Head previews, including attached component and augment, so that narrow live
+path is accepted. Other item-layer hover paths and narrow-window wrapping
+remain pending; M41's full live acceptance is not claimed. See
 `tasks/M41-RESULT-ITEM-PREVIEWS.md` and `evidence/m41/item-delta-previews.md`.
+
+The product candidate-budget accounting correction is integrated at `d892e32`
+(preceded by baseline-only inspection copy at `e0b465b`). The 128 setting is a
+soft target for complete-build candidate evaluations; atomic work can overshoot.
+`accounting_version: 2` separates these candidate counts from categorized full
+evaluator requests; the legacy per-chain `evals` is outcome work. M42 observed
+GUI 138 search candidates / 422 full requests. The initial CLI invocation
+omitted `--only`, so it used broader unscoped gear-beam/farmability/rotation
+behavior and is not a valid GUI parity reference; it recorded 96 / 4,523.
+With the GUI's explicit selectors, CLI replay matched 138 candidate
+evaluations, 422 total full requests, 41 allocator probes, and per-chain work
+counts. Two exact-selector CLI repeats retained different candidate hashes
+despite the same seed and work, an observed reproducibility limit under the
+wall-time search. Hash equality is not required as a parity condition here;
+these results do not support a backend defect claim. See `tasks/M42-GUI-ACCEPTANCE.md`
+and `evidence/m42/gui-acceptance.md`.
 
 ## Parallel performance work
 
@@ -332,9 +350,11 @@ recorded in `tasks/M33-ASCENDED-SURVIVAL-SEMANTICS.md`,
   `tasks/M37-GUI-V1.md` and `evidence/m37/gui-v1.md`. Its live acceptance gap
   remains open; M38 implementation is complete but its own live acceptance is
   pending at `tasks/M38-GUI-REDESIGN.md`.
-- M38 GUI redesign is `IMPLEMENTED / ACCEPTANCE-PENDING`; the 2026-09-21
-  supported-save run reached Results but retained no alternatives. See
-  `evidence/m38/gui-redesign.md` and `evidence/m38/player-ux.md`.
+- M38 GUI redesign is `IMPLEMENTED / ACCEPTANCE-PENDING`; the 2026-09-26
+  supported-save run supersedes the 2026-09-21 zero-alternative result for
+  import, alternative inspection, and save acceptance. Narrow viewport and
+  distinct-alternative transitions remain open. See
+  `evidence/m38/gui-redesign.md` and `evidence/m42/gui-acceptance.md`.
 - Bloody Pox finalization-path correctness remains queued after M38.
 - Keep live-sheet and improve-topology evidence separate from both.
 

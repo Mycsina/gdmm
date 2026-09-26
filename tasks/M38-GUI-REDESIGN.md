@@ -534,3 +534,16 @@ selectable. Sky captured the app at 1199x768 and edge drags did not resize it,
 so 960x640 acceptance could not be attempted. M38 remains
 `IMPLEMENTED / ACCEPTANCE-PENDING`; exact-current-save and exact-owned evidence
 remain separate.
+
+## M42 live acceptance update — 2026-09-26
+
+This supported-save run supersedes the 2026-09-21 interaction results above,
+but does not close M38. The supported Sorcerer fixture imported with Canister
+Bomb selected. Two GUI runs each retained one alternative. Plot/table and
+recommendation selection, comparison and inspection, old/new Head previews,
+complete-front and selected-build JSON saves, and settings/path persistence
+after restart passed. The stacked Search and Results panes remained scrollable
+at 961x769. Exact 960x640 and transitions among distinct alternatives remain
+untested. M38 stays `IMPLEMENTED / ACCEPTANCE-PENDING`; exact-current-save
+import/legality and exact-owned evidence remain separate. See
+[`../evidence/m42/gui-acceptance.md`](../evidence/m42/gui-acceptance.md).

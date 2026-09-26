@@ -164,13 +164,11 @@ semantic regression. The current Arcane Missile path is
 
 ## Next work and evidence debt
 
-1. Complete the remaining unlocked M38 acceptance on a supported save
-   (`tasks/M38-GUI-REDESIGN.md`): the 2026-09-21 run reached Results, but its
-   three bounded searches retained no alternatives, so candidate comparison
-   and item-hover checks remain open. The 960x640 layout also remains untested;
-   the available host capture was 1199x768 and edge resizing did not change it.
-   Exact-current-save acceptance separately waits for the item-model/legality
-   work.
+1. Continue M38 acceptance on a supported save (`tasks/M38-GUI-REDESIGN.md`):
+   M42 verified an alternative and Head preview, plus both JSON saves and
+   settings restart. Exact 960x640, transitions among distinct alternatives,
+   and other item-layer live hovers remain open. Exact-current-save and
+   exact-owned acceptance remain separate.
 2. Scope a `MODEL`/`LEGALITY` follow-up for `prefixunique` and Waist Woven Cord
    affix applicability before changing import semantics.
 3. Implement narrow Bloody Pox finalization-path correctness after M38.

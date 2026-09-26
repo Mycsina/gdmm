@@ -72,3 +72,13 @@ ignored `target/m38-gui-acceptance/m41-20260921/` directory, including
 `14-targeted-gear-scope.png`, `15-targeted-budget-512-60.png`, and
 `17-gear-only-result.png`. No production code, game data, or character save
 was modified.
+
+## Live acceptance update — 2026-09-26
+
+The M42 run inspected localized old and new base Head previews. Both showed
+item level, rarity, requirements, and the actual equipped slot's component
+and augment. This accepts only the observed base-Head hover path. Other item
+layers, other slots, fallback names, and narrow-window wrapping remain
+unverified; full M41 live acceptance is pending. See
+[`../m42/gui-acceptance.md`](../m42/gui-acceptance.md) and the ignored raw
+screenshots under `target/m38-gui-acceptance/m42-20260926/`.
