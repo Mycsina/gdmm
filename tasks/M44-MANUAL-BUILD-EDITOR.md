@@ -157,3 +157,29 @@ open because no interactive GUI control was available. The evidence report is
 Commit SHA: original editor `4a54cea632a237a32a787fa45f7ce9650df0928a`;
 responsiveness and transition-test follow-up is recorded in the subsequent
 GUI branch commit.
+
+## 2026-09-27 visual follow-up
+
+The user rejected the full-width equipment matrix and supplied a GrimTools
+paper-doll screenshot as visual direction. Use the installed
+`character/inspectcharacterimage.tex` frame as the paper-doll surface, with 14
+clickable model gear slots, installed item icons, and classification-colored
+borders. The approximate frame-cell mapping is a visual design inference; the
+extra bottom-right cell stays decorative and is not a model slot. Give each
+slot a descriptive name. A selected-slot panel shows its current localized
+item, record stats, editable item layers, and the existing per-layer and
+whole-slot search locks. If the installed frame is missing or invalid, use the
+native egui silhouette as fallback. Keep Apply and Discard reachable at the
+bottom of the scrollable Build page.
+
+Reuse the installed UI.arc slot placeholders and Items.arc item bitmaps through
+the current TEX decoder. Decode only the verified 664x428 frame through a
+separate bounded path; leave the ordinary icon size limit unchanged. Affixes
+without bitmap fields use the base item's icon as slot context; do not invent
+affix art or bundle game artwork.
+
+Impact remains `INTERACTION`. Preserve the canonical `ScopeMatrix`, shared item
+predicates, draft/application behavior, and model/evaluator identities. Visual
+acceptance must confirm all 14 slots and Apply/Discard at 1225x768 and the
+narrow 960px viewport; check that opening the Head picker produces no egui ID
+clash warnings.

@@ -79,3 +79,30 @@ changed by M44.
   disabled while a draft differs from that baseline.
 - [ ] Run live visual acceptance at wide and narrow sizes. The current
   environment did not provide an interactive GUI acceptance run.
+
+## 2026-09-27 visual revision
+
+The user supplied a GrimTools paper-doll screenshot as visual direction after
+rejecting the M44 full-width equipment matrix. The replacement uses the
+installed `character/inspectcharacterimage.tex` frame, overlays all 14 model
+gear slots with installed item icons and classification-colored borders, and
+moves item layers and their existing search locks into a selected-slot panel
+inside the frame's right details region. Each overlay has an accessible slot
+name. The approximate frame-cell mapping is a visual inference; the extra
+bottom-right cell stays decorative. A native egui silhouette remains the
+fallback when the installed frame is unavailable. Apply and Discard stay at
+the end of the scrollable Build page.
+
+Asset audit found that item DBR bitmaps use `items/...` paths in `Items.arc`;
+M44 passed them to the UI.arc skill-icon loader and stripped only `ui/`, which
+caused item icons to fall back. The revision opens installed Items.arc archives
+in DLC-to-base order and normalizes one leading `items/` prefix. Empty slots use
+the installed UI.arc per-slot placeholder when available. Affixes without
+bitmap fields remain represented by their base item's icon in the paper doll.
+No screenshot or game artwork is bundled. The verified frame uses a separate
+dimension-bounded decode path; ordinary icon decoding retains its 128-pixel
+limit.
+
+This follow-up remains `INTERACTION` only. It does not change item eligibility,
+build validation, policy, search, evaluator values, or model/evaluator identity.
+Engineering checks and live visual verification are pending.

@@ -14,7 +14,7 @@ use gd_model::build_policy::{
     parse_only_selectors,
 };
 use gd_model::build_spec::Build;
-use gd_model::items::{Item, SLOTS};
+use gd_model::items::{Item, SLOTS, Slot};
 use gd_model::rolls::RollMode;
 use gd_survival::{SurvivalConfig, default_scenarios};
 
@@ -22,6 +22,40 @@ mod settings;
 use settings::Settings;
 
 const WIDE_BREAKPOINT: f32 = 1050.0;
+const PAPERDOLL_LEFT: [Slot; 7] = [
+    Slot::MainHand,
+    Slot::Shoulders,
+    Slot::Chest,
+    Slot::Hands,
+    Slot::Legs,
+    Slot::Waist,
+    Slot::Feet,
+];
+const PAPERDOLL_RIGHT: [Slot; 7] = [
+    Slot::Head,
+    Slot::OffHand,
+    Slot::Amulet,
+    Slot::Medal,
+    Slot::Ring1,
+    Slot::Ring2,
+    Slot::Relic,
+];
+const PAPERDOLL_FRAME_SLOTS: [(Slot, [f32; 4]); 14] = [
+    (Slot::MainHand, [27.0, 18.0, 99.0, 152.0]),
+    (Slot::Chest, [27.0, 166.0, 99.0, 270.0]),
+    (Slot::Legs, [27.0, 283.0, 99.0, 387.0]),
+    (Slot::Ring1, [111.0, 13.0, 150.0, 52.0]),
+    (Slot::Ring2, [111.0, 54.0, 150.0, 91.0]),
+    (Slot::Head, [162.0, 13.0, 236.0, 86.0]),
+    (Slot::Amulet, [250.0, 13.0, 289.0, 52.0]),
+    (Slot::Medal, [250.0, 54.0, 289.0, 91.0]),
+    (Slot::OffHand, [299.0, 18.0, 372.0, 152.0]),
+    (Slot::Shoulders, [299.0, 158.0, 372.0, 230.0]),
+    (Slot::Hands, [299.0, 237.0, 372.0, 309.0]),
+    (Slot::Feet, [299.0, 315.0, 372.0, 387.0]),
+    (Slot::Relic, [111.0, 373.0, 152.0, 412.0]),
+    (Slot::Waist, [162.0, 373.0, 236.0, 412.0]),
+];
 const PARTS: [MutablePart; 7] = [
     MutablePart::Base,
     MutablePart::Prefix,
@@ -293,7 +327,7 @@ struct DecodedIcon {
     rgba: Vec<u8>,
 }
 
-struct SkillIconState {
+struct IconState {
     decoded: Option<DecodedIcon>,
     texture: Option<egui::TextureHandle>,
 }
@@ -452,6 +486,7 @@ enum BackgroundTask {
 struct LoadedGameData {
     model: gd_app::LoadedModel,
     ui_archives: Vec<Arc<Mutex<gd_data::arc::ArcIndex>>>,
+    item_archives: Vec<Arc<Mutex<gd_data::arc::ArcIndex>>>,
     item_catalog: Vec<ItemSuggestion>,
 }
 
@@ -459,13 +494,16 @@ struct Gui {
     page: Page,
     app: Option<Application>,
     ui_archives: Vec<Arc<Mutex<gd_data::arc::ArcIndex>>>,
+    item_archives: Vec<Arc<Mutex<gd_data::arc::ArcIndex>>>,
+    paperdoll_frame: Option<egui::TextureHandle>,
+    paperdoll_frame_loaded: bool,
     item_catalog: Vec<ItemSuggestion>,
     owned_item_catalog: Vec<ItemSuggestion>,
     owned_catalog_status: OwnedCatalogStatus,
     owned_catalog_task: Option<OwnedCatalogTask>,
     owned_catalog_check_task: Option<OwnedCatalogCheckTask>,
     owned_catalog_dirty: bool,
-    skill_icons: BTreeMap<String, SkillIconState>,
+    icons: BTreeMap<String, IconState>,
     loaded_game_dir: Option<String>,
     game_dir: String,
     save_path: String,
@@ -478,6 +516,7 @@ struct Gui {
     character_name: String,
     build: Option<Build>,
     draft: Option<BuildDraft>,
+    selected_equipment_slot: Option<Slot>,
     manual_build: bool,
     imported_save_fingerprint: String,
     source_metadata: Option<serde_json::Value>,
@@ -558,13 +597,16 @@ impl Gui {
             page: Page::Configuration,
             app: None,
             ui_archives: Vec::new(),
+            item_archives: Vec::new(),
+            paperdoll_frame: None,
+            paperdoll_frame_loaded: false,
             item_catalog: Vec::new(),
             owned_item_catalog: Vec::new(),
             owned_catalog_status: OwnedCatalogStatus::Unchecked,
             owned_catalog_task: None,
             owned_catalog_check_task: None,
             owned_catalog_dirty: true,
-            skill_icons: BTreeMap::new(),
+            icons: BTreeMap::new(),
             loaded_game_dir: None,
             game_dir: String::new(),
             save_path: String::new(),
@@ -577,6 +619,7 @@ impl Gui {
             character_name: String::new(),
             build: None,
             draft: None,
+            selected_equipment_slot: None,
             manual_build: false,
             imported_save_fingerprint: String::new(),
             source_metadata: None,
@@ -1501,6 +1544,9 @@ impl Gui {
         }
         self.app = None;
         self.ui_archives.clear();
+        self.item_archives.clear();
+        self.paperdoll_frame = None;
+        self.paperdoll_frame_loaded = false;
         self.item_catalog.clear();
         self.owned_item_catalog.clear();
         self.owned_catalog_task = None;
@@ -1508,7 +1554,7 @@ impl Gui {
         self.owned_catalog_status = OwnedCatalogStatus::Unchecked;
         self.owned_catalog_dirty = true;
         self.start_after_owned_check = false;
-        self.skill_icons.clear();
+        self.icons.clear();
         self.loaded_game_dir = None;
         self.invalidate_context();
         let game_dir = PathBuf::from(self.game_dir.trim());
@@ -1520,10 +1566,12 @@ impl Gui {
         std::thread::spawn(move || {
             let result = gd_app::load_model(&game_dir).map(|model| {
                 let ui_archives = open_ui_archives(&game_dir);
+                let item_archives = open_item_archives(&game_dir);
                 let item_catalog = player_item_catalog(&model);
                 LoadedGameData {
                     model,
                     ui_archives,
+                    item_archives,
                     item_catalog,
                 }
             });
@@ -1552,7 +1600,7 @@ impl Gui {
         let save_path = PathBuf::from(self.save_path.trim());
         let ui_archives = self.ui_archives.clone();
         let cached_icons = self
-            .skill_icons
+            .icons
             .keys()
             .cloned()
             .collect::<std::collections::BTreeSet<_>>();
@@ -1720,6 +1768,7 @@ impl Gui {
                 Ok(Ok(loaded)) => {
                     self.app = Some(Application::new(loaded.model));
                     self.ui_archives = loaded.ui_archives;
+                    self.item_archives = loaded.item_archives;
                     self.item_catalog = loaded.item_catalog;
                     self.owned_catalog_status = OwnedCatalogStatus::Unchecked;
                     self.loaded_game_dir = Some(self.game_dir.trim().to_string());
@@ -1743,7 +1792,7 @@ impl Gui {
                         let mut imported = imported;
                         for (bitmap, decoded) in std::mem::take(&mut imported.decoded_icons) {
                             let decoded = decoded.ok();
-                            self.skill_icons.entry(bitmap).or_insert(SkillIconState {
+                            self.icons.entry(bitmap).or_insert(IconState {
                                 decoded,
                                 texture: None,
                             });
@@ -2452,25 +2501,15 @@ impl Gui {
             draw_missing_skill_icon(ui, SIZE);
             return;
         };
-        let Some(state) = self.skill_icons.get_mut(bitmap) else {
-            draw_missing_skill_icon(ui, SIZE);
-            return;
-        };
-        if state.texture.is_none()
-            && let Some(decoded) = &state.decoded
-        {
-            let image = egui::ColorImage::from_rgba_unmultiplied(
-                [decoded.width, decoded.height],
-                &decoded.rgba,
-            );
-            state.texture = Some(ui.ctx().load_texture(
-                format!("skill-icon:{bitmap}"),
-                image,
-                egui::TextureOptions::LINEAR,
-            ));
-        }
-        if let Some(texture) = &state.texture {
-            ui.add(egui::Image::new((texture.id(), egui::vec2(SIZE, SIZE))));
+        if let Some(texture) = cached_icon_texture_id(
+            &mut self.icons,
+            ui.ctx(),
+            &self.ui_archives,
+            bitmap,
+            "skill-icon",
+            load_skill_icon,
+        ) {
+            ui.add(egui::Image::new((texture, egui::vec2(SIZE, SIZE))));
         } else {
             draw_missing_skill_icon(ui, SIZE);
         }
@@ -2943,108 +2982,331 @@ impl Gui {
         wide: bool,
     ) {
         ui.heading("Equipment");
-        ui.small("Edit item layers here. Each layer lock controls whether Search may replace that baseline value.");
-        let columns = if wide { 2 } else { 1 };
-        egui::Grid::new("manual_equipment_grid")
-            .num_columns(columns)
-            .show(ui, |ui| {
-                for (slot_index, slot) in SLOTS.iter().copied().enumerate() {
-                    ui.group(|ui| {
-                        ui.set_min_width((ui.available_width() - 24.0).max(220.0));
-                        let mut slot_locked = self
-                            .locked_slots
-                            .iter()
-                            .any(|name| name == slot.name());
-                        ui.horizontal(|ui| {
-                            ui.strong(pretty_slot(slot.name()));
-                            let lock_name = whole_slot_lock_accessible_name(slot.name());
-                            let response = ui.checkbox(&mut slot_locked, "Lock slot");
-                            response.widget_info(|| {
-                                egui::WidgetInfo::selected(
-                                    egui::WidgetType::Checkbox,
-                                    ui.is_enabled(),
-                                    slot_locked,
-                                    &lock_name,
-                                )
-                            });
-                            if response.changed() {
-                                if slot_locked {
-                                    self.locked_slots.push(slot.name().to_string());
-                                } else {
-                                    self.locked_slots
-                                        .retain(|name| name != slot.name());
-                                }
-                            }
-                        });
-                        for (part_index, layer) in EDIT_LAYERS.iter().copied().enumerate() {
-                            if layer == ItemLayer::RelicBonus
-                                && slot != gd_model::items::Slot::Relic
-                            {
-                                continue;
-                            }
-                            let value =
-                                build_layer_path(&draft.build, slot, layer).map(str::to_string);
-                            let applicable =
-                                layer_picker_available(model, &draft.build, slot, layer);
-                            ui.horizontal(|ui| {
-                                ui.label(layer.label());
-                                let name = value
-                                    .as_deref()
-                                    .map(|path| item_value_name(model, path))
-                                    .unwrap_or_else(|| {
-                                        if applicable {
-                                            "Empty".into()
-                                        } else {
-                                            "Not available".into()
-                                        }
-                                    });
-                                let button = ui.add_enabled(applicable, egui::Button::new(name));
-                                if button.clicked() {
-                                    draft.picker = Some((slot, layer));
-                                    draft.item_filter.clear();
-                                    draft.preview_item =
-                                        build_layer_path(&draft.build, slot, layer)
-                                            .map(str::to_string);
-                                }
-                                if let Some(path) = &value {
-                                    button.on_hover_text(item_preview(model, path, layer));
-                                }
-                                let cell = &mut self.scope.cells[slot_index][part_index];
-                                let response = ui
-                                    .add_enabled_ui(!slot_locked, |ui| {
-                                        ui.checkbox(cell, "May change in Search")
-                                    })
-                                    .inner
-                                    .on_hover_text(if slot_locked {
-                                        "The whole-slot lock keeps every layer unchanged."
-                                    } else {
-                                        "Allow Search to replace this layer from the committed baseline."
-                                    });
-                                response.widget_info(|| {
-                                    egui::WidgetInfo::selected(
-                                        egui::WidgetType::Checkbox,
-                                        ui.is_enabled(),
-                                        *cell,
-                                        matrix_cell_accessible_name(
-                                            layer_selector_part(layer),
-                                            slot.name(),
-                                        ),
-                                    )
-                                });
-                            });
-                        }
+        ui.small("Select a slot to inspect its item and edit its layers.");
+        let selected_slot = *self.selected_equipment_slot.get_or_insert(Slot::Head);
+        if let Some(frame) = self.paperdoll_frame_texture(ui.ctx()) {
+            self.draw_framed_paperdoll(ui, draft, model, selected_slot, frame);
+        } else {
+            let doll_width = ui.available_width() * if wide { 0.48 } else { 1.0 };
+            if wide {
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(doll_width, 450.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| self.draw_paperdoll(ui, &draft.build, model, selected_slot),
+                    );
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        self.draw_selected_equipment(ui, draft, model, selected_slot);
                     });
-                    if slot_index % columns == columns - 1 {
-                        ui.end_row();
-                    }
-                }
-                if !SLOTS.len().is_multiple_of(columns) {
-                    ui.end_row();
-                }
-            });
+                });
+            } else {
+                self.draw_paperdoll(ui, &draft.build, model, selected_slot);
+                ui.separator();
+                self.draw_selected_equipment(ui, draft, model, selected_slot);
+            }
+        }
         if self.scope.canonical().unwrap_or_default() != self.selector_text.trim() {
             self.sync_selector_from_scope();
         }
+    }
+
+    fn paperdoll_frame_texture(&mut self, ctx: &egui::Context) -> Option<egui::TextureId> {
+        if !self.paperdoll_frame_loaded {
+            self.paperdoll_frame_loaded = true;
+            self.paperdoll_frame = load_equipment_frame(&self.ui_archives).ok().map(|frame| {
+                ctx.load_texture(
+                    "manual-equipment-frame",
+                    egui::ColorImage::from_rgba_unmultiplied(
+                        [frame.width, frame.height],
+                        &frame.rgba,
+                    ),
+                    egui::TextureOptions::LINEAR,
+                )
+            });
+        }
+        self.paperdoll_frame.as_ref().map(egui::TextureHandle::id)
+    }
+
+    fn draw_framed_paperdoll(
+        &mut self,
+        ui: &mut egui::Ui,
+        draft: &mut BuildDraft,
+        model: &gd_app::LoadedModel,
+        selected_slot: Slot,
+        frame: egui::TextureId,
+    ) {
+        const FRAME_WIDTH: f32 = 664.0;
+        const FRAME_HEIGHT: f32 = 428.0;
+        let width = ui.available_width().min(960.0);
+        let scale = width / FRAME_WIDTH;
+        let size = egui::vec2(width, FRAME_HEIGHT * scale);
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        ui.painter().image(
+            frame,
+            rect,
+            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
+        );
+        for (slot, [left, top, right, bottom]) in PAPERDOLL_FRAME_SLOTS {
+            let slot_rect = egui::Rect::from_min_max(
+                rect.min + egui::vec2(left * scale, top * scale),
+                rect.min + egui::vec2(right * scale, bottom * scale),
+            );
+            ui.push_id(("paperdoll_slot", slot.name()), |ui| {
+                let item = slot_base_item(model, &draft.build, slot);
+                let response = ui.put(
+                    slot_rect,
+                    egui::Button::new("")
+                        .fill(egui::Color32::TRANSPARENT)
+                        .stroke(egui::Stroke::new(
+                            if selected_slot == slot { 3.0 } else { 2.0 },
+                            item.map(|item| classification_color(item.classification))
+                                .unwrap_or(egui::Color32::GRAY),
+                        )),
+                );
+                let item_name = item
+                    .map(|item| item_display_name(item, &item.path).0)
+                    .unwrap_or_else(|| "Empty".into());
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::Button,
+                        ui.is_enabled(),
+                        selected_slot == slot,
+                        format!("{} slot: {item_name}", pretty_slot(slot.name())),
+                    )
+                });
+                let clicked = response.clicked();
+                response.on_hover_text(format!("{} slot: {item_name}", pretty_slot(slot.name())));
+                if clicked {
+                    self.selected_equipment_slot = Some(slot);
+                }
+                let icon_size = slot_rect.width().min(slot_rect.height()) * 0.58;
+                let icon_rect = egui::Rect::from_center_size(
+                    slot_rect.center(),
+                    egui::vec2(icon_size, icon_size),
+                );
+                if let Some(item) = item {
+                    self.paint_item_icon(ui.ctx(), ui.painter(), model, item, icon_rect);
+                } else {
+                    self.paint_slot_placeholder(ui.ctx(), ui.painter(), slot, icon_rect);
+                }
+            });
+        }
+        let details_rect = egui::Rect::from_min_max(
+            rect.min + egui::vec2(396.0 * scale, 44.0 * scale),
+            rect.min + egui::vec2(643.0 * scale, 416.0 * scale),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(details_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+            |ui| {
+                ui.set_width(details_rect.width());
+                egui::ScrollArea::vertical()
+                    .id_salt(("paperdoll_details", selected_slot.name()))
+                    .max_height(details_rect.height())
+                    .show(ui, |ui| {
+                        self.draw_selected_equipment(ui, draft, model, selected_slot);
+                    });
+            },
+        );
+    }
+
+    fn draw_paperdoll(
+        &mut self,
+        ui: &mut egui::Ui,
+        build: &Build,
+        model: &gd_app::LoadedModel,
+        selected_slot: Slot,
+    ) {
+        let width = ui.available_width();
+        let side_width = ((width - 220.0) / 2.0).clamp(145.0, 220.0);
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(side_width);
+                for slot in PAPERDOLL_LEFT {
+                    self.draw_paperdoll_slot(ui, build, model, slot, selected_slot);
+                }
+            });
+            self.draw_character_silhouette(ui, (width - side_width * 2.0).max(180.0));
+            ui.vertical(|ui| {
+                ui.set_width(side_width);
+                for slot in PAPERDOLL_RIGHT {
+                    self.draw_paperdoll_slot(ui, build, model, slot, selected_slot);
+                }
+            });
+        });
+    }
+
+    fn draw_paperdoll_slot(
+        &mut self,
+        ui: &mut egui::Ui,
+        build: &Build,
+        model: &gd_app::LoadedModel,
+        slot: Slot,
+        selected_slot: Slot,
+    ) {
+        ui.push_id(("equipment_slot", slot.name()), |ui| {
+            let item = slot_base_item(model, build, slot);
+            let color = item
+                .map(|item| classification_color(item.classification))
+                .unwrap_or(egui::Color32::DARK_GRAY);
+            let selected = selected_slot == slot;
+            egui::Frame::group(ui.style())
+                .stroke(egui::Stroke::new(if selected { 2.0 } else { 1.0 }, color))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        if let Some(item) = item {
+                            self.draw_item_icon(ui, model, item, 36.0);
+                        } else {
+                            self.draw_slot_placeholder(ui, slot, 36.0);
+                        }
+                        ui.vertical(|ui| {
+                            let name = item
+                                .map(|item| item_display_name(item, &item.path).0)
+                                .unwrap_or_else(|| "Empty".into());
+                            if ui
+                                .selectable_label(
+                                    selected,
+                                    format!("{}\n{name}", pretty_slot(slot.name())),
+                                )
+                                .clicked()
+                            {
+                                self.selected_equipment_slot = Some(slot);
+                            }
+                        });
+                    });
+                });
+        });
+    }
+
+    fn draw_character_silhouette(&self, ui: &mut egui::Ui, width: f32) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 420.0), egui::Sense::hover());
+        let painter = ui.painter();
+        let center = rect.center().x;
+        let top = rect.top() + 10.0;
+        let fill = egui::Color32::from_rgb(55, 59, 68);
+        let outline = egui::Stroke::new(2.0, egui::Color32::from_rgb(100, 106, 118));
+        painter.circle_filled(egui::pos2(center, top + 34.0), 25.0, fill);
+        painter.circle_stroke(egui::pos2(center, top + 34.0), 25.0, outline);
+        let torso =
+            egui::Rect::from_center_size(egui::pos2(center, top + 137.0), egui::vec2(76.0, 150.0));
+        painter.rect_filled(torso, 18.0, fill);
+        painter.rect_stroke(torso, 18.0, outline);
+        for (x, end_y) in [(-1.0, top + 284.0), (1.0, top + 284.0)] {
+            let hip = egui::pos2(center + x * 22.0, top + 205.0);
+            let knee = egui::pos2(center + x * 28.0, top + 300.0);
+            let foot = egui::pos2(center + x * 32.0, end_y + 55.0);
+            painter.line_segment([hip, knee], egui::Stroke::new(30.0, fill));
+            painter.line_segment([knee, foot], egui::Stroke::new(26.0, fill));
+        }
+        for x in [-1.0, 1.0] {
+            let shoulder = egui::pos2(center + x * 34.0, top + 86.0);
+            let elbow = egui::pos2(center + x * 64.0, top + 158.0);
+            let hand = egui::pos2(center + x * 72.0, top + 216.0);
+            painter.line_segment([shoulder, elbow], egui::Stroke::new(23.0, fill));
+            painter.line_segment([elbow, hand], egui::Stroke::new(19.0, fill));
+        }
+        painter.text(
+            egui::pos2(center, rect.bottom() - 10.0),
+            egui::Align2::CENTER_BOTTOM,
+            "Character",
+            egui::FontId::proportional(13.0),
+            egui::Color32::GRAY,
+        );
+    }
+
+    fn draw_selected_equipment(
+        &mut self,
+        ui: &mut egui::Ui,
+        draft: &mut BuildDraft,
+        model: &gd_app::LoadedModel,
+        slot: Slot,
+    ) {
+        ui.push_id(("equipment_editor", slot.name()), |ui| {
+            ui.heading(pretty_slot(slot.name()));
+            if let Some(item) = slot_base_item(model, &draft.build, slot) {
+                self.draw_item_icon(ui, model, item, 48.0);
+                ui.label(item_display_name(item, &item.path).0);
+                ui.small(format!("Level {} · {:?}", item.level, item.classification));
+                draw_item_stats(ui, model, item);
+            } else {
+                ui.label("No base item equipped.");
+            }
+            let slot_index = SLOTS
+                .iter()
+                .position(|candidate| *candidate == slot)
+                .unwrap_or(0);
+            let mut slot_locked = self.locked_slots.iter().any(|name| name == slot.name());
+            let response = ui.checkbox(&mut slot_locked, "Lock this slot in Search");
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::Checkbox,
+                    ui.is_enabled(),
+                    slot_locked,
+                    whole_slot_lock_accessible_name(slot.name()),
+                )
+            });
+            if response.changed() {
+                if slot_locked {
+                    self.locked_slots.push(slot.name().to_string());
+                } else {
+                    self.locked_slots.retain(|name| name != slot.name());
+                }
+            }
+            ui.separator();
+            for (part_index, layer) in EDIT_LAYERS.iter().copied().enumerate() {
+                if layer == ItemLayer::RelicBonus && slot != Slot::Relic {
+                    continue;
+                }
+                let value = build_layer_path(&draft.build, slot, layer).map(str::to_string);
+                let applicable = layer_picker_available(model, &draft.build, slot, layer);
+                ui.push_id(layer.label(), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if layer != ItemLayer::Base {
+                            if let Some(base) = slot_base_item(model, &draft.build, slot) {
+                                self.draw_item_icon(ui, model, base, 24.0);
+                            } else {
+                                self.draw_slot_placeholder(ui, slot, 24.0);
+                            }
+                        }
+                        ui.label(layer.label());
+                        let name = value
+                            .as_deref()
+                            .map(|path| item_value_name(model, path))
+                            .unwrap_or_else(|| match (layer, applicable) {
+                                (ItemLayer::Prefix, true) => "+ Prefix".into(),
+                                (ItemLayer::Suffix, true) => "+ Suffix".into(),
+                                (_, true) => "Empty".into(),
+                                (_, false) => "Not available".into(),
+                            });
+                        let button = ui.add_enabled(applicable, egui::Button::new(name).wrap());
+                        if button.clicked() {
+                            draft.picker = Some((slot, layer));
+                            draft.item_filter.clear();
+                            draft.preview_item =
+                                build_layer_path(&draft.build, slot, layer).map(str::to_string);
+                        }
+                        if let Some(path) = &value {
+                            button.on_hover_text(item_preview(model, path, layer));
+                        }
+                        let cell = &mut self.scope.cells[slot_index][part_index];
+                        let mut layer_locked = !*cell;
+                        ui.add_enabled_ui(!slot_locked, |ui| {
+                            if draw_lock_toggle(
+                                ui,
+                                &mut layer_locked,
+                                &format!("{} {}", pretty_slot(slot.name()), layer.label()),
+                            ) {
+                                *cell = !layer_locked;
+                            }
+                        });
+                    });
+                });
+            }
+        });
     }
 
     fn draw_item_picker(
@@ -3060,7 +3322,7 @@ impl Gui {
         let mut open = true;
         let mut selected: Option<Option<String>> = None;
         egui::Window::new(format!("Choose {} · {}", layer.label(), pretty_slot(slot.name())))
-            .id(egui::Id::new("manual_item_picker"))
+            .id(egui::Id::new(("manual_item_picker", slot.name(), layer.label())))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -3081,7 +3343,10 @@ impl Gui {
                     .take(100)
                     .collect::<Vec<_>>();
                 ui.label(format!("{} matching items", filtered.len()));
-                egui::ScrollArea::vertical().max_height(350.0).show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt(("manual_item_picker_results", slot.name(), layer.label()))
+                    .max_height(350.0)
+                    .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         if ui.button("Empty").clicked() {
                             selected = Some(None);
@@ -3089,38 +3354,40 @@ impl Gui {
                         ui.small("No item in this layer");
                     });
                     for item in &filtered {
-                        let required_level = item.reqs[0];
-                        let available_at_level = item_available_at_build_level(item, &draft.build);
-                        ui.horizontal(|ui| {
-                            self.draw_item_icon(ui, model, item, 32.0);
-                            let response = ui.add_enabled(
-                                available_at_level,
-                                egui::SelectableLabel::new(
-                                    draft.preview_item.as_deref() == Some(item.path.as_str()),
-                                    item_display_name(item, &item.path).0,
-                                ),
-                            );
-                            if response.clicked() {
-                                draft.preview_item = Some(item.path.clone());
-                            }
-                            let level = if required_level > 0 {
-                                format!("requires level {required_level}")
-                            } else {
-                                "no level requirement".into()
-                            };
-                            let level_response = ui.small(format!("{} · {level} · {:?}", pretty_slot(item.slot.name()), item.classification));
-                            if !available_at_level {
-                                level_response.on_hover_text(format!(
-                                    "This item requires level {required_level}; the current build is level {}.",
-                                    draft.build.level
-                                ));
-                            }
+                        ui.push_id(("item_choice", item.path.as_str()), |ui| {
+                            let required_level = item.reqs[0];
+                            let available_at_level = item_available_at_build_level(item, &draft.build);
+                            ui.horizontal(|ui| {
+                                self.draw_item_icon(ui, model, item, 32.0);
+                                let response = ui.add_enabled(
+                                    available_at_level,
+                                    egui::SelectableLabel::new(
+                                        draft.preview_item.as_deref() == Some(item.path.as_str()),
+                                        item_display_name(item, &item.path).0,
+                                    ),
+                                );
+                                if response.clicked() {
+                                    draft.preview_item = Some(item.path.clone());
+                                }
+                                let level = if required_level > 0 {
+                                    format!("requires level {required_level}")
+                                } else {
+                                    "no level requirement".into()
+                                };
+                                let level_response = ui.small(format!("{} · {level} · {:?}", pretty_slot(item.slot.name()), item.classification));
+                                if !available_at_level {
+                                    level_response.on_hover_text(format!(
+                                        "This item requires level {required_level}; the current build is level {}.",
+                                        draft.build.level
+                                    ));
+                                }
+                            });
                         });
                     }
                     if filtered.is_empty() {
                         ui.label("No legal item choices match this search.");
                     }
-                });
+                    });
                 ui.separator();
                 ui.small("Item stats are record values; final build values can vary with level, attachments, and rolls.");
                 if let Some(item) = draft.preview_item.as_deref()
@@ -3151,55 +3418,104 @@ impl Gui {
         item: &Item,
         size: f32,
     ) {
-        let bitmap = model.store.get(&item.path).and_then(|record| {
-            record
-                .fields
-                .iter()
-                .find(|field| field.name == "bitmap")?
-                .values
-                .iter()
-                .find_map(|value| {
-                    if let gd_data::record::FieldValue::Str(path) = value {
-                        Some(path.clone())
-                    } else {
-                        None
-                    }
-                })
-        });
+        let bitmap = item_bitmap(model, item);
         let Some(bitmap) = bitmap else {
             draw_missing_skill_icon(ui, size);
             return;
         };
-        if !self.skill_icons.contains_key(&bitmap) {
-            let decoded = load_skill_icon(&self.ui_archives, &bitmap);
-            self.skill_icons.insert(
-                bitmap.clone(),
-                SkillIconState {
-                    decoded: decoded.as_ref().ok().cloned(),
-                    texture: None,
-                },
-            );
-        }
-        let Some(state) = self.skill_icons.get_mut(&bitmap) else {
-            draw_missing_skill_icon(ui, size);
-            return;
-        };
-        if state.texture.is_none()
-            && let Some(decoded) = &state.decoded
-        {
-            state.texture = Some(ui.ctx().load_texture(
-                format!("item-icon:{bitmap}"),
-                egui::ColorImage::from_rgba_unmultiplied(
-                    [decoded.width, decoded.height],
-                    &decoded.rgba,
-                ),
-                egui::TextureOptions::LINEAR,
-            ));
-        }
-        if let Some(texture) = &state.texture {
-            ui.add(egui::Image::new((texture.id(), egui::vec2(size, size))));
+        if let Some(texture) = cached_icon_texture_id(
+            &mut self.icons,
+            ui.ctx(),
+            &self.item_archives,
+            &bitmap,
+            "item-icon",
+            load_item_icon,
+        ) {
+            ui.add(egui::Image::new((texture, egui::vec2(size, size))));
         } else {
             draw_missing_skill_icon(ui, size);
+        }
+    }
+
+    fn draw_slot_placeholder(&mut self, ui: &mut egui::Ui, slot: Slot, size: f32) {
+        let Some(bitmap) = slot_placeholder_bitmap(slot) else {
+            ui.allocate_ui_with_layout(
+                egui::vec2(size, size),
+                egui::Layout::top_down(egui::Align::Center),
+                |ui| ui.centered_and_justified(|ui| ui.label("+")),
+            );
+            return;
+        };
+        if let Some(texture) = cached_icon_texture_id(
+            &mut self.icons,
+            ui.ctx(),
+            &self.ui_archives,
+            bitmap,
+            "slot-icon",
+            load_skill_icon,
+        ) {
+            ui.add(egui::Image::new((texture, egui::vec2(size, size))));
+        } else {
+            draw_missing_skill_icon(ui, size);
+        }
+    }
+
+    fn paint_item_icon(
+        &mut self,
+        ctx: &egui::Context,
+        painter: &egui::Painter,
+        model: &gd_app::LoadedModel,
+        item: &Item,
+        rect: egui::Rect,
+    ) {
+        let texture = item_bitmap(model, item).and_then(|bitmap| {
+            cached_icon_texture_id(
+                &mut self.icons,
+                ctx,
+                &self.item_archives,
+                &bitmap,
+                "item-icon",
+                load_item_icon,
+            )
+        });
+        if let Some(texture) = texture {
+            painter.image(
+                texture,
+                rect,
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+        } else {
+            paint_missing_icon(painter, rect, "?");
+        }
+    }
+
+    fn paint_slot_placeholder(
+        &mut self,
+        ctx: &egui::Context,
+        painter: &egui::Painter,
+        slot: Slot,
+        rect: egui::Rect,
+    ) {
+        let texture = slot_placeholder_bitmap(slot).and_then(|bitmap| {
+            cached_icon_texture_id(
+                &mut self.icons,
+                ctx,
+                &self.ui_archives,
+                bitmap,
+                "slot-icon",
+                load_skill_icon,
+            )
+        });
+        if let Some(texture) = texture {
+            painter.image(
+                texture,
+                rect,
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+        } else {
+            paint_missing_icon(painter, rect, "+");
         }
     }
 
@@ -4508,6 +4824,21 @@ fn open_ui_archives(game_dir: &Path) -> Vec<Arc<Mutex<gd_data::arc::ArcIndex>>> 
         .collect()
 }
 
+fn open_item_archives(game_dir: &Path) -> Vec<Arc<Mutex<gd_data::arc::ArcIndex>>> {
+    let paths = [
+        game_dir.join("gdx3/resources/Items.arc"),
+        game_dir.join("gdx2/resources/Items.arc"),
+        game_dir.join("gdx1/resources/Items.arc"),
+        game_dir.join("resources/Items.arc"),
+    ];
+    paths
+        .into_iter()
+        .filter(|path| path.is_file())
+        .filter_map(|path| gd_data::arc::ArcIndex::open(&path).ok())
+        .map(|index| Arc::new(Mutex::new(index)))
+        .collect()
+}
+
 fn inspect_character_with_model(
     model: &gd_app::LoadedModel,
     save_path: &Path,
@@ -4663,7 +4994,23 @@ fn load_skill_icon(
     archives: &[Arc<Mutex<gd_data::arc::ArcIndex>>],
     bitmap: &str,
 ) -> Result<DecodedIcon, String> {
-    let entry = skill_icon_archive_entry(bitmap);
+    load_archive_icon(archives, bitmap, "ui/", "UI")
+}
+
+fn load_item_icon(
+    archives: &[Arc<Mutex<gd_data::arc::ArcIndex>>],
+    bitmap: &str,
+) -> Result<DecodedIcon, String> {
+    load_archive_icon(archives, bitmap, "items/", "item")
+}
+
+fn load_archive_icon(
+    archives: &[Arc<Mutex<gd_data::arc::ArcIndex>>],
+    bitmap: &str,
+    strip_prefix: &str,
+    archive_description: &str,
+) -> Result<DecodedIcon, String> {
+    let entry = archive_icon_entry(bitmap, strip_prefix);
     let bytes = archives
         .iter()
         .find_map(|archive| {
@@ -4673,22 +5020,108 @@ fn load_skill_icon(
                 .then(|| index.get(&entry).ok())
                 .flatten()
         })
-        .ok_or_else(|| "not available in the installed UI archives".to_string())?;
+        .ok_or_else(|| format!("not available in the installed {archive_description} archives"))?;
     decode_tex_v2_ddsr(&bytes)
 }
 
+fn load_equipment_frame(
+    archives: &[Arc<Mutex<gd_data::arc::ArcIndex>>],
+) -> Result<DecodedIcon, String> {
+    const ENTRY: &str = "character/inspectcharacterimage.tex";
+    let bytes = archives
+        .iter()
+        .find_map(|archive| {
+            let index = archive.lock().ok()?;
+            index
+                .contains(ENTRY)
+                .then(|| index.get(ENTRY).ok())
+                .flatten()
+        })
+        .ok_or_else(|| "paper-doll frame is missing from the installed UI archives".to_string())?;
+    let image = decode_tex_v2_ddsr_with_dimension_limit(&bytes, 664)?;
+    if (image.width, image.height) != (664, 428) {
+        return Err("paper-doll frame dimensions do not match the verified asset".into());
+    }
+    Ok(image)
+}
+
+fn cached_icon_texture_id(
+    cache: &mut BTreeMap<String, IconState>,
+    ctx: &egui::Context,
+    archives: &[Arc<Mutex<gd_data::arc::ArcIndex>>],
+    bitmap: &str,
+    texture_prefix: &str,
+    load: fn(&[Arc<Mutex<gd_data::arc::ArcIndex>>], &str) -> Result<DecodedIcon, String>,
+) -> Option<egui::TextureId> {
+    if !cache.contains_key(bitmap) {
+        let decoded = load(archives, bitmap);
+        cache.insert(
+            bitmap.to_string(),
+            IconState {
+                decoded: decoded.ok(),
+                texture: None,
+            },
+        );
+    }
+    let state = cache.get_mut(bitmap)?;
+    if state.texture.is_none()
+        && let Some(decoded) = &state.decoded
+    {
+        state.texture = Some(ctx.load_texture(
+            format!("{texture_prefix}:{bitmap}"),
+            egui::ColorImage::from_rgba_unmultiplied(
+                [decoded.width, decoded.height],
+                &decoded.rgba,
+            ),
+            egui::TextureOptions::LINEAR,
+        ));
+    }
+    state.texture.as_ref().map(egui::TextureHandle::id)
+}
+
 fn skill_icon_archive_entry(bitmap: &str) -> String {
-    bitmap
-        .replace('\\', "/")
-        .to_ascii_lowercase()
-        .trim_start_matches("ui/")
+    archive_icon_entry(bitmap, "ui/")
+}
+
+fn item_icon_archive_entry(bitmap: &str) -> String {
+    archive_icon_entry(bitmap, "items/")
+}
+
+fn archive_icon_entry(bitmap: &str, strip_prefix: &str) -> String {
+    let normalized = bitmap.replace('\\', "/").to_ascii_lowercase();
+    normalized
+        .strip_prefix(strip_prefix)
+        .unwrap_or(&normalized)
         .to_string()
 }
 
+fn slot_placeholder_bitmap(slot: Slot) -> Option<&'static str> {
+    Some(match slot {
+        Slot::Head => "character/character_equipslothead.tex",
+        Slot::Shoulders => "character/character_equipslotshoulders.tex",
+        Slot::Chest => "character/character_equipslotchest.tex",
+        Slot::Hands => "character/character_equipslothands.tex",
+        Slot::Legs => "character/character_equipslotlegs.tex",
+        Slot::Waist => "character/character_equipslotwaist.tex",
+        Slot::Feet => "character/character_equipslotfeet.tex",
+        Slot::Amulet => "character/character_equipslotneck.tex",
+        Slot::Medal => "character/character_equipslotmedal.tex",
+        Slot::Ring1 | Slot::Ring2 => "character/character_equipslotfingers.tex",
+        Slot::Relic => "character/character_equipslotrelic.tex",
+        Slot::MainHand | Slot::OffHand => return None,
+    })
+}
+
 fn decode_tex_v2_ddsr(data: &[u8]) -> Result<DecodedIcon, String> {
+    decode_tex_v2_ddsr_with_dimension_limit(data, 128)
+}
+
+fn decode_tex_v2_ddsr_with_dimension_limit(
+    data: &[u8],
+    max_dimension: usize,
+) -> Result<DecodedIcon, String> {
     const TEX_HEADER: usize = 12;
     const DDS_PAYLOAD: usize = TEX_HEADER + 128;
-    const MAX_DIMENSION: usize = 128;
     if data.len() < DDS_PAYLOAD {
         return Err("truncated texture header".into());
     }
@@ -4706,7 +5139,7 @@ fn decode_tex_v2_ddsr(data: &[u8]) -> Result<DecodedIcon, String> {
     }
     let height = read_u32_le(data, TEX_HEADER + 12).ok_or("missing texture height")? as usize;
     let width = read_u32_le(data, TEX_HEADER + 16).ok_or("missing texture width")? as usize;
-    if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
+    if width == 0 || height == 0 || width > max_dimension || height > max_dimension {
         return Err("unsupported or excessive icon dimensions".into());
     }
     // Audited real 24-bit and 32-bit Grim Dawn icons both mark RGB with zero
@@ -4758,16 +5191,19 @@ fn read_u32_le(data: &[u8], offset: usize) -> Option<u32> {
 
 fn draw_missing_skill_icon(ui: &mut egui::Ui, size: f32) {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    ui.painter()
-        .rect_filled(rect, 4.0, egui::Color32::from_rgb(70, 74, 84));
-    ui.painter().text(
+    paint_missing_icon(ui.painter(), rect, "?");
+    response.on_hover_text("This installed icon is missing or uses an unsupported texture format.");
+}
+
+fn paint_missing_icon(painter: &egui::Painter, rect: egui::Rect, label: &str) {
+    painter.rect_filled(rect, 4.0, egui::Color32::from_rgb(70, 74, 84));
+    painter.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
-        "?",
-        egui::FontId::proportional(size * 0.6),
+        label,
+        egui::FontId::proportional(rect.width().min(rect.height()) * 0.6),
         egui::Color32::LIGHT_GRAY,
     );
-    response.on_hover_text("This installed icon is missing or uses an unsupported texture format.");
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -5230,6 +5666,27 @@ fn whole_slot_lock_accessible_name(slot: &str) -> String {
     format!("{} — lock all equipment changes", pretty_slot(slot))
 }
 
+fn draw_lock_toggle(ui: &mut egui::Ui, locked: &mut bool, target: &str) -> bool {
+    let action = if *locked { "Unlock" } else { "Lock" };
+    let label = format!("{action} {target}");
+    let response = ui.small_button(if *locked { "🔒" } else { "🔓" });
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Button,
+            ui.is_enabled(),
+            *locked,
+            label.clone(),
+        )
+    });
+    let response = response.on_hover_text(&label);
+    if response.clicked() {
+        *locked = !*locked;
+        true
+    } else {
+        false
+    }
+}
+
 fn owned_player_fingerprint_matches_import(
     source_fingerprints: &BTreeMap<String, String>,
     imported_save_fingerprint: &str,
@@ -5505,6 +5962,34 @@ fn slot_base_item<'a>(
     let path = build.gear.items.get(&slot)?;
     let id = model.items.by_path.get(path)?;
     model.items.items.get(*id as usize)
+}
+
+fn item_bitmap(model: &gd_app::LoadedModel, item: &Item) -> Option<String> {
+    model
+        .store
+        .get(&item.path)?
+        .fields
+        .iter()
+        .find(|field| field.name == "bitmap")?
+        .values
+        .iter()
+        .find_map(|value| match value {
+            gd_data::record::FieldValue::Str(path) if !path.is_empty() => Some(path.clone()),
+            _ => None,
+        })
+}
+
+fn classification_color(classification: gd_model::items::Classification) -> egui::Color32 {
+    use gd_model::items::Classification;
+    match classification {
+        Classification::Common => egui::Color32::LIGHT_GRAY,
+        Classification::Magical => egui::Color32::from_rgb(90, 165, 255),
+        Classification::Rare => egui::Color32::from_rgb(255, 218, 90),
+        Classification::Epic => egui::Color32::from_rgb(180, 115, 255),
+        Classification::Legendary => egui::Color32::from_rgb(255, 150, 70),
+        Classification::Set => egui::Color32::from_rgb(115, 220, 125),
+        Classification::Other => egui::Color32::DARK_GRAY,
+    }
 }
 
 fn item_picker_choices<'a>(
@@ -7527,16 +8012,20 @@ mod tests {
     }
 
     fn tex_fixture(bits: u32, pixel: &[u8]) -> Vec<u8> {
+        tex_fixture_with_size(bits, 32, 32, pixel)
+    }
+
+    fn tex_fixture_with_size(bits: u32, width: usize, height: usize, pixel: &[u8]) -> Vec<u8> {
         let bytes_per_pixel = (bits / 8) as usize;
         assert_eq!(pixel.len(), bytes_per_pixel);
-        let payload_size = 32 * 32 * bytes_per_pixel;
+        let payload_size = width * height * bytes_per_pixel;
         let mut data = vec![0; 140 + payload_size];
         data[..4].copy_from_slice(b"TEX\x02");
         data[12..16].copy_from_slice(b"DDSR");
         data[16..20].copy_from_slice(&124u32.to_le_bytes());
         data[20..24].copy_from_slice(&0x1007u32.to_le_bytes());
-        data[24..28].copy_from_slice(&32u32.to_le_bytes());
-        data[28..32].copy_from_slice(&32u32.to_le_bytes());
+        data[24..28].copy_from_slice(&(height as u32).to_le_bytes());
+        data[28..32].copy_from_slice(&(width as u32).to_le_bytes());
         data[88..92].copy_from_slice(&32u32.to_le_bytes());
         data[92..96].copy_from_slice(&0x40u32.to_le_bytes());
         data[100..104].copy_from_slice(&bits.to_le_bytes());
@@ -7558,6 +8047,14 @@ mod tests {
         let bgr = decode_tex_v2_ddsr(&tex_fixture(24, &[5, 10, 15])).unwrap();
         assert_eq!(&bgr.rgba[..4], &[15, 10, 5, 255]);
         assert_eq!(bgr.rgba.len(), 32 * 32 * 4);
+    }
+
+    #[test]
+    fn paperdoll_frame_decode_is_bounded_and_keeps_ordinary_icon_limit() {
+        let frame = tex_fixture_with_size(32, 664, 428, &[1, 2, 3, 4]);
+        assert!(decode_tex_v2_ddsr(&frame).is_err());
+        let decoded = decode_tex_v2_ddsr_with_dimension_limit(&frame, 664).unwrap();
+        assert_eq!((decoded.width, decoded.height), (664, 428));
     }
 
     #[test]
@@ -7597,6 +8094,28 @@ mod tests {
             skill_icon_archive_entry(r"UI\Skills\Icons\Class02\Grenado1.tex"),
             "skills/icons/class02/grenado1.tex"
         );
+    }
+
+    #[test]
+    fn item_icon_paths_match_items_archive_entries() {
+        assert_eq!(
+            item_icon_archive_entry(r"ITEMS\GearHead\Bitmaps\D004_Head.tex"),
+            "gearhead/bitmaps/d004_head.tex"
+        );
+        assert_eq!(
+            item_icon_archive_entry("items/items/gearhead/bitmaps/d004_head.tex"),
+            "items/gearhead/bitmaps/d004_head.tex"
+        );
+    }
+
+    #[test]
+    fn paperdoll_positions_cover_each_equipment_slot_once() {
+        let positioned = PAPERDOLL_FRAME_SLOTS
+            .into_iter()
+            .map(|(slot, _)| slot)
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(positioned.len(), SLOTS.len());
+        assert!(SLOTS.iter().all(|slot| positioned.contains(slot)));
     }
 
     #[test]
