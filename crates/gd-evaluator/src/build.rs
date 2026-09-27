@@ -7132,10 +7132,10 @@ pub struct MainSkillDps {
 
 /// The cooldown-charge cycle's sustained rate: a full charge pool drains
 /// over `charges` casts gated by the cast animation `a`, then the cooldown
-/// recharges the pool. The game's sheet identity is
-/// `rate = charges / (charges·a + C)` with the DISPLAYED recharge
-/// (1.2 = round(1.152)) — verified: the effective 1.152 s fails the
-/// 160,642 identity.
+/// recharges the pool. The formula uses the recharge rounded to the displayed
+/// tenth: `rate = charges / (charges·a + C)`. The earlier 160,642 sheet
+/// comparison is historical and does not validate this rule for the current
+/// game build.
 pub fn charge_cycle_rate(charges: f32, cast_a: f32, cooldown: f32) -> f32 {
     let displayed = (cooldown * 10.0).round() / 10.0;
     charges / (charges * cast_a + displayed)
