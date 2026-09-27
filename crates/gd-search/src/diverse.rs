@@ -1931,6 +1931,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn product_preferences_project_only_damage_and_selected_survival() {
+        use gd_evaluator::ensemble::Aggregation;
+        use gd_evaluator::quality::Difficulty;
+        use gd_survival::{ScenarioSpec, SurvivalConfig};
+
+        let survival = SurvivalConfig {
+            scenarios: vec![ScenarioSpec {
+                name: "selected",
+                weight: 2.0,
+            }],
+            aggregation: Aggregation::PrimaryWithFloor,
+            primary: Some("selected".into()),
+            floors: vec![("selected".into(), 3.5)],
+            difficulty: Difficulty::Ultimate,
+        };
+        let chains = tradeoff_chains_with_scales(survival.clone(), [2.0, 4.0]);
+
+        assert_eq!(chains.len(), 5);
+        let expected_weights = [
+            [2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [1.5, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [0.5, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ];
+        for (chain, weights) in chains.iter().zip(expected_weights) {
+            assert_eq!(chain.weights, weights);
+            assert_eq!(chain.survival_floor, None);
+            assert_eq!(chain.clear_floor, None);
+
+            let scalar = chain.scalar([1.0; 8], [0.0; 8]);
+            assert_eq!(scalar.weights, weights);
+            let selected = scalar.survival_config.expect("selected ensemble");
+            assert_eq!(selected.scenarios.len(), 1);
+            assert_eq!(selected.scenarios[0].name, "selected");
+            assert_eq!(selected.scenarios[0].weight, 2.0);
+            assert_eq!(selected.aggregation, Aggregation::PrimaryWithFloor);
+            assert_eq!(selected.primary.as_deref(), Some("selected"));
+            assert_eq!(selected.floors, vec![("selected".into(), 3.5)]);
+            assert_eq!(selected.difficulty, Difficulty::Ultimate);
+            assert_eq!(scalar.survival_floor, None);
+        }
+    }
+
     fn owned_head(id: i64) -> CandidateBuild {
         let source = InventorySource::Gdia {
             db_sha256: "db".into(),
