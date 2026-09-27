@@ -662,6 +662,21 @@ impl Gui {
         }
     }
 
+    fn save_freshness_is_active(&self) -> bool {
+        !self.manual_build || self.import_identity.is_some()
+    }
+
+    fn active_save_identity(&self) -> (&str, &str) {
+        if self.save_freshness_is_active() {
+            (
+                self.save_path.trim(),
+                self.imported_save_fingerprint.as_str(),
+            )
+        } else {
+            ("", "")
+        }
+    }
+
     fn search_disabled_reason(&self) -> Option<String> {
         if self.app.is_none() {
             return Some("Load Grim Dawn data in Configuration first.".into());
@@ -739,7 +754,7 @@ impl Gui {
     }
 
     fn request_freshness_check(&mut self, action: FreshnessAction) {
-        if self.manual_build && self.import_identity.is_none() {
+        if !self.save_freshness_is_active() {
             if action == FreshnessAction::StartSearch {
                 self.start_after_freshness();
             }
@@ -841,6 +856,7 @@ impl Gui {
 
     fn snapshot_for_request(&self, request: &ProductImproveRequest) -> Result<InputSnapshot> {
         let app = self.app.as_ref().context("load game data first")?;
+        let (save_path, character_save_fingerprint) = self.active_save_identity();
         let source_metadata = request
             .source_metadata
             .as_ref()
@@ -852,8 +868,8 @@ impl Gui {
             game_dir: self.game_dir.trim().to_string(),
             data_fingerprint: format!("{:016x}", app.model().data_fingerprint()),
             character_name: self.character_name.clone(),
-            save_path: self.save_path.trim().to_string(),
-            character_save_fingerprint: self.imported_save_fingerprint.clone(),
+            save_path: save_path.to_string(),
+            character_save_fingerprint: character_save_fingerprint.to_string(),
             build_identity: build_identity(&request.build),
             main_skill: request.build.main_skill.clone().unwrap_or_default(),
             encounter: self.encounter.clone(),
@@ -900,13 +916,14 @@ impl Gui {
             return false;
         };
         let Some(app) = &self.app else { return false };
+        let (save_path, character_save_fingerprint) = self.active_save_identity();
         let mut locked_slots = self.locked_slots.clone();
         locked_slots.sort();
         snapshot.game_dir == self.game_dir.trim()
             && snapshot.data_fingerprint == format!("{:016x}", app.model().data_fingerprint())
             && snapshot.character_name == self.character_name
-            && snapshot.save_path == self.save_path.trim()
-            && snapshot.character_save_fingerprint == self.imported_save_fingerprint
+            && snapshot.save_path == save_path
+            && snapshot.character_save_fingerprint == character_save_fingerprint
             && snapshot.build_identity == build_identity(build)
             && snapshot.main_skill == self.main_skill.trim()
             && snapshot.encounter == self.encounter
@@ -1636,6 +1653,7 @@ impl Gui {
             draft.build.rolls.clear();
             self.owned_sources = false;
             self.imported_rolls = false;
+            self.import_identity = None;
         }
         self.main_skill = draft.build.main_skill.clone().unwrap_or_default();
         self.selected_main_skill = draft.build.main_skill.clone();
@@ -1647,7 +1665,9 @@ impl Gui {
         }
         self.draft = Some(draft);
         self.error = None;
-        self.status = if gear_changed && used_imported_rolls {
+        self.status = if gear_changed && self.source_metadata.is_some() {
+            "Gear edits use hypothetical nominal rolls and clear imported seeds; exact-owned search is off. The source save stays as history and no longer gates Search.".into()
+        } else if gear_changed && used_imported_rolls {
             "Build applied. Equipment changes use hypothetical nominal rolls; exact owned search is off.".into()
         } else if gear_changed {
             "Build applied. Previous item roll seeds were cleared because equipment changed.".into()
@@ -6588,21 +6608,29 @@ mod tests {
         use gd_model::items::Slot;
 
         let mut gui = fixture_gui();
+        let (missing_save, _cleanup) = temp_save_path();
+        let historical_metadata = serde_json::json!({"source": "original import"});
+        gui.save_path = missing_save.display().to_string();
+        gui.imported_save_fingerprint = "original-save-fingerprint".into();
+        gui.source_metadata = Some(historical_metadata.clone());
         gui.owned_sources = true;
         gui.imported_rolls = true;
-        let baseline = gui.build.as_mut().unwrap();
-        baseline
-            .gear
-            .items
-            .insert(Slot::Head, "old_unmodeled_head".into());
-        baseline.rolls.insert(
-            "Head".into(),
-            gd_model::build_spec::SlotRollSeeds {
-                item_seed: 42,
-                ..Default::default()
-            },
-        );
-        let mut draft = baseline.clone();
+        let mut draft = {
+            let baseline = gui.build.as_mut().unwrap();
+            baseline
+                .gear
+                .items
+                .insert(Slot::Head, "old_unmodeled_head".into());
+            baseline.rolls.insert(
+                "Head".into(),
+                gd_model::build_spec::SlotRollSeeds {
+                    item_seed: 42,
+                    ..Default::default()
+                },
+            );
+            baseline.clone()
+        };
+        gui.import_identity = Some(gui.current_import_identity());
         draft.gear = Default::default();
         gui.draft = Some(BuildDraft {
             build: draft,
@@ -6630,10 +6658,21 @@ mod tests {
         assert!(committed.rolls.is_empty());
         assert!(!gui.imported_rolls && !gui.owned_sources);
         assert!(gui.status.contains("hypothetical nominal rolls"));
+        assert!(gui.import_identity.is_none());
+        assert_eq!(gui.source_metadata, Some(historical_metadata.clone()));
+        assert!(!missing_save.exists());
         let request = gui.request().unwrap();
         assert_eq!(request.roll_mode, RollMode::Nominal);
         assert!(request.owned.is_none());
         assert!(request.build.gear.items.is_empty());
+        assert_eq!(request.source_metadata, Some(historical_metadata));
+        let snapshot = gui.snapshot_for_request(&request).unwrap();
+        assert!(snapshot.save_path.is_empty());
+        assert!(snapshot.character_save_fingerprint.is_empty());
+        assert!(!gui.save_freshness_is_active());
+        gui.request_freshness_check(FreshnessAction::SearchPage);
+        assert!(gui.source_check.is_none());
+        assert!(gui.build.is_some());
     }
 
     #[test]
@@ -6677,6 +6716,38 @@ mod tests {
         assert_eq!(request.build.rolls["Head"].item_seed, 42);
         assert_eq!(request.roll_mode, RollMode::Imported);
         assert!(request.owned.is_some());
+    }
+
+    #[test]
+    fn non_gear_edit_keeps_missing_imported_save_as_a_freshness_dependency() {
+        let mut gui = fixture_gui();
+        let (missing_save, _cleanup) = temp_save_path();
+        gui.save_path = missing_save.display().to_string();
+        gui.imported_save_fingerprint = "original-save-fingerprint".into();
+        gui.import_identity = Some(gui.current_import_identity());
+        let mut draft = gui.build.clone().unwrap();
+        draft.attributes[0] = 1;
+        gui.draft = Some(BuildDraft {
+            build: draft,
+            picker: None,
+            item_filter: String::new(),
+            preview_item: None,
+            devotion_filter: String::new(),
+            confirm_nominal_rolls: false,
+        });
+
+        gui.apply_build_draft();
+        assert!(gui.manual_build);
+        assert!(gui.import_identity.is_some());
+        assert!(gui.save_freshness_is_active());
+        assert!(gui.request().is_ok());
+        let key = gui.current_freshness_key().unwrap();
+        let result = run_freshness_check(&key, None, false, inventory_source_fingerprints);
+        assert!(result.player_save_error.is_some());
+
+        gui.apply_freshness_check_result(result, vec![FreshnessAction::StartSearch], &key);
+        assert!(gui.build.is_none());
+        assert!(gui.search_disabled_reason().is_some());
     }
 
     #[test]
