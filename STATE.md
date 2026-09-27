@@ -213,6 +213,14 @@ The follow-up is indexed at `tasks/M46-BASE-ITEM-LEVEL-LEGALITY.md`; its
 implementation and focused evidence are recorded at
 `evidence/m46/base-item-level-legality.md`.
 
+M44 implements the native manual Build editor, including blank/imported drafts,
+manual allocations and equipment layers, and independent search locks. Status is
+`IMPLEMENTED / LIVE-ACCEPTANCE-PENDING`; wide- and narrow-window visual
+interaction acceptance remains open. M45 repaired exact-current-save prefix
+import, and M46 added base-item level checks to centralized legality; neither
+closes M44's remaining GUI acceptance. See `tasks/M44-MANUAL-BUILD-EDITOR.md`
+and `evidence/m44/manual-build-editor.md`.
+
 The integrated player-facing implementation is on `main` through `2f0fb9b`,
 `2d48011`, and `b2f6269`, with implementation follow-ups `4dc2c9b`, `70e50d2`,
 `2026a47`, and `ea023de`. Final engineering gates passed: workspace release
@@ -363,6 +371,10 @@ recorded in `tasks/M33-ASCENDED-SURVIVAL-SEMANTICS.md`,
   prefixunique import and legality were accepted separately in M45; exact-owned
   inventory remains open. See `evidence/m38/gui-redesign.md`,
   `evidence/m42/gui-acceptance.md`, and `evidence/m45/prefixunique-affixes.md`.
+- M44 manual Build editor is `IMPLEMENTED / LIVE-ACCEPTANCE-PENDING`; wide- and
+  narrow-window visual interaction acceptance remains open. M45 exact-save
+  import and M46 centralized base-item level legality are follow-ups, not live
+  editor acceptance. See `evidence/m44/manual-build-editor.md`.
 - Bloody Pox finalization-path correctness remains queued after M38.
 - Keep live-sheet and improve-topology evidence separate from both.
 

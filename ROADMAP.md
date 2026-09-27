@@ -46,6 +46,14 @@ The M46 follow-up to the manual editor closes a base-item level-requirement gap 
 central legality. Scope and proof obligations are indexed in
 `tasks/M46-BASE-ITEM-LEVEL-LEGALITY.md`.
 
+M44 implements the native manual Build editor, including blank/imported drafts,
+manual allocations and equipment layers, and independent search locks. Status is
+`IMPLEMENTED / LIVE-ACCEPTANCE-PENDING`; wide- and narrow-window visual
+interaction acceptance remains open. M45 repaired exact-current-save prefix
+import, and M46 added base-item level checks to centralized legality; neither
+closes M44's remaining GUI acceptance. See `tasks/M44-MANUAL-BUILD-EDITOR.md`
+and `evidence/m44/manual-build-editor.md`.
+
 ## Confidence admission
 
 Discover archive entries persist the evaluator confidence report. Absolute
@@ -173,9 +181,11 @@ semantic regression. The current Arcane Missile path is
    settings restart. Exact 960x640, transitions among distinct alternatives,
    and other item-layer live hovers remain open. Exact-owned inventory remains
    separate; M45 accepted exact-current-save import/legality.
-2. Implement narrow Bloody Pox finalization-path correctness after M38.
-3. Obtain the exact three-state live-sheet capture for sheet reconciliation.
-4. Revisit global improve topology only with genuine A/B inputs and a realistic,
+2. Run M44 manual-editor visual interaction acceptance at wide and narrow sizes
+   (`tasks/M44-MANUAL-BUILD-EDITOR.md`).
+3. Implement narrow Bloody Pox finalization-path correctness after M38.
+4. Obtain the exact three-state live-sheet capture for sheet reconciliation.
+5. Revisit global improve topology only with genuine A/B inputs and a realistic,
    affordable work budget.
 
 Owner tooltip and roll captures are absent. Do not infer their values from
