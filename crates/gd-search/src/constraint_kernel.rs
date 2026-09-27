@@ -2528,6 +2528,17 @@ mod tests {
                 "records/items/lootaffixes/suffix/preserved".into(),
             ],
         );
+        db.relic_bonus_tables.insert(
+            "records/items/lootaffixes/prefix/prefixtables/prefixb01_armor_all.dbr".into(),
+            vec![
+                "records/items/lootaffixes/prefix/high".into(),
+                "records/items/lootaffixes/prefix/preserved".into(),
+            ],
+        );
+        db.relic_bonus_tables.insert(
+            "records/items/lootaffixes/suffix/suffixtables/suffixb01_armor_all.dbr".into(),
+            vec!["records/items/lootaffixes/suffix/preserved".into()],
+        );
         let vocab = Box::leak(Box::new(StatVocab::new()));
         let trees: &'static [ClassTree] = Box::leak(
             vec![
