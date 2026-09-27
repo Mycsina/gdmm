@@ -42,6 +42,10 @@ devotions with all gear fixed. Scope 1 is the default. `explain` remains a
 pure diagnostic. Imported-roll improve stays typed unsupported/deferred until
 candidate-local roll identity is preserved through search.
 
+The M46 follow-up to the manual editor closes a base-item level-requirement gap in
+central legality. Scope and proof obligations are indexed in
+`tasks/M46-BASE-ITEM-LEVEL-LEGALITY.md`.
+
 ## Confidence admission
 
 Discover archive entries persist the evaluator confidence report. Absolute

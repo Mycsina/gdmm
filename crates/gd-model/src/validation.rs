@@ -22,9 +22,10 @@
 //! - **Devotions**: supports either complete constellations or exact selected
 //!   star paths, rejects mixing both representations, validates every path,
 //!   rejects duplicates, and enforces the 55-point budget.
-//! - **Gear**: every equipped item path must resolve in the item db and be
-//!   slot-compatible. Ring items ([`crate::items::fill_slots`]) may go into
-//!   either ring slot; everything else must match its exact slot.
+//! - **Gear**: every equipped item path must resolve in the item db, be
+//!   slot-compatible, and meet its standalone level requirement. Ring items
+//!   ([`crate::items::fill_slots`]) may go into either ring slot; everything
+//!   else must match its exact slot.
 //! - **Handedness**: a two-handed main-hand weapon cannot share the loadout
 //!   with an offhand item.
 //! - **Addons**: prefix/suffix/augment/component paths must resolve; each addon
@@ -52,10 +53,9 @@
 //! - **Devotion affinity**: constellations have parsed affinity given/required
 //!   tables (`DevotionDb::affinity`), but the game's affinity-gating rules are
 //!   not validated here.
-//! - **Item level/stat requirements**: gear requirements (level, strength,
-//!   dexterity, intelligence) depend on the fully folded character
-//!   (attributes + mastery + devotions), which is out of scope for a purely
-//!   structural validator.
+//! - **Item attribute requirements**: strength, dexterity, and intelligence
+//!   requirements depend on the fully folded character (attributes + mastery
+//!   + devotions), which is out of scope for a purely structural validator.
 
 use std::collections::HashMap;
 
@@ -132,6 +132,8 @@ pub enum ViolationCode {
     NonPlayerItem,
     /// An item is equipped in a slot it does not fill.
     ItemSlotMismatch,
+    /// An equipped base item requires a higher character level.
+    BaseItemLevelRequirement,
     /// A two-handed main-hand weapon shares the loadout with an offhand.
     TwoHandWithOffhand,
     /// A prefix/suffix path does not resolve.
@@ -559,7 +561,8 @@ impl<'a> BuildValidator<'a> {
     }
 
     /// Gear: item path existence, slot compatibility (rings fit either ring
-    /// slot), and the two-handed main-hand + offhand conflict.
+    /// slot), base-item level requirements, and the two-handed main-hand +
+    /// offhand conflict.
     pub fn validate_gear(&self, build: &Build) -> Vec<BuildViolation> {
         let mut out = Vec::new();
         for (slot, path) in &build.gear.items {
@@ -596,6 +599,16 @@ impl<'a> BuildValidator<'a> {
                         item.path,
                         slot.name(),
                         item.slot
+                    ),
+                ));
+            }
+            if item.reqs[0] > build.level {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::BaseItemLevelRequirement,
+                    format!(
+                        "item {} requires level {}, but the build is level {}",
+                        item.path, item.reqs[0], build.level
                     ),
                 ));
             }
@@ -1289,6 +1302,27 @@ mod tests {
         assert!(val.validate(&b).is_empty(), "{:?}", val.validate(&b));
         assert!(val.is_valid(&b));
         assert!(val.is_clean(&b));
+    }
+
+    #[test]
+    fn base_item_level_requirement_is_checked_at_character_level() {
+        let trees = base_trees();
+        let mut db = base_db();
+        db.items[0].reqs[0] = 100;
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+
+        let mut build = clean_build();
+        assert!(
+            !codes(&build, &val).contains(&ViolationCode::BaseItemLevelRequirement),
+            "a build at the item's required level is legal"
+        );
+
+        build.level = 99;
+        assert!(
+            codes(&build, &val).contains(&ViolationCode::BaseItemLevelRequirement),
+            "a build below the item's required level is illegal"
+        );
     }
 
     #[test]

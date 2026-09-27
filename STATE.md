@@ -207,6 +207,12 @@ prefixes and its nominal build passes centralized legality. Exact-owned
 inventory acceptance remains separate. See `tasks/M45-PREFIXUNIQUE-AFFIX-IMPORT.md`
 and `evidence/m45/prefixunique-affixes.md`.
 
+The M46 follow-up to the manual editor also exposed a central legality gap: base gear
+level requirements are filtered by search but absent from `BuildValidator`.
+The follow-up is indexed at `tasks/M46-BASE-ITEM-LEVEL-LEGALITY.md`; its
+implementation and focused evidence are recorded at
+`evidence/m46/base-item-level-legality.md`.
+
 The integrated player-facing implementation is on `main` through `2f0fb9b`,
 `2d48011`, and `b2f6269`, with implementation follow-ups `4dc2c9b`, `70e50d2`,
 `2026a47`, and `ea023de`. Final engineering gates passed: workspace release

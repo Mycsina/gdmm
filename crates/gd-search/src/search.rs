@@ -19944,11 +19944,24 @@ mod tests {
                 classes: [0, 1],
                 main_skill: Some("main".to_string()),
                 constraints: noop_constraints(),
+                level: 100,
                 attribute_budget: Some(50),
                 search_source: SearchSource::Hypothetical,
                 ..Default::default()
             },
         );
+        let mut overlevel = baseline.clone();
+        overlevel
+            .gear
+            .items
+            .insert(Slot::Head, "level-gated-helm".into());
+        assert!(!engine.gear_requirements_met(&overlevel));
+        let validator =
+            BuildValidator::new(engine.ev.trees, engine.ev.items, engine.devotion_rules);
+        assert!(validator.validate(&overlevel).iter().any(|violation| {
+            violation.code == gd_model::validation::ViolationCode::BaseItemLevelRequirement
+        }));
+
         let outcome = engine.repair_gear_slots_composed(&ComposedGearRepairRequest {
             baseline: &baseline,
             free_slots: BTreeSet::from([Slot::Head]),
