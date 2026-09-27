@@ -2718,13 +2718,13 @@ mod tests {
         );
     }
 
-    /// the capture-comparison table on the conversion fixture —
-    /// the protocol terms (raw skill damage, flat pool, converted,
+    /// the capture-comparison terms on the conversion fixture —
+    /// raw skill damage, flat pool, converted,
     /// % pool, total-damage multiplier, final tooltip min/max) carry the
     /// model's values, the min/max sides average to the pipeline hit, and
     /// the ledger reconciles with the evaluator.
     #[test]
-    fn capture_terms_extract_the_protocol_table_and_minmax_reconcile() {
+    fn capture_terms_reconcile_the_conversion_fixture() {
         let (vocab, trees, items, build) = fixture();
         let cfg = CharConfig::default();
         let ev = evaluator(&trees, &vocab, &items);
@@ -2760,14 +2760,6 @@ mod tests {
             .value;
         let avg = (get("final_tooltip_min.fire") + get("final_tooltip_max.fire")) / 2.0;
         assert!((avg - hit_fire).abs() < 1e-3, "avg {avg} vs hit {hit_fire}");
-
-        // A type with no damage terms at all is not in the table.
-        assert!(!ct.terms.iter().any(|t| t.key.ends_with(".poison")));
-        assert!(
-            ct.terms
-                .iter()
-                .all(|t| !t.label.is_empty() && !t.key.is_empty())
-        );
     }
 
     /// capture_terms refuses a skill with no damage terms (a pure

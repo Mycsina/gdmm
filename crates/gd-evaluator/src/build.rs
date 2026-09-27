@@ -12276,11 +12276,11 @@ mod tests {
     }
 
     #[test]
-    fn pet_crit_uses_the_bio_oa_and_pet_crit_damage() {
-        // Pets roll the shared OA-vs-DA crit table (criticalHitSound on the
-        // monster record; `offensiveCritDamageModifier` in 83 pet-bonus
-        // records). Base OA grows by the bio equation; a pet with no
-        // derivable OA keeps uncritted damage (fail closed).
+    fn pet_crit_uses_bio_oa_and_matches_a_hand_calculated_tier() {
+        // At equal 1500 OA and DA, PTH is 90. With +100% crit damage,
+        // expected damage is (89*1 + 1*2.1)/100 = 0.911. This fixed point
+        // checks pet wiring without calling the production crit helper for
+        // its expected value.
         let mut vocab = StatVocab::new();
         let phys_min = vocab.intern("offensivePhysicalMin");
         let phys_max = vocab.intern("offensivePhysicalMax");
@@ -12295,7 +12295,7 @@ mod tests {
         let mut summon = skill_with("skills/summon.dbr", "Skill_TargetedSpawnPet", Vec::new());
         summon.max_level = 16;
         summon.ultimate = 26;
-        // Wraith-shaped bio growth: OA at level L is 6.5*L + 50.
+        // Synthetic bio growth reaches exactly 1500 OA at level 16.
         summon.pet_spawn = Some(gd_model::skills::PetSpawn {
             modifier_nodes: Vec::new(),
             attack: Box::new(attack),
@@ -12303,7 +12303,7 @@ mod tests {
             attack_speed_tag: Some("CharacterAttackSpeedAverage".to_string()),
             pet_type: "Pet".to_string(),
             ttl_seconds: None,
-            base_oa: Some((6.5, 50.0)),
+            base_oa: Some((90.625, 50.0)),
         });
         let trees = [ClassTree {
             id: 0,
@@ -12312,7 +12312,7 @@ mod tests {
             skills: vec![summon],
         }];
         let mut ring = item("gear/ring.dbr", Slot::Ring1, Vec::new());
-        ring.pet_bonus = vec![(crit_dmg, 40.0)];
+        ring.pet_bonus = vec![(crit_dmg, 100.0)];
         let mut items = empty_items();
         items.items.push(ring);
         items.by_path.insert("gear/ring.dbr".to_string(), 0);
@@ -12327,24 +12327,19 @@ mod tests {
             .gear
             .items
             .insert(Slot::Ring1, "gear/ring.dbr".to_string());
-        let target = TargetProfile::default();
+        let target = TargetProfile {
+            da: 1500.0,
+            ..TargetProfile::default()
+        };
         let cfg = CharConfig::from_allocations(100, [0; 3], [0, 0]);
         let res = ev.evaluate_target(&build, Some("skills/summon.dbr"), &target, &cfg);
         assert_eq!(res.pets.len(), 1);
         let pet = &res.pets[0];
-        let oa = 6.5 * 16.0 + 50.0;
+        let oa = 90.625 * 16.0 + 50.0;
         assert!((pet.oa - oa).abs() < 1e-3, "oa {}", pet.oa);
-        let expected_crit = damage::crit_mult(oa, target.da, 40.0);
-        assert!(expected_crit > 1.0, "sanity: level-16 pet crits vs DA 0");
+        let expected_crit = 0.911;
         assert!((pet.crit - expected_crit).abs() < 1e-5, "crit {}", pet.crit);
-        // The reported DPS is exactly the uncritted terms times the roll.
-        let uncritted =
-            (pet.hit.iter().sum::<f32>() * pet.rate + pet.dot.iter().sum::<f32>()) / expected_crit;
-        assert!(
-            ((uncritted * expected_crit) - pet.dps).abs() < 1e-2,
-            "dps {}",
-            pet.dps
-        );
+        assert!((pet.dps - 100.0 * pet.rate * expected_crit).abs() < 1e-2);
     }
 
     #[test]
