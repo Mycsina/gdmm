@@ -300,8 +300,9 @@ pub fn affix_reachable(db: &ItemDb, affix_path: &str, is_prefix: bool, item: &It
         if !leaves.iter().any(|leaf| leaf == affix_path) {
             return false;
         }
-        let prefix = affix_path.contains("/prefix/");
-        if is_prefix != prefix {
+        let prefix_table = table.contains("/lootaffixes/prefix/");
+        let suffix_table = table.contains("/lootaffixes/suffix/");
+        if !(prefix_table || suffix_table) || is_prefix != prefix_table {
             return false;
         }
         table_affix_families(table.rsplit('/').next().unwrap_or(table))
@@ -1860,6 +1861,10 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
             if rec.path.contains("/completionrelics/") {
                 db.relic_bonuses.push(item);
             } else if rec.path.contains("/prefix/") {
+                db.prefixes.push(item);
+            } else if rec.path.contains("/prefixunique/") {
+                // Installed prefix tables link these LootRandomizer leaves as
+                // prefixes; table edges retain the equipment-family rule.
                 db.prefixes.push(item);
             } else if rec.path.contains("/suffix/") {
                 db.suffixes.push(item);
@@ -3654,6 +3659,43 @@ mod tests {
         // Relics take no affixes.
         let relic = gear_item("relic", "ItemArtifact", Slot::Relic, false);
         assert!(!affix_reachable(&db, armor_suffix, false, &relic));
+    }
+
+    #[test]
+    fn prefixunique_affixes_follow_prefix_table_polarity_and_family() {
+        let prefix = "records/items/lootaffixes/prefixunique/a001.dbr";
+        let suffix_only = "records/items/lootaffixes/prefixunique/suffix_only.dbr";
+        let unknown_table_only = "records/items/lootaffixes/prefixunique/unknown_table_only.dbr";
+        let store = store_with(vec![
+            record(
+                "records/items/lootaffixes/prefix/prefixtables/prefixa001.dbr",
+                "LootRandomizerTable",
+                vec![string_field("randomizerName1", prefix)],
+            ),
+            record(
+                "records/items/lootaffixes/suffix/suffixtables/suffixa01_accessory_all.dbr",
+                "LootRandomizerTable",
+                vec![string_field("randomizerName1", suffix_only)],
+            ),
+            record(
+                "records/items/lootaffixes/misc/prefixa001.dbr",
+                "LootRandomizerTable",
+                vec![string_field("randomizerName1", unknown_table_only)],
+            ),
+            record(prefix, "LootRandomizer", vec![]),
+            record(suffix_only, "LootRandomizer", vec![]),
+            record(unknown_table_only, "LootRandomizer", vec![]),
+        ]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let db = build_item_db(&store, &mut vocab);
+        let ring = gear_item("ring", "ArmorJewelry_Ring", Slot::Ring1, false);
+
+        assert!(db.prefixes.iter().any(|affix| affix.path == prefix));
+        assert!(!db.suffixes.iter().any(|affix| affix.path == prefix));
+        assert!(affix_reachable(&db, prefix, true, &ring));
+        assert!(!affix_reachable(&db, prefix, false, &ring));
+        assert!(!affix_reachable(&db, suffix_only, true, &ring));
+        assert!(!affix_reachable(&db, unknown_table_only, true, &ring));
     }
 
     #[test]

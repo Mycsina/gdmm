@@ -198,13 +198,14 @@ the search may change the build and does not show editable/frozen equipment-cell
 counts. Icon mapping and runtime implementation evidence are recorded in
 `evidence/m38/skill-icons.md`; no game artwork is bundled.
 
-The current live save has a separately verified import blocker: the item loader
-does not classify `prefixunique` records, and removing those rows in memory
-previously exposed inapplicable Waist Woven Cord prefix/suffix affixes. M43
-addresses the ordinary Waist rule by allowing Armor + Jewelry table families;
-see `tasks/M43-WAIST-AFFIX-FAMILIES.md` and
-`evidence/m43/waist-affix-families.md`. The prefixunique import blocker remains
-separate, so exact-save import acceptance still waits for that follow-up.
+M43 corrected the ordinary Waist rule by allowing Armor + Jewelry table
+families; see `tasks/M43-WAIST-AFFIX-FAMILIES.md` and
+`evidence/m43/waist-affix-families.md`. M45 classifies source-linked
+`prefixunique` LootRandomizer leaves as prefixes and derives polarity from
+their parent table path. The exact current save now imports both unique Ring
+prefixes and its nominal build passes centralized legality. Exact-owned
+inventory acceptance remains separate. See `tasks/M45-PREFIXUNIQUE-AFFIX-IMPORT.md`
+and `evidence/m45/prefixunique-affixes.md`.
 
 The integrated player-facing implementation is on `main` through `2f0fb9b`,
 `2d48011`, and `b2f6269`, with implementation follow-ups `4dc2c9b`, `70e50d2`,
@@ -352,8 +353,10 @@ recorded in `tasks/M33-ASCENDED-SURVIVAL-SEMANTICS.md`,
 - M38 GUI redesign is `IMPLEMENTED / ACCEPTANCE-PENDING`; the 2026-09-26
   supported-save run supersedes the 2026-09-21 zero-alternative result for
   import, alternative inspection, and save acceptance. Narrow viewport and
-  distinct-alternative transitions remain open. See
-  `evidence/m38/gui-redesign.md` and `evidence/m42/gui-acceptance.md`.
+  distinct-alternative transitions remain open. The exact current save's
+  prefixunique import and legality were accepted separately in M45; exact-owned
+  inventory remains open. See `evidence/m38/gui-redesign.md`,
+  `evidence/m42/gui-acceptance.md`, and `evidence/m45/prefixunique-affixes.md`.
 - Bloody Pox finalization-path correctness remains queued after M38.
 - Keep live-sheet and improve-topology evidence separate from both.
 

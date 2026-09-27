@@ -134,14 +134,14 @@ search may change the build and omits editable/frozen equipment-cell counts.
 Icon research and installed-archive implementation are recorded in
 `evidence/m38/skill-icons.md`; no game artwork is bundled.
 
-The verified current-save import blocker is tracked at
-`evidence/m38/live-import-blocker.md` as `WAITING_FOR_EVIDENCE`. The 21,927-byte
-save contains a `prefixunique` affix not classified by the item loader; bypassing
-that record exposes inapplicable Waist Woven Cord prefix/suffix affixes. A
-separate `MODEL`/`LEGALITY` task must establish correct representation and
-applicability. M38 must not patch or work around these semantics; run its full
-GUI interaction against a known-supported save, then repeat the exact-save
-acceptance after the follow-up.
+The 2026-09-20 current-save blocker report is preserved at
+`evidence/m38/live-import-blocker.md`. M43 corrected the separate Waist
+Armor/Jewelry table-family rule. M45 then classified prefixunique records from
+the installed prefix-table graph; the exact current save imports both unique
+Ring prefixes without unresolved paths, and the nominal build passes
+centralized legality. This resolves exact-save import/legality acceptance only;
+M38's remaining GUI viewport, distinct-alternative, hover, and exact-owned
+inventory acceptance stays separate. See `evidence/m45/prefixunique-affixes.md`.
 
 M38 status is `IMPLEMENTED / ACCEPTANCE-PENDING`. Final engineering gates
 passed: workspace release nextest reported 1,320 passed and 69 skipped; the
@@ -167,13 +167,11 @@ semantic regression. The current Arcane Missile path is
 1. Continue M38 acceptance on a supported save (`tasks/M38-GUI-REDESIGN.md`):
    M42 verified an alternative and Head preview, plus both JSON saves and
    settings restart. Exact 960x640, transitions among distinct alternatives,
-   and other item-layer live hovers remain open. Exact-current-save and
-   exact-owned acceptance remain separate.
-2. Investigate `prefixunique` import classification as a separate follow-up;
-   the supported Waist Armor + Jewelry family correction is complete in M43.
-3. Implement narrow Bloody Pox finalization-path correctness after M38.
-4. Obtain the exact three-state live-sheet capture for sheet reconciliation.
-5. Revisit global improve topology only with genuine A/B inputs and a realistic,
+   and other item-layer live hovers remain open. Exact-owned inventory remains
+   separate; M45 accepted exact-current-save import/legality.
+2. Implement narrow Bloody Pox finalization-path correctness after M38.
+3. Obtain the exact three-state live-sheet capture for sheet reconciliation.
+4. Revisit global improve topology only with genuine A/B inputs and a realistic,
    affordable work budget.
 
 Owner tooltip and roll captures are absent. Do not infer their values from

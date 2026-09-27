@@ -12546,9 +12546,17 @@ fn build_affix_pools(
         if table.contains("/completionrelics/") {
             continue;
         }
+        let prefix_table = table.contains("/lootaffixes/prefix/");
+        let suffix_table = table.contains("/lootaffixes/suffix/");
+        if !(prefix_table || suffix_table) {
+            continue;
+        }
         let families = items::table_affix_families(table.rsplit('/').next().unwrap_or(table));
         for leaf in &items.relic_bonus_tables[table] {
-            if let Some(&id) = prefix_index.get(leaf.as_str()) {
+            if prefix_table {
+                let Some(&id) = prefix_index.get(leaf.as_str()) else {
+                    continue;
+                };
                 // Ascended leaves are replayed from the imported save, but
                 // they are not ordinary loot-randomizer choices. Keeping
                 // them out here prevents a normal search from inventing an
@@ -16034,15 +16042,21 @@ mod tests {
             gear_item("suffix/ascended", Slot::Amulet, false),
         ];
         db.relic_bonus_tables.insert(
-            "prefix_accessory".to_string(),
-            vec!["prefix/ordinary".to_string(), "suffix/ordinary".to_string()],
+            "records/items/lootaffixes/prefix/prefixtables/prefix_accessory.dbr".to_string(),
+            vec!["prefix/ordinary".to_string()],
         );
         db.relic_bonus_tables.insert(
-            "prefix_accessory_ascended".to_string(),
+            "records/items/lootaffixes/suffix/suffixtables/suffix_accessory.dbr".to_string(),
+            vec!["suffix/ordinary".to_string()],
+        );
+        db.relic_bonus_tables.insert(
+            "records/items/lootaffixes/ascended/ascendedtables/prefix_accessory_ascended.dbr"
+                .to_string(),
             vec!["prefix/ascended".to_string(), "suffix/ascended".to_string()],
         );
         db.ascended_tables.insert(
-            "prefix_accessory_ascended".to_string(),
+            "records/items/lootaffixes/ascended/ascendedtables/prefix_accessory_ascended.dbr"
+                .to_string(),
             gd_model::items::AscendedTableRule {
                 tier: gd_model::items::AscendedTier::Common,
                 families: vec![gd_model::items::AscendedFamily::Accessory],
@@ -16065,6 +16079,48 @@ mod tests {
             Some(gd_model::items::AscendedTier::Common),
             "the DB diagnostic still identifies the imported ascended leaf"
         );
+    }
+
+    #[test]
+    fn prefixunique_search_pool_requires_a_prefix_table_edge() {
+        let mut db = empty_db();
+        db.prefixes = vec![
+            gear_item(
+                "records/items/lootaffixes/prefixunique/a001.dbr",
+                Slot::Ring1,
+                false,
+            ),
+            gear_item(
+                "records/items/lootaffixes/prefixunique/suffix_only.dbr",
+                Slot::Ring1,
+                false,
+            ),
+            gear_item(
+                "records/items/lootaffixes/prefixunique/unknown_table_only.dbr",
+                Slot::Ring1,
+                false,
+            ),
+        ];
+        db.relic_bonus_tables.insert(
+            "records/items/lootaffixes/prefix/prefixtables/prefixa001.dbr".to_string(),
+            vec!["records/items/lootaffixes/prefixunique/a001.dbr".to_string()],
+        );
+        db.relic_bonus_tables.insert(
+            "records/items/lootaffixes/suffix/suffixtables/suffixa01_accessory_all.dbr".to_string(),
+            vec!["records/items/lootaffixes/prefixunique/suffix_only.dbr".to_string()],
+        );
+        db.relic_bonus_tables.insert(
+            "records/items/lootaffixes/misc/prefixa001.dbr".to_string(),
+            vec!["records/items/lootaffixes/prefixunique/unknown_table_only.dbr".to_string()],
+        );
+
+        let (prefixes, suffixes) = build_affix_pools(&db);
+        assert_eq!(
+            prefixes[gd_model::items::AffixFamily::Jewelry.index()],
+            vec![0],
+            "the source-backed prefix table admits its unique leaf"
+        );
+        assert!(suffixes.iter().all(Vec::is_empty));
     }
 
     #[test]
