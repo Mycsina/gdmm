@@ -349,6 +349,39 @@ that row and its 3/3 start gates pass.
 
 ## Evidence limits and next work
 
+The current unsupported-mechanics index is
+`/Volumes/Projects/gd/knowledge/10-open-questions.md`, with survival and
+mechanic summaries in `11-survival-model-and-encounters.md` and
+`12-key-mechanics.md`. The generated `gd-cli dev coverage` diagnostic for
+Steam build `24825149` / fingerprint
+`689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a` reports
+153 `Skill*` templates (96 supported, 26 parsed-eval-unsupported, 11 partial,
+20 unsupported) and 4,381 indexed fields (1,400 supported, 2,758 ignored,
+223 unsupported, zero unclassified). This broad diagnostic is distinct from
+the 21-template/486-record `SkillSecondary_*`/`Skill_PetAttack` census pinned
+in `crates/gd-model/src/audit.rs`; these labels are not automatically
+registered in per-build confidence and are not live-game accuracy evidence.
+The evaluator semantic identity is
+`gd-evaluator-semantics-2026-09-20-v12`.
+
+Current source status: incoming survival DoT is modeled from evaluator-authored
+scenario profiles, but survival magnitudes remain approximate and no owner
+encounter calibration is claimed. Crowd control is excluded from survival
+scoring; unresolved CC-join questions are parked unless a CC model is
+authorized. Timed-buff uptime and search proc credit use documented
+approximations. M40 distinguishes a known zero-swing filler outcome from
+missing/unsupported outcomes; see `evidence/m40/zero-swing-confidence.md`.
+
+One read-only CCarlos Grenado import/evaluation reported DPS 465 with
+Approximate absolute and relative confidence and no Unsupported component for
+that exercised build. Its reported reasons include the default defensive proc
+and evaluator-only survival assumptions. This is build-specific evidence only.
+`PetPlayerScaling` summon contribution remains unmodeled, and the pet confidence
+collector registers modeled-pet confidence from `result.pets`; a player-scaling
+summon omitted from that result may therefore lack an Unsupported component.
+Treat this as a confidence-registration gap risk, not proof that every build
+carrying such a summon is trusted.
+
 M33, M35, and M36 are complete. Accepted scope, evidence limits, and gates are
 recorded in `tasks/M33-ASCENDED-SURVIVAL-SEMANTICS.md`,
 `evidence/m33/ascended-survival-semantics.md`, and
