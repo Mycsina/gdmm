@@ -2682,6 +2682,12 @@ impl Gui {
             self.draft = Some(draft);
             return;
         }
+
+        self.draw_manual_equipment(ui, &mut draft, &model, wide);
+        self.draw_scope(ui);
+        egui::CollapsingHeader::new("Skills, masteries, attributes and devotions")
+            .default_open(false)
+            .show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label("Character level");
             ui.add(egui::DragValue::new(&mut draft.build.level).range(1..=100));
@@ -2900,8 +2906,8 @@ impl Gui {
                 }
             });
 
-        self.draw_scope(ui);
-        self.draw_manual_equipment(ui, &mut draft, &model, wide);
+            });
+        let choices = allocated_main_skills(&draft.build, &model.trees, &model.store);
         self.draw_item_picker(ui.ctx(), &mut draft, &model);
 
         let errors = self
@@ -3418,46 +3424,46 @@ impl Gui {
         item: &Item,
         size: f32,
     ) {
-        let bitmap = item_bitmap(model, item);
-        let Some(bitmap) = bitmap else {
-            draw_missing_skill_icon(ui, size);
-            return;
-        };
-        if let Some(texture) = cached_icon_texture_id(
-            &mut self.icons,
-            ui.ctx(),
-            &self.item_archives,
-            &bitmap,
-            "item-icon",
-            load_item_icon,
-        ) {
-            ui.add(egui::Image::new((texture, egui::vec2(size, size))));
-        } else {
-            draw_missing_skill_icon(ui, size);
-        }
+        ui.push_id(("item_icon", item.slot.name(), item.path.as_str()), |ui| {
+            let texture = item_bitmap(model, item).and_then(|bitmap| {
+                cached_icon_texture_id(
+                    &mut self.icons,
+                    ui.ctx(),
+                    &self.item_archives,
+                    &bitmap,
+                    "item-icon",
+                    load_item_icon,
+                )
+            });
+            if let Some(texture) = texture {
+                ui.add(egui::Image::new((texture, egui::vec2(size, size))));
+            } else {
+                self.draw_slot_placeholder(ui, item.slot, size);
+            }
+        });
     }
 
     fn draw_slot_placeholder(&mut self, ui: &mut egui::Ui, slot: Slot, size: f32) {
-        let Some(bitmap) = slot_placeholder_bitmap(slot) else {
-            ui.allocate_ui_with_layout(
-                egui::vec2(size, size),
-                egui::Layout::top_down(egui::Align::Center),
-                |ui| ui.centered_and_justified(|ui| ui.label("+")),
-            );
-            return;
-        };
-        if let Some(texture) = cached_icon_texture_id(
-            &mut self.icons,
-            ui.ctx(),
-            &self.ui_archives,
-            bitmap,
-            "slot-icon",
-            load_skill_icon,
-        ) {
-            ui.add(egui::Image::new((texture, egui::vec2(size, size))));
-        } else {
-            draw_missing_skill_icon(ui, size);
-        }
+        ui.push_id(("slot_placeholder", slot.name()), |ui| {
+            let texture = slot_placeholder_bitmap(slot).and_then(|bitmap| {
+                cached_icon_texture_id(
+                    &mut self.icons,
+                    ui.ctx(),
+                    &self.ui_archives,
+                    bitmap,
+                    "slot-icon",
+                    load_skill_icon,
+                )
+            });
+            if let Some(texture) = texture {
+                ui.add(egui::Image::new((texture, egui::vec2(size, size))));
+            } else {
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+                paint_missing_icon(ui.painter(), rect, "+");
+                response.on_hover_text(format!("{} slot", pretty_slot(slot.name())));
+            }
+        });
     }
 
     fn paint_item_icon(
@@ -3486,7 +3492,7 @@ impl Gui {
                 egui::Color32::WHITE,
             );
         } else {
-            paint_missing_icon(painter, rect, "?");
+            self.paint_slot_placeholder(ctx, painter, item.slot, rect);
         }
     }
 
@@ -4767,6 +4773,7 @@ impl eframe::App for Gui {
             let wide = ui.available_width() >= WIDE_BREAKPOINT;
             egui::ScrollArea::vertical()
                 .id_salt("page_scroll")
+                .auto_shrink([false, false])
                 .show(ui, |ui| match self.page {
                     Page::Configuration => {
                         let margin = ((ui.available_width() - 900.0) / 2.0).max(0.0);
