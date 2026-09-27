@@ -106,3 +106,18 @@ limit.
 This follow-up remains `INTERACTION` only. It does not change item eligibility,
 build validation, policy, search, evaluator values, or model/evaluator identity.
 Engineering checks and live visual verification are pending.
+
+## 2026-09-27 engineering follow-up
+
+The Build page now starts with Equipment and keeps the manual allocations in a
+collapsed section. The page scroll area fills the available viewport width so
+the installed paper-doll frame scales beyond its native 664-pixel width.
+Equipped items without a usable bitmap fall back to their slot's installed
+placeholder, with slot-scoped widget IDs for placeholder hover targets.
+
+`cargo test -p gd-gui` passed (69 tests), `cargo check -p gd-gui` passed,
+`cargo clippy -p gd-gui --all-targets` passed with existing warnings,
+`cargo fmt --all -- --check` passed, and `git diff --check` passed. No live GUI
+run was made in this follow-up. This supersedes the previous pending
+engineering-check statement; wide and narrow visual interaction acceptance
+remains pending.
