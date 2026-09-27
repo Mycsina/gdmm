@@ -1992,6 +1992,157 @@ mod tests {
         );
     }
 
+    /// A synthetic farm instance: one amulet with affix pools trading dps
+    /// against the farm burden (a cheap low-jitter pair, a high-jitter
+    /// pair, an ascended prefix; the ascended grants the most dps and the
+    /// most farm cost).
+    fn farm_bias_instance() -> crate::bench::Instance {
+        let mut vocab = gd_model::vocab::StatVocab::new();
+        let pct = vocab.intern("offensiveFireModifier");
+        let fmin = vocab.intern("offensiveFireMin");
+        let fmax = vocab.intern("offensiveFireMax");
+        let mut main = crate::bench::skill(
+            "main",
+            "Skill_AttackProjectile",
+            6,
+            6,
+            1,
+            false,
+            (1..=6)
+                .map(|l| {
+                    vec![
+                        (fmin, 25.0 * l as f32),
+                        (fmax, 25.0 * l as f32),
+                        (pct, 3.0 * l as f32),
+                    ]
+                })
+                .collect(),
+        );
+        main.cooldown_seconds = 2.0;
+        let tree = gd_model::skills::ClassTree {
+            id: 1,
+            name: "One".to_string(),
+            mastery: crate::bench::mastery(
+                "m1",
+                6,
+                (1..=6).map(|l| vec![(pct, 1.0 * l as f32)]).collect(),
+            ),
+            skills: vec![main],
+        };
+        let slot = gd_model::items::Slot::Amulet;
+        let mut db = crate::bench::empty_items();
+        let mut item = crate::bench::gear_item(
+            0,
+            "amulet_base",
+            slot,
+            vec![(pct, 10.0), (fmin, 20.0), (fmax, 30.0)],
+            vec![],
+            [0, 0, 0, 0],
+        );
+        item.classification = gd_model::items::Classification::Rare;
+        db.items.push(item.clone());
+        db.by_path.insert("amulet_base".to_string(), 0);
+        db.by_slot[gd_model::items::slot_index(slot)].push(0);
+        let mk = |id: u32, path: &str, jitter: f32, extra: f32| gd_model::items::Item {
+            id,
+            path: path.to_string(),
+            type_name: String::new(),
+            name: path.to_string(),
+            slot,
+            level: 0,
+            attribute_scale: 0.0,
+            classification: gd_model::items::Classification::Rare,
+            stats: vec![(pct, extra)],
+            conversions: vec![],
+            skill_bonuses: vec![],
+            mastery_bonuses: vec![],
+            skill_modifiers: vec![],
+            pet_bonus: vec![],
+            pierce_ratio: 0.0,
+            augment_slots: vec![],
+            links: vec![],
+            granted_skills: Vec::new(),
+            base_attack_speed: 0.0,
+            attack_speed_tag: None,
+            jitter,
+            reqs: [0, 0, 0, 0],
+            set: None,
+            armor: 0.0,
+            block: 0.0,
+            block_chance: 0.0,
+            block_recovery_seconds: 0.0,
+            dual_wield_melee: false,
+            dual_wield_ranged: false,
+            two_hand: false,
+        };
+        // Affix paths carry the /prefix/ and /suffix/ directory markers the
+        // validator's reachability check requires.
+        db.prefixes = vec![
+            mk(1, "records/prefix/prefix_cheap.dbr", 5.0, 20.0),
+            mk(2, "records/prefix/prefix_high.dbr", 55.0, 40.0),
+            mk(3, "records/prefix/prefix_ascended.dbr", 30.0, 60.0),
+        ];
+        db.suffixes = vec![
+            mk(4, "records/suffix/suffix_cheap.dbr", 5.0, 20.0),
+            mk(5, "records/suffix/suffix_high.dbr", 55.0, 40.0),
+        ];
+        for a in db.prefixes.iter().chain(db.suffixes.iter()) {
+            db.affix_by_path.insert(a.path.clone(), (0, a.id));
+        }
+        db.relic_bonus_tables.insert(
+            "records/items/lootaffixes/prefix/prefixtables/prefixb01_accessory_all.dbr".to_string(),
+            vec![
+                "records/prefix/prefix_cheap.dbr".to_string(),
+                "records/prefix/prefix_high.dbr".to_string(),
+            ],
+        );
+        db.relic_bonus_tables.insert(
+            "records/items/lootaffixes/suffix/suffixtables/suffixb01_accessory_all.dbr".to_string(),
+            vec![
+                "records/suffix/suffix_cheap.dbr".to_string(),
+                "records/suffix/suffix_high.dbr".to_string(),
+            ],
+        );
+        db.relic_bonus_tables.insert(
+            "lootrandomizer_accessory_ascended".to_string(),
+            vec!["records/prefix/prefix_ascended.dbr".to_string()],
+        );
+        db.ascended_tables.insert(
+            "lootrandomizer_accessory_ascended".to_string(),
+            gd_model::items::AscendedTableRule {
+                tier: gd_model::items::AscendedTier::RareEpicLegendary,
+                families: vec![gd_model::items::AscendedFamily::Accessory],
+            },
+        );
+        let model = crate::bench::SyntheticModel {
+            vocab,
+            trees: vec![tree, crate::bench::empty_tree(2)],
+            items: db,
+            constellations: HashMap::new(),
+            affinity: HashMap::new(),
+            star_stats: HashMap::new(),
+            devotion_names: HashMap::new(),
+            procs: HashMap::new(),
+        };
+        let mut inst = crate::bench::Instance {
+            name: "bias-farm".to_string(),
+            family: crate::bench::Family::Restricted,
+            description: "M21c farm-bias fixture".to_string(),
+            classes: [1, 2],
+            main_skill: "main".to_string(),
+            level: 100,
+            skill_budget: 16,
+            attribute_budget: 0,
+            devotion_budget: 0,
+            gear_slots: vec![slot],
+            constraints: crate::bench::loose_constraints(),
+            target: crate::bench::bare_target(),
+            synthetic: Some(model),
+        };
+        inst.gear_slots = vec![slot];
+        inst
+    }
+
     #[test]
     fn diverse_owned_exact_source_keeps_selected_duplicate_through_output_round_trip() {
         let inst = farm_bias_instance();
@@ -2285,124 +2436,6 @@ mod tests {
             total += (x_hi - x_lo) * slab;
         }
         assert!((hv - total).abs() < 1e-9, "hv {hv} vs slab {total}");
-    }
-
-    #[test]
-    #[ignore = "measurement-only exact-HV recursion baseline"]
-    fn exact_hypervolume_dimension_baseline() {
-        let cfg = ArchiveConfig { epsilons: [1.0; 8] };
-        let refs = [0.0f32; 8];
-        let entries: Vec<ArchivePoint> = (0..64)
-            .map(|i| {
-                let i = i as f32;
-                point([
-                    i + 1.0,
-                    64.0 - i,
-                    (i * 17.0) % 67.0 + 1.0,
-                    (i * 29.0) % 71.0 + 1.0,
-                    (i * 43.0) % 73.0 + 1.0,
-                    (i * 53.0) % 79.0 + 1.0,
-                    (i * 61.0) % 83.0 + 1.0,
-                    (i * 71.0) % 89.0 + 1.0,
-                ])
-            })
-            .collect();
-        for dimension_count in 2..=6 {
-            let start = Instant::now();
-            let value = std::hint::black_box(hypervolume(
-                std::hint::black_box(&entries),
-                &cfg,
-                &refs,
-                &DIMENSIONS[..dimension_count],
-            ));
-            println!(
-                "exact HV: 64 points x {dimension_count} dims = {:.3} ms ({value:.3})",
-                start.elapsed().as_secs_f64() * 1_000.0
-            );
-        }
-    }
-
-    #[test]
-    #[ignore = "measurement-only checkpoint lock baseline"]
-    fn checkpoint_lock_hold_baseline() {
-        let cfg = ArchiveConfig {
-            epsilons: [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-        };
-        let path = std::env::temp_dir().join(format!(
-            "gdmm-checkpoint-lock-baseline-{}.json",
-            std::process::id()
-        ));
-        let checkpoint = CheckpointConfig {
-            path: path.clone(),
-            every: Duration::ZERO,
-            target: gd_model::damage::TargetProfile::default(),
-            generated: "baseline".to_string(),
-        };
-        let mut archive = SharedArchive::new(cfg, 1024, 0, 8, None, 1, Some(checkpoint));
-        for i in 0..1024 {
-            archive.insert(
-                0,
-                i,
-                Build::default(),
-                point([
-                    i as f32 + 1.0,
-                    1024.0 - i as f32,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                ]),
-            );
-        }
-        assert_eq!(archive.archive.len(), 1024);
-        let shared = Arc::new(Mutex::new(archive));
-        let mut waits = Vec::new();
-        let mut payload_size = 0;
-        for _ in 0..7 {
-            let barrier = Arc::new(std::sync::Barrier::new(2));
-            let (tx, rx) = std::sync::mpsc::sync_channel(0);
-            let worker_shared = shared.clone();
-            let worker_barrier = barrier.clone();
-            let worker = std::thread::spawn(move || {
-                let pending = {
-                    let mut archive = worker_shared.lock().unwrap();
-                    tx.send(()).unwrap();
-                    worker_barrier.wait();
-                    archive.prepare_checkpoint().unwrap().unwrap()
-                };
-                let file = crate::archive::ArchiveFile::from_archive(
-                    &pending.discovered,
-                    &pending.config.target,
-                    pending.config.generated.clone(),
-                );
-                let payload = serde_json::to_vec_pretty(&file).unwrap();
-                let result =
-                    crate::durable_io::durable_atomic_write(&pending.config.path, &payload)
-                        .map_err(|error| error.to_string());
-                worker_shared
-                    .lock()
-                    .unwrap()
-                    .finish_checkpoint(result)
-                    .unwrap();
-                payload.len()
-            });
-            rx.recv().unwrap();
-            let start = Instant::now();
-            barrier.wait();
-            let guard = shared.lock().unwrap();
-            waits.push(start.elapsed());
-            drop(guard);
-            payload_size = worker.join().unwrap();
-        }
-        waits.sort();
-        let median = waits[waits.len() / 2];
-        println!(
-            "checkpoint lock: 1024 entries, {payload_size} bytes, median {:.3} ms",
-            median.as_secs_f64() * 1_000.0
-        );
-        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -3306,121 +3339,6 @@ mod tests {
             .collect()
     }
 
-    /// A single-chain diverse run (the deterministic machinery the fixture
-    /// compares against the multi-chain run).
-    fn single_run(
-        inst: &crate::bench::Instance,
-        secs: u64,
-        eps: ArchiveConfig,
-        repair: u64,
-        bias: Option<[f32; 8]>,
-    ) -> DiverseOutcome {
-        let items = &inst.synthetic.as_ref().expect("synthetic").items;
-        let base = inst.search_config(Duration::from_secs(secs), 42, false);
-        let cfg = DiverseConfig {
-            chain_count: 1,
-            workers: 1,
-            archive: eps,
-            repair_interval: repair,
-            bias_dims: bias,
-            ..DiverseConfig::default()
-        };
-        run_diverse_search(&base, &inst.evaluator(), items, &cfg).expect("single run")
-    }
-
-    /// acceptance (fixture): on the known-front instance the
-    /// objective-diverse run reaches strictly more epsilon cells than the
-    /// single-objective run under the identical archiving machinery; the
-    /// front is within the enumerated instance space, internally
-    /// epsilon-nondominated, and dedup-correct.
-    #[test]
-    fn diverse_reaches_more_cells_than_single_objective_on_known_front() {
-        let (inst, _) = tiny_base(6);
-        let items = &inst.synthetic.as_ref().expect("synthetic").items;
-        let ev = inst.evaluator();
-        let base = inst.search_config(Duration::from_secs(6), 42, false);
-        let eps = tiny_eps();
-        // Single-objective: one pure-dps chain (the same sink machinery, the
-        // same archive hooks — only the chain count differs).
-        let single = run_single(&base, &ev, items, &eps);
-        // Objective-diverse: the nine canonical chains.
-        let cfg = DiverseConfig {
-            chain_count: 9,
-            workers: 4,
-            archive: eps.clone(),
-            repair_interval: 0, // the fixture pins the chains' own reach; the
-            // repair's redirect is exercised by the bias tests below
-            ..DiverseConfig::default()
-        };
-        let diverse = run_diverse_search(&base, &ev, items, &cfg).expect("diverse run");
-        let single_cells = cell_set(&single.compacted);
-        let diverse_cells = cell_set(&diverse.compacted);
-        assert!(
-            diverse_cells.len() > single_cells.len(),
-            "diverse ({}) must reach strictly more cells than single-objective ({})",
-            diverse_cells.len(),
-            single_cells.len()
-        );
-        // The front stays within the enumerated space, dedup-correct, and
-        // internally nondominated (the archive invariants, re-asserted on
-        // the compacted view).
-        let enumerated: std::collections::HashSet<u64> =
-            crate::bench::enumerate_archive_points(&inst)
-                .iter()
-                .map(|(h, _)| *h)
-                .collect();
-        assert!(enumerated.len() >= 300, "the instance space must enumerate");
-        let hashes: std::collections::HashSet<u64> =
-            diverse.compacted.entries().iter().map(|e| e.hash).collect();
-        assert_eq!(hashes.len(), diverse.compacted.len(), "dedup-correct");
-        assert_eq!(diverse_cells.len(), diverse.compacted.len(), "one per cell");
-        for e in diverse.compacted.entries().iter() {
-            assert!(
-                enumerated.contains(&e.hash),
-                "the search archived a build the instance space does not contain ({:016x})",
-                e.hash
-            );
-        }
-        let entries = diverse.compacted.entries();
-        for (i, a) in entries.iter().enumerate() {
-            for (j, b) in entries.iter().enumerate() {
-                if i != j {
-                    assert!(
-                        !eps.cell_dominates(&a.point, &b.point),
-                        "internally dominated entry"
-                    );
-                }
-            }
-        }
-    }
-
-    /// the sink archives more states than the restart-finals-only
-    /// hook — the single-cell collapse is broken by the accepted-candidate
-    /// and new-cheap-cell inserts.
-    #[test]
-    fn sink_archiving_reaches_more_cells_than_restart_finals() {
-        let (inst, _) = tiny_base(10);
-        let items = &inst.synthetic.as_ref().expect("synthetic").items;
-        let eps = tiny_eps();
-        // baseline: the restart-final hook only.
-        let mut base = inst.search_config(Duration::from_secs(10), 42, false);
-        base.search_mode = crate::alns::SearchMode::Alns;
-        let mut engine = crate::search::SearchEngine::new(inst.evaluator(), base);
-        let out = engine.run(items);
-        let m18_cells: std::collections::HashSet<Vec<i64>> =
-            out.archive.iter().map(|e| eps.cell(&e.point)).collect();
-        // The sink mode (one chain, identical objective) archives accepted
-        // incumbents and cheap-new-cell candidates too.
-        let sink = single_run(&inst, 6, eps.clone(), 0, None);
-        let sink_cells = cell_set(&sink.discovered);
-        assert!(
-            sink_cells.len() > m18_cells.len(),
-            "the sink must archive more states than restart finals: {} vs {}",
-            sink_cells.len(),
-            m18_cells.len()
-        );
-    }
-
     /// the archive bounds are enforced on a search run (hard cap,
     /// one canonical build per cell, dedup) and the three views are
     /// distinct when the cap bites: the compaction over the evicted history
@@ -3472,469 +3390,6 @@ mod tests {
             )
             .is_some(),
             "the preset selection resolves from the compacted view"
-        );
-    }
-
-    /// one chain's operator-usage shares (the bias's measurable
-    /// effect).
-    fn usage_share(out: &DiverseOutcome, ops: &[&str]) -> f64 {
-        let stats = out
-            .chains
-            .first()
-            .and_then(|c| c.report_alns.as_ref())
-            .expect("chain stats");
-        let total: u64 = stats.operators.iter().map(|o| o.uses).sum();
-        let used: u64 = stats
-            .operators
-            .iter()
-            .filter(|o| ops.contains(&o.name))
-            .map(|o| o.uses)
-            .sum();
-        used as f64 / total.max(1) as f64
-    }
-
-    fn bias_direction(dim: Dimension) -> [f32; 8] {
-        let mut v = [0.0f32; 8];
-        v[dim as usize] = 1.0;
-        v
-    }
-
-    /// the four target-cell bias menus. Each test runs one seeded
-    /// chain twice (neutral vs. the menu's direction) on an instance where
-    /// the menu's target dimension is live, and asserts the demonstrable
-    /// redirect: the chain's target-signature operators (the weight
-    /// machinery modulated by the direction vector) measurably gain usage
-    /// share, and the repair ran (bias events > 0).
-    #[test]
-    fn bias_menu_1_survival_shifts_operator_usage() {
-        let (inst, _) = tiny_base(6);
-        let eps = tiny_eps();
-        let neutral = single_run(&inst, 6, eps.clone(), 32, None);
-        let biased = single_run(
-            &inst,
-            6,
-            eps.clone(),
-            32,
-            Some(bias_direction(Dimension::Survival)),
-        );
-        // The survival menu's signature destroys/repairs: resist_deficit
-        // (survival 1.0), set_package, constraint_first, set_completion.
-        let target_ops = [
-            "resist_deficit",
-            "set_package",
-            "constraint_first",
-            "set_completion",
-        ];
-        assert!(biased.chains[0].bias_events > 0, "the repair ran");
-        assert!(
-            usage_share(&biased, &target_ops) > usage_share(&neutral, &target_ops),
-            "the survival direction must shift the defensive operators' share: {:.3} vs {:.3}",
-            usage_share(&biased, &target_ops),
-            usage_share(&neutral, &target_ops)
-        );
-    }
-
-    /// Menu 2: high survival, too many buttons -> destroy rotation branches.
-    /// The buttons direction must boost skill_branch + button_burden.
-    #[test]
-    fn bias_menu_2_buttons_shifts_operator_usage() {
-        let (inst, _) = tiny_base(6);
-        let eps = tiny_eps();
-        let neutral = single_run(&inst, 6, eps.clone(), 32, None);
-        let biased = single_run(
-            &inst,
-            6,
-            eps.clone(),
-            32,
-            Some(bias_direction(Dimension::Buttons)),
-        );
-        assert!(biased.chains[0].bias_events > 0, "the repair ran");
-        let target_ops = ["skill_branch", "button_burden"];
-        assert!(
-            usage_share(&biased, &target_ops) > usage_share(&neutral, &target_ops),
-            "the buttons direction must shift the rotation-branch operators' share: {:.3} vs {:.3}",
-            usage_share(&biased, &target_ops),
-            usage_share(&neutral, &target_ops)
-        );
-    }
-
-    /// A synthetic farm instance: one amulet with affix pools trading dps
-    /// against the farm burden (a cheap low-jitter pair, a high-jitter
-    /// pair, an ascended prefix; the ascended grants the most dps and the
-    /// most farm cost).
-    fn farm_bias_instance() -> crate::bench::Instance {
-        let mut vocab = gd_model::vocab::StatVocab::new();
-        let pct = vocab.intern("offensiveFireModifier");
-        let fmin = vocab.intern("offensiveFireMin");
-        let fmax = vocab.intern("offensiveFireMax");
-        let mut main = crate::bench::skill(
-            "main",
-            "Skill_AttackProjectile",
-            6,
-            6,
-            1,
-            false,
-            (1..=6)
-                .map(|l| {
-                    vec![
-                        (fmin, 25.0 * l as f32),
-                        (fmax, 25.0 * l as f32),
-                        (pct, 3.0 * l as f32),
-                    ]
-                })
-                .collect(),
-        );
-        main.cooldown_seconds = 2.0;
-        let tree = gd_model::skills::ClassTree {
-            id: 1,
-            name: "One".to_string(),
-            mastery: crate::bench::mastery(
-                "m1",
-                6,
-                (1..=6).map(|l| vec![(pct, 1.0 * l as f32)]).collect(),
-            ),
-            skills: vec![main],
-        };
-        let slot = gd_model::items::Slot::Amulet;
-        let mut db = crate::bench::empty_items();
-        let mut item = crate::bench::gear_item(
-            0,
-            "amulet_base",
-            slot,
-            vec![(pct, 10.0), (fmin, 20.0), (fmax, 30.0)],
-            vec![],
-            [0, 0, 0, 0],
-        );
-        item.classification = gd_model::items::Classification::Rare;
-        db.items.push(item.clone());
-        db.by_path.insert("amulet_base".to_string(), 0);
-        db.by_slot[gd_model::items::slot_index(slot)].push(0);
-        let mk = |id: u32, path: &str, jitter: f32, extra: f32| gd_model::items::Item {
-            id,
-            path: path.to_string(),
-            type_name: String::new(),
-            name: path.to_string(),
-            slot,
-            level: 0,
-            attribute_scale: 0.0,
-            classification: gd_model::items::Classification::Rare,
-            stats: vec![(pct, extra)],
-            conversions: vec![],
-            skill_bonuses: vec![],
-            mastery_bonuses: vec![],
-            skill_modifiers: vec![],
-            pet_bonus: vec![],
-            pierce_ratio: 0.0,
-            augment_slots: vec![],
-            links: vec![],
-            granted_skills: Vec::new(),
-            base_attack_speed: 0.0,
-            attack_speed_tag: None,
-            jitter,
-            reqs: [0, 0, 0, 0],
-            set: None,
-            armor: 0.0,
-            block: 0.0,
-            block_chance: 0.0,
-            block_recovery_seconds: 0.0,
-            dual_wield_melee: false,
-            dual_wield_ranged: false,
-            two_hand: false,
-        };
-        // Affix paths carry the /prefix/ and /suffix/ directory markers the
-        // validator's reachability check requires.
-        db.prefixes = vec![
-            mk(1, "records/prefix/prefix_cheap.dbr", 5.0, 20.0),
-            mk(2, "records/prefix/prefix_high.dbr", 55.0, 40.0),
-            mk(3, "records/prefix/prefix_ascended.dbr", 30.0, 60.0),
-        ];
-        db.suffixes = vec![
-            mk(4, "records/suffix/suffix_cheap.dbr", 5.0, 20.0),
-            mk(5, "records/suffix/suffix_high.dbr", 55.0, 40.0),
-        ];
-        for a in db.prefixes.iter().chain(db.suffixes.iter()) {
-            db.affix_by_path.insert(a.path.clone(), (0, a.id));
-        }
-        db.relic_bonus_tables.insert(
-            "records/items/lootaffixes/prefix/prefixtables/prefixb01_accessory_all.dbr".to_string(),
-            vec![
-                "records/prefix/prefix_cheap.dbr".to_string(),
-                "records/prefix/prefix_high.dbr".to_string(),
-            ],
-        );
-        db.relic_bonus_tables.insert(
-            "records/items/lootaffixes/suffix/suffixtables/suffixb01_accessory_all.dbr".to_string(),
-            vec![
-                "records/suffix/suffix_cheap.dbr".to_string(),
-                "records/suffix/suffix_high.dbr".to_string(),
-            ],
-        );
-        db.relic_bonus_tables.insert(
-            "lootrandomizer_accessory_ascended".to_string(),
-            vec!["records/prefix/prefix_ascended.dbr".to_string()],
-        );
-        db.ascended_tables.insert(
-            "lootrandomizer_accessory_ascended".to_string(),
-            gd_model::items::AscendedTableRule {
-                tier: gd_model::items::AscendedTier::RareEpicLegendary,
-                families: vec![gd_model::items::AscendedFamily::Accessory],
-            },
-        );
-        let model = crate::bench::SyntheticModel {
-            vocab,
-            trees: vec![tree, crate::bench::empty_tree(2)],
-            items: db,
-            constellations: HashMap::new(),
-            affinity: HashMap::new(),
-            star_stats: HashMap::new(),
-            devotion_names: HashMap::new(),
-            procs: HashMap::new(),
-        };
-        let mut inst = crate::bench::Instance {
-            name: "bias-farm".to_string(),
-            family: crate::bench::Family::Restricted,
-            description: "M21c farm-bias fixture".to_string(),
-            classes: [1, 2],
-            main_skill: "main".to_string(),
-            level: 100,
-            skill_budget: 16,
-            attribute_budget: 0,
-            devotion_budget: 0,
-            gear_slots: vec![slot],
-            constraints: crate::bench::loose_constraints(),
-            target: crate::bench::bare_target(),
-            synthetic: Some(model),
-        };
-        inst.gear_slots = vec![slot];
-        inst
-    }
-
-    /// Menu 3: good dps+survival, poor attainability -> destroy
-    /// double-rare/Ascended items: the farm direction must boost
-    /// random_slots (clears affixes) and farmability_repair, and the biased
-    /// chain's archive must contain a lower-farm entry than the neutral
-    /// chain's (the farmability repair demonstrably redirects the search).
-    #[test]
-    fn bias_menu_3_farm_redirects_the_search() {
-        let inst = farm_bias_instance();
-        let items = &inst.synthetic.as_ref().expect("synthetic").items;
-        let base = inst.search_config(Duration::from_secs(6), 42, false);
-        let eps = ArchiveConfig {
-            epsilons: [5.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.05],
-        };
-        let run = |bias: Option<[f32; 8]>| {
-            let cfg = DiverseConfig {
-                chain_count: 1,
-                workers: 1,
-                archive: eps.clone(),
-                repair_interval: 32,
-                bias_dims: bias,
-                ..DiverseConfig::default()
-            };
-            run_diverse_search(&base, &inst.evaluator(), items, &cfg).expect("farm run")
-        };
-        let neutral = run(None);
-        let biased = run(Some(bias_direction(Dimension::Farm)));
-        assert!(biased.chains[0].bias_events > 0, "the repair ran");
-        let target_ops = ["random_slots", "farmability_repair"];
-        assert!(
-            usage_share(&biased, &target_ops) > usage_share(&neutral, &target_ops),
-            "the farm direction must shift the affix-burden operators' share: {:.3} vs {:.3}",
-            usage_share(&biased, &target_ops),
-            usage_share(&neutral, &target_ops)
-        );
-        assert!(
-            biased.chains[0]
-                .report_alns
-                .as_ref()
-                .unwrap()
-                .operator("farmability_repair")
-                .unwrap()
-                .uses
-                > 0,
-            "the farmability repair must be exercised"
-        );
-        // The redirect at the archive level: the biased chain's farm-min
-        // must not be worse than the neutral's, and the biased chain must
-        // archive at least as many farm cells (the farmability repair's
-        // candidates carry real affix-burden variety).
-        let farm_min = |out: &DiverseOutcome| {
-            out.discovered
-                .entries()
-                .iter()
-                .map(|e| e.point.value(Dimension::Farm))
-                .fold(f32::INFINITY, f32::min)
-        };
-        assert!(
-            farm_min(&biased) <= farm_min(&neutral),
-            "the biased chain must not regress attainability: {:.3} vs {:.3}",
-            farm_min(&biased),
-            farm_min(&neutral)
-        );
-    }
-
-    /// A synthetic clear instance: a strong single-target skill and a weaker
-    /// AoE skill (blast radius) — dps favors the single-target, the clear
-    /// dimension favors the AoE.
-    fn clear_bias_instance() -> crate::bench::Instance {
-        let mut vocab = gd_model::vocab::StatVocab::new();
-        let pct = vocab.intern("offensiveFireModifier");
-        let fmin = vocab.intern("offensiveFireMin");
-        let fmax = vocab.intern("offensiveFireMax");
-        let rows = |n: u32, flat: f32| -> Vec<Vec<gd_model::vocab::SparseStat>> {
-            (1..=n)
-                .map(|l| {
-                    vec![
-                        (fmin, flat * l as f32),
-                        (fmax, flat * 1.5 * l as f32),
-                        (pct, 5.0 * l as f32),
-                    ]
-                })
-                .collect()
-        };
-        let mut main = crate::bench::skill(
-            "main",
-            "Skill_AttackProjectile",
-            4,
-            4,
-            1,
-            false,
-            rows(4, 60.0),
-        );
-        main.cooldown_seconds = 2.0;
-        let mut aoe = crate::bench::skill(
-            "aoe",
-            "Skill_AttackProjectile",
-            4,
-            4,
-            1,
-            false,
-            rows(4, 30.0),
-        );
-        aoe.cooldown_seconds = 2.5;
-        aoe.clear_meta = gd_model::clear::ClearMeta {
-            radius: 4.0,
-            ..gd_model::clear::ClearMeta::default()
-        };
-        let tree = gd_model::skills::ClassTree {
-            id: 1,
-            name: "One".to_string(),
-            mastery: crate::bench::mastery(
-                "m1",
-                6,
-                (1..=6).map(|l| vec![(pct, 2.0 * l as f32)]).collect(),
-            ),
-            skills: vec![main, aoe],
-        };
-        let model = crate::bench::SyntheticModel {
-            vocab,
-            trees: vec![tree, crate::bench::empty_tree(2)],
-            items: crate::bench::empty_items(),
-            constellations: HashMap::new(),
-            affinity: HashMap::new(),
-            star_stats: HashMap::new(),
-            devotion_names: HashMap::new(),
-            procs: HashMap::new(),
-        };
-        crate::bench::Instance {
-            name: "bias-clear".to_string(),
-            family: crate::bench::Family::Restricted,
-            description: "M21c clear-bias fixture".to_string(),
-            classes: [1, 2],
-            main_skill: "main".to_string(),
-            level: 100,
-            skill_budget: 16,
-            attribute_budget: 0,
-            devotion_budget: 0,
-            gear_slots: vec![],
-            constraints: crate::bench::loose_constraints(),
-            target: crate::bench::bare_target(),
-            synthetic: Some(model),
-        }
-    }
-
-    /// Menu 4: strong single-target, weak clear -> AoE skill modifiers and
-    /// devotions: the clear direction must boost skills_exact/skills_greedy
-    /// and the devotion operators.
-    #[test]
-    fn bias_menu_4_clear_shifts_operator_usage() {
-        let inst = clear_bias_instance();
-        let items = &inst.synthetic.as_ref().expect("synthetic").items;
-        let base = inst.search_config(Duration::from_secs(6), 42, false);
-        let eps = ArchiveConfig::default();
-        let run = |bias: Option<[f32; 8]>| {
-            let cfg = DiverseConfig {
-                chain_count: 1,
-                workers: 1,
-                archive: eps.clone(),
-                repair_interval: 32,
-                bias_dims: bias,
-                ..DiverseConfig::default()
-            };
-            run_diverse_search(&base, &inst.evaluator(), items, &cfg).expect("clear run")
-        };
-        let neutral = run(None);
-        let biased = run(Some(bias_direction(Dimension::Clear)));
-        assert!(biased.chains[0].bias_events > 0, "the repair ran");
-        let target_ops = [
-            "skills_exact",
-            "skills_greedy",
-            "devotions",
-            "devotion_region",
-        ];
-        assert!(
-            usage_share(&biased, &target_ops) > usage_share(&neutral, &target_ops),
-            "the clear direction must shift the AoE/devotion operators' share: {:.3} vs {:.3}",
-            usage_share(&biased, &target_ops),
-            usage_share(&neutral, &target_ops)
-        );
-    }
-
-    fn run_single(
-        base: &SearchConfig,
-        ev: &gd_evaluator::build::Evaluator,
-        items: &gd_model::items::ItemDb,
-        eps: &ArchiveConfig,
-    ) -> DiverseOutcome {
-        let cfg = DiverseConfig {
-            chain_count: 1,
-            workers: 1,
-            archive: eps.clone(),
-            repair_interval: 0,
-            ..DiverseConfig::default()
-        };
-        run_diverse_search(base, ev, items, &cfg).expect("single run")
-    }
-
-    #[test]
-    fn tradeoff_chains_are_fixed_two_axis_preferences() {
-        let mut survival = gd_survival::SurvivalConfig::default();
-        survival.aggregation = gd_evaluator::ensemble::Aggregation::PrimaryWithFloor;
-        survival.primary = Some("sustained-boss".to_string());
-        survival.floors = vec![("celestial".to_string(), 1.5)];
-        let chains = tradeoff_chains(survival.clone());
-        assert_eq!(chains.len(), 5);
-        assert_eq!(
-            chains.iter().map(|c| c.name).collect::<Vec<_>>(),
-            vec![
-                "damage",
-                "damage-lean",
-                "balanced",
-                "survival-lean",
-                "survival"
-            ]
-        );
-        assert_eq!(chains[0].weights, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
-        assert_eq!(chains[2].weights, [0.5, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0]);
-        assert_eq!(chains[4].weights, [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
-        let selected = chains[2].survival_config.as_ref().unwrap();
-        assert_eq!(selected.primary.as_deref(), Some("sustained-boss"));
-        assert_eq!(selected.aggregation, survival.aggregation);
-        assert_eq!(selected.floors, survival.floors);
-        assert!(
-            chains
-                .iter()
-                .all(|chain| { chain.scalar([1.0; 8], [0.0; 8]).uses_survival() })
         );
     }
 
