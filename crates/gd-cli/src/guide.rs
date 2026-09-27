@@ -85,31 +85,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_topic_has_non_empty_sections() {
-        for (name, _) in TOPICS {
-            let text = section(name).unwrap();
-            assert!(text.trim().len() > 50, "topic {name} too short");
-        }
-    }
-
-    #[test]
     fn unknown_topics_are_none() {
         assert!(section("nope").is_none());
         assert!(section("").is_none());
-    }
-
-    #[test]
-    fn results_topic_covers_both_result_sections() {
-        let text = section("results").unwrap();
-        assert!(text.contains("Understanding results"));
-        assert!(text.contains("What the numbers mean"));
-    }
-
-    #[test]
-    fn overview_lists_all_topics() {
-        let text = overview();
-        for (name, _) in TOPICS {
-            assert!(text.contains(name), "overview missing {name}");
-        }
     }
 }

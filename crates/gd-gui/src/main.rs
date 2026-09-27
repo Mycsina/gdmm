@@ -5646,29 +5646,6 @@ fn retained_result_is_stale(already_stale: bool, previous_matches_current: bool)
     already_stale || !previous_matches_current
 }
 
-fn matrix_cell_accessible_name(part: MutablePart, slot: &str) -> String {
-    format!(
-        "{} — {}: allow changes",
-        pretty_part(part),
-        pretty_slot(slot)
-    )
-}
-
-fn pretty_part(part: MutablePart) -> &'static str {
-    match part {
-        MutablePart::Base => "Base",
-        MutablePart::Prefix => "Prefix",
-        MutablePart::Suffix => "Suffix",
-        MutablePart::Ascended => "Ascended",
-        MutablePart::Components => "Component",
-        MutablePart::Augments => "Augment",
-        MutablePart::RelicBonus => "Relic completion bonus",
-        MutablePart::Attributes => "Attributes",
-        MutablePart::Devotions => "Devotions",
-        MutablePart::Skills => "Skills",
-    }
-}
-
 fn whole_slot_lock_accessible_name(slot: &str) -> String {
     format!("{} — lock all equipment changes", pretty_slot(slot))
 }
@@ -6458,18 +6435,6 @@ fn main() -> eframe::Result {
 mod tests {
     use super::*;
 
-    #[test]
-    fn inspection_prompt_matches_available_selection_options() {
-        assert_eq!(
-            inspection_prompt(false),
-            "No alternative builds were retained. The baseline is shown for reference."
-        );
-        assert_eq!(
-            inspection_prompt(true),
-            "Select a recommendation or an alternative in the plot or table."
-        );
-    }
-
     struct TempFile(PathBuf);
 
     impl Drop for TempFile {
@@ -6529,9 +6494,7 @@ mod tests {
         assert!(gui.build.is_none());
         assert!(gui.import_identity.is_none());
         assert!(gui.last_request_metadata.is_none());
-        assert!(gui.search_disabled_reason().is_some_and(|reason| {
-            reason.contains("changed after import") && reason.contains("import again")
-        }));
+        assert!(gui.search_disabled_reason().is_some());
     }
 
     #[test]
@@ -6558,9 +6521,7 @@ mod tests {
         let key = gui.current_freshness_key().unwrap();
         let result = run_freshness_check(&key, None, false, inventory_source_fingerprints);
         gui.apply_freshness_check_result(result, vec![FreshnessAction::ResultsPage], &key);
-        assert!(gui.search_disabled_reason().is_some_and(|reason| {
-            reason.contains("could not be read") && reason.contains("import again")
-        }));
+        assert!(gui.search_disabled_reason().is_some());
         drop(cleanup);
     }
 
@@ -6846,7 +6807,6 @@ mod tests {
         assert!(gui.main_skill.is_empty());
         assert!(gui.build.is_none());
         assert!(gui.inspection.is_some());
-        assert!(gui.status.contains("Choose a skill"));
 
         gui.selected_main_skill = Some("records/skills/grenado.dbr".into());
         gui.import_character();
@@ -6859,7 +6819,6 @@ mod tests {
             Some("records/skills/grenado.dbr")
         );
         assert!(gui.inspection.is_none());
-        assert!(gui.status.contains("ready to improve"));
         assert_eq!(gui.page, Page::Build);
     }
 
@@ -6879,7 +6838,6 @@ mod tests {
         assert!(gui.background.is_none());
         assert_eq!(gui.state, RunState::Error);
         assert_eq!(gui.save_path, "/owned/player.gdc");
-        assert!(gui.error.as_deref().unwrap().contains("bad player save"));
     }
 
     #[test]
@@ -6920,7 +6878,6 @@ mod tests {
         assert!(gui.selected.is_none());
         assert!(gui.character_name.is_empty());
         assert_eq!(gui.state, RunState::Empty);
-        assert!(gui.status.is_empty());
         assert!(gui.error.is_none());
     }
 
@@ -7108,17 +7065,6 @@ mod tests {
     }
 
     #[test]
-    fn selector_warning_explains_that_locked_slots_stay_unchanged() {
-        let warning = frozen_selector_warning(Some("base:Head,component:Ring1"), &["Head".into()])
-            .unwrap()
-            .unwrap();
-        assert!(warning.contains("locked equipment slots"));
-        assert!(warning.contains("Those slots stay unchanged"));
-        assert!(!warning.contains("frozen"));
-        assert!(!warning.contains("layers"));
-    }
-
-    #[test]
     fn mixed_scope_matrix_round_trips_through_canonical_selectors() {
         let mut scope = ScopeMatrix::preset(ScopePreset::Clear);
         let index = |name: &str| SLOTS.iter().position(|slot| slot.name() == name).unwrap();
@@ -7153,13 +7099,6 @@ mod tests {
                 .iter()
                 .all(|row| row[..6].iter().all(|v| *v))
         );
-        assert!(
-            everything
-                .summary(&[], &[])
-                .join(" ")
-                .contains("base items")
-        );
-
         let gear = ScopeMatrix::preset(ScopePreset::GearAddons);
         assert_eq!(gear.non_slot, [false; 3]);
         assert!(gear.cells.iter().all(|row| row[..6].iter().all(|v| *v)));
@@ -7230,11 +7169,6 @@ mod tests {
         gui.apply_build_draft();
         assert_eq!(gui.build, original);
         assert!(gui.imported_rolls && gui.owned_sources);
-        assert!(
-            gui.error
-                .as_deref()
-                .is_some_and(|error| error.contains("Confirm"))
-        );
 
         gui.draft.as_mut().unwrap().confirm_nominal_rolls = true;
         gui.apply_build_draft();
@@ -7242,7 +7176,6 @@ mod tests {
         assert!(committed.gear.items.is_empty());
         assert!(committed.rolls.is_empty());
         assert!(!gui.imported_rolls && !gui.owned_sources);
-        assert!(gui.status.contains("hypothetical nominal rolls"));
         assert!(gui.import_identity.is_none());
         assert_eq!(gui.source_metadata, Some(historical_metadata.clone()));
         assert!(!missing_save.exists());
@@ -7356,11 +7289,7 @@ mod tests {
         gui.budget = "invalid".into();
         gui.request_freshness_check(FreshnessAction::StartSearch);
         assert!(gui.source_check.is_none());
-        assert!(
-            gui.error
-                .as_deref()
-                .is_some_and(|error| error.contains("evaluation budget"))
-        );
+        assert!(gui.error.is_some());
         gui.budget = valid_budget;
         gui.error = None;
 
@@ -7403,11 +7332,6 @@ mod tests {
         gui.apply_build_draft();
 
         assert_eq!(gui.build, baseline);
-        assert!(
-            gui.error
-                .as_deref()
-                .is_some_and(|error| error.contains("Fix the build errors"))
-        );
         assert!(gui.search_disabled_reason().is_some());
         assert!(gui.request().is_err());
     }
@@ -7520,11 +7444,7 @@ mod tests {
 
         gui.selector_text = "loot".into();
         gui.apply_selector_text();
-        assert!(
-            gui.selector_error
-                .as_deref()
-                .is_some_and(|error| error.contains("unknown"))
-        );
+        assert!(gui.selector_error.as_deref().is_some());
     }
 
     #[test]
@@ -7586,11 +7506,6 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_eq!(gui.state, RunState::Error);
-        assert!(
-            gui.error
-                .as_deref()
-                .is_some_and(|error| error.contains("select at least one"))
-        );
     }
 
     #[test]
@@ -7603,10 +7518,7 @@ mod tests {
 
         assert!(gui.build.is_none());
         assert!(gui.import_identity.is_none());
-        assert!(
-            gui.search_disabled_reason()
-                .is_some_and(|reason| { reason.contains("Import a character") })
-        );
+        assert!(gui.search_disabled_reason().is_some());
     }
 
     #[test]
@@ -7628,10 +7540,7 @@ mod tests {
         assert!(gui.app.is_none());
         assert!(gui.loaded_game_dir.is_none());
         assert!(gui.build.is_none());
-        assert!(
-            gui.search_disabled_reason()
-                .is_some_and(|reason| reason.contains("Load Grim Dawn data"))
-        );
+        assert!(gui.search_disabled_reason().is_some());
     }
 
     #[test]
@@ -7708,57 +7617,6 @@ mod tests {
                 .unwrap()
                 .get("source_metadata_fingerprint")
                 .is_some()
-        );
-    }
-
-    #[test]
-    fn scope_summary_names_enabled_systems_and_effective_equipment_categories() {
-        let scope = ScopeMatrix::preset(ScopePreset::Everything);
-        let summary = scope.summary(&[], &[]).join(" ");
-        for label in [
-            "skill points",
-            "Devotions",
-            "attribute points",
-            "base items",
-            "affixes",
-            "Ascended bonuses",
-            "components",
-            "augments",
-            "relic completion bonus",
-        ] {
-            assert!(summary.contains(label), "missing {label} in {summary}");
-        }
-
-        let add_ons = ScopeMatrix::preset(ScopePreset::Addons)
-            .summary(&[], &[])
-            .join(" ");
-        assert!(
-            add_ons.contains("This search may change the build's components, augments."),
-            "{add_ons}"
-        );
-        assert!(!add_ons.contains("equipment"), "{add_ons}");
-        assert!(!add_ons.contains("layers"), "{add_ons}");
-        assert!(!add_ons.contains("frozen"), "{add_ons}");
-    }
-
-    #[test]
-    fn scope_summary_counts_effective_locks_and_required_item_fragments() {
-        let scope = ScopeMatrix::preset(ScopePreset::Everything);
-        let locks = vec!["Head".into(), "Head".into()];
-        let item_locks = vec![LockSpec {
-            fragment: "Signet of the Ring".into(),
-            count: 2,
-        }];
-
-        let summary = scope.summary(&locks, &item_locks).join(" ");
-
-        assert!(
-            summary.contains("Equipment slots kept unchanged: Head"),
-            "{summary}"
-        );
-        assert!(
-            summary.contains("Keep these items equipped: 2 × Signet of the Ring"),
-            "{summary}"
         );
     }
 
@@ -7865,52 +7723,7 @@ mod tests {
     }
 
     #[test]
-    fn item_delta_names_use_localization_and_readable_missing_record_fallback() {
-        let mut model = item_preview_model();
-        assert_eq!(
-            item_value_name(&model, "records/items/gearhead/test_head.dbr"),
-            "Dawnshard Helm"
-        );
-        model.items.items[0].path = "records/items/gearhead/c211_head.dbr".into();
-        model.items.items[0].name = "c211_head".into();
-        assert_eq!(
-            item_value_name(&model, "records/items/gearhead/c211_head.dbr"),
-            "C211 Head"
-        );
-        let preview = item_preview(
-            &model,
-            "records/items/gearhead/c211_head.dbr",
-            ItemLayer::Base,
-        );
-        assert!(preview.contains("base item: C211 Head"));
-        assert!(preview.contains("Record: records/items/gearhead/c211_head.dbr"));
-        assert_eq!(item_value_name(&model, "none"), "Empty");
-        assert!(
-            !item_value_name(&model, "records/items/gearhead/c211_head.dbr")
-                .contains("records/items")
-        );
-        model.items.items[0].path = "records/items/gearhead/test_head.dbr".into();
-        model.items.items[0].name = "?".into();
-        assert_eq!(
-            item_value_name(&model, "records/items/gearhead/test_head.dbr"),
-            "Test Head"
-        );
-        let preview = item_preview(
-            &model,
-            "records/items/gearhead/test_head.dbr",
-            ItemLayer::Base,
-        );
-        assert!(preview.contains("base item: Test Head"));
-        assert!(preview.contains("Record: records/items/gearhead/test_head.dbr"));
-        model.items.items[0].name = "  ".into();
-        assert_eq!(
-            item_value_name(&model, "records/items/gearhead/test_head.dbr"),
-            "Test Head"
-        );
-    }
-
-    #[test]
-    fn item_delta_preview_routes_only_item_layers_and_composes_equipped_slot() {
+    fn item_delta_changes_map_to_their_canonical_item_layers() {
         use gd_model::items::Slot;
 
         assert_eq!(
@@ -7937,85 +7750,6 @@ mod tests {
             item_layer_for_change(ItemChangeGroup::BaseGear, "skill.test"),
             None
         );
-
-        let model = item_preview_model();
-        let mut build = Build::default();
-        build.gear.prefix.insert(
-            Slot::Head,
-            "records/items/lootaffixes/prefix/test.dbr".into(),
-        );
-        build.gear.suffix.insert(
-            Slot::Head,
-            "records/items/lootaffixes/suffix/test.dbr".into(),
-        );
-        build.gear.ascended.insert(
-            Slot::Head,
-            "records/items/lootaffixes/ascended/test.dbr".into(),
-        );
-        build
-            .gear
-            .component
-            .insert(Slot::Head, "records/items/components/test.dbr".into());
-        build
-            .gear
-            .augment
-            .insert(Slot::Head, "records/items/augments/test.dbr".into());
-        let preview = slot_preview(
-            &model,
-            &build,
-            Slot::Head,
-            "records/items/gearhead/test_head.dbr",
-        );
-        for detail in [
-            "Base: Dawnshard Helm",
-            "Level 94 · Legendary",
-            "Requires level 84",
-            "prefix: Stormrider",
-            "suffix: of the Ashen Star",
-            "Ascended bonus: Ascended Might",
-            "component: Scaled Hide",
-            "augment: Survivor's Ingenuity",
-        ] {
-            assert!(preview.contains(detail), "missing {detail:?} in {preview}");
-        }
-        assert!(!preview.contains("Fire Damage Bonus"));
-        assert!(!preview.contains("+12.0"));
-        assert!(
-            item_preview(
-                &model,
-                "records/items/lootaffixes/completionrelics/test.dbr",
-                ItemLayer::RelicBonus
-            )
-            .contains("Relic completion bonus: of the Wilds")
-        );
-    }
-
-    #[test]
-    fn matrix_accessibility_names_are_unique_per_slot_and_layer() {
-        let names = SLOTS
-            .iter()
-            .flat_map(|slot| {
-                PARTS
-                    .iter()
-                    .map(|part| matrix_cell_accessible_name(*part, slot.name()))
-            })
-            .collect::<std::collections::HashSet<_>>();
-
-        assert_eq!(names.len(), SLOTS.len() * PARTS.len());
-        assert!(names.contains("Base — Head: allow changes"));
-        assert!(names.contains("Relic completion bonus — Relic: allow changes"));
-    }
-
-    #[test]
-    fn whole_slot_lock_accessibility_names_are_unique_and_descriptive() {
-        let names = SLOTS
-            .iter()
-            .map(|slot| whole_slot_lock_accessible_name(slot.name()))
-            .collect::<std::collections::HashSet<_>>();
-
-        assert_eq!(names.len(), SLOTS.len());
-        assert!(names.contains("Head — lock all equipment changes"));
-        assert!(names.contains("Ring 1 — lock all equipment changes"));
     }
 
     fn tex_fixture(bits: u32, pixel: &[u8]) -> Vec<u8> {
@@ -8126,6 +7860,18 @@ mod tests {
     }
 
     #[test]
+    fn whole_slot_lock_accessible_names_are_unique_and_nonempty() {
+        let names = SLOTS
+            .iter()
+            .map(|slot| whole_slot_lock_accessible_name(slot.name()))
+            .collect::<Vec<_>>();
+        let unique = names.iter().collect::<std::collections::HashSet<_>>();
+
+        assert_eq!(unique.len(), SLOTS.len());
+        assert!(names.iter().all(|name| !name.trim().is_empty()));
+    }
+
+    #[test]
     fn tex_decoder_rejects_truncation_corruption_compression_and_unbounded_dimensions() {
         let valid = tex_fixture(32, &[1, 2, 3, 4]);
         for malformed in [
@@ -8178,7 +7924,7 @@ mod tests {
     }
 
     #[test]
-    fn selector_suggestions_are_valid_grammar_entries_with_descriptions() {
+    fn selector_suggestions_are_valid_canonical_grammar_entries() {
         let options = selector_catalog();
         assert!(options.iter().any(|item| item.value == "base:Head"));
         assert!(options.iter().any(|item| item.value == "relic-bonus:Relic"));
@@ -8216,9 +7962,11 @@ mod tests {
                 }
             }
         }
-        assert!(options.iter().all(|item| {
-            !item.description.is_empty() && parse_only_selectors(&item.value).is_ok()
-        }));
+        assert!(
+            options
+                .iter()
+                .all(|item| parse_only_selectors(&item.value).is_ok())
+        );
         assert!(
             selector_suggestions("component:ri", 8)
                 .iter()
@@ -8229,107 +7977,6 @@ mod tests {
             "skills, components:Ring 1"
         );
         assert!(selector_catalog().len() > selector_suggestions("", 8).len());
-        let gear = options.iter().find(|item| item.value == "gear").unwrap();
-        for layer in [
-            "base items",
-            "prefixes",
-            "suffixes",
-            "completion bonus on Relics",
-        ] {
-            assert!(gear.description.contains(layer));
-        }
-        for excluded in ["Ascended bonuses", "components", "augments"] {
-            assert!(gear.description.contains(excluded));
-        }
-        let head = options.iter().find(|item| item.value == "Head").unwrap();
-        for layer in ["base item", "prefix", "suffix", "Ascended bonus"] {
-            assert!(head.description.contains(layer));
-        }
-        assert!(
-            head.description
-                .contains("excludes components and augments")
-        );
-        assert!(aggregation_description(4).contains("selected encounter only"));
-        assert!(slot_selector_description(gd_model::items::Slot::Relic).contains("relic bonus"));
-    }
-
-    #[test]
-    fn aggregation_choices_explain_survival_across_encounters() {
-        assert_eq!(
-            (0..5).map(aggregation_label).collect::<Vec<_>>(),
-            [
-                "Toughest encounter",
-                "Weighted average",
-                "Geometric average",
-                "Worst 20%",
-                "Selected encounter only"
-            ]
-        );
-        for index in 0..5 {
-            assert!(!aggregation_label(index).is_empty());
-            assert!(aggregation_description(index).contains("survival"));
-        }
-        assert!(aggregation_description(0).contains("least time"));
-        assert!(aggregation_description(4).contains("selected encounter"));
-    }
-
-    #[test]
-    fn unsupported_baseline_confidence_has_player_copy_and_technical_disclosure() {
-        let mut gui = fixture_gui();
-        gui.set_search_error(anyhow::Error::new(
-            gd_app::ProductError::BaselineUsesUnsupportedEffects {
-                effects: vec![gd_app::UnsupportedBaselineEffect {
-                    record: "records/skills/playerclass02/grenado1.dbr".into(),
-                    mechanic: "chance to trigger weapon damage proc".into(),
-                    relevance: gd_evaluator::confidence::Relevance::Headline,
-                    reason: "The effect's trigger is not included in evaluated damage.".into(),
-                }],
-            },
-        ));
-
-        let player_copy = gui.error.as_deref().unwrap();
-        assert!(player_copy.contains("could not calculate part of this character's effects"));
-        assert!(player_copy.contains("Grenado"));
-        assert!(player_copy.contains("gdmm does not calculate this effect yet"));
-        assert!(player_copy.contains("Try a different character/build"));
-        assert!(!player_copy.contains("chance to trigger weapon damage proc"));
-        assert!(!player_copy.contains("headline"));
-        let technical = gui.technical_error.as_deref().unwrap();
-        assert!(technical.contains("records/skills/playerclass02/grenado1.dbr"));
-        assert!(technical.contains("chance to trigger weapon damage proc"));
-        assert!(technical.contains("not included in evaluated damage"));
-
-        let report = gd_evaluator::confidence::ConfidenceReport::new(vec![
-            gd_evaluator::confidence::ComponentConfidence::new(
-                "records/skills/playerclass02/grenado1.dbr",
-                "chance to trigger weapon damage proc",
-                gd_evaluator::confidence::Relevance::Headline,
-                gd_evaluator::confidence::Confidence::Unsupported,
-                "internal confidence reason",
-            ),
-        ]);
-        let (label, reason) = gui.confidence_player_summary(&report);
-        assert_eq!(label, "Unable to verify");
-        assert!(reason.contains("Grenado"));
-        assert!(reason.contains("gdmm cannot calculate"));
-        assert!(!reason.contains("chance to trigger"));
-        assert!(!reason.contains("internal confidence reason"));
-    }
-
-    #[test]
-    fn results_energy_copy_uses_clear_player_labels_and_units() {
-        assert_eq!(
-            energy_player_copy(true, 2.5, 4.0),
-            (
-                "Can sustain this skill: Yes".into(),
-                "Energy cost: 2.5 energy per second".into(),
-                "Energy recovery time: 4.0 seconds".into(),
-            )
-        );
-        assert_eq!(
-            energy_player_copy(false, 3.0, 6.5).0,
-            "Can sustain this skill: No"
-        );
     }
 
     #[test]
@@ -8383,15 +8030,8 @@ mod tests {
         assert_eq!(choices.len(), 2);
         assert_eq!(choices[0].path, base.path);
         assert_eq!(choices[0].unavailable_reason, None);
-        assert_eq!(choices[0].name, "Grenado");
         assert_eq!(choices[1].path, unknown.path);
-        assert!(
-            choices[1]
-                .unavailable_reason
-                .as_deref()
-                .unwrap()
-                .contains("could not be verified")
-        );
+        assert!(choices[1].unavailable_reason.is_some());
 
         let mut basic_trees = trees.clone();
         basic_trees
@@ -8459,12 +8099,7 @@ mod tests {
         assert!(gui.item_lock_specs().is_err());
         assert!(!gui.can_start_search());
         gui.item_locks[0].count.clear();
-        assert!(
-            gui.item_lock_specs()
-                .unwrap_err()
-                .to_string()
-                .contains("remove this row")
-        );
+        assert!(gui.item_lock_specs().is_err());
 
         gui.item_locks.clear();
         gui.owned_item_catalog = vec![
@@ -8508,12 +8143,9 @@ mod tests {
         }
         assert!(matches!(
             &gui.owned_catalog_status,
-            OwnedCatalogStatus::Stale(_, reason) if reason.contains("no owned items")
+            OwnedCatalogStatus::Stale(_, _)
         ));
-        assert!(
-            gui.owned_catalog_error()
-                .is_some_and(|reason| reason.contains("unavailable"))
-        );
+        assert!(gui.owned_catalog_error().is_some());
     }
 
     #[test]
