@@ -1,10 +1,14 @@
-# Capture protocol — live-game validation (M21a)
+# Capture protocol — live-game validation
 
-The unresolved tooltip-multiplier discrepancy (in-game Grenado lightning
-~44.8× base vs model ~24.3×; lightning % 2607 vs 2253; unidentified
-`SkillAttributeAccumulator` bonus entries) is the highest-priority issue in
-the project: it could systematically skew every item and skill ranking.
-This protocol produces the capture bundle the ledger comparison consumes.
+Current operational identity: Steam build `24825149`, data fingerprint
+`689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a`, evaluator
+`gd-evaluator-semantics-2026-09-20-v12`. The reported installed Game.dll
+SHA-256 is
+`07775a297050e84a846af1182731700614fb8b7bb41cca46b37fd24c90529387`.
+No current owner sheet/tooltip capture exists. The old `160,642` sheet anchor
+and `125,914` v9 model result are historical values from a different capture
+and data identity, not a current parity measurement. This protocol describes
+the controlled capture bundle needed for a current comparison.
 
 ## Rules for every capture
 

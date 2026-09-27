@@ -376,11 +376,15 @@ One read-only CCarlos Grenado import/evaluation reported DPS 465 with
 Approximate absolute and relative confidence and no Unsupported component for
 that exercised build. Its reported reasons include the default defensive proc
 and evaluator-only survival assumptions. This is build-specific evidence only.
-`PetPlayerScaling` summon contribution remains unmodeled, and the pet confidence
-collector registers modeled-pet confidence from `result.pets`; a player-scaling
-summon omitted from that result may therefore lack an Unsupported component.
-Treat this as a confidence-registration gap risk, not proof that every build
-carrying such a summon is trusted.
+`PetPlayerScaling` summon contribution remains unmodeled. The confidence fix in
+`ec6eb49` scans allocated pet-spawn skills omitted from `result.pets` and marks
+unmodeled summons Headline/Unsupported; its regression uses a synthetic
+Thermite-shaped spawn. This changes confidence classification only: evaluator
+semantic identity remains v12 and DPS numbers are unchanged. Newly evaluated
+archive admissions apply the existing Unsupported gate. Saved `gdmm front`
+files are offline snapshots without confidence metadata and were not replayed,
+so this fix does not reclassify them retroactively. See
+`crates/gd-evaluator/src/confidence.rs`.
 
 M33, M35, and M36 are complete. Accepted scope, evidence limits, and gates are
 recorded in `tasks/M33-ASCENDED-SURVIVAL-SEMANTICS.md`,
