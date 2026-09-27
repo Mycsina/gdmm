@@ -28,9 +28,10 @@ multiple saved natural-affix examples.
   derives its pools from the same table-family classifier.
 - Evidence: fingerprinted Steam build `24825149`, ARZ fingerprint
   `689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a`, and
-  the unmodded save/table audit in `target/belt-affix-rule/report.json` and
-  `findings.md`. Four affixed rows across three Waist records include Jewelry-
-  only leaves on two base records. All 309 Waist DBRs share
+  the unmodded save/table corpus in `target/belt-affix-rule/report.json`.
+  Preliminary `findings.md` records the earlier Woven-only unknown and is
+  superseded for slot-wide inference by the later four-row, three-base corpus.
+  Jewelry-only leaves occur on two base records. All 309 Waist DBRs share
   `ArmorProtective_Waist` / `armor_waist.tpl`; no per-record ordinary family
   selectors were found. Confidence remains supported, not engine-confirmed.
 - Exact gap: the item-family mapping omits Jewelry for Waist despite repeated

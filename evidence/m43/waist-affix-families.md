@@ -4,18 +4,24 @@ Status: `IMPLEMENTED / FOCUSED-GATES-PASSED`; evidence confidence: `SUPPORTED`.
 
 ## Observation
 
-The read-only audit in ignored `target/belt-affix-rule/report.json` and
-`findings.md` is pinned to Steam build `24825149` and data fingerprint
-`689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a`. The user
-confirmed the save is unmodded. Four ordinary affixed copies occur on three
-Waist base paths. In particular:
+The ignored `target/belt-affix-rule/findings.md` was the preliminary
+Woven-only report. Its conclusion that generic belt applicability remained
+unknown was correct for that limited evidence and is preserved unchanged. The
+later `target/belt-affix-rule/report.json` supersedes it for slot-wide
+inference: the fingerprinted corpus audit contains four affixed copies across
+three Waist base paths, with exact table-leaf joins beyond Woven Cord. The
+installation is Steam build `24825149`, data fingerprint
+`689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a`; the user
+confirmed the save is unmodded. The report shows:
 
 - `a02_waist001.dbr` has prefix `b_ar019_je.dbr`, a leaf of accessory prefix
-  tables classified as Jewelry.
+  tables classified as Jewelry only.
 - `a05_waist001.dbr` has suffix `a040b_off_dmg%pierce_03_je.dbr`, a leaf of
-  Jewelry-only accessory suffix tables.
+  Jewelry-only accessory suffix tables. This independently confirms
+  Jewelry-table use on a second base path.
 - `a05_waist001.dbr` also has `b_ar027_ar.dbr`, linked from Armor and Jewelry
-  tables. `a06_waist001.dbr` has another affix reachable from both families.
+  tables. `a06_waist001.dbr` has `ad014b_res_coldpoison_03.dbr` and
+  `b_ar104_ar_b.dbr`, each reachable from Armor and Jewelry tables.
 
 All 309 installed Waist records use `ArmorProtective_Waist` and
 `database/templates/armor_waist.tpl`. The audit found no per-record ordinary
@@ -25,12 +31,14 @@ establish these family links.
 
 ## Interpretation
 
-These independent saved examples across multiple belt bases support one shared
-ordinary Waist family set: `Armor` + `Jewelry`. The shared type/template and
-lack of per-record selectors support applying the rule to the full Waist slot
-pool. `JewelryRing` remains excluded because the evidence identifies no
-ring-only Waist link and the game data distinguishes those tables from general
-accessory tables.
+The later multi-base evidence supersedes the preliminary Woven-only UNKNOWN
+disposition for slot-wide applicability. Jewelry-only leaves occur on two
+distinct Waist base paths; Armor and Armor+Jewelry leaves occur on the same
+corpus. Together with the shared type/template and lack of per-record
+selectors, this supports one ordinary Waist family set: `Armor` + `Jewelry`,
+with confidence `SUPPORTED`. `JewelryRing` remains excluded because the
+evidence identifies no ring-only Waist link and the game data distinguishes
+those tables from general accessory tables.
 
 The exact `Game.dll` table-dispatch control flow was not established. Static
 symbols locate item randomization and prefix/suffix table APIs, but do not prove
