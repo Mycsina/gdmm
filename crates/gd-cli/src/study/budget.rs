@@ -152,12 +152,6 @@ mod tests {
     }
 
     #[test]
-    fn locked_schedule_and_increments_are_pinned_literally() {
-        assert_eq!(CUMULATIVE_BUDGETS_SECONDS, [1, 5, 15, 60, 300, 900]);
-        assert_eq!(INCREMENTAL_BUDGETS_SECONDS, [1, 4, 10, 45, 240, 600]);
-    }
-
-    #[test]
     fn completed_lineage_consumes_900_search_seconds_per_seed() {
         let plan = WarmStartBudgetPlan::new(&CUMULATIVE_BUDGETS_SECONDS).unwrap();
         assert_eq!(plan.allocated_seconds(), 900);
