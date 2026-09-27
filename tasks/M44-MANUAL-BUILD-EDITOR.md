@@ -143,7 +143,7 @@ open because no interactive GUI control was available. The evidence report is
   `INV-SRCH-01`, `INV-SRCH-07`, `INV-ENG-03`, and `INV-ENG-05`.
 - Files: `crates/gd-gui/src/main.rs`, this task brief, and
   `evidence/m44/manual-build-editor.md`.
-- Gates: `cargo fmt --all -- --check`; `cargo test -p gd-gui` (58 passed);
+- Gates: `cargo fmt --all -- --check`; `cargo test -p gd-gui` (63 passed);
   `cargo check -p gd-gui`; `cargo clippy -p gd-gui --all-targets` (passes with
   existing workspace and test-style warnings); `git diff --check`.
 - Semantic disposition: no evaluator, legality, policy, ranking, search,
@@ -154,4 +154,6 @@ open because no interactive GUI control was available. The evidence report is
 - Recommendation: `MERGE` the interaction implementation while keeping live
   GUI acceptance explicitly pending.
 
-Commit SHA is added after the isolated GUI branch commit.
+Commit SHA: original editor `4a54cea632a237a32a787fa45f7ce9650df0928a`;
+responsiveness and transition-test follow-up is recorded in the subsequent
+GUI branch commit.

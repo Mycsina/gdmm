@@ -2550,6 +2550,16 @@ impl Gui {
         self.sync_selector_from_scope();
     }
 
+    fn lock_all_search_changes(&mut self) {
+        self.apply_preset(ScopePreset::Clear);
+        self.locked_slots.clear();
+    }
+
+    fn unlock_all_search_changes(&mut self) {
+        self.apply_preset(ScopePreset::Everything);
+        self.locked_slots.clear();
+    }
+
     fn draw_build_editor(&mut self, ui: &mut egui::Ui, wide: bool) {
         let Some(model) = self.app.as_ref().map(Application::model_handle) else {
             ui.heading("Build");
@@ -3204,12 +3214,10 @@ impl Gui {
             ui.heading("Search locks and allowed changes");
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Lock all").clicked() {
-                    self.apply_preset(ScopePreset::Clear);
-                    self.locked_slots.clear();
+                    self.lock_all_search_changes();
                 }
                 if ui.button("Unlock all").clicked() {
-                    self.apply_preset(ScopePreset::Everything);
-                    self.locked_slots.clear();
+                    self.unlock_all_search_changes();
                 }
             });
             ui.label("Presets");
@@ -5427,74 +5435,11 @@ fn item_picker_choices<'a>(
     slot: gd_model::items::Slot,
     layer: ItemLayer,
 ) -> Vec<&'a Item> {
-    use gd_model::items::{Classification, affix_ascended_tier, ascended_affix_allowed_on};
-    let base = slot_base_item(model, build, slot);
-    let mut choices: Vec<&'a Item> = match layer {
-        ItemLayer::Base => model.items.by_slot[gd_model::items::slot_index(slot)]
-            .iter()
-            .filter_map(|id| model.items.items.get(*id as usize))
-            .filter(|item| {
-                model.items.is_player_usable(&item.path)
-                    && gd_model::items::item_fills_slot(item, slot)
-            })
-            .collect(),
-        ItemLayer::Prefix | ItemLayer::Suffix => {
-            let Some(base) = base else { return Vec::new() };
-            if !matches!(
-                base.classification,
-                Classification::Common | Classification::Magical | Classification::Rare
-            ) {
-                return Vec::new();
-            }
-            let prefix = layer == ItemLayer::Prefix;
-            let pool = if prefix {
-                &model.items.prefixes
-            } else {
-                &model.items.suffixes
-            };
-            pool.iter()
-                .filter(|item| affix_ascended_tier(&model.items, &item.path).is_none())
-                .filter(|item| {
-                    gd_model::items::affix_reachable(&model.items, &item.path, prefix, base)
-                })
-                .collect()
-        }
-        ItemLayer::Ascended => {
-            let Some(base) = base else { return Vec::new() };
-            model
-                .items
-                .prefixes
-                .iter()
-                .chain(&model.items.suffixes)
-                .filter(|item| affix_ascended_tier(&model.items, &item.path).is_some())
-                .filter(|item| ascended_affix_allowed_on(&model.items, &item.path, base))
-                .collect()
-        }
-        ItemLayer::Component | ItemLayer::Augment => {
-            let Some(base) = base else { return Vec::new() };
-            let pool = if layer == ItemLayer::Component {
-                &model.items.components
-            } else {
-                &model.items.augments
-            };
-            pool.iter()
-                .filter(|item| gd_model::items::addon_matches_item(item, base))
-                .collect()
-        }
-        ItemLayer::RelicBonus => {
-            let Some(base) = base.filter(|_| slot == gd_model::items::Slot::Relic) else {
-                return Vec::new();
-            };
-            model
-                .items
-                .relic_bonuses
-                .iter()
-                .filter(|item| {
-                    gd_model::items::relic_bonus_matches_item(&model.items, &item.path, base)
-                })
-                .collect()
-        }
-    };
+    let mut choices = Vec::new();
+    visit_item_picker_candidates(model, build, slot, layer, |item| {
+        choices.push(item);
+        true
+    });
     choices.sort_by(|left, right| {
         item_display_name(left, &left.path)
             .0
@@ -5505,13 +5450,114 @@ fn item_picker_choices<'a>(
     choices
 }
 
+/// Visits candidates selected by the shared item predicates; `false` stops the scan.
+fn visit_item_picker_candidates<'a>(
+    model: &'a gd_app::LoadedModel,
+    build: &Build,
+    slot: gd_model::items::Slot,
+    layer: ItemLayer,
+    mut visit: impl FnMut(&'a Item) -> bool,
+) -> bool {
+    use gd_model::items::{Classification, affix_ascended_tier, ascended_affix_allowed_on};
+
+    let base = slot_base_item(model, build, slot);
+    match layer {
+        ItemLayer::Base => {
+            for id in &model.items.by_slot[gd_model::items::slot_index(slot)] {
+                let Some(item) = model.items.items.get(*id as usize) else {
+                    continue;
+                };
+                if model.items.is_player_usable(&item.path)
+                    && gd_model::items::item_fills_slot(item, slot)
+                    && !visit(item)
+                {
+                    return false;
+                }
+            }
+        }
+        ItemLayer::Prefix | ItemLayer::Suffix => {
+            let Some(base) = base.filter(|base| {
+                matches!(
+                    base.classification,
+                    Classification::Common | Classification::Magical | Classification::Rare
+                )
+            }) else {
+                return true;
+            };
+            let prefix = layer == ItemLayer::Prefix;
+            let pool = if prefix {
+                &model.items.prefixes
+            } else {
+                &model.items.suffixes
+            };
+            for item in pool {
+                if affix_ascended_tier(&model.items, &item.path).is_none()
+                    && gd_model::items::affix_reachable(&model.items, &item.path, prefix, base)
+                    && !visit(item)
+                {
+                    return false;
+                }
+            }
+        }
+        ItemLayer::Ascended => {
+            let Some(base) = base else {
+                return true;
+            };
+            for item in model.items.prefixes.iter().chain(&model.items.suffixes) {
+                if affix_ascended_tier(&model.items, &item.path).is_some()
+                    && ascended_affix_allowed_on(&model.items, &item.path, base)
+                    && !visit(item)
+                {
+                    return false;
+                }
+            }
+        }
+        ItemLayer::Component | ItemLayer::Augment => {
+            let Some(base) = base else {
+                return true;
+            };
+            let pool = if layer == ItemLayer::Component {
+                &model.items.components
+            } else {
+                &model.items.augments
+            };
+            for item in pool {
+                if gd_model::items::addon_matches_item(item, base) && !visit(item) {
+                    return false;
+                }
+            }
+        }
+        ItemLayer::RelicBonus => {
+            let Some(base) = base.filter(|_| slot == gd_model::items::Slot::Relic) else {
+                return true;
+            };
+            for item in &model.items.relic_bonuses {
+                if gd_model::items::relic_bonus_matches_item(&model.items, &item.path, base)
+                    && !visit(item)
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 fn layer_picker_available(
     model: &gd_app::LoadedModel,
     build: &Build,
     slot: gd_model::items::Slot,
     layer: ItemLayer,
 ) -> bool {
-    layer == ItemLayer::Base || !item_picker_choices(model, build, slot, layer).is_empty()
+    if layer == ItemLayer::Base || build_layer_path(build, slot, layer).is_some() {
+        return true;
+    }
+    let mut available = false;
+    visit_item_picker_candidates(model, build, slot, layer, |item| {
+        available = item_available_at_build_level(item, build);
+        !available
+    });
+    available
 }
 
 fn item_available_at_build_level(item: &Item, build: &Build) -> bool {
@@ -6522,6 +6568,147 @@ mod tests {
     }
 
     #[test]
+    fn lock_all_and_unlock_all_update_the_selector_state() {
+        let mut gui = fixture_gui();
+        gui.locked_slots = vec!["Head".into()];
+
+        gui.lock_all_search_changes();
+        assert!(gui.scope.canonical().is_none());
+        assert!(gui.selector_text.is_empty());
+        assert!(gui.locked_slots.is_empty());
+
+        gui.unlock_all_search_changes();
+        assert_eq!(gui.scope, ScopeMatrix::preset(ScopePreset::Everything));
+        assert_eq!(ScopeMatrix::parse(&gui.selector_text).unwrap(), gui.scope);
+        assert!(gui.locked_slots.is_empty());
+    }
+
+    #[test]
+    fn applying_gear_edit_requires_nominal_confirmation_and_clears_owned_provenance() {
+        use gd_model::items::Slot;
+
+        let mut gui = fixture_gui();
+        gui.owned_sources = true;
+        gui.imported_rolls = true;
+        let baseline = gui.build.as_mut().unwrap();
+        baseline
+            .gear
+            .items
+            .insert(Slot::Head, "old_unmodeled_head".into());
+        baseline.rolls.insert(
+            "Head".into(),
+            gd_model::build_spec::SlotRollSeeds {
+                item_seed: 42,
+                ..Default::default()
+            },
+        );
+        let mut draft = baseline.clone();
+        draft.gear = Default::default();
+        gui.draft = Some(BuildDraft {
+            build: draft,
+            picker: None,
+            item_filter: String::new(),
+            preview_item: None,
+            devotion_filter: String::new(),
+            confirm_nominal_rolls: false,
+        });
+
+        let original = gui.build.clone();
+        gui.apply_build_draft();
+        assert_eq!(gui.build, original);
+        assert!(gui.imported_rolls && gui.owned_sources);
+        assert!(
+            gui.error
+                .as_deref()
+                .is_some_and(|error| error.contains("Confirm"))
+        );
+
+        gui.draft.as_mut().unwrap().confirm_nominal_rolls = true;
+        gui.apply_build_draft();
+        let committed = gui.build.as_ref().unwrap();
+        assert!(committed.gear.items.is_empty());
+        assert!(committed.rolls.is_empty());
+        assert!(!gui.imported_rolls && !gui.owned_sources);
+        assert!(gui.status.contains("hypothetical nominal rolls"));
+        let request = gui.request().unwrap();
+        assert_eq!(request.roll_mode, RollMode::Nominal);
+        assert!(request.owned.is_none());
+        assert!(request.build.gear.items.is_empty());
+    }
+
+    #[test]
+    fn applying_non_gear_edit_preserves_imported_rolls_and_invalidates_results() {
+        let mut gui = fixture_gui();
+        gui.owned_sources = true;
+        gui.imported_rolls = true;
+        let baseline = gui.build.as_mut().unwrap();
+        baseline.rolls.insert(
+            "Head".into(),
+            gd_model::build_spec::SlotRollSeeds {
+                item_seed: 42,
+                ..Default::default()
+            },
+        );
+        let mut draft = baseline.clone();
+        draft.attributes[0] = 1;
+        gui.draft = Some(BuildDraft {
+            build: draft,
+            picker: None,
+            item_filter: String::new(),
+            preview_item: None,
+            devotion_filter: String::new(),
+            confirm_nominal_rolls: false,
+        });
+        gui.selected = Some(2);
+        gui.last_request_metadata = Some(serde_json::json!({"previous": true}));
+
+        gui.apply_build_draft();
+
+        let committed = gui.build.as_ref().unwrap();
+        assert_eq!(committed.attributes[0], 1);
+        assert!(committed.gear.items.is_empty());
+        assert_eq!(committed.rolls["Head"].item_seed, 42);
+        assert!(gui.imported_rolls && gui.owned_sources);
+        assert_eq!(gui.selected, None);
+        assert_eq!(gui.last_request_metadata, None);
+        assert_eq!(gui.draft.as_ref().unwrap().build, *committed);
+        let request = gui.request().unwrap();
+        assert_eq!(request.build.attributes[0], 1);
+        assert_eq!(request.build.rolls["Head"].item_seed, 42);
+        assert_eq!(request.roll_mode, RollMode::Imported);
+        assert!(request.owned.is_some());
+    }
+
+    #[test]
+    fn invalid_build_draft_cannot_apply_or_search() {
+        let mut gui = fixture_gui();
+        let baseline = gui.build.clone();
+        let mut draft = baseline.clone().unwrap();
+        draft.classes = [draft.classes[0], draft.classes[0]];
+        gui.draft = Some(BuildDraft {
+            build: draft,
+            picker: None,
+            item_filter: String::new(),
+            preview_item: None,
+            devotion_filter: String::new(),
+            confirm_nominal_rolls: false,
+        });
+
+        assert!(gui.search_disabled_reason().is_some());
+        assert!(gui.request().is_err());
+        gui.apply_build_draft();
+
+        assert_eq!(gui.build, baseline);
+        assert!(
+            gui.error
+                .as_deref()
+                .is_some_and(|error| error.contains("Fix the build errors"))
+        );
+        assert!(gui.search_disabled_reason().is_some());
+        assert!(gui.request().is_err());
+    }
+
+    #[test]
     fn replacing_base_clears_dependent_layers_and_imported_rolls() {
         use gd_model::items::Slot;
 
@@ -6579,6 +6766,43 @@ mod tests {
         assert!(!item_available_at_build_level(item, &build));
         build.level = 84;
         assert!(item_available_at_build_level(item, &build));
+    }
+
+    #[test]
+    fn layer_availability_uses_early_exit_predicates_and_keeps_clearable_layers_open() {
+        use gd_model::items::Slot;
+
+        let mut model = item_preview_model();
+        let path = "records/items/gearhead/test_head.dbr";
+        let mut build = Build::default();
+        build.gear.items.insert(Slot::Head, path.into());
+
+        assert!(!layer_picker_available(
+            &model,
+            &build,
+            Slot::Head,
+            ItemLayer::Prefix
+        ));
+        build
+            .gear
+            .prefix
+            .insert(Slot::Head, "existing_prefix".into());
+        assert!(layer_picker_available(
+            &model,
+            &build,
+            Slot::Head,
+            ItemLayer::Prefix
+        ));
+
+        model.items.by_slot[gd_model::items::slot_index(Slot::Head)] = vec![0; 1024];
+        let mut visited = 0;
+        let completed =
+            visit_item_picker_candidates(&model, &build, Slot::Head, ItemLayer::Base, |_| {
+                visited += 1;
+                false
+            });
+        assert!(!completed);
+        assert_eq!(visited, 1);
     }
 
     #[test]

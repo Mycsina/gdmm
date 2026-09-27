@@ -24,19 +24,26 @@
   update the existing `ScopeMatrix` and canonical selector grammar. Lock all
   and Unlock all set the existing Clear and Everything presets. The existing
   whole-slot freeze control remains available for every slot.
+- Equipment cards check layer availability through a shared-predicate visitor
+  that stops at the first selectable result. They no longer materialize and
+  sort candidate catalogs on each GUI frame; sorting occurs only after opening
+  a picker. An already-equipped layer stays openable so it can be cleared.
 
 ## Verification
 
 - `cargo fmt --all` completed successfully.
 - `cargo fmt --all -- --check` passed.
-- `cargo test -p gd-gui` passed: 58 passed, 0 failed.
+- `cargo test -p gd-gui` passed: 63 passed, 0 failed.
 - `cargo check -p gd-gui` passed.
 - `cargo clippy -p gd-gui --all-targets` passed with existing workspace and
   test-style warnings.
 - `git diff --check` passed.
-- Tests added for dependent-layer and roll-seed clearing on base replacement,
-  unchanged-base preservation, build-level picker gating, and the imported
-  page transition. Existing selector, request, and import tests also pass.
+- Tests cover dependent-layer and roll-seed clearing on base replacement,
+  unchanged-base preservation, build-level picker gating, early-exit layer
+  availability, imported-roll confirmation and clearing, exact-provenance
+  preservation for non-gear edits, Apply baseline/result invalidation, invalid
+  draft Apply/Search rejection, Lock all/Unlock all selector round-tripping,
+  and the imported page transition.
 - Interactive visual acceptance at wide and narrow window sizes was not run.
 
 ## Remaining integration note
