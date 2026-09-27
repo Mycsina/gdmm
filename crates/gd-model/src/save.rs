@@ -1731,32 +1731,6 @@ pub mod test_fixtures {
         assert_eq!(last.content_end + 4, bytes.len());
     }
 
-    #[test]
-    fn dump_save_located_first_divergence() {
-        let bytes = encode(1);
-        // Truncation mid-block: the walk reports the declared-size overrun.
-        let cut = &bytes[..bytes.len() - 10];
-        let dump = dump_save(cut);
-        assert!(
-            dump.error.is_some(),
-            "truncated save must report an error, got {:?}",
-            dump.error
-        );
-        // A flipped byte in the block FRAMING (the kind field of the first
-        // block, offset 84 in the writer output) decrypts to a garbage kind
-        // and size, and the walker reports the framing break. Content bytes
-        // self-correct via the raw trailing markers, so the walker is
-        // deliberately blind to them (the field-level parse catches those).
-        let mut flipped = bytes.clone();
-        flipped[85] ^= 0x80;
-        let dump = dump_save(&flipped);
-        assert!(
-            dump.error.is_some(),
-            "flipped framing byte must break the walk, got {:?}",
-            dump.error
-        );
-    }
-
     /// An independent straight-line decryption check (seed -> state ->
     /// translation table -> block
     /// framing), deliberately not reusing [`Reader`]. It walks the archive

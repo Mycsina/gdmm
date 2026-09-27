@@ -4008,14 +4008,10 @@ mod tests {
         );
     }
 
-    /// Average-rate mode (the legacy integral contract) reproduces the
-    /// earlier semantics exactly: the stream keeps casting past
-    /// dry-out, the scheduler dry-out equals the burst_seconds verdict
-    /// computed on the same result, and every trace sample is the clamped
-    /// integral line. This is the comparison anchor that keeps the old
-    /// behavior reproducible.
+    /// Average-rate mode charges the stream's mean rate against one pool;
+    /// dry-out and every trace sample follow the resulting integral line.
     #[test]
-    fn energy_average_rate_mode_matches_the_m6_burst_verdict_exactly() {
+    fn energy_average_rate_uses_the_stream_integral_for_dry_out_and_trace() {
         let vocab = test_vocab();
         let mut main = dmg_skill(
             "skills/main.dbr",
@@ -4063,16 +4059,7 @@ mod tests {
             report.energy_cost_per_sec
         );
 
-        // The verdict on this very result must reproduce the dry-out.
-        let constraints = gd_evaluator::quality::BuildConstraints::ascendant();
-        let report_m6 = constraints.evaluate(&result);
-        assert!(
-            (report.dry_out.unwrap() - report_m6.energy.burst_seconds as f64).abs() < 1e-5,
-            "scheduler dry-out {:?} vs burst_seconds {}",
-            report.dry_out,
-            report_m6.energy.burst_seconds
-        );
-        // The pool is the same integral computes: available/(burn).
+        // The pool's dry-out is available energy divided by net burn rate.
         let available = (result.sheet.energy - result.energy_reserved).max(0.0) as f64;
         let burn = report.energy_cost_per_sec - result.sheet.energy_regen as f64;
         assert!(

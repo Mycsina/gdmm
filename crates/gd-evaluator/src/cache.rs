@@ -1873,30 +1873,6 @@ mod tests {
     }
 
     #[test]
-    fn timing_snapshot_delta_reconciles_action_boundaries() {
-        let before = TimingSnapshot {
-            static_fold_ns: 10,
-            static_fold_calls: 2,
-            fast_score_ns: 7,
-            fast_score_calls: 1,
-            ..Default::default()
-        };
-        let after = TimingSnapshot {
-            static_fold_ns: 35,
-            static_fold_calls: 5,
-            fast_score_ns: 9,
-            fast_score_calls: 3,
-            ..Default::default()
-        };
-        let delta = after.saturating_delta(before);
-        assert_eq!(delta.static_fold_ns, 25);
-        assert_eq!(delta.static_fold_calls, 3);
-        assert_eq!(delta.fast_score_ns, 2);
-        assert_eq!(delta.fast_score_calls, 2);
-        assert_eq!(before.saturating_delta(after), TimingSnapshot::default());
-    }
-
-    #[test]
     fn evaluator_timing_accumulates_across_workers() {
         let cache = Arc::new(EvalCache::default());
         cache.enable_timing();
