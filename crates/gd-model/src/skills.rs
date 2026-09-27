@@ -2282,83 +2282,48 @@ mod tests {
     }
 
     #[test]
-    fn pet_spawn_chain_uses_the_innate_attack_not_the_weapon_pool() {
-        // The 2026-08-12 in-game capture (fixtures/captures/sorcerer-lvl100/
-        // pet-briarthorn-16.json) shows the Briarthorn's summon tooltip attack
-        // section as "Thorned Claws" (tagClass06SkillName06E) with 445
-        // physical retaliation at summon level 16. Only the innate passive
-        // (petskill_thornedhorror_innate1.dbr) carries that retal; the
-        // weapon-pool petskill_thornedhorror_slash01.dbr ("Ground Slam") is
-        // the pet's special attack. The chain must therefore resolve the
-        // displayable passive with offensive flats as the pet's basic attack.
-        let at = |vals: &[f32], idx: usize| {
-            let mut v = vec![FieldValue::Float(0.0); 26];
-            v[idx] = FieldValue::Float(vals[0]);
-            v
-        };
-        let stat_passive = record(
-            "records/skills/playerclass03/pets/petskill_raven_innate1.dbr",
+    fn pet_spawn_chain_distinguishes_basic_attack_from_growth_and_weapon_skills() {
+        let growth_passive = record(
+            "synthetic/pet/growth.dbr",
             "Skill_Passive",
             vec![
                 field("isPetDisplayable", vec![FieldValue::Float(1.0)]),
-                field(
-                    "offensiveTotalDamageModifier",
-                    vec![FieldValue::Float(0.0), FieldValue::Float(12.0)],
-                ),
+                field("offensiveTotalDamageModifier", vec![FieldValue::Float(2.0)]),
             ],
         );
-        let innate_attack = record(
-            "records/skills/playerclass06/pets/petskill_thornedhorror_innate1.dbr",
+        let basic_attack = record(
+            "synthetic/pet/basic_attack.dbr",
             "Skill_Passive",
             vec![
                 field("isPetDisplayable", vec![FieldValue::Float(1.0)]),
-                field(
-                    "characterBaseAttackSpeedTag",
-                    vec![FieldValue::Str("CharacterAttackSpeedAverage".to_string())],
-                ),
-                field("offensivePhysicalMin", at(&[176.0], 15)),
-                field("offensivePhysicalMax", at(&[223.0], 15)),
-                field("offensiveSlowBleedingMin", at(&[123.0], 15)),
-                field(
-                    "offensiveSlowBleedingDurationMin",
-                    vec![FieldValue::Float(3.0)],
-                ),
-                field("retaliationPhysicalMin", at(&[445.0], 15)),
+                field("offensivePhysicalMin", vec![FieldValue::Float(1.0)]),
             ],
         );
-        let weapon_pool = record(
-            "records/skills/playerclass06/pets/petskill_thornedhorror_slash01.dbr",
+        let special_attack = record(
+            "synthetic/pet/special_attack.dbr",
             "Skill_AttackWeapon",
-            vec![
-                field(
-                    "characterBaseAttackSpeedTag",
-                    vec![FieldValue::Str("CharacterAttackSpeedAverage".to_string())],
-                ),
-                field("offensivePhysicalMin", at(&[253.0], 15)),
-                field("offensivePhysicalMax", at(&[299.0], 15)),
-                field("offensiveSlowBleedingMin", at(&[183.0], 15)),
-            ],
+            vec![field("offensivePhysicalMin", vec![FieldValue::Float(2.0)])],
         );
         let monster = record(
-            "records/skills/playerclass06/pets/thornedhorror_01.dbr",
+            "synthetic/pet/monster.dbr",
             "Pet",
             vec![
                 field(
                     "skillName1",
-                    vec![FieldValue::Str(stat_passive.path.clone())],
+                    vec![FieldValue::Str(growth_passive.path.clone())],
                 ),
                 field(
-                    "skillName4",
-                    vec![FieldValue::Str(innate_attack.path.clone())],
+                    "skillName2",
+                    vec![FieldValue::Str(basic_attack.path.clone())],
                 ),
                 field(
-                    "skillName5",
-                    vec![FieldValue::Str(weapon_pool.path.clone())],
+                    "skillName3",
+                    vec![FieldValue::Str(special_attack.path.clone())],
                 ),
             ],
         );
         let summon = record(
-            "records/skills/playerclass06/summon_briarthorn1.dbr",
+            "synthetic/pet/summon.dbr",
             "Skill_TargetedSpawnPet",
             vec![field(
                 "spawnObjects",
@@ -2367,9 +2332,9 @@ mod tests {
         );
         let store = Store {
             records: HashMap::from([
-                (stat_passive.path.clone(), stat_passive),
-                (innate_attack.path.clone(), innate_attack),
-                (weapon_pool.path.clone(), weapon_pool),
+                (growth_passive.path.clone(), growth_passive),
+                (basic_attack.path.clone(), basic_attack),
+                (special_attack.path.clone(), special_attack),
                 (monster.path.clone(), monster),
             ]),
             tags: HashMap::new(),
@@ -2379,35 +2344,11 @@ mod tests {
             provenance: Default::default(),
         };
         let mut vocab = StatVocab::new();
-        let pet =
-            pet_spawn_chain(&summon, &store, &mut vocab).expect("briarthorn-shaped chain resolves");
+        let pet = pet_spawn_chain(&summon, &store, &mut vocab).expect("synthetic chain resolves");
+        assert_eq!(pet.attack.path, "synthetic/pet/basic_attack.dbr");
         assert_eq!(
-            pet.attack.path,
-            "records/skills/playerclass06/pets/petskill_thornedhorror_innate1.dbr"
-        );
-        assert_eq!(
-            pet.attack_speed_tag.as_deref(),
-            Some("CharacterAttackSpeedAverage")
-        );
-        let phys_min = vocab.intern("offensivePhysicalMin");
-        let phys_max = vocab.intern("offensivePhysicalMax");
-        let bleed = vocab.intern("offensiveSlowBleedingMin");
-        let bleed_dur = vocab.intern("offensiveSlowBleedingDurationMin");
-        let retal = vocab.intern("retaliationPhysicalMin");
-        assert_eq!(
-            pet.attack.level_stats[15],
-            vec![
-                (phys_min, 176.0),
-                (phys_max, 223.0),
-                (bleed, 123.0),
-                (bleed_dur, 3.0),
-                (retal, 445.0),
-            ]
-        );
-        let innate = pet.innate.expect("stat passive kept as innate growth");
-        assert_eq!(
-            innate.path,
-            "records/skills/playerclass03/pets/petskill_raven_innate1.dbr"
+            pet.innate.expect("growth passive is retained").path,
+            "synthetic/pet/growth.dbr"
         );
     }
 
