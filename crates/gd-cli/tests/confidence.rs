@@ -111,7 +111,6 @@ fn explain_prints_the_confidence_block_live_data() {
     assert!(stdout.contains("round-trip honesty:"));
     assert!(stdout.contains("all consistent"));
 }
-
 /// The imported-build acceptance: no headline-relevant item skill is silently
 /// zero. Every unsupported grant flag surfaces as a confidence
 /// component with its record, mechanic, expected relevance, and reason.
@@ -205,51 +204,4 @@ fn rotation_explain_keeps_evaluated_procs_out_of_the_flagged_list_live_data() {
         assert!(!row.contains("no modeled stream"), "{row}");
     }
     assert!(stdout.contains("all consistent"));
-}
-
-/// The imported-fixture acceptance gate: the stormfield
-/// and Stormcage Chain Lightning rows print modeled/approximate numbers
-/// instead of the old unsupported reasons, in both modes.
-#[test]
-fn owner_fixture_when_hit_procs_print_numbers_live_data() {
-    let Some(game_dir) = game_dir() else {
-        eprintln!("SKIP: Grim Dawn not found under CrossOver");
-        return;
-    };
-    for rotation in [false, true] {
-        let (ok, stdout) = build(&game_dir, &acceptance_spec(), rotation);
-        assert!(ok, "build failed:\n{stdout}");
-        let granted = &stdout[stdout.find("== granted skills ==").unwrap()..];
-        assert!(
-            !granted.contains("static evaluation does not schedule proc triggers"),
-            "the blanket unsupported reason is gone:\n{granted}"
-        );
-        for record in [
-            "records/skills/itemskillsgdx1/legendary/stormfield.dbr",
-            "records/skills/itemskills/legendary/item_lightningchain_01.dbr",
-        ] {
-            assert!(
-                granted.contains(record),
-                "{record} must be reported (rotation={rotation}):\n{granted}"
-            );
-            // The row's own state line: approximate with a DPS number and
-            // the encounter-assumption note.
-            let state = granted
-                .lines()
-                .skip_while(|l| !l.contains(record))
-                .take(4)
-                .find(|l| l.contains("state:"))
-                .unwrap_or_else(|| {
-                    panic!("{record} has no state line (rotation={rotation}):\n{granted}")
-                });
-            assert!(
-                state.contains("approximate") && state.contains("DPS"),
-                "when-hit proc prints approximate DPS numbers (rotation={rotation}): {state}"
-            );
-            assert!(
-                !state.contains("unsupported"),
-                "no unsupported label may remain (rotation={rotation}): {state}"
-            );
-        }
-    }
 }

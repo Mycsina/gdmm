@@ -15933,13 +15933,9 @@ mod tests {
                 .evaluate_target(b, Some(grenado), &target, &cfg)
                 .rate
         };
-        // The evaluator marginals the allocator ranks on. The charge count
-        // has a unique fingerprint: the sustained rate. Without gear the
-        // rank-0 -> 1 jump adds the second charge (rate 0.4 -> 0.5310,
-        // +33%); with +5 gear the hard 9 -> 10 jump crosses effective
-        // rank 15 and adds the third (rate 0.5310 -> 0.6818, +28%). The
-        // flat 1..14 band keeps one rate, so the mid-band per-rank rate
-        // marginals are zero.
+        // The evaluator marginals the allocator ranks on. The authored
+        // charge breakpoints raise sustained rate at rank 1 and effective
+        // rank 15, while the within-band rate remains unchanged.
         let rate_ratio =
             |a: u8, b: u8, with_gear: bool| rate(&build(b, with_gear)) / rate(&build(a, with_gear));
         assert!(

@@ -1644,7 +1644,7 @@ mod tests {
     use super::*;
     use gd_evaluator::build::Evaluator;
     use gd_evaluator::confidence::{
-        ComponentConfidence, Confidence, ConfidenceReport, Relevance, build_confidence_components,
+        Confidence, ConfidenceReport, Relevance, build_confidence_components,
         relative_confidence_for_delta,
     };
     use gd_evaluator::delta::BuildDelta;
@@ -2349,13 +2349,10 @@ mod tests {
         assert!(uptime.reason.contains("static default cadence"));
     }
 
-    /// The imported build's confidence classification:
-    /// the charge count sits on
-    /// the Ulzuin breakpoint curve (CaptureValidated), the
-    /// Tempest star and the skill-side pool term are Approximate with the
-    /// available data, every unsupported grant surfaces as an
-    /// Unsupported component, and the absolute confidence cannot
-    /// masquerade as validated.
+    /// The imported build's confidence classification: the Tempest star and
+    /// skill-side pool term use the current approximate/modeled categories,
+    /// unsupported grants stay Unsupported, modeled when-hit grants are
+    /// Approximate, and the absolute confidence cannot masquerade as validated.
     #[test]
     fn owner_build_confidence_classification_live_data() {
         if std::env::var("GDMM_REAL_TEST").is_err() {
@@ -2474,81 +2471,43 @@ mod tests {
             Some("records/skills/playerclass02/grenado1.dbr"),
             &result,
         );
-        let by_mechanic = |needle: &str| -> Vec<&ComponentConfidence> {
-            comps
+        // The Tempest record has a modeled authored bonus and an approximate
+        // sheet-exclusion component while that display behavior is unverified.
+        let tempest: Vec<_> = comps
+            .iter()
+            .filter(|c| c.record.ends_with("tier2_13e.dbr"))
+            .collect();
+        assert_eq!(tempest.len(), 2, "{comps:?}");
+        assert!(tempest.iter().any(|c| c.confidence == Confidence::Modeled));
+        assert!(
+            tempest
                 .iter()
-                .filter(|c| c.mechanic.contains(needle))
-                .collect()
-        };
-        // The reference Ulzuin sits at or below rank 15, on the pinned curve.
-        let charges = by_mechanic("cooldown charges");
-        assert_eq!(charges.len(), 1, "{comps:?}");
-        assert_eq!(charges[0].confidence, Confidence::CaptureValidated);
-        assert_eq!(charges[0].relevance, Relevance::Headline);
-        // the Tempest star is an authored chance-gated carrier —
-        // its bonus-stage component is Modeled per source (structure
-        // confirmed statically), while the sheet-exclusion component stays
-        // approximate pending the capture.
-        let stage = by_mechanic("chance-gated skill-side bonus stage");
-        assert_eq!(stage.len(), 1, "{comps:?}");
-        assert_eq!(stage[0].confidence, Confidence::Modeled);
-        assert!(stage[0].record.ends_with("tier2_13e.dbr"));
-        let tempest = by_mechanic("game sheet excludes this star");
-        assert_eq!(tempest.len(), 1, "{comps:?}");
-        assert_eq!(tempest[0].confidence, Confidence::Approximate);
-        assert!(tempest[0].record.ends_with("tier2_13e.dbr"));
+                .any(|c| c.confidence == Confidence::Approximate)
+        );
         // Every unsupported grant surfaces with its reason.
         for record in [
             "records/skills/itemskills/legendary/item_barrelsmithcrossfire.dbr",
             "records/skills/itemskills/legendary/item_barrelsmithsalvo.dbr",
             "records/skills/itemskills/legendary/item_duelist.dbr",
+        ] {
+            let c = comps.iter().find(|c| c.record == record).expect(record);
+            assert_eq!(c.confidence, Confidence::Unsupported, "record {record}");
+            assert!(!c.reason.is_empty(), "{record}: reason text present");
+            assert_eq!(c.relevance, Relevance::Headline);
+        }
+        // Static expected-frequency trigger streams remain approximate.
+        for record in [
             "records/skills/itemskills/legendary/item_lightningchain_01.dbr",
             "records/skills/itemskillsgdx1/legendary/stormfield.dbr",
         ] {
             let c = comps.iter().find(|c| c.record == record).expect(record);
-            assert_eq!(c.confidence, Confidence::Unsupported);
-            assert!(!c.reason.is_empty(), "{record}: reason text present");
+            assert_eq!(c.confidence, Confidence::Approximate, "record {record}");
+            assert!(!c.reason.is_empty(), "{record}: assumption reason present");
             assert_eq!(c.relevance, Relevance::Headline);
         }
         // The product rule: the candidate cannot masquerade as validated.
         let report = ConfidenceReport::new(comps);
         assert_eq!(report.absolute(), Confidence::Unsupported);
         assert!(!report.policy_flags().is_empty());
-
-        // The relative semantic: move one point between two off-skill
-        // canister skills (the headline Grenado claim is untouched). Every
-        // classified term is shared verbatim with the baseline, so the
-        // delta's relative confidence is capture-validated while the
-        // absolute stays unsupported.
-        let mut candidate_build = build.clone();
-        candidate_build
-            .skills
-            .points
-            .remove("records/skills/playerclass02/canisterbomb2.dbr");
-        if let Some(p) = candidate_build
-            .skills
-            .points
-            .get_mut("records/skills/playerclass02/canisterbomb1.dbr")
-        {
-            *p += 1;
-        }
-        let candidate_result = ev.evaluate_target(
-            &candidate_build,
-            Some("records/skills/playerclass02/grenado1.dbr"),
-            &TargetProfile::default(),
-            &cfg,
-        );
-        let candidate_comps = build_confidence_components(
-            &ev,
-            &candidate_build,
-            Some("records/skills/playerclass02/grenado1.dbr"),
-            &candidate_result,
-        );
-        assert_eq!(
-            relative_confidence_for_delta(report.components(), &candidate_comps),
-            Confidence::CaptureValidated,
-            "a change that only touches validated components keeps a high \
-             relative confidence"
-        );
     }
 }

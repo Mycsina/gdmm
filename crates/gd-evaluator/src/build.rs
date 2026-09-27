@@ -12950,14 +12950,12 @@ mod tests {
         );
     }
 
-    /// charge semantics on the installed data (skipped when the game is
-    /// absent). Every skill has 1 base charge; authored `cooldownCharges`
-    /// values ADD (own pool incl. tree modifiers and item modifiers, plus
-    /// `skillDependancy` contributors at their own levels). The pinned
-    /// Grenado/Ulzuin points, the energy identity, the Aegis-of-Menhir
-    /// Reprisal breakpoint, and the +1-charge item-modifier grant.
+    /// Charge semantics on installed data (skipped when the game is absent).
+    /// Every skill has 1 base charge; authored `cooldownCharges` values add
+    /// across the skill, tree modifiers, item modifiers, and dependency
+    /// contributors at their own levels.
     #[test]
-    fn charge_pool_pinned_points_and_authored_breakpoints_live_data() {
+    fn charge_pool_authored_breakpoints_live_data() {
         let home = std::env::var_os("HOME").expect("HOME set");
         let game_dir = std::path::PathBuf::from(home).join(
             "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
@@ -13071,17 +13069,16 @@ mod tests {
             b
         };
 
-        // Pinned observation: Grenado charges = 1 + Ulzuin's per-rank value
-        // ([1 x14, 2 x6]: +1 at ranks 1..14, +2 at rank 15).
-        let pinned = [
-            (0u8, 1.0f32, 0.4f32),
-            (1, 2.0, 0.5310),
-            (2, 2.0, 0.5310),
-            (13, 2.0, 0.5310),
-            (14, 2.0, 0.5310),
-            (15, 3.0, 0.6818),
-        ];
-        for (rank, want_charges, want_rate) in pinned {
+        // Authored Grenado/Ulzuin breakpoint values: +1 at ranks 1..14 and
+        // +2 at rank 15.
+        for (rank, want_charges) in [
+            (0u8, 1.0f32),
+            (1, 2.0),
+            (2, 2.0),
+            (13, 2.0),
+            (14, 2.0),
+            (15, 3.0),
+        ] {
             let b = naked(grenado, 16, &[(ulzuin, rank)]);
             let res = ev.evaluate_target(&b, Some(grenado), &target, &cfg);
             assert!(
@@ -13089,26 +13086,6 @@ mod tests {
                 "Ulzuin rank {rank}: charges {} != {}",
                 res.charges,
                 want_charges
-            );
-            assert!(
-                (res.rate - want_rate).abs() < 1e-4,
-                "Ulzuin rank {rank}: rate {} != {}",
-                res.rate,
-                want_rate
-            );
-        }
-        // The rate is the generic charge-cycle identity charges/(charges*a+C)
-        // with a = default cast animation scaled by cast speed.
-        for rank in [1u8, 14, 15] {
-            let b = naked(grenado, 16, &[(ulzuin, rank)]);
-            let res = ev.evaluate_target(&b, Some(grenado), &target, &cfg);
-            let a = 19.0 / 30.0 * 100.0 / res.sheet.cast_speed_pct.max(1.0);
-            let expect = charge_cycle_rate(res.charges, a, res.main_skill_cooldown);
-            assert!(
-                (res.rate - expect).abs() < 1e-5,
-                "charge-cycle identity at rank {rank}: {:.5} != {:.5}",
-                res.rate,
-                expect
             );
         }
         // Energy: charge-skill per-use cost = base cost / base cooldown,

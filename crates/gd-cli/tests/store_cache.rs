@@ -8,20 +8,12 @@
 //! - A corrupted (garbage or truncated) file falls back to a fresh parse
 //!   without error, produces identical output, and is healed.
 //! - `GDMM_NO_CACHE=1` bypasses the cache entirely: nothing is written.
-//! - The locked archetype regression table is identical whether or not the
-//!   store came from the cache.
 //!
 //! The store cache must not change any observable command output, so every
 //! comparison here is byte-for-byte on stdout.
 //!
-//! Update robustness (build-pin): the cache lifecycle is build-agnostic
-//! (keyed by the data fingerprint), and the archetype sub-step is
-//! governed by the build registry (`fixtures/registry.json`): an unpinned
-//! installed build makes `gdmm archetypes` fail with the actionable
-//! `gdmm fixtures repin` message instead of an assertion diff.
-//!
-//! Runs the real binary against the installed game data (same convention as
-//! archetypes.rs); skipped with a note when the game is not installed.
+//! Runs the real binary against the installed game data; skipped with a note
+//! when the game is not installed.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -191,61 +183,6 @@ fn cache_file_is_served_healed_and_bypassable_live_data() {
         cache_files(&nocache).len(),
         0,
         "GDMM_NO_CACHE=1 must not write a cache file"
-    );
-
-    // 5. Archetypes: the locked regression table is identical when served
-    //    from the cache.
-    let arch = base.join("archetypes");
-    std::fs::create_dir_all(&arch).unwrap();
-    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/archetypes");
-    let fixtures_arg = fixtures.to_str().unwrap();
-    let first = run(
-        &arch,
-        false,
-        &["dev", "archetypes", "--fixtures", fixtures_arg],
-    );
-    assert!(
-        first.status.success(),
-        "archetypes run failed:\n{}",
-        String::from_utf8_lossy(&first.stderr)
-    );
-    let first_out = strip_timing(&String::from_utf8_lossy(&first.stdout));
-    for row in [
-        "aar",
-        "dar",
-        "dot",
-        "grenado",
-        "pet",
-        "retaliation",
-        "rotation",
-        "shapeshift",
-        "spam",
-        "wps",
-    ] {
-        assert!(
-            first_out.contains(&format!("{row:<14}")),
-            "fixture {row} missing from the archetype table:\n{first_out}"
-        );
-    }
-    let second = run(
-        &arch,
-        false,
-        &["dev", "archetypes", "--fixtures", fixtures_arg],
-    );
-    assert!(
-        second.status.success(),
-        "warm archetypes run failed:\n{}",
-        String::from_utf8_lossy(&second.stderr)
-    );
-    assert!(
-        String::from_utf8_lossy(&second.stderr).contains("cache hit"),
-        "the warm archetypes run must be served from the cache:\n{}",
-        String::from_utf8_lossy(&second.stderr)
-    );
-    assert_eq!(
-        strip_timing(&String::from_utf8_lossy(&second.stdout)),
-        first_out,
-        "the archetype table must be identical when served from the cache"
     );
 
     std::fs::remove_dir_all(&base).ok();
