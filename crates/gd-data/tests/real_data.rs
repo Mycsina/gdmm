@@ -24,6 +24,27 @@ fn game_dir() -> Option<PathBuf> {
         .then_some(p)
 }
 
+/// A full-profile run is the required live-data gate. Ordinary profiles keep
+/// running without the local CrossOver install, but `--profile full` must not
+/// report green when the real-data tests would all skip.
+#[test]
+fn full_profile_requires_grim_dawn_install_live_data() {
+    if std::env::var_os("NEXTEST_PROFILE").as_deref() != Some(std::ffi::OsStr::new("full")) {
+        return;
+    }
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let expected = home.join(
+        "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn/database/database.arz",
+    );
+    assert!(
+        game_dir().is_some(),
+        "the full live-data gate requires Grim Dawn at {}; install the CrossOver game data before running --profile full",
+        expected.display()
+    );
+}
+
 /// The build registry path: `<repo>/fixtures/registry.json`.
 fn registry_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

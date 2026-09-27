@@ -1,11 +1,11 @@
 # Nextest repository configuration.
 #
-# Requires cargo-nextest >= 0.9.80 (profile default-filter). Category
+# Requires cargo-nextest >= 0.9.89 (profile default-filter and NEXTEST_PROFILE). Category
 # selection uses -E filtersets (see TESTING.md for the per-category
 # commands); nextest test-groups ([test-groups]) are concurrency semaphores
 # only, not selection sets, so no groups are defined here.
 
-nextest-version = "0.9.80"
+nextest-version = "0.9.89"
 
 # The default ("fast") suite: every test except the heavy markers.
 # Markers are name suffixes on test functions (see TESTING.md):

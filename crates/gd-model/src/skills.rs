@@ -3138,7 +3138,7 @@ mod tests {
     /// old-inactive skills that classify into a legacy class are the
     /// documented new-button families the old type list missed.
     #[test]
-    fn real_data_mapping_table_preserves_the_deprecated_actives_contract() {
+    fn real_data_mapping_table_preserves_the_deprecated_actives_contract_live_data() {
         let home = std::env::var_os("HOME").expect("HOME set");
         let game_dir = std::path::PathBuf::from(home).join(
             "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
@@ -3204,7 +3204,7 @@ mod tests {
     /// must agree with the game's known button behavior for representative
     /// skills.
     #[test]
-    fn real_data_classifies_representative_skills() {
+    fn real_data_classifies_representative_skills_live_data() {
         let home = std::env::var_os("HOME").expect("HOME set");
         let game_dir = std::path::PathBuf::from(home).join(
             "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
