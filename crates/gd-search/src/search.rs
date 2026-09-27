@@ -17853,12 +17853,12 @@ mod tests {
     }
 
     /// Live-data smoke test: run the devotion layout search on the installed
-    /// game data (skipped unless GDMM_REAL_TEST=1 and the game is present).
+    /// game data (runs in the full profile or when GDMM_REAL_TEST=1).
     /// Verifies the add/remove/swap pass runs on real data, improves on the
     /// growing beam, and that its output passes the shared legality rules.
     #[test]
     fn real_data_layout_search_smoke_live_data() {
-        if std::env::var("GDMM_REAL_TEST").is_err() {
+        if !crate::real_data_tests_enabled() {
             return;
         }
         let home = std::env::var_os("HOME").expect("HOME set");
@@ -17946,11 +17946,11 @@ mod tests {
 
     /// Real-data check: NPC-only records are absent from the search slot
     /// pools, while loot-referenced enemy drops and the whole player item
-    /// namespace stay. Skipped unless GDMM_REAL_TEST=1 and the game is
-    /// present. The counts verify the installed-data classification.
+    /// namespace stay. Runs in the full profile or when GDMM_REAL_TEST=1.
+    /// The counts verify the installed-data classification.
     #[test]
     fn player_eligibility_pools_exclude_npc_only_records_live_data() {
-        if std::env::var("GDMM_REAL_TEST").is_err() {
+        if !crate::real_data_tests_enabled() {
             return;
         }
         let home = std::env::var_os("HOME").expect("HOME set");
@@ -18041,15 +18041,15 @@ mod tests {
     }
 
     /// Live-data integration test: run a short loot-pool-restricted search
-    /// and verify the best build's gear uses only owned base records.
-    /// Skipped unless GDMM_REAL_TEST=1 and the game is present. The pool is
+    /// and verify the best build's gear uses only owned base records. Runs in
+    /// the full profile or when GDMM_REAL_TEST=1. The pool is
     /// a deterministic ~1/7 sample of the installed item database (a strict
     /// subset, so the restriction has room to bite); the builds `run`
     /// returns are exactly what `search --save` serializes, so the gear
     /// assertion covers the saved-spec gear.
     #[test]
     fn item_pool_search_keeps_saved_gear_owned_live_data() {
-        if std::env::var("GDMM_REAL_TEST").is_err() {
+        if !crate::real_data_tests_enabled() {
             return;
         }
         let home = std::env::var_os("HOME").expect("HOME set");
@@ -21852,7 +21852,7 @@ mod tests {
     /// and stream, including a known-zero result when no swing executes.
     #[test]
     fn owner_build_granted_skills_are_reported_not_silently_zero_live_data() {
-        if std::env::var("GDMM_REAL_TEST").is_err() {
+        if !crate::real_data_tests_enabled() {
             return;
         }
         let home = std::env::var_os("HOME").expect("HOME set");

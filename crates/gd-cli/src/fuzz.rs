@@ -2090,7 +2090,7 @@ mod tests {
     /// (the fixed-seed corpus runs first, `GDMM_FUZZ_ITERS` extends it).
     /// Heavy invariants run scaled-down budgets (documented per line).
     #[test]
-    fn fuzz_invariants_game_data() {
+    fn fuzz_invariants_game_data_live_data() {
         let Some(model) = model() else {
             eprintln!("SKIP: Grim Dawn not found under CrossOver");
             return;

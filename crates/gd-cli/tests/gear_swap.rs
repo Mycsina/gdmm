@@ -29,7 +29,7 @@ fn bin() -> &'static str {
 }
 
 #[test]
-fn gear_swap_sweeps_the_owner_sorcerer_against_imported_inventory() {
+fn gear_swap_sweeps_the_owner_sorcerer_against_imported_inventory_live_data() {
     let Some(game_dir) = game_dir() else {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;

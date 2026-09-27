@@ -2355,7 +2355,7 @@ mod tests {
     /// Approximate, and the absolute confidence cannot masquerade as validated.
     #[test]
     fn owner_build_confidence_classification_live_data() {
-        if std::env::var("GDMM_REAL_TEST").is_err() {
+        if !crate::real_data_tests_enabled() {
             return;
         }
         let home = std::env::var_os("HOME").expect("HOME set");

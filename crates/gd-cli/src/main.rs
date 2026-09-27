@@ -12693,6 +12693,11 @@ mod tests {
 
     use super::*;
 
+    fn real_data_tests_enabled() -> bool {
+        std::env::var_os("GDMM_REAL_TEST").is_some()
+            || std::env::var_os("NEXTEST_PROFILE").as_deref() == Some(std::ffi::OsStr::new("full"))
+    }
+
     fn parse_cli<I, S>(args: I) -> Result<Cli, clap::error::Error>
     where
         I: IntoIterator<Item = S>,
@@ -16039,11 +16044,11 @@ mod tests {
     /// reference Sorcerer fixture (Crossfire/Salvo/Duelist attack-trigger stars)
     /// through `score_target`, and the OFF toggle must return the exact
     /// pre-credit number (the score cache keys on the flag, so the pair is
-    /// computed fresh both ways). Skipped unless GDMM_REAL_TEST=1 and the
-    /// game is present, mirroring the other real-data tests.
+    /// computed fresh both ways). Runs in the full profile or when explicitly
+    /// enabled with GDMM_REAL_TEST=1.
     #[test]
     fn score_path_proc_credit_fires_and_toggles_bit_for_bit_live_data() {
-        if std::env::var("GDMM_REAL_TEST").is_err() {
+        if !real_data_tests_enabled() {
             return;
         }
         let Some(dir) = std::env::var_os("HOME").map(|home| {
@@ -16118,9 +16123,8 @@ mod tests {
         })
     }
 
-    /// Real-data tests over the checked-in fixtures (skipped unless
-    /// GDMM_REAL_TEST=1 and the game is present), mirroring the smoke
-    /// test's gating: the acceptance fixture's devotion layout must have a
+    /// Real-data tests over the checked-in fixtures: the acceptance fixture's
+    /// devotion layout must have a
     /// prefix-legal construction sequence, and the A -> B respec fixture
     /// must emit a legal edit sequence hitting B exactly.
     mod real_devpath {
@@ -16168,7 +16172,7 @@ mod tests {
 
         #[test]
         fn acceptance_fixture_layout_has_a_prefix_legal_construction_live_data() {
-            if std::env::var("GDMM_REAL_TEST").is_err() {
+            if !real_data_tests_enabled() {
                 return;
             }
             let Some(dir) = game_dir() else {
@@ -16223,7 +16227,7 @@ mod tests {
 
         #[test]
         fn unreachable_fixture_layout_reports_blocking_affinity_live_data() {
-            if std::env::var("GDMM_REAL_TEST").is_err() {
+            if !real_data_tests_enabled() {
                 return;
             }
             let Some(dir) = game_dir() else {
@@ -16273,7 +16277,7 @@ mod tests {
 
         #[test]
         fn fixture_layout_b_respecs_from_layout_a_with_shared_stars_live_data() {
-            if std::env::var("GDMM_REAL_TEST").is_err() {
+            if !real_data_tests_enabled() {
                 return;
             }
             let Some(dir) = game_dir() else {

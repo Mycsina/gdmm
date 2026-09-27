@@ -69,7 +69,7 @@ fn run(game: &Path, args: &[&str]) -> (bool, String, String) {
 }
 
 #[test]
-fn capture_rolls_ingests_a_current_synthetic_observation() {
+fn capture_rolls_ingests_a_current_synthetic_observation_live_data() {
     let Some(game) = game_dir() else {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;
