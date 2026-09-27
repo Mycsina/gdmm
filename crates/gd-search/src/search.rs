@@ -13088,8 +13088,10 @@ mod tests {
         let mut ascended = stat_item("records/ascended/owned", Slot::Ring1, vec![(life, 100.0)]);
         ascended.jitter = 50.0;
         db.prefixes.extend([prefix, ascended]);
-        db.relic_bonus_tables
-            .insert("jewelry_prefix".into(), vec!["records/prefix/owned".into()]);
+        db.relic_bonus_tables.insert(
+            "records/items/lootaffixes/prefix/prefixtables/prefixb01_accessory_all.dbr".into(),
+            vec!["records/prefix/owned".into()],
+        );
         db.relic_bonus_tables
             .insert("asc-table".into(), vec!["records/ascended/owned".into()]);
         db.ascended_tables.insert(

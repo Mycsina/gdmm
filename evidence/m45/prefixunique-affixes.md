@@ -36,6 +36,17 @@ save identity is cross-referenced in
 `evidence/m38/live-import-blocker.md`; no original save or game file is part of
 this change.
 
+A follow-up polarity audit parsed the same four ARZ files by the hashes above,
+then applied the installed root-to-expansion override order before resolving
+each `LootRandomizerTable` edge. It found 394 source-shaped prefix table paths
+with 24,821 valid ordinary or prefixunique leaf edges (2,904 distinct leaves)
+and 460 source-shaped suffix table paths with 31,486 ordinary leaf edges
+(2,286 distinct leaves). No generic or otherwise non-polarized parent table
+reached any ordinary `/prefix/`, `/suffix/`, or `/prefixunique/`
+`LootRandomizer` leaf. All four ARZ parses reported zero parse errors. This
+confirms that table-path polarity preserves the supported installed-data
+candidate set while rejecting ambiguous synthetic or unknown parent paths.
+
 ## Interpretation
 
 The database path and table edge establish prefix polarity. Legality must

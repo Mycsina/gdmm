@@ -3656,10 +3656,15 @@ mod tests {
             db.affix_by_path.insert(a.path.clone(), (0, a.id));
         }
         db.relic_bonus_tables.insert(
-            "lootrandomizer_accessory_affixes".to_string(),
+            "records/items/lootaffixes/prefix/prefixtables/prefixb01_accessory_all.dbr".to_string(),
             vec![
                 "records/prefix/prefix_cheap.dbr".to_string(),
                 "records/prefix/prefix_high.dbr".to_string(),
+            ],
+        );
+        db.relic_bonus_tables.insert(
+            "records/items/lootaffixes/suffix/suffixtables/suffixb01_accessory_all.dbr".to_string(),
+            vec![
                 "records/suffix/suffix_cheap.dbr".to_string(),
                 "records/suffix/suffix_high.dbr".to_string(),
             ],
