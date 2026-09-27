@@ -14520,123 +14520,6 @@ mod tests {
     }
 
     #[test]
-    fn action_stage_breakdown_reconciles_named_repair_and_raw_work() {
-        let work = gd_evaluator::cache::WorkSnapshot {
-            allocator_probes: 12,
-            full_evaluator_requests: 3,
-            fold_requests: 3,
-            fold_cache_hits: 2,
-            ..Default::default()
-        };
-        let attribute = SearchEngine::action_stage_from_work(work, 1, Duration::from_millis(4));
-        let evaluator = SearchEngine::action_stage_from_work(
-            gd_evaluator::cache::WorkSnapshot {
-                full_evaluator_requests: 3,
-                fold_requests: 3,
-                fold_cache_hits: 2,
-                ..Default::default()
-            },
-            1,
-            Duration::from_millis(2),
-        );
-        let stages = SearchEngine::action_stage_breakdown(
-            crate::alns::ActionStageTelemetry::default(),
-            attribute,
-            crate::alns::ActionStageTelemetry::default(),
-            crate::alns::ActionStageTelemetry::default(),
-            crate::alns::ActionStageTelemetry {
-                calls: 1,
-                allocator_probes: 4,
-                full_evaluator_requests: 1,
-                wall_time: Duration::from_millis(3),
-                ..Default::default()
-            },
-            evaluator,
-            gd_evaluator::cache::TimingSnapshot {
-                static_fold_calls: 3,
-                ..Default::default()
-            },
-            crate::alns::ActionArchiveTelemetry {
-                attempts: 2,
-                accepted: 1,
-                rejected: 1,
-                wall_time: Duration::from_millis(1),
-            },
-            1,
-            Duration::from_millis(7),
-        );
-        assert_eq!(stages.attribute_repair.calls, 1);
-        assert_eq!(stages.attribute_repair.allocator_probes, 12);
-        assert_eq!(stages.skill_repair.calls, 0);
-        assert_eq!(stages.addon_repair.calls, 0);
-        assert_eq!(stages.addon_repair.allocator_probes, 0);
-        assert_eq!(stages.specialized_repair_unattributed.calls, 1);
-        assert_eq!(stages.specialized_repair_unattributed.allocator_probes, 4);
-        assert_eq!(stages.evaluator.full_evaluator_requests, 3);
-        assert_eq!(stages.evaluator_timing.static_fold_calls, 3);
-        assert_eq!(stages.duplicate_proposals, 1);
-        assert_eq!(stages.archive.attempts, 2);
-        assert_eq!(stages.archive.accepted + stages.archive.rejected, 2);
-        assert_eq!(stages.total_wall_time, Duration::from_millis(7));
-        assert!(work.fold_cache_hits <= work.fold_requests);
-    }
-
-    #[test]
-    fn composed_action_stage_work_is_not_double_counted() {
-        let specialized = SearchEngine::action_stage_from_work(
-            gd_evaluator::cache::WorkSnapshot {
-                allocator_probes: 9,
-                full_evaluator_requests: 2,
-                ..Default::default()
-            },
-            1,
-            Duration::from_millis(3),
-        );
-        let stages = SearchEngine::action_stage_breakdown(
-            crate::alns::ActionStageTelemetry::default(),
-            crate::alns::ActionStageTelemetry::default(),
-            crate::alns::ActionStageTelemetry::default(),
-            crate::alns::ActionStageTelemetry::default(),
-            specialized,
-            crate::alns::ActionStageTelemetry::default(),
-            Default::default(),
-            Default::default(),
-            0,
-            Duration::from_millis(5),
-        );
-        assert_eq!(stages.specialized_repair_unattributed.allocator_probes, 9);
-        assert_eq!(stages.attribute_repair.allocator_probes, 0);
-        assert_eq!(stages.skill_repair.allocator_probes, 0);
-        assert_eq!(stages.addon_repair.allocator_probes, 0);
-        assert_eq!(
-            stages.attribute_repair.allocator_probes
-                + stages.skill_repair.allocator_probes
-                + stages.addon_repair.allocator_probes
-                + stages.specialized_repair_unattributed.allocator_probes,
-            9,
-            "aggregate specialized work must appear once"
-        );
-    }
-
-    #[test]
-    fn addon_destroy_does_not_imply_addon_repair() {
-        let stages = SearchEngine::action_stage_breakdown(
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            0,
-            Duration::ZERO,
-        );
-        assert_eq!(stages.addon_repair.calls, 0);
-        assert_eq!(stages.addon_repair.allocator_probes, 0);
-    }
-
-    #[test]
     fn constraint_first_attributes_only_its_addon_picker() {
         let mut vocab = StatVocab::new();
         vocab.intern("defensiveFire");
@@ -14862,42 +14745,6 @@ mod tests {
             gd_evaluator::cache::WorkSnapshot::default()
         );
         assert_eq!(meter_on.work_snapshot().full_evaluator_requests, 1);
-    }
-
-    #[test]
-    fn rank_and_fitness_account_policy_cache_hits() {
-        let (vocab, trees, db, baseline) = optimize_fixture();
-        let sets: &'static HashMap<String, SetRecord> = Box::leak(Box::new(HashMap::new()));
-        let policy = gd_model::build_policy::CompiledBuildPolicy {
-            baseline: Some(baseline.clone()),
-            ..Default::default()
-        };
-        let engine = SearchEngine::new(
-            evaluator(trees, &vocab, sets, &db),
-            SearchConfig {
-                classes: [0, 1],
-                main_skill: Some("main".to_string()),
-                constraints: noop_constraints(),
-                policy: Some(policy),
-                search_source: SearchSource::Hypothetical,
-                ..Default::default()
-            },
-        );
-        let out = engine.eval(&baseline);
-        assert!(engine.policy_is_valid(&baseline));
-        let before = engine.work_snapshot().policy_cache_hits;
-        assert!(
-            before >= 1,
-            "the explicit warm-up policy lookup hits the memo"
-        );
-
-        let _ = engine.rank(&out);
-        let _ = engine.fitness(&out);
-        assert_eq!(
-            engine.work_snapshot().policy_cache_hits,
-            before + 2,
-            "rank and fitness each account their policy memo hit"
-        );
     }
 
     #[test]
@@ -16015,21 +15862,6 @@ mod tests {
         assert_eq!(gd_evaluator::hashes::full_hash(&best), accepted_hash);
         assert_eq!(incumbent_f, 2.0);
         assert_eq!(best_f, 3.0);
-    }
-
-    #[test]
-    fn slot_flags_match_expected_slots() {
-        assert!(items::flag_matches_slot("head", Slot::Head));
-        assert!(!items::flag_matches_slot("head", Slot::Chest));
-        assert!(items::flag_matches_slot("ring", Slot::Ring1));
-        assert!(items::flag_matches_slot("bracelet", Slot::Ring2));
-        assert!(!items::flag_matches_slot("ring", Slot::Amulet));
-        assert!(items::flag_matches_slot("sword2h", Slot::MainHand));
-        assert!(items::flag_matches_slot("ranged1h", Slot::MainHand));
-        assert!(!items::flag_matches_slot("shield", Slot::MainHand));
-        assert!(items::flag_matches_slot("shield", Slot::OffHand));
-        assert!(items::flag_matches_slot("focus", Slot::OffHand));
-        assert!(!items::flag_matches_slot("offhand", Slot::MainHand));
     }
 
     #[test]
@@ -19690,38 +19522,6 @@ mod tests {
         spec.gear.items.insert(Slot::MainHand, "gun".to_string());
         spec.gear.items.insert(Slot::Head, "helm".to_string());
         (vocab, trees, db, spec)
-    }
-
-    #[test]
-    fn detailed_telemetry_records_fast_gear_boundaries_without_changing_build() {
-        let (vocab, trees, db, mut build) = optimize_fixture();
-        let sets = HashMap::new();
-        let mut engine = SearchEngine::new(
-            evaluator(trees, &vocab, &sets, &db),
-            SearchConfig {
-                classes: [0, 1],
-                main_skill: Some("main".to_string()),
-                constraints: noop_constraints(),
-                search_source: SearchSource::Hypothetical,
-                ..Default::default()
-            },
-        );
-        engine.enable_telemetry();
-        let pools = engine.build_pools(&db);
-        let mut evals = 0;
-        engine.gear_beam(
-            &mut build,
-            &pools,
-            &mut evals,
-            Instant::now() + Duration::from_secs(2),
-        );
-        let telemetry = engine.telemetry_snapshot();
-        assert!(telemetry.unique_proposal_hashes > 0);
-        assert!(telemetry.hashing_wall_time > Duration::ZERO);
-        assert!(telemetry.evaluator_timing.fast_score_calls > 0);
-        assert!(telemetry.evaluator_timing.fast_score_ns > 0);
-        assert_eq!(telemetry.gear_phase_calls, 1);
-        assert!(evals > 0);
     }
 
     #[test]

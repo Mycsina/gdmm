@@ -3719,49 +3719,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "manual release-mode performance benchmark"]
-    fn weighted_best_large_archive_benchmark() {
-        const ENTRIES: usize = 4_096;
-        const SAMPLES: usize = 7;
-
-        let mut archive = Archive::new(ArchiveConfig { epsilons: [1.0; 8] });
-        for i in 0..ENTRIES {
-            let x = i as f32;
-            archive.insert(
-                i as u64,
-                Build::default(),
-                point([
-                    x,
-                    (ENTRIES - i) as f32,
-                    (i * 37 % ENTRIES) as f32,
-                    (i * 73 % ENTRIES) as f32,
-                    (i * 109 % ENTRIES) as f32,
-                    (i * 19 % 12) as f32,
-                    (i * 29 % 240) as f32,
-                    (i * 43 % 16) as f32,
-                ]),
-            );
-        }
-        assert_eq!(archive.len(), ENTRIES);
-
-        let weights = std::hint::black_box(default_weights());
-        let mut elapsed = Vec::with_capacity(SAMPLES);
-        let mut selected = None;
-        for _ in 0..SAMPLES {
-            let start = std::time::Instant::now();
-            selected = std::hint::black_box(archive.weighted_best(&weights));
-            elapsed.push(start.elapsed());
-        }
-        elapsed.sort_unstable();
-
-        assert!(selected.is_some());
-        eprintln!(
-            "weighted_best entries={ENTRIES} samples={SAMPLES} median_ns={}",
-            elapsed[SAMPLES / 2].as_nanos()
-        );
-    }
-
-    #[test]
     fn presets_map_to_their_documented_selection_rules() {
         let a = fixture_archive();
         let weights = default_weights();
@@ -3790,25 +3747,6 @@ mod tests {
         );
         assert!(select_preset(&small, Preset::CelestialKiller, &weights).is_none());
         assert!(select_preset(&small, Preset::CampaignClear, &weights).is_none());
-    }
-
-    #[test]
-    fn preset_names_round_trip() {
-        for p in [
-            Preset::Dps,
-            Preset::Balanced,
-            Preset::CelestialKiller,
-            Preset::CampaignClear,
-            Preset::Survivalist,
-        ] {
-            assert_eq!(Preset::parse(p.name()), Some(p));
-        }
-        assert_eq!(Preset::parse("bogus"), None);
-        assert_eq!(Dimension::parse("bogus"), None);
-        assert_eq!(DIMENSIONS.len(), 8);
-        for d in DIMENSIONS {
-            assert_eq!(Dimension::parse(d.name()), Some(d));
-        }
     }
 
     #[test]

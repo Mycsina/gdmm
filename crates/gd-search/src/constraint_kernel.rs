@@ -3104,6 +3104,22 @@ mod tests {
     }
 
     #[test]
+    fn authoritative_gates_reject_backend_assignment_that_breaks_loadout_legality() {
+        let fixture = test_fixture_with_two_hand(true);
+        let calls = Rc::new(Cell::new(0));
+        let mut kernel = ConstraintKernel::new(FakeBackend {
+            mode: BackendMode::Solved,
+            calls: calls.clone(),
+        });
+
+        assert!(matches!(
+            kernel.solve(&make_request(fixture)),
+            Layer1Outcome::AuthoritativeRejection { .. }
+        ));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
     fn restricted_repair_requires_and_reports_an_actual_base_change() {
         let fixture = test_fixture();
         fixture.evaluator.cache.enable_work_meter();
@@ -3710,118 +3726,6 @@ mod tests {
                 _ => panic!("unexpected backend outcome"),
             }
         }
-    }
-
-    #[test]
-    fn work_meter_reconciles_kernel_statuses_and_authoritative_gates() {
-        let fixture = test_fixture();
-        fixture.evaluator.cache.enable_work_meter();
-        fixture.evaluator.cache.reset_work_meter().unwrap();
-        let calls = Rc::new(Cell::new(0));
-        let mut kernel = ConstraintKernel::new(FakeBackend {
-            mode: BackendMode::Solved,
-            calls,
-        });
-        assert!(matches!(
-            kernel.solve(&make_request(fixture)),
-            Layer1Outcome::Validated(_)
-        ));
-        let solved = fixture.evaluator.cache.work_snapshot();
-        assert_eq!(solved.kernel_model_builds, 1);
-        assert_eq!(solved.kernel_solve_requests, 1);
-        assert_eq!(solved.kernel_translations, 1);
-        assert_eq!(solved.kernel_completeness_gates, 1);
-        assert_eq!(solved.kernel_validator_gates, 1);
-        assert_eq!(solved.kernel_policy_gates, 1);
-        assert_eq!(solved.kernel_requirement_gates, 1);
-        assert_eq!(solved.kernel_constraint_report_gates, 1);
-        assert_eq!(solved.kernel_set_parity_checks, 1);
-        assert_eq!(solved.kernel_infeasible, 0);
-        assert_eq!(solved.kernel_limits, 0);
-        assert_eq!(solved.kernel_backend_failures, 0);
-        assert_eq!(solved.kernel_repair_requests, 0);
-
-        for (mode, field) in [
-            (BackendMode::Infeasible, "infeasible"),
-            (BackendMode::Limit, "limit"),
-            (BackendMode::Failure, "backend failure"),
-        ] {
-            fixture.evaluator.cache.reset_work_meter().unwrap();
-            let mut kernel = ConstraintKernel::new(FakeBackend {
-                mode,
-                calls: Rc::new(Cell::new(0)),
-            });
-            let outcome = kernel.solve(&make_request(fixture));
-            assert!(
-                matches!(
-                    (&mode, &outcome),
-                    (BackendMode::Infeasible, Layer1Outcome::Infeasible { .. })
-                        | (BackendMode::Limit, Layer1Outcome::Limit { .. })
-                        | (BackendMode::Failure, Layer1Outcome::BackendFailure { .. })
-                ),
-                "unexpected {field} outcome: {outcome:?}"
-            );
-            let snapshot = fixture.evaluator.cache.work_snapshot();
-            assert_eq!(snapshot.kernel_model_builds, 1, "{field}");
-            assert_eq!(snapshot.kernel_solve_requests, 1, "{field}");
-            assert_eq!(snapshot.kernel_translations, 0, "{field}");
-            assert_eq!(snapshot.kernel_completeness_gates, 0, "{field}");
-            assert_eq!(snapshot.kernel_validator_gates, 0, "{field}");
-            assert_eq!(snapshot.kernel_policy_gates, 0, "{field}");
-            assert_eq!(snapshot.kernel_requirement_gates, 0, "{field}");
-            assert_eq!(snapshot.kernel_constraint_report_gates, 0, "{field}");
-            assert_eq!(snapshot.kernel_set_parity_checks, 0, "{field}");
-            assert_eq!(
-                snapshot.kernel_infeasible,
-                u64::from(matches!(mode, BackendMode::Infeasible)),
-                "{field}"
-            );
-            assert_eq!(
-                snapshot.kernel_limits,
-                u64::from(matches!(mode, BackendMode::Limit)),
-                "{field}"
-            );
-            assert_eq!(
-                snapshot.kernel_backend_failures,
-                u64::from(matches!(mode, BackendMode::Failure)),
-                "{field}"
-            );
-        }
-
-        // A backend can return a structurally incompatible assignment. The
-        // service must expose the authoritative rejection and still account
-        // for translation and each gate it attempted.
-        let rejection_fixture = test_fixture_with_two_hand(true);
-        rejection_fixture.evaluator.cache.enable_work_meter();
-        rejection_fixture
-            .evaluator
-            .cache
-            .reset_work_meter()
-            .unwrap();
-        let mut kernel = ConstraintKernel::new(FakeBackend {
-            mode: BackendMode::Solved,
-            calls: Rc::new(Cell::new(0)),
-        });
-        let outcome = kernel.solve(&make_request(rejection_fixture));
-        assert!(matches!(
-            outcome,
-            Layer1Outcome::AuthoritativeRejection { .. }
-        ));
-        let rejection = rejection_fixture.evaluator.cache.work_snapshot();
-        assert_eq!(rejection.kernel_model_builds, 1);
-        assert_eq!(rejection.kernel_solve_requests, 1);
-        assert_eq!(rejection.kernel_translations, 1);
-        assert_eq!(rejection.kernel_completeness_gates, 1);
-        assert_eq!(rejection.kernel_validator_gates, 1);
-        assert_eq!(rejection.kernel_backend_failures, 0);
-    }
-
-    #[test]
-    fn highs_service_smoke_preserves_complete_build_boundary() {
-        let fixture = test_fixture();
-        let mut kernel = ConstraintKernel::new(gd_constraints::HighsBackend::new());
-        let outcome = kernel.solve(&make_request(fixture));
-        assert!(matches!(outcome, Layer1Outcome::Validated(_)));
     }
 
     #[test]

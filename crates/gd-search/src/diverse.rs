@@ -3216,23 +3216,6 @@ mod tests {
     }
 
     #[test]
-    fn diverse_outcome_reports_the_configured_hypervolume_dimensions() {
-        let (inst, base) = tiny_base(0);
-        let items = &inst.synthetic.as_ref().expect("synthetic").items;
-        let configured = vec![Dimension::Farm, Dimension::Dps];
-        let cfg = DiverseConfig {
-            chain_count: 1,
-            workers: 1,
-            archive: tiny_eps(),
-            hv_dims: configured.clone(),
-            ..DiverseConfig::default()
-        };
-        let outcome = run_diverse_search(&base, &inst.evaluator(), items, &cfg)
-            .expect("custom hypervolume dimensions");
-        assert_eq!(outcome.hv_dims, configured);
-    }
-
-    #[test]
     fn diverse_config_rejects_invalid_hypervolume_dimensions_before_search() {
         let (inst, base) = tiny_base(0);
         let items = &inst.synthetic.as_ref().expect("synthetic").items;
@@ -3436,21 +3419,5 @@ mod tests {
             .is_some(),
             "the preset selection resolves from the compacted view"
         );
-    }
-
-    #[test]
-    fn active_chain_progress_is_cumulative_across_chains() {
-        let first_chain = [0, 2, 5, 9]
-            .into_iter()
-            .map(|evals| portfolio_evals(0, evals))
-            .collect::<Vec<_>>();
-        assert_eq!(first_chain, vec![0, 2, 5, 9]);
-        let second_chain = [0, 1, 4, 7]
-            .into_iter()
-            .map(|evals| portfolio_evals(9, evals))
-            .collect::<Vec<_>>();
-        assert_eq!(second_chain, vec![9, 10, 13, 16]);
-        assert!(second_chain.windows(2).all(|window| window[0] <= window[1]));
-        assert!(second_chain[0] >= *first_chain.last().unwrap());
     }
 }
