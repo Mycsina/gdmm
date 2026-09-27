@@ -213,13 +213,17 @@ The follow-up is indexed at `tasks/M46-BASE-ITEM-LEVEL-LEGALITY.md`; its
 implementation and focused evidence are recorded at
 `evidence/m46/base-item-level-legality.md`.
 
-M44 implements the native manual Build editor, including blank/imported drafts,
-manual allocations and equipment layers, and independent search locks. Status is
-`IMPLEMENTED / LIVE-ACCEPTANCE-PENDING`; wide- and narrow-window visual
-interaction acceptance remains open. M45 repaired exact-current-save prefix
-import, and M46 added base-item level checks to centralized legality; neither
-closes M44's remaining GUI acceptance. See `tasks/M44-MANUAL-BUILD-EDITOR.md`
-and `evidence/m44/manual-build-editor.md`.
+M44's manual Build editor is integrated locally, and its engineering checks and
+code review passed. Status remains `IMPLEMENTED / LIVE-ACCEPTANCE-PENDING`:
+live acceptance failed on the original full-width equipment layout, then that
+layout was superseded by the paper-doll revision. The redesigned editor has not
+been visually accepted: Sky timed out despite the app being launched and listed
+while the desktop was open. Acceptance at 1225x768, 960x768, and 960x640 remains
+open; no claim of accepted visual quality is made. The old-layout failure and
+redesigned-layout timeout are recorded separately in
+`evidence/m44/live-acceptance-2026-09-27.md`. M45 repaired exact-current-save
+prefix import, and M46 added base-item level checks to centralized legality;
+neither closes M44's remaining GUI acceptance.
 
 The integrated player-facing implementation is on `main` through `2f0fb9b`,
 `2d48011`, and `b2f6269`, with implementation follow-ups `4dc2c9b`, `70e50d2`,
@@ -371,10 +375,13 @@ recorded in `tasks/M33-ASCENDED-SURVIVAL-SEMANTICS.md`,
   prefixunique import and legality were accepted separately in M45; exact-owned
   inventory remains open. See `evidence/m38/gui-redesign.md`,
   `evidence/m42/gui-acceptance.md`, and `evidence/m45/prefixunique-affixes.md`.
-- M44 manual Build editor is `IMPLEMENTED / LIVE-ACCEPTANCE-PENDING`; wide- and
-  narrow-window visual interaction acceptance remains open. M45 exact-save
-  import and M46 centralized base-item level legality are follow-ups, not live
-  editor acceptance. See `evidence/m44/manual-build-editor.md`.
+- M44 manual Build editor is `IMPLEMENTED / LIVE-ACCEPTANCE-PENDING`. The
+  original full-width layout failed live review and was superseded by the
+  paper-doll revision; that revision remains visually untested because Sky
+  timed out with the app running and the desktop open. M45 exact-save import and
+  M46 centralized base-item level legality are follow-ups, not live editor
+  acceptance. See `evidence/m44/manual-build-editor.md` and
+  `evidence/m44/live-acceptance-2026-09-27.md`.
 - Bloody Pox finalization-path correctness remains queued after M38.
 - Keep live-sheet and improve-topology evidence separate from both.
 

@@ -46,13 +46,15 @@ The M46 follow-up to the manual editor closes a base-item level-requirement gap 
 central legality. Scope and proof obligations are indexed in
 `tasks/M46-BASE-ITEM-LEVEL-LEGALITY.md`.
 
-M44 implements the native manual Build editor, including blank/imported drafts,
-manual allocations and equipment layers, and independent search locks. Status is
-`IMPLEMENTED / LIVE-ACCEPTANCE-PENDING`; wide- and narrow-window visual
-interaction acceptance remains open. M45 repaired exact-current-save prefix
-import, and M46 added base-item level checks to centralized legality; neither
-closes M44's remaining GUI acceptance. See `tasks/M44-MANUAL-BUILD-EDITOR.md`
-and `evidence/m44/manual-build-editor.md`.
+M44's native manual Build editor is integrated locally; engineering checks and
+code review passed. Status remains `IMPLEMENTED / LIVE-ACCEPTANCE-PENDING`.
+Live acceptance failed on the original full-width equipment layout, which was
+then superseded by the paper-doll revision. The redesigned layout remains
+visually untested because Sky timed out despite the app being launched and
+listed while the desktop was open. Acceptance at 1225x768, 960x768, and 960x640
+is still required; no visual-quality acceptance is claimed. See
+`evidence/m44/live-acceptance-2026-09-27.md`. M45 exact-save import and M46
+centralized base-item level legality do not close this GUI acceptance.
 
 ## Confidence admission
 
@@ -181,7 +183,8 @@ semantic regression. The current Arcane Missile path is
    settings restart. Exact 960x640, transitions among distinct alternatives,
    and other item-layer live hovers remain open. Exact-owned inventory remains
    separate; M45 accepted exact-current-save import/legality.
-2. Run M44 manual-editor visual interaction acceptance at wide and narrow sizes
+2. Complete M44 manual-editor visual acceptance at 1225x768, 960x768, and
+   960x640, manually or after Sky control recovers
    (`tasks/M44-MANUAL-BUILD-EDITOR.md`).
 3. Implement narrow Bloody Pox finalization-path correctness after M38.
 4. Obtain the exact three-state live-sheet capture for sheet reconciliation.
