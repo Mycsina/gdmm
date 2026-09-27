@@ -169,8 +169,8 @@ semantic regression. The current Arcane Missile path is
    settings restart. Exact 960x640, transitions among distinct alternatives,
    and other item-layer live hovers remain open. Exact-current-save and
    exact-owned acceptance remain separate.
-2. Scope a `MODEL`/`LEGALITY` follow-up for `prefixunique` and Waist Woven Cord
-   affix applicability before changing import semantics.
+2. Investigate `prefixunique` import classification as a separate follow-up;
+   the supported Waist Armor + Jewelry family correction is complete in M43.
 3. Implement narrow Bloody Pox finalization-path correctness after M38.
 4. Obtain the exact three-state live-sheet capture for sheet reconciliation.
 5. Revisit global improve topology only with genuine A/B inputs and a realistic,

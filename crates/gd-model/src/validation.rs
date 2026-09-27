@@ -1899,6 +1899,35 @@ mod tests {
     }
 
     #[test]
+    fn jewelry_table_affix_is_legal_on_waist() {
+        let trees = base_trees();
+        let mut db = base_db();
+        let waist_path = "records/items/gearaccessories/waist/a02_waist001.dbr";
+        let prefix_path = "records/items/lootaffixes/prefix/b_ar019_je.dbr";
+        let mut waist = gear_item(waist_path, Slot::Waist, false);
+        waist.type_name = "ArmorProtective_Waist".to_string();
+        waist.id = db.items.len() as u32;
+        db.by_path.insert(waist_path.to_string(), waist.id);
+        db.items.push(waist);
+        db.prefixes
+            .push(gear_item(prefix_path, Slot::Amulet, false));
+        db.relic_bonus_tables.insert(
+            "records/items/lootaffixes/prefix/prefixtables/prefixb01_accessory_all.dbr".to_string(),
+            vec![prefix_path.to_string()],
+        );
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+        let mut build = clean_build();
+        build.gear.items.insert(Slot::Waist, waist_path.to_string());
+        build
+            .gear
+            .prefix
+            .insert(Slot::Waist, prefix_path.to_string());
+
+        assert!(val.is_valid(&build), "{:?}", val.validate(&build));
+    }
+
+    #[test]
     fn addon_on_empty_slot_is_flagged() {
         let trees = base_trees();
         let db = base_db();

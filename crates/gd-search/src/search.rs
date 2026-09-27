@@ -17416,8 +17416,8 @@ mod tests {
     }
 
     /// A db where affix reachability is fully table-driven: weapon tables feed
-    /// the main hand only, armor tables the protective slots, accessory
-    /// tables the jewelry slots.
+    /// the main hand only, armor tables protective slots, and accessory tables
+    /// jewelry and Waist slots.
     fn affix_fixture_db(vocab: &mut StatVocab) -> ItemDb {
         let flat = vocab.intern("offensivePhysicalMin");
         let mk = |path: &str, dmg: f32| {
@@ -17428,6 +17428,7 @@ mod tests {
         let mut db = db_with(
             vec![
                 gear_item("head", Slot::Head, false),
+                gear_item("waist", Slot::Waist, false),
                 gear_item("amulet", Slot::Amulet, false),
                 gear_item("sword", Slot::MainHand, false),
             ],
@@ -17436,12 +17437,12 @@ mod tests {
         db.prefixes = vec![
             mk("records/items/lootaffixes/prefix/wpn_pref.dbr", 1_000.0),
             mk("records/items/lootaffixes/prefix/arm_pref.dbr", 200.0),
-            mk("records/items/lootaffixes/prefix/acc_pref.dbr", 50.0),
+            mk("records/items/lootaffixes/prefix/acc_pref.dbr", 300.0),
         ];
         db.suffixes = vec![
             mk("records/items/lootaffixes/suffix/wpn_suff.dbr", 1_000.0),
             mk("records/items/lootaffixes/suffix/arm_suff.dbr", 200.0),
-            mk("records/items/lootaffixes/suffix/acc_suff.dbr", 50.0),
+            mk("records/items/lootaffixes/suffix/acc_suff.dbr", 300.0),
         ];
         db.relic_bonus_tables.insert(
             "records/items/lootaffixes/prefix/prefixtables/prefixb01_weapon_all1h.dbr".to_string(),
@@ -17505,6 +17506,7 @@ mod tests {
             ..Default::default()
         };
         build.gear.items.insert(Slot::Head, "head".to_string());
+        build.gear.items.insert(Slot::Waist, "waist".to_string());
         build.gear.items.insert(Slot::Amulet, "amulet".to_string());
         build.gear.items.insert(Slot::MainHand, "sword".to_string());
         let mut evals = 0u64;
@@ -17524,6 +17526,16 @@ mod tests {
             build.gear.suffix.get(&Slot::Head).map(String::as_str),
             Some("records/items/lootaffixes/suffix/arm_suff.dbr"),
             "head rolls the armor suffix"
+        );
+        assert_eq!(
+            build.gear.prefix.get(&Slot::Waist).map(String::as_str),
+            Some("records/items/lootaffixes/prefix/acc_pref.dbr"),
+            "waist includes the Jewelry prefix pool"
+        );
+        assert_eq!(
+            build.gear.suffix.get(&Slot::Waist).map(String::as_str),
+            Some("records/items/lootaffixes/suffix/acc_suff.dbr"),
+            "waist includes the Jewelry suffix pool"
         );
         assert_eq!(
             build.gear.prefix.get(&Slot::Amulet).map(String::as_str),

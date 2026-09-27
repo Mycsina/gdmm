@@ -140,8 +140,8 @@ pub fn is_slot_flag(name: &str) -> bool {
 /// community use). Each family maps to the equipment slots that roll from its
 /// tables:
 ///
-/// * `Armor` — the seven protective slots.
-/// * `Jewelry` — amulet, medal, and both rings (accessory tables; armor and
+/// * `Armor` — the protective slots; Waist also accepts `Jewelry` tables.
+/// * `Jewelry` — amulet, medal, rings, and Waist (accessory tables; armor and
 ///   jewelry leaves are deliberately mixed inside them, e.g. the acceptance
 ///   fixture's `b_ar040_ar_f` suffix rolls on an amulet).
 /// * `JewelryRing` — ring-only tables (`accessory_ring`).
@@ -251,13 +251,12 @@ pub fn table_affix_families(table_name: &str) -> Vec<AffixFamily> {
 /// real weapon type. Relics take no prefix/suffix and return an empty list.
 pub fn affix_families_for_item(item: &Item) -> Vec<AffixFamily> {
     match item.slot {
-        Slot::Head
-        | Slot::Shoulders
-        | Slot::Chest
-        | Slot::Hands
-        | Slot::Legs
-        | Slot::Waist
-        | Slot::Feet => vec![AffixFamily::Armor],
+        Slot::Head | Slot::Shoulders | Slot::Chest | Slot::Hands | Slot::Legs | Slot::Feet => {
+            vec![AffixFamily::Armor]
+        }
+        // Installed data and multiple unmodded saved belts show ordinary
+        // accessory-table affixes on Waist. Ring-only tables stay excluded.
+        Slot::Waist => vec![AffixFamily::Armor, AffixFamily::Jewelry],
         Slot::Amulet | Slot::Medal => vec![AffixFamily::Jewelry],
         Slot::Ring1 | Slot::Ring2 => vec![AffixFamily::Jewelry, AffixFamily::JewelryRing],
         Slot::MainHand => {
@@ -3552,6 +3551,16 @@ mod tests {
     fn affix_families_for_item_map_slots_and_weapon_types() {
         let head = gear_item("head", "ArmorProtective_Head", Slot::Head, false);
         assert_eq!(affix_families_for_item(&head), vec![AffixFamily::Armor]);
+        let waist = gear_item(
+            "records/items/gearaccessories/waist/a02_waist001.dbr",
+            "ArmorProtective_Waist",
+            Slot::Waist,
+            false,
+        );
+        assert_eq!(
+            affix_families_for_item(&waist),
+            vec![AffixFamily::Armor, AffixFamily::Jewelry]
+        );
         let amulet = gear_item("amulet", "ArmorJewelry_Amulet", Slot::Amulet, false);
         assert_eq!(affix_families_for_item(&amulet), vec![AffixFamily::Jewelry]);
         let ring = gear_item("ring", "ArmorJewelry_Ring", Slot::Ring1, false);
@@ -3645,6 +3654,96 @@ mod tests {
         // Relics take no affixes.
         let relic = gear_item("relic", "ItemArtifact", Slot::Relic, false);
         assert!(!affix_reachable(&db, armor_suffix, false, &relic));
+    }
+
+    #[test]
+    fn waist_accepts_armor_and_jewelry_but_not_ring_shield_or_weapon_tables() {
+        let woven_prefix = "records/items/lootaffixes/prefix/b_ar019_je.dbr";
+        let second_belt_suffix = "records/items/lootaffixes/suffix/a040b_off_dmg%pierce_03_je.dbr";
+        let shared_affix = "records/items/lootaffixes/prefix/b_ar027_ar.dbr";
+        let armor_only = "records/items/lootaffixes/prefix/armor_only.dbr";
+        let ring_only = "records/items/lootaffixes/prefix/ring_only.dbr";
+        let shield_only = "records/items/lootaffixes/suffix/shield_only.dbr";
+        let weapon_only = "records/items/lootaffixes/suffix/weapon_only.dbr";
+        let store = store_with(vec![
+            record(
+                "records/items/lootaffixes/prefix/prefixtables/prefixb01_accessory_all.dbr",
+                "LootRandomizerTable",
+                vec![
+                    string_field("randomizerName1", woven_prefix),
+                    string_field("randomizerName2", shared_affix),
+                ],
+            ),
+            record(
+                "records/items/lootaffixes/suffix/suffixtables/suffixa01_off_%damage_je.dbr",
+                "LootRandomizerTable",
+                vec![string_field("randomizerName1", second_belt_suffix)],
+            ),
+            record(
+                "records/items/lootaffixes/prefix/prefixtables/prefixa01_armor_all.dbr",
+                "LootRandomizerTable",
+                vec![
+                    string_field("randomizerName1", armor_only),
+                    string_field("randomizerName2", shared_affix),
+                ],
+            ),
+            record(
+                "records/items/lootaffixes/prefix/prefixtables/prefixb01_ring_all.dbr",
+                "LootRandomizerTable",
+                vec![string_field("randomizerName1", ring_only)],
+            ),
+            record(
+                "records/items/lootaffixes/suffix/suffixtables/suffixa01_weapon_shield.dbr",
+                "LootRandomizerTable",
+                vec![string_field("randomizerName1", shield_only)],
+            ),
+            record(
+                "records/items/lootaffixes/suffix/suffixtables/suffixb01_weapon_all1h.dbr",
+                "LootRandomizerTable",
+                vec![string_field("randomizerName1", weapon_only)],
+            ),
+            record(woven_prefix, "LootRandomizer", vec![]),
+            record(second_belt_suffix, "LootRandomizer", vec![]),
+            record(shared_affix, "LootRandomizer", vec![]),
+            record(armor_only, "LootRandomizer", vec![]),
+            record(ring_only, "LootRandomizer", vec![]),
+            record(shield_only, "LootRandomizer", vec![]),
+            record(weapon_only, "LootRandomizer", vec![]),
+        ]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let db = build_item_db(&store, &mut vocab);
+        let woven = gear_item(
+            "records/items/gearaccessories/waist/a02_waist001.dbr",
+            "ArmorProtective_Waist",
+            Slot::Waist,
+            false,
+        );
+        let second_belt = gear_item(
+            "records/items/gearaccessories/waist/a05_waist001.dbr",
+            "ArmorProtective_Waist",
+            Slot::Waist,
+            false,
+        );
+
+        assert!(affix_reachable(&db, armor_only, true, &woven));
+        assert!(affix_reachable(&db, woven_prefix, true, &woven));
+        assert!(affix_reachable(
+            &db,
+            second_belt_suffix,
+            false,
+            &second_belt
+        ));
+        assert!(affix_reachable(&db, shared_affix, true, &woven));
+        assert!(!affix_reachable(&db, ring_only, true, &woven));
+        assert!(!affix_reachable(&db, shield_only, false, &woven));
+        assert!(!affix_reachable(&db, weapon_only, false, &woven));
+        assert!(!affix_reachable(&db, woven_prefix, false, &woven));
+        assert!(!affix_reachable(
+            &db,
+            second_belt_suffix,
+            true,
+            &second_belt
+        ));
     }
 
     #[test]

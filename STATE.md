@@ -200,12 +200,11 @@ counts. Icon mapping and runtime implementation evidence are recorded in
 
 The current live save has a separately verified import blocker: the item loader
 does not classify `prefixunique` records, and removing those rows in memory
-exposes inapplicable Waist Woven Cord prefix/suffix affixes. The read-only
-identity and code-path report is `evidence/m38/live-import-blocker.md`. This is
-`WAITING_FOR_EVIDENCE` for a separate `MODEL`/`LEGALITY` task; it is not an M38
-semantic edit or GUI workaround. M38 can complete live interaction acceptance
-with a known-supported save, while acceptance against this exact save waits for
-that follow-on task.
+previously exposed inapplicable Waist Woven Cord prefix/suffix affixes. M43
+addresses the ordinary Waist rule by allowing Armor + Jewelry table families;
+see `tasks/M43-WAIST-AFFIX-FAMILIES.md` and
+`evidence/m43/waist-affix-families.md`. The prefixunique import blocker remains
+separate, so exact-save import acceptance still waits for that follow-up.
 
 The integrated player-facing implementation is on `main` through `2f0fb9b`,
 `2d48011`, and `b2f6269`, with implementation follow-ups `4dc2c9b`, `70e50d2`,
