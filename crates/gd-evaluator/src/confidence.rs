@@ -978,6 +978,17 @@ fn build_confidence_components_prepared(
     // an explicit component so a pet-dependent delta cannot hide behind
     // unclassified assumptions. Relevance is headline when the pets carry
     // more DPS than the character's own stream.
+    for skill in active_unmodeled_pet_spawns(ev, build) {
+        components.push(ComponentConfidence::new(
+            skill.path.clone(),
+            "pet summon damage",
+            Relevance::Headline,
+            Confidence::Unsupported,
+            "Damage from this allocated summon is omitted from DPS. Only Pet-class \
+             attack chains are currently modeled.",
+        ));
+    }
+
     let pet_dps_sum: f32 = result.pets.iter().map(|p| p.dps).sum();
     if !result.pets.is_empty() {
         let relevance = if pet_dps_sum > result.dps {
@@ -1501,6 +1512,25 @@ pub fn relative_components_for_delta(
     remaining
 }
 
+fn active_unmodeled_pet_spawns<'a>(
+    ev: &'a crate::build::Evaluator,
+    build: &gd_model::build_spec::Build,
+) -> Vec<&'a gd_model::skills::Skill> {
+    ev.trees
+        .iter()
+        .flat_map(|tree| &tree.skills)
+        .filter(|skill| {
+            let is_spawn = skill.type_name == "Skill_SpawnPet"
+                || skill.type_name == "Skill_TargetedSpawnPet"
+                || (skill.type_name.starts_with("Skill_Attack")
+                    && skill.type_name.ends_with("SpawnPet"));
+            is_spawn
+                && skill.pet_spawn.is_none()
+                && build.skills.points.get(&skill.path).copied().unwrap_or(0) > 0
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1585,7 +1615,7 @@ mod tests {
     }
 
     #[test]
-    fn combo_charge_traversal_flags_allocated_button_only() {
+    fn confidence_traversal_flags_combo_and_unmodeled_summon() {
         let mut vocab = gd_model::vocab::StatVocab::new();
         let combo_level = vocab.intern("skillComboChargeLevel");
         let weapon_damage = vocab.intern("weaponDamagePct");
@@ -1623,6 +1653,8 @@ mod tests {
         let active_path = "records/synthetic/active.dbr";
         let ordinary_path = "records/synthetic/ordinary.dbr";
         let unallocated_path = "records/synthetic/unallocated.dbr";
+        let thermite_path = "records/skills/thermite/thermitemines1.dbr";
+        let pet_control_path = "records/synthetic/pet_control.dbr";
         let active = skill(
             active_path,
             "Skill_WeaponPool_BasicAttack",
@@ -1641,12 +1673,29 @@ mod tests {
             vec![(combo_level, 2.0)],
             vec![],
         );
+        let targeted_spawn = skill(thermite_path, "Skill_TargetedSpawnPet", vec![], vec![]);
+        let mut pet_class_spawn = skill(pet_control_path, "Skill_TargetedSpawnPet", vec![], vec![]);
+        pet_class_spawn.pet_spawn = Some(gd_model::skills::PetSpawn {
+            attack: Box::new(ordinary.clone()),
+            innate: None,
+            attack_speed_tag: None,
+            pet_type: "Pet".to_string(),
+            modifier_nodes: vec![],
+            ttl_seconds: Some(18.0),
+            base_oa: None,
+        });
         let trees = vec![
             gd_model::skills::ClassTree {
                 id: 1,
                 name: "synthetic one".to_string(),
                 mastery: active.clone(),
-                skills: vec![active, ordinary, unallocated],
+                skills: vec![
+                    active,
+                    ordinary,
+                    unallocated,
+                    targeted_spawn,
+                    pet_class_spawn,
+                ],
             },
             gd_model::skills::ClassTree {
                 id: 2,
@@ -1699,6 +1748,7 @@ mod tests {
         build.skills.points.insert(active_path.to_string(), 2);
         build.skills.points.insert(ordinary_path.to_string(), 1);
         build.skills.points.insert(unallocated_path.to_string(), 0);
+        build.skills.points.insert(thermite_path.to_string(), 1);
 
         let prepared = ev.prepare_gear_bonuses(&build);
         let sources = active_combo_charge_sources_prepared(&prepared, &ev, Some(active_path));
@@ -1714,6 +1764,30 @@ mod tests {
             &gd_model::charsheet::CharConfig::default(),
         );
         let components = build_confidence_components(&ev, &build, Some(active_path), &result);
+        let pet_summon: Vec<_> = components
+            .iter()
+            .filter(|component| component.mechanic == "pet summon damage")
+            .collect();
+        assert_eq!(pet_summon.len(), 1);
+        assert_eq!(pet_summon[0].record, thermite_path);
+        assert_eq!(pet_summon[0].relevance, Relevance::Headline);
+        assert_eq!(pet_summon[0].confidence, Confidence::Unsupported);
+        assert_eq!(
+            ConfidenceReport::new(components.clone()).absolute(),
+            Confidence::Unsupported
+        );
+
+        let mut pet_class_only = build.clone();
+        pet_class_only
+            .skills
+            .points
+            .insert(thermite_path.to_string(), 0);
+        pet_class_only
+            .skills
+            .points
+            .insert(pet_control_path.to_string(), 1);
+        assert!(active_unmodeled_pet_spawns(&ev, &pet_class_only).is_empty());
+
         let combo: Vec<_> = components
             .iter()
             .filter(|component| component.mechanic == "combo-charge stacks")
