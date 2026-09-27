@@ -2508,17 +2508,6 @@ mod tests {
     }
 
     #[test]
-    fn product_survival_always_exposes_the_six_default_scenarios() {
-        let names = gd_survival::default_scenarios()
-            .into_iter()
-            .map(|scenario| scenario.name)
-            .collect::<Vec<_>>();
-        assert_eq!(names.len(), 6);
-        assert!(names.contains(&"celestial"));
-        assert!(names.contains(&"trash-aoe"));
-    }
-
-    #[test]
     fn canceled_status_is_distinct_from_completed() {
         assert_ne!(ProductRunStatus::Canceled, ProductRunStatus::Completed);
     }

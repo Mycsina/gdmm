@@ -10192,27 +10192,16 @@ mod tests {
     }
 
     #[test]
-    fn charge_cycle_rate_reproduces_the_game_identity() {
-        // The reference Grenado: 3 charges, a = 0.357 s (the default cast
-        // animation scaled by cast speed), displayed recharge 1.2 s. The
-        // game's sheet reads 160,642 = 121,646.5 x 3/(3 x 0.357 + 1.2).
-        let rate = charge_cycle_rate(3.0, 0.357, 1.2);
-        assert!((rate - 3.0 / (3.0 * 0.357 + 1.2)).abs() < 1e-6);
-        // The game's anchor: 160,642 = 121,646.5 x 3/(3 x 0.357 + 1.2).
-        // The 0.357 is the capture-derived a; the exact game value implies
-        // a = 0.35725 (a cast-speed exactness residual), so tolerate the
-        // sub-0.1% spread.
-        assert!((121_646.5 * rate - 160_642.0).abs() < 100.0);
-        // The DISPLAYED recharge is the cycle input: the effective 1.152 s
-        // rounds to the same displayed 1.2 s (the game shows 1.2 and its
-        // sheet math reproduces from the displayed value).
-        assert!(
-            (charge_cycle_rate(3.0, 0.357, 1.152) - charge_cycle_rate(3.0, 0.357, 1.2)).abs()
-                < 1e-6
-        );
-        // A single charge degenerates to the cooldown-only rate when the
-        // cast gate vanishes: 1/(1 x 0 + 1.2).
-        assert!((charge_cycle_rate(1.0, 0.0, 1.2) - 1.0 / 1.2).abs() < 1e-6);
+    fn charge_cycle_rate_uses_charge_count_and_displayed_cooldown() {
+        // Independent arithmetic: 3 / (3 * 0.357 + round_tenth(1.152))
+        // = 3 / 2.271 = 1.321004... . This rejects omitting the charge
+        // multiplier from cast time (which would produce about 1.93/s).
+        let rate = charge_cycle_rate(3.0, 0.357, 1.152);
+        assert!((rate - 1.321_004).abs() < 1e-5);
+
+        // With one charge and no cast gate, only the displayed cooldown sets
+        // the cycle: 1 / round_tenth(1.152) = 1 / 1.2.
+        assert!((charge_cycle_rate(1.0, 0.0, 1.152) - 0.833_333_3).abs() < 1e-6);
     }
 
     #[test]
@@ -12116,16 +12105,12 @@ mod tests {
     }
 
     #[test]
-    fn pet_innate_attack_computes_the_captured_summon_16_dps() {
-        // 2026-08-12 capture (fixtures/captures/sorcerer-lvl100/
-        // pet-briarthorn-16.json): the in-game Thorned Claws at summon level
-        // 16 read from the innate attack petskill_thornedhorror_innate1.dbr
-        // (176-223 physical, 123 bleed/s over 3 s, 445 retaliation; the
-        // tooltip's 310-392/591 add Crucible+ascendant-difficulty modifiers
-        // the model does not model, and the retal column matches the innate
-        // base exactly). With the +180% innate growth and the Cultist ring's
-        // +32% pet bonus the pet deals 199.5*3.12 physical per hit at 1.5
-        // APS plus 123*3.12 bleed/s: 622.44*1.5 + 383.76 = 1317.42 DPS.
+    fn pet_innate_attack_and_bonus_match_hand_computed_damage() {
+        // Synthetic fixture arithmetic: mean physical hit is
+        // ((176 + 223) / 2) * (1 + 1.80 + 0.32) = 622.44; bleed is
+        // 123 * 3.12 = 383.76/s; DPS is 622.44 * 1.5 + 383.76 = 1317.42.
+        // These hand-derived values reject a path that omits innate growth
+        // from the pet-side bonus multiplier.
         let mut vocab = StatVocab::new();
         let phys_min = vocab.intern("offensivePhysicalMin");
         let phys_max = vocab.intern("offensivePhysicalMax");

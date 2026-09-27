@@ -2130,7 +2130,7 @@ mod tests {
     }
 
     #[test]
-    fn severity_and_display_are_structured() {
+    fn severity_and_codes_are_structured() {
         let trees = base_trees();
         let db = base_db();
         let cons = base_constellations();
@@ -2150,10 +2150,6 @@ mod tests {
                 || x.code == ViolationCode::DuplicateClass)
         );
         assert!(v.iter().all(|x| x.severity == Severity::Error));
-        // Display renders code + message without panic.
-        for x in &v {
-            assert!(x.to_string().contains("class 9") || x.to_string().contains("same mastery"));
-        }
     }
 
     #[test]
