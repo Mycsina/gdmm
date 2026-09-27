@@ -14,7 +14,7 @@ use gd_model::build_policy::{
     parse_only_selectors,
 };
 use gd_model::build_spec::Build;
-use gd_model::items::SLOTS;
+use gd_model::items::{Item, SLOTS};
 use gd_model::rolls::RollMode;
 use gd_survival::{SurvivalConfig, default_scenarios};
 
@@ -30,6 +30,16 @@ const PARTS: [MutablePart; 7] = [
     MutablePart::Components,
     MutablePart::Augments,
     MutablePart::RelicBonus,
+];
+
+const EDIT_LAYERS: [ItemLayer; 7] = [
+    ItemLayer::Base,
+    ItemLayer::Prefix,
+    ItemLayer::Suffix,
+    ItemLayer::Ascended,
+    ItemLayer::Component,
+    ItemLayer::Augment,
+    ItemLayer::RelicBonus,
 ];
 
 const GLOBAL_PARTS: [MutablePart; 10] = [
@@ -70,6 +80,7 @@ enum RunState {
 enum Page {
     #[default]
     Configuration,
+    Build,
     Search,
     Results,
 }
@@ -252,6 +263,16 @@ struct ImportedCharacter {
     save_path: String,
     main_skills: Vec<MainSkillChoice>,
     decoded_icons: BTreeMap<String, Result<DecodedIcon, String>>,
+}
+
+#[derive(Debug, Clone)]
+struct BuildDraft {
+    build: Build,
+    picker: Option<(gd_model::items::Slot, ItemLayer)>,
+    item_filter: String,
+    preview_item: Option<String>,
+    devotion_filter: String,
+    confirm_nominal_rolls: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -447,6 +468,8 @@ struct Gui {
     selected_main_skill: Option<String>,
     character_name: String,
     build: Option<Build>,
+    draft: Option<BuildDraft>,
+    manual_build: bool,
     imported_save_fingerprint: String,
     source_metadata: Option<serde_json::Value>,
     import_identity: Option<CharacterImportIdentity>,
@@ -544,6 +567,8 @@ impl Gui {
             selected_main_skill: None,
             character_name: String::new(),
             build: None,
+            draft: None,
+            manual_build: false,
             imported_save_fingerprint: String::new(),
             source_metadata: None,
             import_identity: None,
@@ -647,13 +672,56 @@ impl Gui {
         if let Some(reason) = &self.import_stale_reason {
             return Some(reason.clone());
         }
-        if self.build.is_none() || self.import_identity.is_none() {
-            return Some("Import a character in Configuration first.".into());
+        if self.build.is_none() {
+            return Some(
+                "Import a character or create a blank build in Configuration first.".into(),
+            );
         }
-        if self.import_identity.as_ref() != Some(&self.current_import_identity()) {
+        if self
+            .draft
+            .as_ref()
+            .is_some_and(|draft| self.build.as_ref() != Some(&draft.build))
+        {
+            return Some("Apply or discard the edited build draft before searching.".into());
+        }
+        if !self.manual_build
+            && (self.import_identity.is_none()
+                || self.import_identity.as_ref() != Some(&self.current_import_identity()))
+        {
             return Some("The character, save, chosen skill, or game-data path changed. Review the save in Configuration and import it again.".into());
         }
+        let build = self.build.as_ref()?;
+        if let Some(errors) = self.build_validation_errors(build)
+            && !errors.is_empty()
+        {
+            return Some(format!(
+                "Fix {} build validation issue(s) in Build first.",
+                errors.len()
+            ));
+        }
+        if build.main_skill.as_deref() != Some(self.main_skill.trim()) {
+            return Some("Choose a valid main attack in Build first.".into());
+        }
         None
+    }
+
+    fn build_validation_errors(&self, build: &Build) -> Option<Vec<String>> {
+        let model = self.app.as_ref()?.model();
+        let rules = gd_model::devotions::DevotionRules::new(
+            &model.devotions.constellations,
+            &model.devotions.affinity,
+            &model.devotions.names,
+        );
+        let validator =
+            gd_model::validation::BuildValidator::new(&model.trees, &model.items, rules);
+        Some(
+            validator
+                .validate(build)
+                .into_iter()
+                .filter(|violation| violation.severity == gd_model::validation::Severity::Error)
+                .map(|violation| violation.message)
+                .collect(),
+        )
     }
 
     fn current_freshness_key(&self) -> Option<FreshnessCheckKey> {
@@ -671,6 +739,12 @@ impl Gui {
     }
 
     fn request_freshness_check(&mut self, action: FreshnessAction) {
+        if self.manual_build && self.import_identity.is_none() {
+            if action == FreshnessAction::StartSearch {
+                self.start_after_freshness();
+            }
+            return;
+        }
         let Some(key) = self.current_freshness_key() else {
             self.refresh_import_staleness();
             if action == FreshnessAction::StartSearch {
@@ -1335,6 +1409,8 @@ impl Gui {
 
     fn invalidate_context(&mut self) {
         self.build = None;
+        self.draft = None;
+        self.manual_build = false;
         self.character_name.clear();
         self.main_skill.clear();
         self.inspection = None;
@@ -1467,14 +1543,118 @@ impl Gui {
         self.character_name = inspected.character_name;
         self.main_skill = path;
         self.source_metadata = Some(inspected.source_metadata);
-        self.build = Some(inspected.build);
+        self.build = Some(inspected.build.clone());
+        self.draft = Some(BuildDraft {
+            build: inspected.build,
+            picker: None,
+            item_filter: String::new(),
+            preview_item: None,
+            devotion_filter: String::new(),
+            confirm_nominal_rolls: false,
+        });
+        self.manual_build = false;
         self.imported_save_fingerprint = inspected.save_fingerprint;
         self.import_identity = Some(self.current_import_identity());
         self.import_stale_reason = None;
         self.state = RunState::Ready;
         self.error = None;
         self.status = format!("{} is ready to improve.", self.character_name);
-        self.page = Page::Search;
+        self.page = Page::Build;
+    }
+
+    fn start_blank_build(&mut self) {
+        if self.loaded_game_dir.as_deref() != Some(self.game_dir.trim()) {
+            self.set_error("Load the current game-data path before starting a build.".into());
+            return;
+        }
+        let Some(model) = self.app.as_ref().map(Application::model) else {
+            self.set_error("Load Grim Dawn game data before starting a build.".into());
+            return;
+        };
+        if model.trees.len() < 2 {
+            self.set_error("The loaded game data does not contain two mastery trees.".into());
+            return;
+        }
+        let mut build = Build {
+            level: 100,
+            classes: [model.trees[0].id, model.trees[1].id],
+            ..Build::default()
+        };
+        build.gear = Default::default();
+        self.invalidate_context();
+        self.manual_build = true;
+        self.owned_sources = false;
+        self.imported_rolls = false;
+        self.character_name = "Blank build".into();
+        self.draft = Some(BuildDraft {
+            build,
+            picker: None,
+            item_filter: String::new(),
+            preview_item: None,
+            devotion_filter: String::new(),
+            confirm_nominal_rolls: false,
+        });
+        self.scope = ScopeMatrix::preset(ScopePreset::Everything);
+        self.locked_slots.clear();
+        self.sync_selector_from_scope();
+        self.page = Page::Build;
+        self.status =
+            "Blank build created. Choose masteries, allocate skills, then apply it.".into();
+        self.error = None;
+    }
+
+    fn apply_build_draft(&mut self) {
+        let Some(mut draft) = self.draft.take() else {
+            return;
+        };
+        let Some(errors) = self.build_validation_errors(&draft.build) else {
+            self.draft = Some(draft);
+            self.set_error("Load Grim Dawn game data before applying this build.".into());
+            return;
+        };
+        if !errors.is_empty() {
+            self.draft = Some(draft);
+            self.error = Some(format!(
+                "Fix the build errors before applying: {}",
+                errors.join("; ")
+            ));
+            return;
+        }
+        let gear_changed = self
+            .build
+            .as_ref()
+            .is_some_and(|baseline| baseline.gear != draft.build.gear);
+        let used_imported_rolls = self.imported_rolls;
+        if gear_changed && used_imported_rolls && !draft.confirm_nominal_rolls {
+            self.draft = Some(draft);
+            self.error = Some(
+                "Confirm the roll change before applying edited equipment. Edited equipment cannot keep exact imported rolls.".into(),
+            );
+            return;
+        }
+        if gear_changed {
+            draft.build.rolls.clear();
+            self.owned_sources = false;
+            self.imported_rolls = false;
+        }
+        self.main_skill = draft.build.main_skill.clone().unwrap_or_default();
+        self.selected_main_skill = draft.build.main_skill.clone();
+        self.build = Some(draft.build.clone());
+        self.manual_build = true;
+        self.clear_result_context();
+        if self.import_identity.is_some() {
+            self.import_identity = Some(self.current_import_identity());
+        }
+        self.draft = Some(draft);
+        self.error = None;
+        self.status = if gear_changed && used_imported_rolls {
+            "Build applied. Equipment changes use hypothetical nominal rolls; exact owned search is off.".into()
+        } else if gear_changed {
+            "Build applied. Previous item roll seeds were cleared because equipment changed.".into()
+        } else {
+            "Build applied as the new search baseline.".into()
+        };
+        self.state = RunState::Ready;
     }
 
     fn poll_background(&mut self) {
@@ -1545,7 +1725,12 @@ impl Gui {
         }
         let build = self.build.clone().context("import a player save first")?;
         if build.main_skill.is_none() || self.main_skill.trim().is_empty() {
-            bail!("choose a skill from the imported character first");
+            bail!("choose a main attack skill in Build first");
+        }
+        if let Some(errors) = self.build_validation_errors(&build)
+            && !errors.is_empty()
+        {
+            bail!("build is invalid: {}", errors.join("; "));
         }
         let budget = parse_u64(&self.budget, "evaluation budget")?;
         let timeout = parse_u64(&self.timeout, "timeout")?;
@@ -2036,6 +2221,9 @@ impl Gui {
             ui.heading("gdmm");
             ui.add_space(16.0);
             ui.selectable_value(&mut self.page, Page::Configuration, "Configuration");
+            ui.add_enabled_ui(self.app.is_some(), |ui| {
+                ui.selectable_value(&mut self.page, Page::Build, "Build");
+            });
             let search = ui.add_enabled(
                 search_reason.is_none(),
                 egui::SelectableLabel::new(self.page == Page::Search, "Search"),
@@ -2262,6 +2450,16 @@ impl Gui {
                         },
                     );
                 });
+                if ui
+                    .add_enabled(
+                        self.app.is_some()
+                            && self.loaded_game_dir.as_deref() == Some(self.game_dir.trim()),
+                        egui::Button::new("Start blank build"),
+                    )
+                    .clicked()
+                {
+                    self.start_blank_build();
+                }
             });
             ui.add_space(8.0);
             egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -2352,6 +2550,595 @@ impl Gui {
         self.sync_selector_from_scope();
     }
 
+    fn draw_build_editor(&mut self, ui: &mut egui::Ui, wide: bool) {
+        let Some(model) = self.app.as_ref().map(Application::model_handle) else {
+            ui.heading("Build");
+            ui.label("Load Grim Dawn data in Configuration first.");
+            return;
+        };
+        ui.heading("Build editor");
+        ui.label("Edit a draft, then apply it as the baseline used by Search.");
+        if self.draft.is_none()
+            && let Some(build) = self.build.clone()
+        {
+            self.draft = Some(BuildDraft {
+                build,
+                picker: None,
+                item_filter: String::new(),
+                preview_item: None,
+                devotion_filter: String::new(),
+                confirm_nominal_rolls: false,
+            });
+        }
+        let Some(mut draft) = self.draft.take() else {
+            ui.label("Start a blank build or import a character in Configuration.");
+            return;
+        };
+        if self.operation.is_some() {
+            ui.label("Build editing is paused until the current search finishes.");
+            self.draft = Some(draft);
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Character level");
+            ui.add(egui::DragValue::new(&mut draft.build.level).range(1..=100));
+            ui.label(format!(
+                "{} skill/mastery points · {} attribute points",
+                gd_model::charsheet::skill_points_total(draft.build.level),
+                gd_model::charsheet::attribute_points_total(draft.build.level)
+            ));
+        });
+        ui.horizontal_wrapped(|ui| {
+            let original_classes = draft.build.classes;
+            for class_slot in 0..2 {
+                let other = draft.build.classes[1 - class_slot];
+                ui.label(format!("Mastery {}", class_slot + 1));
+                egui::ComboBox::from_id_salt(("mastery", class_slot))
+                    .selected_text(
+                        model
+                            .trees
+                            .iter()
+                            .find(|tree| tree.id == draft.build.classes[class_slot])
+                            .map(|tree| tree.name.as_str())
+                            .unwrap_or("Choose mastery"),
+                    )
+                    .show_ui(ui, |ui| {
+                        for tree in &model.trees {
+                            ui.add_enabled_ui(tree.id != other, |ui| {
+                                ui.selectable_value(
+                                    &mut draft.build.classes[class_slot],
+                                    tree.id,
+                                    &tree.name,
+                                );
+                            });
+                        }
+                    });
+            }
+            if draft.build.classes != original_classes {
+                let selectable = model
+                    .trees
+                    .iter()
+                    .filter(|tree| draft.build.classes.contains(&tree.id))
+                    .flat_map(|tree| tree.skills.iter().map(|skill| skill.path.as_str()))
+                    .collect::<std::collections::HashSet<_>>();
+                draft
+                    .build
+                    .skills
+                    .points
+                    .retain(|path, _| selectable.contains(path.as_str()));
+                if draft
+                    .build
+                    .main_skill
+                    .as_deref()
+                    .is_some_and(|path| !selectable.contains(path))
+                {
+                    draft.build.main_skill = None;
+                }
+            }
+        });
+        if draft.build.classes[0] == draft.build.classes[1] {
+            ui.colored_label(egui::Color32::LIGHT_RED, "Choose two different masteries.");
+        } else {
+            for class_slot in 0..2 {
+                let Some(tree) = model
+                    .trees
+                    .iter()
+                    .find(|tree| tree.id == draft.build.classes[class_slot])
+                else {
+                    continue;
+                };
+                egui::CollapsingHeader::new(format!("{} skills", tree.name))
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Mastery points");
+                            ui.add(
+                                egui::DragValue::new(&mut draft.build.mastery[class_slot])
+                                    .range(0..=50),
+                            );
+                        });
+                        egui::Grid::new(("skill_points", tree.id))
+                            .striped(true)
+                            .show(ui, |ui| {
+                                for skill in &tree.skills {
+                                    let mut points = draft
+                                        .build
+                                        .skills
+                                        .points
+                                        .get(&skill.path)
+                                        .copied()
+                                        .unwrap_or_default();
+                                    ui.label(&skill.name);
+                                    ui.add(
+                                        egui::DragValue::new(&mut points)
+                                            .range(0..=skill.max_level),
+                                    );
+                                    ui.label(format!(
+                                        "{}/{} · requires {} mastery",
+                                        points, skill.max_level, skill.mastery_req
+                                    ));
+                                    if points == 0 {
+                                        draft.build.skills.points.remove(&skill.path);
+                                    } else {
+                                        draft
+                                            .build
+                                            .skills
+                                            .points
+                                            .insert(skill.path.clone(), points);
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    });
+            }
+        }
+        let choices = allocated_main_skills(&draft.build, &model.trees, &model.store);
+        let chosen_name = draft
+            .build
+            .main_skill
+            .as_deref()
+            .and_then(|path| choices.iter().find(|choice| choice.path == path))
+            .map(|choice| choice.name.as_str())
+            .unwrap_or("Choose an invested attack skill");
+        ui.label("Main attack used to score damage");
+        egui::ComboBox::from_id_salt("build_main_skill")
+            .selected_text(chosen_name)
+            .show_ui(ui, |ui| {
+                for choice in &choices {
+                    ui.selectable_value(
+                        &mut draft.build.main_skill,
+                        Some(choice.path.clone()),
+                        format!(
+                            "{} · {} · {}/{}",
+                            choice.name, choice.mastery, choice.hard_rank, choice.hard_max
+                        ),
+                    );
+                }
+            });
+        if choices.is_empty() {
+            ui.small("Invest in a verified damaging attack and meet its mastery requirement to select it.");
+        }
+
+        egui::CollapsingHeader::new("Attributes and devotions")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.strong("Attributes");
+                let names = ["Physique", "Cunning", "Spirit"];
+                let budget = gd_model::charsheet::attribute_points_total(draft.build.level);
+                let spent = draft.build.attributes.iter().map(|value| u32::from(*value)).sum::<u32>();
+                ui.label(format!("{spent}/{budget} points allocated"));
+                ui.horizontal_wrapped(|ui| {
+                    for (index, name) in names.iter().enumerate() {
+                        ui.label(*name);
+                        ui.add(egui::DragValue::new(&mut draft.build.attributes[index]).range(0..=budget));
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.strong("Devotion stars");
+                    let devotion_points = if draft.build.devotions.points_spent > 0 {
+                        draft.build.devotions.points_spent
+                    } else {
+                        draft.build.devotions.stars.len() as u32
+                    };
+                    ui.label(format!("{devotion_points}/{} points", gd_model::devotions::DEVOTION_POINT_BUDGET));
+                    ui.text_edit_singleline(&mut draft.devotion_filter);
+                });
+                if !draft.build.devotions.constellations.is_empty() {
+                    ui.small("This build uses complete constellations. Select them below, or switch to exact stars.");
+                    if ui.button("Switch to exact stars").clicked() {
+                        draft.build.devotions.stars = draft
+                            .build
+                            .devotions
+                            .constellations
+                            .iter()
+                            .filter_map(|path| model.devotions.constellations.get(path))
+                            .flatten()
+                            .cloned()
+                            .collect();
+                        draft.build.devotions.constellations.clear();
+                        draft.build.devotions.points_spent = 0;
+                    }
+                } else {
+                    ui.small("Exact star selection uses the shared devotion affinity and point-budget validator.");
+                    egui::ScrollArea::vertical()
+                        .id_salt("devotion_editor")
+                        .max_height(240.0)
+                        .show(ui, |ui| {
+                            let query = draft.devotion_filter.trim().to_ascii_lowercase();
+                            let mut constellations = model.devotions.names.iter().collect::<Vec<_>>();
+                            constellations.sort_by(|left, right| left.1.cmp(right.1));
+                            for (path, name) in constellations {
+                                if !query.is_empty()
+                                    && !name.to_ascii_lowercase().contains(&query)
+                                    && !path.to_ascii_lowercase().contains(&query)
+                                {
+                                    continue;
+                                }
+                                let Some(stars) = model.devotions.constellations.get(path) else {
+                                    continue;
+                                };
+                                ui.collapsing(name, |ui| {
+                                    for star in stars {
+                                        let mut selected = draft.build.devotions.stars.contains(star);
+                                        let label = devotion_star_name(&model.store, star);
+                                        if ui.checkbox(&mut selected, label).changed() {
+                                            if selected {
+                                                draft.build.devotions.stars.push(star.clone());
+                                            } else {
+                                                draft.build.devotions.stars.retain(|path| path != star);
+                                            }
+                                            draft.build.devotions.points_spent = 0;
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                }
+            });
+
+        self.draw_scope(ui);
+        self.draw_manual_equipment(ui, &mut draft, &model, wide);
+        self.draw_item_picker(ui.ctx(), &mut draft, &model);
+
+        let errors = self
+            .build_validation_errors(&draft.build)
+            .unwrap_or_default();
+        if !errors.is_empty() {
+            ui.colored_label(egui::Color32::LIGHT_RED, "Build needs attention:");
+            for error in errors.iter().take(8) {
+                ui.small(format!("• {error}"));
+            }
+            if errors.len() > 8 {
+                ui.small(format!("and {} more", errors.len() - 8));
+            }
+        }
+        let gear_changed = self
+            .build
+            .as_ref()
+            .is_some_and(|baseline| baseline.gear != draft.build.gear);
+        if gear_changed && self.imported_rolls {
+            ui.checkbox(
+                &mut draft.confirm_nominal_rolls,
+                "I understand edited equipment switches this build to hypothetical nominal rolls and clears its imported roll seeds.",
+            );
+        }
+        let valid_main_skill = draft.build.main_skill.as_deref().is_some_and(|path| {
+            choices
+                .iter()
+                .any(|choice| choice.path == path && choice.unavailable_reason.is_none())
+        });
+        let can_apply = errors.is_empty() && valid_main_skill;
+        if errors.is_empty() && !valid_main_skill {
+            ui.small("Choose an invested, verified attack before applying this build.");
+        }
+        let mut apply = false;
+        let mut discard = false;
+        let mut open_search = false;
+        ui.horizontal(|ui| {
+            apply = ui
+                .add_enabled(can_apply, egui::Button::new("Apply as search baseline"))
+                .clicked();
+            discard = ui.button("Discard draft").clicked();
+            if self.build.is_some() {
+                open_search = ui.button("Open Search").clicked();
+            }
+        });
+        if apply {
+            self.draft = Some(draft);
+            self.apply_build_draft();
+        } else if discard {
+            self.draft = self.build.clone().map(|build| BuildDraft {
+                build,
+                picker: None,
+                item_filter: String::new(),
+                preview_item: None,
+                devotion_filter: String::new(),
+                confirm_nominal_rolls: false,
+            });
+            self.error = None;
+            self.status = "Draft changes discarded.".into();
+        } else {
+            self.draft = Some(draft);
+            if open_search {
+                self.page = Page::Search;
+            }
+        }
+        if let Some(error) = &self.error {
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        } else if !self.status.is_empty() {
+            ui.small(&self.status);
+        }
+    }
+
+    fn draw_manual_equipment(
+        &mut self,
+        ui: &mut egui::Ui,
+        draft: &mut BuildDraft,
+        model: &gd_app::LoadedModel,
+        wide: bool,
+    ) {
+        ui.heading("Equipment");
+        ui.small("Edit item layers here. Each layer lock controls whether Search may replace that baseline value.");
+        let columns = if wide { 2 } else { 1 };
+        egui::Grid::new("manual_equipment_grid")
+            .num_columns(columns)
+            .show(ui, |ui| {
+                for (slot_index, slot) in SLOTS.iter().copied().enumerate() {
+                    ui.group(|ui| {
+                        ui.set_min_width((ui.available_width() - 24.0).max(220.0));
+                        let mut slot_locked = self
+                            .locked_slots
+                            .iter()
+                            .any(|name| name == slot.name());
+                        ui.horizontal(|ui| {
+                            ui.strong(pretty_slot(slot.name()));
+                            let lock_name = whole_slot_lock_accessible_name(slot.name());
+                            let response = ui.checkbox(&mut slot_locked, "Lock slot");
+                            response.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::WidgetType::Checkbox,
+                                    ui.is_enabled(),
+                                    slot_locked,
+                                    &lock_name,
+                                )
+                            });
+                            if response.changed() {
+                                if slot_locked {
+                                    self.locked_slots.push(slot.name().to_string());
+                                } else {
+                                    self.locked_slots
+                                        .retain(|name| name != slot.name());
+                                }
+                            }
+                        });
+                        for (part_index, layer) in EDIT_LAYERS.iter().copied().enumerate() {
+                            if layer == ItemLayer::RelicBonus
+                                && slot != gd_model::items::Slot::Relic
+                            {
+                                continue;
+                            }
+                            let value =
+                                build_layer_path(&draft.build, slot, layer).map(str::to_string);
+                            let applicable =
+                                layer_picker_available(model, &draft.build, slot, layer);
+                            ui.horizontal(|ui| {
+                                ui.label(layer.label());
+                                let name = value
+                                    .as_deref()
+                                    .map(|path| item_value_name(model, path))
+                                    .unwrap_or_else(|| {
+                                        if applicable {
+                                            "Empty".into()
+                                        } else {
+                                            "Not available".into()
+                                        }
+                                    });
+                                let button = ui.add_enabled(applicable, egui::Button::new(name));
+                                if button.clicked() {
+                                    draft.picker = Some((slot, layer));
+                                    draft.item_filter.clear();
+                                    draft.preview_item =
+                                        build_layer_path(&draft.build, slot, layer)
+                                            .map(str::to_string);
+                                }
+                                if let Some(path) = &value {
+                                    button.on_hover_text(item_preview(model, path, layer));
+                                }
+                                let cell = &mut self.scope.cells[slot_index][part_index];
+                                let response = ui
+                                    .add_enabled_ui(!slot_locked, |ui| {
+                                        ui.checkbox(cell, "May change in Search")
+                                    })
+                                    .inner
+                                    .on_hover_text(if slot_locked {
+                                        "The whole-slot lock keeps every layer unchanged."
+                                    } else {
+                                        "Allow Search to replace this layer from the committed baseline."
+                                    });
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::selected(
+                                        egui::WidgetType::Checkbox,
+                                        ui.is_enabled(),
+                                        *cell,
+                                        matrix_cell_accessible_name(
+                                            layer_selector_part(layer),
+                                            slot.name(),
+                                        ),
+                                    )
+                                });
+                            });
+                        }
+                    });
+                    if slot_index % columns == columns - 1 {
+                        ui.end_row();
+                    }
+                }
+                if !SLOTS.len().is_multiple_of(columns) {
+                    ui.end_row();
+                }
+            });
+        if self.scope.canonical().unwrap_or_default() != self.selector_text.trim() {
+            self.sync_selector_from_scope();
+        }
+    }
+
+    fn draw_item_picker(
+        &mut self,
+        ctx: &egui::Context,
+        draft: &mut BuildDraft,
+        model: &gd_app::LoadedModel,
+    ) {
+        let Some((slot, layer)) = draft.picker else {
+            return;
+        };
+        let choices = item_picker_choices(model, &draft.build, slot, layer);
+        let mut open = true;
+        let mut selected: Option<Option<String>> = None;
+        egui::Window::new(format!("Choose {} · {}", layer.label(), pretty_slot(slot.name())))
+            .id(egui::Id::new("manual_item_picker"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size(egui::vec2(680.0, 520.0))
+            .show(ctx, |ui| {
+                ui.label("Search by item name, stat, or record path");
+                ui.text_edit_singleline(&mut draft.item_filter);
+                let query = draft.item_filter.trim().to_ascii_lowercase();
+                let filtered = choices
+                    .iter()
+                    .copied()
+                    .filter(|item| {
+                        query.is_empty()
+                            || item.name.to_ascii_lowercase().contains(&query)
+                            || item.path.to_ascii_lowercase().contains(&query)
+                            || item.stats.iter().any(|(index, _)| model.vocab.name(*index).to_ascii_lowercase().contains(&query))
+                    })
+                    .take(100)
+                    .collect::<Vec<_>>();
+                ui.label(format!("{} matching items", filtered.len()));
+                egui::ScrollArea::vertical().max_height(350.0).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("Empty").clicked() {
+                            selected = Some(None);
+                        }
+                        ui.small("No item in this layer");
+                    });
+                    for item in &filtered {
+                        let required_level = item.reqs[0];
+                        let available_at_level = item_available_at_build_level(item, &draft.build);
+                        ui.horizontal(|ui| {
+                            self.draw_item_icon(ui, model, item, 32.0);
+                            let response = ui.add_enabled(
+                                available_at_level,
+                                egui::SelectableLabel::new(
+                                    draft.preview_item.as_deref() == Some(item.path.as_str()),
+                                    item_display_name(item, &item.path).0,
+                                ),
+                            );
+                            if response.clicked() {
+                                draft.preview_item = Some(item.path.clone());
+                            }
+                            let level = if required_level > 0 {
+                                format!("requires level {required_level}")
+                            } else {
+                                "no level requirement".into()
+                            };
+                            let level_response = ui.small(format!("{} · {level} · {:?}", pretty_slot(item.slot.name()), item.classification));
+                            if !available_at_level {
+                                level_response.on_hover_text(format!(
+                                    "This item requires level {required_level}; the current build is level {}.",
+                                    draft.build.level
+                                ));
+                            }
+                        });
+                    }
+                    if filtered.is_empty() {
+                        ui.label("No legal item choices match this search.");
+                    }
+                });
+                ui.separator();
+                ui.small("Item stats are record values; final build values can vary with level, attachments, and rolls.");
+                if let Some(item) = draft.preview_item.as_deref()
+                    .and_then(|path| choices.iter().copied().find(|item| item.path == path))
+                    .filter(|item| item_available_at_build_level(item, &draft.build))
+                {
+                    draw_item_stats(ui, model, item);
+                    if ui.button("Equip selected item").clicked() {
+                        selected = Some(Some(item.path.clone()));
+                    }
+                } else {
+                    ui.small("Select a result to inspect its item stats.");
+                }
+            });
+        if !open {
+            draft.picker = None;
+        }
+        if let Some(value) = selected {
+            set_build_layer(&mut draft.build, slot, layer, value.as_deref());
+            draft.picker = None;
+        }
+    }
+
+    fn draw_item_icon(
+        &mut self,
+        ui: &mut egui::Ui,
+        model: &gd_app::LoadedModel,
+        item: &Item,
+        size: f32,
+    ) {
+        let bitmap = model.store.get(&item.path).and_then(|record| {
+            record
+                .fields
+                .iter()
+                .find(|field| field.name == "bitmap")?
+                .values
+                .iter()
+                .find_map(|value| {
+                    if let gd_data::record::FieldValue::Str(path) = value {
+                        Some(path.clone())
+                    } else {
+                        None
+                    }
+                })
+        });
+        let Some(bitmap) = bitmap else {
+            draw_missing_skill_icon(ui, size);
+            return;
+        };
+        if !self.skill_icons.contains_key(&bitmap) {
+            let decoded = load_skill_icon(&self.ui_archives, &bitmap);
+            self.skill_icons.insert(
+                bitmap.clone(),
+                SkillIconState {
+                    decoded: decoded.as_ref().ok().cloned(),
+                    texture: None,
+                },
+            );
+        }
+        let Some(state) = self.skill_icons.get_mut(&bitmap) else {
+            draw_missing_skill_icon(ui, size);
+            return;
+        };
+        if state.texture.is_none()
+            && let Some(decoded) = &state.decoded
+        {
+            state.texture = Some(ui.ctx().load_texture(
+                format!("item-icon:{bitmap}"),
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [decoded.width, decoded.height],
+                    &decoded.rgba,
+                ),
+                egui::TextureOptions::LINEAR,
+            ));
+        }
+        if let Some(texture) = &state.texture {
+            ui.add(egui::Image::new((texture.id(), egui::vec2(size, size))));
+        } else {
+            draw_missing_skill_icon(ui, size);
+        }
+    }
+
     fn draw_encounter(&mut self, ui: &mut egui::Ui) {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -2414,7 +3201,17 @@ impl Gui {
     fn draw_scope(&mut self, ui: &mut egui::Ui) {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.heading("Allowed changes");
+            ui.heading("Search locks and allowed changes");
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Lock all").clicked() {
+                    self.apply_preset(ScopePreset::Clear);
+                    self.locked_slots.clear();
+                }
+                if ui.button("Unlock all").clicked() {
+                    self.apply_preset(ScopePreset::Everything);
+                    self.locked_slots.clear();
+                }
+            });
             ui.label("Presets");
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Everything").clicked() {
@@ -2444,92 +3241,6 @@ impl Gui {
                     self.sync_selector_from_scope();
                 }
             });
-        });
-    }
-
-    fn draw_matrix(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.heading("Equipment parts and slot locks");
-            ui.horizontal(|ui| {
-                if ui.button("Lock all slots").clicked() {
-                    self.locked_slots = SLOTS.iter().map(|slot| slot.name().to_string()).collect();
-                }
-                if ui.button("Unlock all slots").clicked() {
-                    self.locked_slots.clear();
-                }
-            });
-            egui::ScrollArea::horizontal().id_salt("scope_matrix_scroll").show(ui, |ui| {
-                egui::Grid::new("scope_matrix").striped(true).show(ui, |ui| {
-                    for label in ["Slot", "Lock", "Base", "Pre", "Suf", "Asc", "Comp", "Aug", "Relic completion bonus"] {
-                        let response = ui.strong(label);
-                        if label == "Relic completion bonus" {
-                            response.on_hover_text("The optional completion bonus attached to a Relic. It can only change on the Relic slot.");
-                        }
-                    }
-                    ui.end_row();
-                    let mut matrix_changed = false;
-                    for (slot_index, slot) in SLOTS.iter().enumerate() {
-                        ui.label(pretty_slot(slot.name()));
-                        let mut locked = self.locked_slots.iter().any(|name| name == slot.name());
-                        let lock_accessible_name = whole_slot_lock_accessible_name(slot.name());
-                        let lock_response = ui
-                            .push_id((slot.name(), "whole-slot-lock"), |cell_ui| {
-                                cell_ui.add(egui::Checkbox::new(&mut locked, ""))
-                            })
-                            .inner;
-                        lock_response.widget_info(|| {
-                            egui::WidgetInfo::selected(
-                                egui::WidgetType::Checkbox,
-                                ui.is_enabled(),
-                                locked,
-                                &lock_accessible_name,
-                            )
-                        });
-                        let lock_response = lock_response.on_hover_text(lock_accessible_name);
-                        if lock_response.changed() {
-                            if locked {
-                                self.locked_slots.push(slot.name().to_string());
-                            } else {
-                                self.locked_slots.retain(|name| name != slot.name());
-                            }
-                        }
-                        for (part_index, part) in PARTS.iter().copied().enumerate() {
-                            let applicable = part_index != 6 || slot.name() == "Relic";
-                            ui.add_enabled_ui(!locked && applicable, |cell_ui| {
-                                let accessible_name =
-                                    matrix_cell_accessible_name(part, slot.name());
-                                let cell = &mut self.scope.cells[slot_index][part_index];
-                                let response = cell_ui
-                                    .push_id((slot.name(), part.name()), |cell_ui| {
-                                        cell_ui.add(egui::Checkbox::new(cell, ""))
-                                    })
-                                    .inner;
-                                let selected = *cell;
-                                response.widget_info(|| {
-                                    egui::WidgetInfo::selected(
-                                        egui::WidgetType::Checkbox,
-                                        cell_ui.is_enabled(),
-                                        selected,
-                                        &accessible_name,
-                                    )
-                                });
-                                let tooltip = if part == MutablePart::RelicBonus {
-                                    "Change the optional completion bonus attached to this Relic. Other slots cannot use it.".to_string()
-                                } else {
-                                    accessible_name
-                                };
-                                matrix_changed |= response
-                                    .on_hover_text(tooltip)
-                                    .changed();
-                            });
-                        }
-                        ui.end_row();
-                    }
-                    if matrix_changed { self.sync_selector_from_scope(); }
-                });
-            });
-            ui.small("Selected parts may change. Locking a slot keeps all of its parts unchanged.");
         });
     }
 
@@ -2930,13 +3641,17 @@ impl Gui {
         if let Some(reason) = self.search_disabled_reason() {
             ui.heading("Search");
             ui.label(reason);
+            if self.app.is_some() && ui.button("Open Build").clicked() {
+                self.page = Page::Build;
+                return;
+            }
             if ui.button("Open Configuration").clicked() {
                 self.page = Page::Configuration;
             }
             return;
         }
         ui.horizontal(|ui| {
-            ui.heading("Improve this character");
+            ui.heading("Improve this build");
             ui.label(format!(
                 "{} · {}",
                 self.character_name,
@@ -2946,8 +3661,11 @@ impl Gui {
                     "hypothetical items"
                 }
             ));
-            if ui.button("Change character…").clicked() {
+            if ui.button("Configuration…").clicked() {
                 self.page = Page::Configuration;
+            }
+            if ui.button("Edit build and locks").clicked() {
+                self.page = Page::Build;
             }
         });
         ui.add_space(8.0);
@@ -2957,23 +3675,15 @@ impl Gui {
                 columns[0].add_enabled_ui(idle, |ui| {
                     self.draw_encounter(ui);
                     ui.add_space(8.0);
-                    self.draw_scope(ui);
-                    ui.add_space(8.0);
                     self.draw_advanced_search(ui);
                 });
                 columns[1].add_enabled_ui(idle, |ui| {
-                    self.draw_matrix(ui);
+                    self.draw_search_summary(ui);
                 });
-                columns[1].add_space(8.0);
-                self.draw_search_summary(&mut columns[1]);
             });
         } else {
             ui.add_enabled_ui(idle, |ui| {
                 self.draw_encounter(ui);
-                ui.add_space(8.0);
-                self.draw_scope(ui);
-                ui.add_space(8.0);
-                self.draw_matrix(ui);
                 ui.add_space(8.0);
                 self.draw_advanced_search(ui);
             });
@@ -3694,6 +4404,7 @@ impl eframe::App for Gui {
                             });
                         });
                     }
+                    Page::Build => self.draw_build_editor(ui, wide),
                     Page::Search => self.draw_search(ui, wide),
                     Page::Results => self.draw_results(ui, wide),
                 });
@@ -3919,8 +4630,7 @@ fn skill_icon_archive_entry(bitmap: &str) -> String {
 fn decode_tex_v2_ddsr(data: &[u8]) -> Result<DecodedIcon, String> {
     const TEX_HEADER: usize = 12;
     const DDS_PAYLOAD: usize = TEX_HEADER + 128;
-    const WIDTH: usize = 32;
-    const HEIGHT: usize = 32;
+    const MAX_DIMENSION: usize = 128;
     if data.len() < DDS_PAYLOAD {
         return Err("truncated texture header".into());
     }
@@ -3938,8 +4648,8 @@ fn decode_tex_v2_ddsr(data: &[u8]) -> Result<DecodedIcon, String> {
     }
     let height = read_u32_le(data, TEX_HEADER + 12).ok_or("missing texture height")? as usize;
     let width = read_u32_le(data, TEX_HEADER + 16).ok_or("missing texture width")? as usize;
-    if [width, height] != [WIDTH, HEIGHT] {
-        return Err("unsupported skill icon dimensions".into());
+    if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
+        return Err("unsupported or excessive icon dimensions".into());
     }
     // Audited real 24-bit and 32-bit Grim Dawn icons both mark RGB with zero
     // channel masks; their pixel bytes are BGR and BGRA, respectively.
@@ -3999,7 +4709,7 @@ fn draw_missing_skill_icon(ui: &mut egui::Ui, size: f32) {
         egui::FontId::proportional(size * 0.6),
         egui::Color32::LIGHT_GRAY,
     );
-    response.on_hover_text("This skill icon is missing or uses an unsupported texture format.");
+    response.on_hover_text("This installed icon is missing or uses an unsupported texture format.");
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4611,6 +5321,247 @@ impl ItemLayer {
             Self::RelicBonus => "Relic completion bonus",
         }
     }
+}
+
+fn layer_selector_part(layer: ItemLayer) -> MutablePart {
+    match layer {
+        ItemLayer::Base => MutablePart::Base,
+        ItemLayer::Prefix => MutablePart::Prefix,
+        ItemLayer::Suffix => MutablePart::Suffix,
+        ItemLayer::Ascended => MutablePart::Ascended,
+        ItemLayer::Component => MutablePart::Components,
+        ItemLayer::Augment => MutablePart::Augments,
+        ItemLayer::RelicBonus => MutablePart::RelicBonus,
+    }
+}
+
+fn build_layer_path(build: &Build, slot: gd_model::items::Slot, layer: ItemLayer) -> Option<&str> {
+    match layer {
+        ItemLayer::Base => build.gear.items.get(&slot).map(String::as_str),
+        ItemLayer::Prefix => build.gear.prefix.get(&slot).map(String::as_str),
+        ItemLayer::Suffix => build.gear.suffix.get(&slot).map(String::as_str),
+        ItemLayer::Ascended => build.gear.ascended.get(&slot).map(String::as_str),
+        ItemLayer::Component => build.gear.component.get(&slot).map(String::as_str),
+        ItemLayer::Augment => build.gear.augment.get(&slot).map(String::as_str),
+        ItemLayer::RelicBonus if slot == gd_model::items::Slot::Relic => {
+            build.gear.relic_bonus.as_deref()
+        }
+        ItemLayer::RelicBonus => None,
+    }
+}
+
+fn set_build_layer(
+    build: &mut Build,
+    slot: gd_model::items::Slot,
+    layer: ItemLayer,
+    path: Option<&str>,
+) {
+    if build_layer_path(build, slot, layer) == path {
+        return;
+    }
+    let set_map = |map: &mut std::collections::HashMap<gd_model::items::Slot, String>| {
+        if let Some(path) = path {
+            map.insert(slot, path.to_string());
+        } else {
+            map.remove(&slot);
+        }
+    };
+    match layer {
+        ItemLayer::Base => {
+            set_map(&mut build.gear.items);
+            for map in [
+                &mut build.gear.prefix,
+                &mut build.gear.suffix,
+                &mut build.gear.ascended,
+                &mut build.gear.component,
+                &mut build.gear.augment,
+            ] {
+                map.remove(&slot);
+            }
+            if slot == gd_model::items::Slot::Relic {
+                build.gear.relic_bonus = None;
+            }
+            build.rolls.remove(slot.name());
+        }
+        ItemLayer::Prefix => {
+            set_map(&mut build.gear.prefix);
+            build.rolls.remove(slot.name());
+        }
+        ItemLayer::Suffix => {
+            set_map(&mut build.gear.suffix);
+            build.rolls.remove(slot.name());
+        }
+        ItemLayer::Ascended => {
+            set_map(&mut build.gear.ascended);
+            build.rolls.remove(slot.name());
+        }
+        ItemLayer::Component => {
+            set_map(&mut build.gear.component);
+            build.rolls.remove(slot.name());
+        }
+        ItemLayer::Augment => {
+            set_map(&mut build.gear.augment);
+            build.rolls.remove(slot.name());
+        }
+        ItemLayer::RelicBonus if slot == gd_model::items::Slot::Relic => {
+            build.gear.relic_bonus = path.map(str::to_string);
+            build.rolls.remove(slot.name());
+        }
+        ItemLayer::RelicBonus => {}
+    }
+}
+
+fn slot_base_item<'a>(
+    model: &'a gd_app::LoadedModel,
+    build: &Build,
+    slot: gd_model::items::Slot,
+) -> Option<&'a Item> {
+    let path = build.gear.items.get(&slot)?;
+    let id = model.items.by_path.get(path)?;
+    model.items.items.get(*id as usize)
+}
+
+fn item_picker_choices<'a>(
+    model: &'a gd_app::LoadedModel,
+    build: &Build,
+    slot: gd_model::items::Slot,
+    layer: ItemLayer,
+) -> Vec<&'a Item> {
+    use gd_model::items::{Classification, affix_ascended_tier, ascended_affix_allowed_on};
+    let base = slot_base_item(model, build, slot);
+    let mut choices: Vec<&'a Item> = match layer {
+        ItemLayer::Base => model.items.by_slot[gd_model::items::slot_index(slot)]
+            .iter()
+            .filter_map(|id| model.items.items.get(*id as usize))
+            .filter(|item| {
+                model.items.is_player_usable(&item.path)
+                    && gd_model::items::item_fills_slot(item, slot)
+            })
+            .collect(),
+        ItemLayer::Prefix | ItemLayer::Suffix => {
+            let Some(base) = base else { return Vec::new() };
+            if !matches!(
+                base.classification,
+                Classification::Common | Classification::Magical | Classification::Rare
+            ) {
+                return Vec::new();
+            }
+            let prefix = layer == ItemLayer::Prefix;
+            let pool = if prefix {
+                &model.items.prefixes
+            } else {
+                &model.items.suffixes
+            };
+            pool.iter()
+                .filter(|item| affix_ascended_tier(&model.items, &item.path).is_none())
+                .filter(|item| {
+                    gd_model::items::affix_reachable(&model.items, &item.path, prefix, base)
+                })
+                .collect()
+        }
+        ItemLayer::Ascended => {
+            let Some(base) = base else { return Vec::new() };
+            model
+                .items
+                .prefixes
+                .iter()
+                .chain(&model.items.suffixes)
+                .filter(|item| affix_ascended_tier(&model.items, &item.path).is_some())
+                .filter(|item| ascended_affix_allowed_on(&model.items, &item.path, base))
+                .collect()
+        }
+        ItemLayer::Component | ItemLayer::Augment => {
+            let Some(base) = base else { return Vec::new() };
+            let pool = if layer == ItemLayer::Component {
+                &model.items.components
+            } else {
+                &model.items.augments
+            };
+            pool.iter()
+                .filter(|item| gd_model::items::addon_matches_item(item, base))
+                .collect()
+        }
+        ItemLayer::RelicBonus => {
+            let Some(base) = base.filter(|_| slot == gd_model::items::Slot::Relic) else {
+                return Vec::new();
+            };
+            model
+                .items
+                .relic_bonuses
+                .iter()
+                .filter(|item| {
+                    gd_model::items::relic_bonus_matches_item(&model.items, &item.path, base)
+                })
+                .collect()
+        }
+    };
+    choices.sort_by(|left, right| {
+        item_display_name(left, &left.path)
+            .0
+            .cmp(&item_display_name(right, &right.path).0)
+            .then(left.path.cmp(&right.path))
+    });
+    choices.dedup_by(|left, right| left.path == right.path);
+    choices
+}
+
+fn layer_picker_available(
+    model: &gd_app::LoadedModel,
+    build: &Build,
+    slot: gd_model::items::Slot,
+    layer: ItemLayer,
+) -> bool {
+    layer == ItemLayer::Base || !item_picker_choices(model, build, slot, layer).is_empty()
+}
+
+fn item_available_at_build_level(item: &Item, build: &Build) -> bool {
+    item.reqs[0] <= build.level
+}
+
+fn draw_item_stats(ui: &mut egui::Ui, model: &gd_app::LoadedModel, item: &Item) {
+    egui::CollapsingHeader::new("Item details and record stats")
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.label(item_display_name(item, &item.path).0);
+            ui.label(format!("Level {} · {:?} · {}", item.level, item.classification, pretty_slot(item.slot.name())));
+            if item.reqs.iter().any(|value| *value > 0) {
+                ui.label(format!("Requirements: level {}, physique {}, cunning {}", item.reqs[0], item.reqs[1], item.reqs[2]));
+            }
+            if item.stats.is_empty() {
+                ui.small("No direct numeric stats in this record.");
+            } else {
+                for (index, value) in &item.stats {
+                    ui.label(format!("{} {value:+.2}", model.vocab.name(*index)));
+                }
+            }
+            ui.small("These are parsed record values. They do not include final scaling, attachments, or random rolls.");
+        });
+}
+
+fn devotion_star_name(store: &gd_model::store::Store, path: &str) -> String {
+    let Some(record) = store.get(path) else {
+        return readable_identifier(path);
+    };
+    for field_name in ["skillDisplayName", "skillName", "FileDescription"] {
+        if let Some(name) = record
+            .fields
+            .iter()
+            .find(|field| field.name == field_name)
+            .and_then(|field| {
+                field.values.iter().find_map(|value| match value {
+                    gd_data::record::FieldValue::Str(value) => store
+                        .display_name(value)
+                        .map(str::to_string)
+                        .or_else(|| Some(value.clone())),
+                    _ => None,
+                })
+            })
+            && !name.trim().is_empty()
+        {
+            return name;
+        }
+    }
+    readable_identifier(path)
 }
 
 fn item_layer_for_change(
@@ -5258,7 +6209,7 @@ mod tests {
         );
         assert!(gui.inspection.is_none());
         assert!(gui.status.contains("ready to improve"));
-        assert_eq!(gui.page, Page::Search);
+        assert_eq!(gui.page, Page::Build);
     }
 
     #[test]
@@ -5568,6 +6519,66 @@ mod tests {
 
         let clear = ScopeMatrix::preset(ScopePreset::Clear);
         assert!(clear.canonical().is_none());
+    }
+
+    #[test]
+    fn replacing_base_clears_dependent_layers_and_imported_rolls() {
+        use gd_model::items::Slot;
+
+        let mut build = Build::default();
+        build.gear.items.insert(Slot::Relic, "old_relic".into());
+        build.gear.prefix.insert(Slot::Relic, "old_prefix".into());
+        build.gear.suffix.insert(Slot::Relic, "old_suffix".into());
+        build
+            .gear
+            .ascended
+            .insert(Slot::Relic, "old_ascended".into());
+        build
+            .gear
+            .component
+            .insert(Slot::Relic, "old_component".into());
+        build.gear.augment.insert(Slot::Relic, "old_augment".into());
+        build.gear.relic_bonus = Some("old_completion".into());
+        build.rolls.insert("Relic".into(), Default::default());
+
+        set_build_layer(&mut build, Slot::Relic, ItemLayer::Base, Some("new_relic"));
+
+        assert_eq!(
+            build.gear.items.get(&Slot::Relic).map(String::as_str),
+            Some("new_relic")
+        );
+        assert!(!build.gear.prefix.contains_key(&Slot::Relic));
+        assert!(!build.gear.suffix.contains_key(&Slot::Relic));
+        assert!(!build.gear.ascended.contains_key(&Slot::Relic));
+        assert!(!build.gear.component.contains_key(&Slot::Relic));
+        assert!(!build.gear.augment.contains_key(&Slot::Relic));
+        assert_eq!(build.gear.relic_bonus, None);
+        assert!(!build.rolls.contains_key("Relic"));
+    }
+
+    #[test]
+    fn unchanged_base_preserves_layers_and_item_level_gate_uses_build_level() {
+        use gd_model::items::Slot;
+
+        let mut build = Build {
+            level: 50,
+            ..Build::default()
+        };
+        build.gear.items.insert(Slot::Head, "head".into());
+        build.gear.prefix.insert(Slot::Head, "prefix".into());
+        build.rolls.insert("Head".into(), Default::default());
+        set_build_layer(&mut build, Slot::Head, ItemLayer::Base, Some("head"));
+        assert_eq!(
+            build.gear.prefix.get(&Slot::Head).map(String::as_str),
+            Some("prefix")
+        );
+        assert!(build.rolls.contains_key("Head"));
+
+        let model = item_preview_model();
+        let item = &model.items.items[0];
+        assert!(!item_available_at_build_level(item, &build));
+        build.level = 84;
+        assert!(item_available_at_build_level(item, &build));
     }
 
     #[test]
