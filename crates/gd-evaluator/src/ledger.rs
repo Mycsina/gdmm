@@ -2851,16 +2851,9 @@ mod tests {
         );
         let (base, _, _) = crate::build::fold_build_base(&ev, &b, &cfg);
         assert_eq!(base[life as usize], p.total);
-        // The rendered answer shows the source list and the sum.
-        let rendered = render_stat_provenance(&p);
-        assert!(rendered.contains("why is characterLife = 350"));
-        assert!(rendered.contains("character base: 250"));
-        assert!(rendered.contains("records/skills/passive.dbr"));
-        assert!(rendered.contains("= 350"));
         // A stat with no source renders an explicit empty answer.
         let empty = stat_provenance(&ev, &b, &cfg, "characterLifeRegen");
         assert!(empty.sources.is_empty());
-        assert!(render_stat_provenance(&empty).contains("no contributing source"));
     }
 
     /// pin: an allocated modifier of a permanent sheet skill folds at

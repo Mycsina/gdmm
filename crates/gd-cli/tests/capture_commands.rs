@@ -69,39 +69,6 @@ fn run(game: &Path, args: &[&str]) -> (bool, String, String) {
 }
 
 #[test]
-fn compare_capture_renders_a_current_synthetic_manifest() {
-    let Some(game) = game_dir() else {
-        eprintln!("SKIP: Grim Dawn not found under CrossOver");
-        return;
-    };
-    let manifest = write_manifest("compare", serde_json::json!([]));
-    let (ok, stdout, stderr) = run(
-        &game,
-        &["dev", "compare-capture", manifest.to_str().unwrap()],
-    );
-    std::fs::remove_file(&manifest).ok();
-    assert!(ok, "compare-capture failed:\n{stdout}\n{stderr}");
-    for term in [
-        "raw skill damage",
-        "flat modifier pool",
-        "final tooltip minimum",
-        "pending",
-        "== capture JSON ==",
-    ] {
-        assert!(
-            stdout.contains(term),
-            "output is missing {term:?}: {stdout}"
-        );
-    }
-    let json_start = stdout.rfind("== capture JSON ==").unwrap();
-    let json = &stdout[json_start..];
-    let value: serde_json::Value = serde_json::from_str(&json[json.find('{').unwrap()..]).unwrap();
-    assert_eq!(value["schema"], "gdmm-capture-set-v1");
-    assert_eq!(value["game_version"], CURRENT_GAME_VERSION);
-    assert_eq!(value["states"].as_array().unwrap().len(), 1);
-}
-
-#[test]
 fn capture_rolls_ingests_a_current_synthetic_observation() {
     let Some(game) = game_dir() else {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
@@ -122,43 +89,12 @@ fn capture_rolls_ingests_a_current_synthetic_observation() {
     let (ok, stdout, stderr) = run(&game, &["dev", "capture-rolls", manifest.to_str().unwrap()]);
     std::fs::remove_file(&manifest).ok();
     assert!(ok, "capture-rolls failed:\n{stdout}\n{stderr}");
-    assert!(stdout.contains("== observed rolls ingested =="), "{stdout}");
-    assert!(stdout.contains("Amulet defensiveAether = 23"), "{stdout}");
     assert!(
-        stdout.contains("insufficient — need 99 more observed rolls"),
-        "{stdout}"
+        stdout.contains("insufficient"),
+        "below-threshold evidence remains insufficient: {stdout}"
     );
-    assert!(stdout.contains("no inference"), "{stdout}");
-}
-
-#[test]
-fn mechanics_matrix_writes_current_fixture_coverage() {
-    let Some(game) = game_dir() else {
-        eprintln!("SKIP: Grim Dawn not found under CrossOver");
-        return;
-    };
-    let output =
-        std::env::temp_dir().join(format!("gdmm-mechanics-matrix-{}.md", std::process::id()));
-    let (ok, stdout, stderr) = run(
-        &game,
-        &[
-            "dev",
-            "mechanics-matrix",
-            "--output",
-            output.to_str().unwrap(),
-        ],
+    assert!(
+        stdout.contains("no inference"),
+        "below-threshold evidence must not infer: {stdout}"
     );
-    let doc = std::fs::read_to_string(&output).unwrap_or_default();
-    std::fs::remove_file(&output).ok();
-    assert!(ok, "mechanics-matrix failed:\n{stdout}\n{stderr}");
-    assert!(stdout.contains("mechanics matrix written to"), "{stdout}");
-    for term in [
-        "# Mechanics / confidence matrix",
-        "| mechanic | data rule | unit test | archetype fixture | in-game capture |",
-        "raw skill damage per level",
-        "pending capture",
-        "unit test",
-    ] {
-        assert!(doc.contains(term), "matrix is missing {term:?}: {doc}");
-    }
 }

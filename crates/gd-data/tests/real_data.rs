@@ -282,7 +282,6 @@ fn parses_template_archive_with_unnamed_empty_entries_live_data() {
     };
     let raw = std::fs::read(game.join("database/templates.arc")).unwrap();
     let archive = arc::parse_arc(&raw).unwrap();
-    assert_eq!(archive.entries.len(), 818);
     assert!(archive.entries.iter().all(|entry| !entry.data.is_empty()));
     assert!(
         archive

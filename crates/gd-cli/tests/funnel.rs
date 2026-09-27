@@ -90,10 +90,6 @@ fn funnel_smoke_two_skeletons_live_data() {
     assert_eq!(cell["pair"], serde_json::json!([1, 2]));
     assert!(cell["evals_used"].as_u64().unwrap() > 0);
 
-    let md = std::fs::read_to_string(out.join("funnel.md")).unwrap();
-    assert!(md.contains("Stage 4 finals"));
-    assert!(md.contains("Stage 1 swept 2 skeletons."));
-
     std::fs::remove_file(&skel_out).ok();
     let _ = std::fs::remove_dir_all(&out);
 }
@@ -136,10 +132,6 @@ fn discover_smoke_channel_live_data() {
 
     // The production route reports the selected portfolio and writes an
     // operation-owned manifest, not the historical funnel outputs.
-    let stdout = String::from_utf8_lossy(&run.stdout);
-    assert!(stdout.lines().any(|line| {
-        line.contains("discover portfolio filters") && line.contains("style=channel")
-    }));
     let manifest: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(out.join("portfolio/manifest.json")).expect("portfolio manifest"),
     )

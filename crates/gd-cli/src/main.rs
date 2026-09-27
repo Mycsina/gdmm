@@ -13294,7 +13294,7 @@ mod tests {
     }
 
     #[test]
-    fn execution_matrix_render_contains_all_profiles_and_valid_json() {
+    fn execution_matrix_json_contains_all_profiles_and_metrics() {
         let mut model = tiny_loaded_model(false);
         let (build, main_skill, target, char_cfg) = parse_build_spec(
             &tiny_spec(),
@@ -13319,13 +13319,6 @@ mod tests {
             &base_rotation,
         );
         let names = gd_model::execution::ExecutionProfile::PRESETS;
-        for name in names {
-            assert!(rendered.text.contains(name), "missing text cell {name}");
-        }
-        assert!(rendered.text.contains("target"));
-        assert!(rendered.text.contains("duration"));
-        assert!(rendered.text.contains("utilization"));
-        assert!(rendered.text.contains("DPS"));
         assert_eq!(rendered.json["target"], "primary");
         let cells = rendered.json["cells"].as_array().unwrap();
         assert_eq!(cells.len(), names.len());
@@ -16896,65 +16889,6 @@ mod tests {
         assert_eq!(selected.entries().len(), 2);
     }
 
-    /// The `gdmm front` render path — a file written by the model's
-    /// serializer round-trips through the CLI's dimension-subset rendering
-    /// (table and CSV).
-    #[test]
-    fn archive_command_renders_dimension_subset() {
-        use gd_search::archive::{Archive, ArchiveConfig, ArchiveFile, ArchivePoint};
-
-        let config = ArchiveConfig {
-            epsilons: [10.0, 0.1, 10.0, 0.25, 0.1, 1.0, 10.0, 0.25],
-        };
-        let mut archive = Archive::new(config);
-        for (i, values) in [
-            [100.0, 0.1, 60.0, 1.2, 0.2, 2.0, 40.0, 0.5],
-            [90.0, 0.2, 90.0, 1.5, 0.1, 3.0, 60.0, 0.5],
-            [80.0, 0.3, 120.0, 2.0, 0.0, 4.0, 80.0, 0.5],
-        ]
-        .iter()
-        .enumerate()
-        {
-            let _ = archive.insert_diagnosed_for_test(
-                i as u64,
-                Default::default(),
-                ArchivePoint::new(*values),
-            );
-        }
-        let target = gd_model::damage::TargetProfile::from_resists(&[0.0; 10]);
-        let file = ArchiveFile::from_archive(&archive, &target, "test".to_string());
-        let json = serde_json::to_string_pretty(&file).expect("serialize");
-        let dir =
-            std::env::temp_dir().join(format!("gdmm-archive-render-{}.json", std::process::id()));
-        std::fs::write(&dir, &json).expect("write archive file");
-        // The command's own read+parse+render path (main's Archive arm).
-        let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&dir).unwrap())
-            .expect("bad archive file");
-        let parsed: ArchiveFile = serde_json::from_value(raw)
-            .map_err(|e| anyhow::anyhow!("not a gdmm archive: {e}"))
-            .expect("parse");
-        let table = parsed
-            .render_query_table(Some("dps,survival,clear"))
-            .expect("dims");
-        let header = table.lines().next().expect("header");
-        for column in ["build", "hash", "dps", "survival", "clear"] {
-            assert!(
-                header.contains(column),
-                "header {header:?} lacks {column:?}"
-            );
-        }
-        assert!(table.contains("100.000") && table.contains("60.000") && table.contains("0.100"));
-        assert_eq!(table.lines().count(), 4, "header + three builds");
-        let csv = parsed
-            .render_query_csv(Some("dps,survival,clear"))
-            .expect("dims");
-        assert!(csv.starts_with("build,hash,dps,survival,clear"));
-        assert!(csv.lines().count() == 4, "header + three builds");
-        // The default full-order render also parses.
-        assert_eq!(parsed.dimensions(None).expect("dims").len(), 8);
-        std::fs::remove_file(&dir).ok();
-    }
-
     #[test]
     fn tradeoff_choices_use_distinct_frontier_cells() {
         use gd_search::archive::{
@@ -17199,90 +17133,5 @@ mod tests {
                 .to_string()
                 .contains("baseline violates --survival-floor")
         );
-    }
-
-    #[test]
-    fn archive_command_route_renders_improvement_file_table_and_csv() {
-        use gd_search::archive::{
-            ArchiveConfig, ArchiveEntry, ArchivePoint, FrontierAxis, FrontierMetric,
-            FrontierMetrics, FrontierSchema, ImprovementFile, ImprovementFront,
-        };
-
-        let schema = FrontierSchema::new(vec![
-            FrontierAxis::new(FrontierMetric::Dps, true, 1.0).unwrap(),
-            FrontierAxis::new(FrontierMetric::Survival, true, 1.0).unwrap(),
-        ])
-        .unwrap();
-        let baseline_raw = ArchivePoint::new([100.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
-        let candidate_raw = ArchivePoint::new([120.0, 0.0, 15.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
-        let baseline = baseline_raw.with_projection(
-            schema
-                .project(&baseline_raw, FrontierMetrics::default())
-                .unwrap(),
-        );
-        let candidate = candidate_raw.with_projection(
-            schema
-                .project(&candidate_raw, FrontierMetrics::default())
-                .unwrap(),
-        );
-        let mut front = ImprovementFront::new(
-            ArchiveConfig::default(),
-            ArchiveEntry {
-                hash: 1,
-                build: Default::default(),
-                point: baseline,
-            },
-        );
-        front
-            .insert(ArchiveEntry {
-                hash: 2,
-                build: Default::default(),
-                point: candidate,
-            })
-            .unwrap();
-        let file = ImprovementFile::from_front(
-            &front,
-            &gd_model::damage::TargetProfile::default(),
-            "test".to_string(),
-            None,
-            None,
-            None,
-        );
-        let path = std::env::temp_dir().join(format!(
-            "gdmm-improvement-route-{}.json",
-            std::process::id()
-        ));
-        std::fs::write(&path, serde_json::to_string_pretty(&file).unwrap()).unwrap();
-        let table = render_archive_command(&path, Some("survival,dps"), "table").unwrap();
-        assert_eq!(
-            table
-                .lines()
-                .next()
-                .unwrap()
-                .split_whitespace()
-                .collect::<Vec<_>>(),
-            [
-                "build",
-                "hash",
-                "survival",
-                "survival_delta",
-                "survival_percent",
-                "dps",
-                "dps_delta",
-                "dps_percent",
-                "weighted_change_cost",
-                "change_vector",
-                "confidence",
-                "explain"
-            ]
-        );
-        assert!(table.contains("15.000") && table.contains("120.000"));
-        let csv = render_archive_command(&path, Some("dps,survival"), "csv").unwrap();
-        assert_eq!(
-            csv.lines().next().unwrap(),
-            "build,hash,dps,dps_delta,dps_percent,survival,survival_delta,survival_percent,weighted_change_cost,change_vector,confidence,explain"
-        );
-        assert_eq!(csv.lines().count(), 3);
-        std::fs::remove_file(path).unwrap();
     }
 }

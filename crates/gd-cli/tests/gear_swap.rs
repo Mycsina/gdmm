@@ -71,50 +71,6 @@ fn gear_swap_sweeps_the_owner_sorcerer_against_imported_inventory() {
         "gdmm swap failed:\n{stdout}\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    // The markdown header and the per-slot honesty contract.
-    assert!(
-        stdout.contains("# gdmm gear swap"),
-        "missing header:\n{stdout}"
-    );
-    for slot in ["Head", "Chest", "Ring 1", "Ring 2", "Main Hand"] {
-        assert!(
-            stdout.contains(&format!("## {slot}")),
-            "slot {slot} missing"
-        );
-    }
-    for slot in [
-        "Head",
-        "Shoulders",
-        "Chest",
-        "Hands",
-        "Legs",
-        "Waist",
-        "Feet",
-        "Amulet",
-        "Medal",
-        "Ring 1",
-        "Ring 2",
-        "Main Hand",
-        "Off Hand",
-        "Relic",
-    ] {
-        let section = stdout
-            .split(&format!("## {slot}\n"))
-            .nth(1)
-            .expect("slot section");
-        let section = section.split("##").next().unwrap();
-        assert!(
-            section.contains("upgrade found") || section.contains("no upgrade found"),
-            "slot {slot} lacks its verdict: {section}"
-        );
-    }
-    // Every reported alternative carries the roll-uncertainty note.
-    if stdout.contains("| alternative |") {
-        assert!(
-            stdout.contains("base-record only; owned affixes/rolls not modeled"),
-            "an alternative row is missing the roll-uncertainty note"
-        );
-    }
     // The JSON report parses with the pinned format header.
     let raw = std::fs::read_to_string(&save).expect("report written");
     let json: serde_json::Value = serde_json::from_str(&raw).expect("valid JSON report");

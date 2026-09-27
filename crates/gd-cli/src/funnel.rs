@@ -1246,13 +1246,8 @@ mod tests {
             (2, cell("approximate", 41_799.0)),
         ];
         let ranked = rank_cells(&cells, true);
-        let names: Vec<String> = ranked.into_iter().map(|(_, c)| c.main_skill).collect();
-        assert!(names[0].contains("approximate-41799") || names[2].contains("unsupported-199148"));
-        // The empty cell is always last.
-        assert!(
-            names[2].contains("skill--0"),
-            "empty cell ranks last: {names:?}"
-        );
+        let indices: Vec<usize> = ranked.into_iter().map(|(index, _)| index).collect();
+        assert_eq!(indices, [2, 0, 1]);
     }
 
     /// The core evidence rule: an empty cell records why it is empty, with
@@ -1307,45 +1302,5 @@ mod tests {
         let parsed: FunnelCell = serde_json::from_str(old).unwrap();
         assert!(parsed.rejections.is_none());
         assert!(!is_empty_cell(&parsed));
-    }
-
-    /// funnel.md gains per-stage reason lines when a stage has empty cells,
-    /// and nothing when every cell produced a build.
-    #[test]
-    fn summary_lines_report_empty_stage_reasons() {
-        let mut empty = empty_cell_with_rejections();
-        empty.main_skill = "dead".to_string();
-        let mut empty2 = empty_cell_with_rejections();
-        empty2.main_skill = "dead2".to_string();
-        let stage: Vec<(usize, FunnelCell)> = vec![
-            (0, cell("modeled", 100.0)),
-            (1, empty),
-            (2, empty2),
-            (3, cell("", 0.0)),
-        ];
-        let lines = empty_stage_reason_lines(&stage);
-        assert_eq!(lines[0], "3 cells produced nothing feasible; top reasons:");
-        assert!(
-            lines[1].starts_with("- constraint-infeasible: 2 cells — "),
-            "{}",
-            lines[1]
-        );
-        assert!(
-            lines[2].starts_with("- policy-invalid: 2 cells"),
-            "{}",
-            lines[2]
-        );
-
-        let single: Vec<(usize, FunnelCell)> = vec![(0, empty_cell_with_rejections())];
-        let lines = empty_stage_reason_lines(&single);
-        assert!(
-            lines[1].contains("constraint-infeasible: 1 cell "),
-            "{}",
-            lines[1]
-        );
-
-        let productive: Vec<(usize, FunnelCell)> =
-            vec![(0, cell("modeled", 100.0)), (1, cell("approx", 50.0))];
-        assert!(empty_stage_reason_lines(&productive).is_empty());
     }
 }

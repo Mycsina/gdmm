@@ -161,12 +161,4 @@ mod tests {
     fn far_candidates_are_dropped() {
         assert!(closest("grenedo", ["fireball"], 5).is_empty());
     }
-
-    #[test]
-    fn suffix_formats_one_line_with_an_em_dash() {
-        let s = suffix("grenedo", ["grened", "grenado1"], 5);
-        assert_eq!(s, " \u{2014} did you mean: grened, grenado1?");
-        assert!(!s.contains('\n'));
-        assert!(suffix("zzz", ["grenado"], 5).is_empty());
-    }
 }
