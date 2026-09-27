@@ -1980,58 +1980,6 @@ mod tests {
         assert!(failures.is_empty(), "{failures:?}");
     }
 
-    /// The static rate model and the rotation simulator diverge on two
-    /// cadence inputs. The seeds below reconstruct deterministically
-    /// from the corpus:
-    /// - seed 5464936303824224913 (purifyingflame1, Skill_AttackSpellCone,
-    ///   cooldown 0.3 s, cast 0.63 s): the static plain rate is 1/cooldown
-    ///   and ignores the cast/animation gate, the simulator gates by
-    ///   max(C, cast_time) — static 2270 vs rotation 1509 DPS;
-    /// - seed 18172140278299338069 (savagestrike1, Skill_AttackWeaponRadius):
-    ///   the rotation's sim consumes the attack-speed-display-adjusted sheet
-    ///   while the static pipeline deliberately consumes the unadjusted
-    ///   value (build.rs's "applied after the pipeline runs" contract) —
-    ///   static 3139 vs rotation 2834 DPS.
-    ///   Invariant 9 asserts the equivalence only under the declared
-    ///   preconditions excluding these classes (see `check_static_rotation`).
-    #[test]
-    #[ignore = "static/rotation cadence divergences (attack-speed display, cast-time gate); fix pending"]
-    fn fuzz_pinned_static_rotation_divergences() {
-        let Some(model) = model() else {
-            return;
-        };
-        let ctx = fuzz_ctx(model);
-        for seed in [5464936303824224913u64, 18172140278299338069u64] {
-            let mut r = StdRng::seed_from_u64(seed.wrapping_add(0xA11CE));
-            let build = random_build(&mut r, &ctx);
-            let target = random_target(&mut r);
-            let cfg = CharConfig::from_allocations(100, build.attributes, build.mastery);
-            let main = build.main_skill.clone().unwrap();
-            let static_res = ctx.ev.evaluate_target(&build, Some(&main), &target, &cfg);
-            let rot = gd_rotation::RotationConfig {
-                duration_seconds: 30.0,
-                priority: vec![main.clone()],
-                ..Default::default()
-            };
-            let rot_res = gd_rotation::evaluate_rotation_targets(
-                &ctx.ev,
-                &build,
-                Some(&main),
-                &[target],
-                &cfg,
-                &rot,
-            )
-            .pop()
-            .unwrap();
-            let a = static_res.dps_total();
-            let b = rot_res.dps_total();
-            assert!(
-                (a - b).abs() > 1e-3 * a.abs().max(b.abs()).max(1.0),
-                "pinned divergence no longer reproduces for seed {seed} (static {a} vs rotation {b}); update the pin"
-            );
-        }
-    }
-
     /// Regression test for `gd_evaluator::ledger::fold_sources`.
     /// used to fold each skill in isolation, so an allocated modifier (e.g.
     /// blastshield2 of the blastshield1 toggle) folded at level 0 inside its
