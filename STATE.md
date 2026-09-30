@@ -349,6 +349,31 @@ that row and its 3/3 start gates pass.
 
 ## Evidence limits and next work
 
+M47 correctness-first test trim is complete. See
+`tasks/M47-CORRECTNESS-TEST-TRIM.md` and `TESTING.md`. Historical
+output locks and presentation assertions were removed, and circular pet-crit
+expectations were replaced with independent arithmetic. The discovered
+inventory falls from 1,415 to 1,338 cases (77 fewer), with 1,280 default matches,
+1,336 full matches, and two ignored cases. The full profile now requires the
+installed game archive and enables nine previously gated live tests; five
+data-dependent tests are excluded from the default profile. Counts are not
+correctness scores. All integrated M47 worktrees/branches are removed; the
+three M39 worktrees and owner files are preserved. No production semantics or
+evaluator identity changed.
+
+The 2026-09-30 integrated release gates passed: default 1,280 tests, full
+1,334 tests with two ignored/skipped, formatting, Clippy (existing warnings),
+and doc tests (zero examples). A default-profile nextest `LEAK` status
+reproduced for the pure portfolio candidate-counter test; the full run did not
+report it. Read-only tracing found no spawned resource in that test, so the
+diagnostic remains unexplained and unsuppressed. Optional owner-save/transfer
+branches are not proven by the captured success output.
+
+M47 also found an unresolved confidence claim: the current capture protocol
+has no current Grenado sheet/tooltip evidence, but production still labels its
+charge curve `CaptureValidated`. The stale test assertion was removed; a
+separate `CONFIDENCE` task is needed to correct that claim.
+
 The current unsupported-mechanics index is
 `/Volumes/Projects/gd/knowledge/10-open-questions.md`, with survival and
 mechanic summaries in `11-survival-model-and-encounters.md` and
