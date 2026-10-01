@@ -349,6 +349,14 @@ that row and its 3/3 start gates pass.
 
 ## Evidence limits and next work
 
+M49 follow-on remediation is PLANNED in
+`tasks/M49-PRODUCT-CORRECTNESS-PLAN.md`. It defines Luna High worker packages,
+dependencies, independent oracles, write ownership, stop conditions, and current
+CLI/GUI acceptance. Implementation has not started. First reconcile contracts
+and source evidence, then repair input/action/ownership/pet semantics before
+judging search quality. GUI layout work can proceed independently; trusted
+alternative inspection depends on genuine supported retained results.
+
 M48 evidence-only GUI/CLI/diverse-build audit is complete at
 `tasks/M48-PRODUCT-EXPLORATION-AUDIT.md`; root interpretation and reproducible
 observations are indexed in `evidence/m48-product-audit/REPORT.md`.

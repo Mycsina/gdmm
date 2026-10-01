@@ -9,6 +9,21 @@ A trustworthy CLI loads a real Grim Dawn build, evaluates it under visible
 assumptions, applies constrained improvements, explains changes, and discovers
 credible alternatives.
 
+## Next iteration: correctness before wider product claims
+
+M49 is PLANNED at `tasks/M49-PRODUCT-CORRECTNESS-PLAN.md`; no implementation
+has started. Its worker-ready packages address imported character fidelity,
+selected-action/charged streams, classified exact-owned inventory, pet progression
+and bonus scope, GUI coherence/recovery, faithful public-build intake, and current
+end-to-end acceptance. Search changes follow a proved reachability/admission
+defect on corrected inputs rather than M48's no-improvement outcomes alone.
+
+The first product remains improving an existing or manually edited character
+under visible constraints. Keep the shared damage–selected-survival frontier,
+existing native GUI, and current search machinery. Broader discovery exposure
+and optimizer replacements are outside this iteration. See
+`evidence/m48-product-audit/REPORT.md` for measured problems and named unknowns.
+
 ## Current implementation
 
 The hybrid constraint kernel is the production feasibility boundary. It emits
@@ -46,15 +61,16 @@ The M46 follow-up to the manual editor closes a base-item level-requirement gap 
 central legality. Scope and proof obligations are indexed in
 `tasks/M46-BASE-ITEM-LEVEL-LEGALITY.md`.
 
-M44's native manual Build editor is integrated locally; engineering checks and
-code review passed. Status remains `IMPLEMENTED / LIVE-ACCEPTANCE-PENDING`.
-Live acceptance failed on the original full-width equipment layout, which was
-then superseded by the paper-doll revision. The redesigned layout remains
-visually untested because Sky timed out despite the app being launched and
-listed while the desktop was open. Acceptance at 1225x768, 960x768, and 960x640
-is still required; no visual-quality acceptance is claimed. See
-`evidence/m44/live-acceptance-2026-09-27.md`. M45 exact-save import and M46
-centralized base-item level legality do not close this GUI acceptance.
+M44's native manual Build editor is integrated. M48 provides current live
+paper-doll observations at 1280x852: equipment/control overlap, incorrect picker
+context, and Results-axis overlap are confirmed. A modified diagnostic draft
+reached baseline-only Results; genuine alternative selection/inspection, hover,
+owned GUI search, and narrow-window acceptance remain unverified. Status is
+`IMPLEMENTED / PARTIAL LIVE ACCEPTANCE / VISUAL FIXES REQUIRED`. Current evidence
+is `evidence/m48-product-audit/gui/access-and-source-observations.md`; prior
+M44 evidence remains historical. M49 F/I require actual screenshots and workflow
+checks at 1280x852, 1225x768, 960x768 and 960x640. Build/lint success does not close
+those visual or recommendation-quality gaps.
 
 ## Confidence admission
 
