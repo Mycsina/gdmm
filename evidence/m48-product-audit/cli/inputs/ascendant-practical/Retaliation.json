@@ -1,0 +1,152 @@
+{
+  "attributes": [
+    0,
+    109,
+    0
+  ],
+  "classes": [
+    7,
+    9
+  ],
+  "difficulty": "ascendant",
+  "enemy_absorption": 100.0,
+  "enemy_armor": 4000.0,
+  "enemy_da": 3000.0,
+  "enemy_freeze_eligible": false,
+  "enemy_resists": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "gear": {
+    "Amulet": {
+      "augment": "records/items/enchants/b114a_enchant.dbr",
+      "component": "records/items/materia/compb_sealannihilation.dbr",
+      "item": "records/items/gearaccessories/necklaces/d117_necklace.dbr"
+    },
+    "Chest": {
+      "augment": "records/items/enchants/c109a_enchant.dbr",
+      "component": "records/items/materia/compb_kilriansoul.dbr",
+      "item": "records/items/geartorso/a12_torso001.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_ar014_ar_f.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar012_to_f.dbr"
+    },
+    "Feet": {
+      "augment": "records/items/enchants/c205a_enchant.dbr",
+      "component": "records/items/materia/compa_bladedplating.dbr",
+      "item": "records/items/gearfeet/a11_feet02.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_ar014_ar_f.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar003_ar_f.dbr"
+    },
+    "Hands": {
+      "augment": "records/items/enchants/c205a_enchant.dbr",
+      "component": "records/items/materia/compa_consecratedwrappings.dbr",
+      "item": "records/items/awakened/gearhands/c010_hands.dbr"
+    },
+    "Head": {
+      "augment": "records/items/enchants/c109a_enchant.dbr",
+      "component": "records/items/materia/compb_eldritchmirror.dbr",
+      "item": "records/items/gearhead/a12_head001.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_ar014_ar_f.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar003_ar_f.dbr"
+    },
+    "Legs": {
+      "augment": "records/items/enchants/c109a_enchant.dbr",
+      "component": "records/items/materia/compa_scalyhide.dbr",
+      "item": "records/items/gearlegs/a11_legs01.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_ar014_ar_f.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar003_ar_f.dbr"
+    },
+    "Main Hand": {
+      "augment": "records/items/enchants/b305a_enchant.dbr",
+      "component": "records/items/materia/compa_sealblades.dbr",
+      "item": "records/items/gearweapons/guns1h/a12_gun1h001.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_wpn004_melee1h_g.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_wpn004_melee1h_g.dbr"
+    },
+    "Medal": {
+      "augment": "records/items/enchants/runes/d201_rune.dbr",
+      "component": "records/items/materia/compa_blazingruby.dbr",
+      "item": "records/items/gearaccessories/medals/b003e_medal.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_class037_a03.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar033_ar_f.dbr"
+    },
+    "Off Hand": {
+      "augment": "records/items/enchants/b305a_enchant.dbr",
+      "component": "records/items/materia/compb_markofthemyrmidon.dbr",
+      "item": "records/items/gearweapons/shields/a12_shield01.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_sh012_f.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_sh017_g.dbr"
+    },
+    "Relic": {
+      "item": "records/items/gearrelic/d202_relic.dbr",
+      "relic_bonus": "records/items/lootaffixes/completionrelics/aoathkeeper_19a.dbr"
+    },
+    "Ring 1": {
+      "augment": "records/items/enchants/b114a_enchant.dbr",
+      "component": "records/items/materia/compa_bloodiedcrystal.dbr",
+      "item": "records/items/gearaccessories/rings/a008_ring02.dbr",
+      "prefix": "records/items/lootaffixes/prefix/ad009b_res_piercepoison_06.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar033_ar_f.dbr"
+    },
+    "Ring 2": {
+      "augment": "records/items/enchants/b114a_enchant.dbr",
+      "component": "records/items/materia/compa_bloodiedcrystal.dbr",
+      "item": "records/items/gearaccessories/rings/d309_ring.dbr"
+    },
+    "Shoulders": {
+      "augment": "records/items/enchants/c109a_enchant.dbr",
+      "component": "records/items/materia/compb_sacredplating.dbr",
+      "item": "records/items/gearshoulders/a11_shoulder01.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_ar014_ar_f.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar003_ar_f.dbr"
+    },
+    "Waist": {
+      "augment": "records/items/enchants/c205a_enchant.dbr",
+      "component": "records/items/materia/compa_bladedplating.dbr",
+      "item": "records/items/gearaccessories/waist/d117_waist.dbr"
+    }
+  },
+  "main_skill": "records/skills/playerclass09/righteousfervor3.dbr",
+  "mastery": [
+    50,
+    50
+  ],
+  "skills": {
+    "records/skills/playerclass07/arcaneseal1.dbr": 12,
+    "records/skills/playerclass07/auraconviction1.dbr": 5,
+    "records/skills/playerclass07/hunteraura1.dbr": 12,
+    "records/skills/playerclass07/hunteraura2.dbr": 1,
+    "records/skills/playerclass07/hunteraura3.dbr": 1,
+    "records/skills/playerclass07/passive01.dbr": 10,
+    "records/skills/playerclass07/passive02.dbr": 1,
+    "records/skills/playerclass07/wpattack03.dbr": 1,
+    "records/skills/playerclass09/ascension1.dbr": 12,
+    "records/skills/playerclass09/ascension2.dbr": 1,
+    "records/skills/playerclass09/judgment1.dbr": 1,
+    "records/skills/playerclass09/judgment2.dbr": 11,
+    "records/skills/playerclass09/judgment3.dbr": 1,
+    "records/skills/playerclass09/passive02.dbr": 1,
+    "records/skills/playerclass09/presenceofvirtue1.dbr": 12,
+    "records/skills/playerclass09/presenceofvirtue2.dbr": 9,
+    "records/skills/playerclass09/presenceofvirtue3.dbr": 10,
+    "records/skills/playerclass09/righteousfervor1.dbr": 1,
+    "records/skills/playerclass09/righteousfervor2.dbr": 11,
+    "records/skills/playerclass09/righteousfervor3.dbr": 11,
+    "records/skills/playerclass09/summon_celestialguardian1.dbr": 1,
+    "records/skills/playerclass09/viremight1.dbr": 1
+  },
+  "source": {
+    "created_for_build": "1.3.0.8",
+    "gt_build": "Retaliation",
+    "gt_url": "https://www.grimtools.com/calc/2zb6A0d2",
+    "level": 100
+  }
+}

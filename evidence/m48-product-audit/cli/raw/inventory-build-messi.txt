@@ -1,0 +1,9 @@
+inventory input sources: 1
+inventory source fingerprints: 1
+inventory items: 24
+inventory unresolved: 0
+inventory deduplicated instance IDs: 0
+inventory written to evidence/m48-product-audit/cli/inputs/inventory-pools/messi.json
+
+ELAPSED_SECONDS=0.011384
+EXIT_CODE=0

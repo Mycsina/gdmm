@@ -1,0 +1,2635 @@
+game dir: /Users/mycsina/Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn
+data store: cache hit /Users/mycsina/Library/Caches/gdmm/store-65112f4563ec5faeebdc0dcf97ff9da41728d6d834e7a20d1f6f06e6363283e0.bin
+== provenance ==
+game version: steam-build-24825149 (source: steam-manifest)
+executable sha256: 5385c7a8b597df6d8cad64660c4aa4f41c27f1224585ff8603203cb78152e40e
+data fingerprint: 689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a
+arz root  68761caed0f5c6b1fc14e7eb990d41c9b67e681830e4e2e29a8cf0a8266459a6
+arz gdx1  a3d0917dbff0337af144ac8b89ed980a8956e72b1c81c434c7ad00098ad2d4f8
+arz gdx2  e40df57744bf751c1876a9baa785d3e759cd7bbec4529b44598b458343545a81
+arz gdx3  a5ae5024515272f2ba7158c13ebb9cd9920e5206e7f9a31535ca258ffd5ba9b2
+arc root  422d93a7815fad6e9856f762236404d0e49741a21300fa42e491a96f9f503eca
+arc gdx1  85baef4bd2a44eadadbb779c409cfa5238c4b4de2ce5182cb2ed9cf32797093a
+arc gdx2  8aec9207b5dd0b33cb981455ec867d71ebc0d1646fa27e85b59b4556e8d814a1
+arc gdx3  58383e464eeeae759b26b14e129fe73cd73bda5820e4860321aec2788cc8c180
+expansions: base+GDX1+GDX2+GDX3(FoA)
+records: 82448
+  <empty>                          12680
+  Actor                            1
+  AmbientSession                   40
+  AreaOfInterest                   291
+  ArmorJewelry_Amulet              435
+  ArmorJewelry_Medal               420
+  ArmorJewelry_Ring                431
+  ArmorProtective_Chest            764
+  ArmorProtective_Feet             204
+  ArmorProtective_Hands            238
+  ArmorProtective_Head             849
+  ArmorProtective_Legs             297
+  ArmorProtective_Shoulders        745
+  ArmorProtective_Waist            309
+  AscendantAltar                   1
+  AscendantAltarFormula            23
+  AttributePak                     118
+  BossMusicSession                 23
+  BoxTrigger                       258
+  CerberusGeyserMarker             1
+  ChallengeArea                    16
+  ChaosBeam                        28
+  CharonGeyserMarker               8
+  ControllerBaseCharacter          1
+  ControllerCharacter              1
+  ControllerGraeae                 2
+  ControllerMonster                358
+  ControllerMonsterHidden          6
+  ControllerMonsterSynergy         2
+  ControllerNpc                    1
+  ControllerNpc2                   2
+  ControllerPlayer                 1
+  ControllerSpirit                 2
+  ControllerSpiritHost             2
+  ControllerStationaryMonster      54
+  ControllerTotem                  18
+  DayNightLight                    20
+  Decal                            394
+  DecalType                        72
+  Decoration                       8405
+  Destructible                     436
+  DungeonEntrance                  365
+  DynamicDoor                      3
+  DynamicTeleporter                8
+  EffectEntity                     4745
+  EndlessBuffShrine                5
+  EndlessDungeonEntrance           2
+  EndlessDungeonExit               1
+  EndlessDungeonFloor              126
+  EndlessDungeonGenerator          16
+  FireLight                        93
+  FixedDoor                        21
+  FixedItem                        85
+  FixedItemBlastContainer          2
+  FixedItemContainer               647
+  FixedItemDoor                    171
+  FixedItemDungeonTeleport         1
+  FixedItemGravestone              1
+  FixedItemShrine                  2
+  FixedItemSkill_Buff              1
+  FixedItemTeleport                1
+  FixedLever                       10
+  FlickerLight                     1
+  Floater                          9
+  FxMesh                           151
+  FxPak                            990
+  GMIActor_Icy                     12
+  Gib                              194
+  GibEffectEntity                  73
+  GridEntrance                     1
+  GridEntranceDynamic              2
+  GridSystem                       5
+  ItemArtifact                     103
+  ItemArtifactFormula              991
+  ItemAscensionFormula             9
+  ItemAttributeReset               2
+  ItemDevotionReset                1
+  ItemDifficultyUnlock             5
+  ItemEnchantment                  386
+  ItemFactionBooster               30
+  ItemFactionWarrant               12
+  ItemNote                         317
+  ItemRandomSetFormula             2
+  ItemRelic                        107
+  ItemRerollFormula                3
+  ItemSetFormula                   1
+  ItemTransmuter                   85
+  ItemTransmuterSet                28
+  ItemUsableSkill                  17
+  LevelTable                       1280
+  Light                            8
+  LightOfRaMarker                  1
+  Lightning                        34
+  Lightning2                       12
+  LineEffect2                      17
+  LootItemTable_DynWeight          2675
+  LootMasterTable                  928
+  LootRandomizer                   7984
+  LootRandomizerTable              1081
+  Monster                          3752
+  MonsterShrine                    26
+  MusicSession                     32
+  Mutator                          27
+  NavBlocker                       3
+  NightLight                       1
+  NoiseTexture                     7
+  Npc                              677
+  NpcCaravan                       7
+  NpcCauldron                      3
+  NpcCrafter                       21
+  NpcEnchanter                     4
+  NpcItemAscension                 1
+  NpcMerchant                      66
+  NpcSkillReallocator              5
+  NpcTransmuter                    6
+  NpcWanderPoint                   4
+  OneShot_EndlessDungeon           17
+  OneShot_Food                     3
+  OneShot_Gold                     1
+  OneShot_PotionHealth             4
+  OneShot_PotionMana               1
+  OneShot_Sack                     1
+  OneShot_Scroll                   47
+  OneShot_Skill                    1
+  OneShot_SkillUnlock              33
+  PatrolPoint                      4
+  Pet                              762
+  PetPlayerScaling                 1244
+  PhysicsDecoration                5
+  Player                           3
+  PlayerSpawnPoint                 2
+  PointDisturbance                 4
+  ProjectileAreaEffect             259
+  ProjectileArrowLike              117
+  ProjectileBoomerang              36
+  ProjectileChain                  8
+  ProjectileExploding              133
+  ProjectileFireballLike           125
+  ProjectileFragmenting            3
+  ProjectileGrenade                250
+  ProjectileHoming                 20
+  ProjectileInverse                19
+  ProjectileOrbiting               71
+  ProjectileSpark                  46
+  ProjectileTerrainFollowing       49
+  Prop                             8
+  Proxy                            1180
+  ProxyAccessoryPool               117
+  ProxyAmbush                      454
+  ProxyEndless                     270
+  ProxyMenu                        1
+  PulseLight                       9
+  Punctuation                      16
+  QuestItem                        237
+  ScriptEntity                     1766
+  SetPiece                         621
+  SetPiecePart                     57
+  SetPiecePool                     587
+  SkillActivated_Suicide           2
+  SkillBuff_BuffImmobilize         1
+  SkillBuff_Contageous             41
+  SkillBuff_Debuf                  280
+  SkillBuff_DebufFreeze            9
+  SkillBuff_DebufProjectile        2
+  SkillBuff_DebufRadius            6
+  SkillBuff_DebufTrap              21
+  SkillBuff_DispelMagic            11
+  SkillBuff_Passive                273
+  SkillBuff_PassiveCharged         4
+  SkillBuff_PassiveEndless         5
+  SkillBuff_PassiveShield          2
+  SkillChanneled                   1
+  SkillSecondary_AttackProjectileAreaEffect 18
+  SkillSecondary_AttackProjectileDrop 4
+  SkillSecondary_AttackProjectileOrbiting 3
+  SkillSecondary_AttackProjectileRing 12
+  SkillSecondary_AttackRadius      13
+  SkillSecondary_AttackRadiusLightning 14
+  SkillSecondary_Bonus             1
+  SkillSecondary_BuffAttackRadiusDrop 1
+  SkillSecondary_BuffAttackRadiusDuration 3
+  SkillSecondary_BuffRadius        1
+  SkillSecondary_BuffSelfDuration  23
+  SkillSecondary_ChainBonus        10
+  SkillSecondary_ChainLightning    4
+  SkillSecondary_ForkLightning     2
+  SkillSecondary_OnHitBuffRadius   3
+  SkillSecondary_OnKillAttackRadius 3
+  SkillSecondary_PetModifier       336
+  SkillSecondary_PetSpawn          2
+  SkillSecondary_TargetedSpawnPet  22
+  SkillSecondary_Tether            14
+  SkillTree                        18
+  Skill_AktaiosLightOfRa           1
+  Skill_AktaiosMirage              4
+  Skill_AttackBuff                 140
+  Skill_AttackBuffRadius           82
+  Skill_AttackChain                42
+  Skill_AttackInherent             1
+  Skill_AttackLine                 1
+  Skill_AttackLineFan              15
+  Skill_AttackPathCharge           30
+  Skill_AttackPattern              47
+  Skill_AttackProjectile           299
+  Skill_AttackProjectileAreaEffect 234
+  Skill_AttackProjectileBurst      245
+  Skill_AttackProjectileChain      3
+  Skill_AttackProjectileDebuf      20
+  Skill_AttackProjectileDrop       71
+  Skill_AttackProjectileFan        87
+  Skill_AttackProjectileMultiHit   1
+  Skill_AttackProjectileOrbiting   56
+  Skill_AttackProjectileRing       265
+  Skill_AttackProjectileSpawnPet   14
+  Skill_AttackRadius               379
+  Skill_AttackRadiusDisengage      20
+  Skill_AttackRadiusGrow           3
+  Skill_AttackRadiusLeap           43
+  Skill_AttackRadiusLightning      26
+  Skill_AttackRadiusLightning2     16
+  Skill_AttackRadiusLightningSpawnPet 1
+  Skill_AttackRadiusSpin           4
+  Skill_AttackRadiusTeleport       24
+  Skill_AttackSpell                16
+  Skill_AttackSpellBeam            5
+  Skill_AttackSpellChaos           32
+  Skill_AttackSpellChaosSpawnPet   5
+  Skill_AttackSpellCone            6
+  Skill_AttackSpellDrain           4
+  Skill_AttackSpellReflectLink     4
+  Skill_AttackSpellTeleport        2
+  Skill_AttackSpellTeleportSelf    5
+  Skill_AttackTelekinesis          1
+  Skill_AttackWave                 360
+  Skill_AttackWeapon               344
+  Skill_AttackWeaponBlink          59
+  Skill_AttackWeaponCharge         82
+  Skill_AttackWeaponRadius         13
+  Skill_AttackWeaponRangedSpread   1
+  Skill_Buff                       1
+  Skill_BuffAttackRadiusDrop       56
+  Skill_BuffAttackRadiusDuration   59
+  Skill_BuffAttackRadiusLightning  16
+  Skill_BuffAttackRadiusToggled    93
+  Skill_BuffOther                  48
+  Skill_BuffRadius                 50
+  Skill_BuffRadiusToggled          284
+  Skill_BuffSelfColossus           4
+  Skill_BuffSelfDuration           222
+  Skill_BuffSelfImmobilize         8
+  Skill_BuffSelfInvulnerable       1
+  Skill_BuffSelfShield             15
+  Skill_BuffSelfSick               1
+  Skill_BuffSelfToggled            81
+  Skill_CerberusGeysers            1
+  Skill_ChargePotion               2
+  Skill_ChargedBuffOther           4
+  Skill_CharonGeysers              8
+  Skill_DefensiveGround            1
+  Skill_DefensiveLine              1
+  Skill_DefensiveWall              1
+  Skill_DispelMagic                8
+  Skill_DropProjectileTelekinesis  1
+  Skill_E3FauxAttack               1
+  Skill_Evade                      1
+  Skill_GiveBonus                  27
+  Skill_Kick                       1
+  Skill_Mastery                    10
+  Skill_MeleeModifierRadius        1
+  Skill_Modifier                   3425
+  Skill_MonsterGenerator           112
+  Skill_Move                       1
+  Skill_OnDeathSpawnActor          17
+  Skill_OnHitAttackRadius          13
+  Skill_OnHitBuffSelf              1
+  Skill_OrmenosChainLaser          1
+  Skill_Passive                    1378
+  Skill_PassiveDualWieldWeapon     2
+  Skill_PassiveOnCritBuffSelf      5
+  Skill_PassiveOnHitBuffSelf       5
+  Skill_PassiveOnHitBuffShield     11
+  Skill_PassiveOnLifeBuffSelf      107
+  Skill_PassiveShield              1
+  Skill_PetAttack                  1
+  Skill_PotionContainer            12
+  Skill_PotionModifier             26
+  Skill_ProjectileModifier         10
+  Skill_ProjectileTransmuter       1
+  Skill_RefreshCooldown            7
+  Skill_RefreshCooldownModifier    2
+  Skill_Shapeshift                 9
+  Skill_SpawnMegalesiosSpirit      2
+  Skill_SpawnMiniPet               10
+  Skill_SpawnPet                   149
+  Skill_SpawnPetMonster            53
+  Skill_SpawnPetTransmuter         5
+  Skill_SpawnQuestPet              1
+  Skill_TargetedSpawnPet           122
+  Skill_Transmuter                 36
+  Skill_TurretFireControl          23
+  Skill_TyphonSkillTransfer        1
+  Skill_WPAttack_AttackWave        9
+  Skill_WPAttack_BasicAttack       100
+  Skill_WPAttack_ProjectileBurst   9
+  Skill_WPAttack_RadialCrit        1
+  Skill_WPAttack_Radius            4
+  Skill_WeaponPool_BasicAttack     31
+  Skill_WeaponPool_ChargedFinale   42
+  Skill_WeaponPool_ChargedLinear   47
+  Skill_WeaponPool_ChargedScaling  22
+  Skill_WeaponPool_Default         1
+  SoundObject                      15
+  SoundPak                         1907
+  SpiritHost                       2
+  StaticRespawner                  1
+  StaticShrine                     70
+  StaticTeleporter                 86
+  TerrainDecoration                359
+  TerrainType                      322
+  TrailEffect                      5
+  Turret                           26
+  UIActorDescription               2
+  UIQuestWidget                    1
+  UISceneView                      12
+  WeaponArmor_Offhand              519
+  WeaponArmor_Shield               367
+  WeaponEnchantmentPak             46
+  WeaponHunting_Ranged1h           248
+  WeaponHunting_Ranged2h           311
+  WeaponMagical_Staff              1
+  WeaponMelee_Axe                  263
+  WeaponMelee_Axe2h                114
+  WeaponMelee_Dagger               310
+  WeaponMelee_Mace                 288
+  WeaponMelee_Mace2h               130
+  WeaponMelee_Scepter              275
+  WeaponMelee_Spear2h              117
+  WeaponMelee_Sword                282
+  WeaponMelee_Sword2h              135
+  WeaponTrail                      77
+  WeatherDecoration                4
+model built in 2.3s (vocab 627)
+roll mode: nominal
+== execution matrix (target-major, execution-minor) ==
+  target  profile                 duration  utilization       DPS  energy/s
+  primary isolated-perfect           30.0s         100%     116870     55.73
+  primary rotation-perfect           30.0s         100%     857190      0.00
+  primary practical                  30.0s          75%     116535     55.54
+  primary relaxed                    30.0s          50%     116032     55.26
+  primary burst-5s                    5.0s         100%     455311      0.00
+  primary burst-15s                  15.0s         100%     620506      0.00
+  primary sustained-30s              30.0s         100%     857190      0.00
+  primary sustained-60s              60.0s         100%    1323992      0.00
+execution matrix json: {"cells":[{"cooldown_utilization":1.0,"dps":116869.71875,"duration_seconds":30.0,"energy_cost_per_sec":55.72560501098633,"execution_profile":"isolated-perfect"},{"cooldown_utilization":1.0,"dps":857189.9375,"duration_seconds":30.0,"energy_cost_per_sec":0.0,"execution_profile":"rotation-perfect"},{"cooldown_utilization":0.75,"dps":116534.609375,"duration_seconds":30.0,"energy_cost_per_sec":55.539852142333984,"execution_profile":"practical"},{"cooldown_utilization":0.5,"dps":116031.9453125,"duration_seconds":30.0,"energy_cost_per_sec":55.261226654052734,"execution_profile":"relaxed"},{"cooldown_utilization":1.0,"dps":455310.625,"duration_seconds":5.0,"energy_cost_per_sec":0.0,"execution_profile":"burst-5s"},{"cooldown_utilization":1.0,"dps":620505.5625,"duration_seconds":15.0,"energy_cost_per_sec":0.0,"execution_profile":"burst-15s"},{"cooldown_utilization":1.0,"dps":857189.9375,"duration_seconds":30.0,"energy_cost_per_sec":0.0,"execution_profile":"sustained-30s"},{"cooldown_utilization":1.0,"dps":1323992.0,"duration_seconds":60.0,"energy_cost_per_sec":0.0,"execution_profile":"sustained-60s"}],"target":"primary"}
+== character sheet ==
+physique 738  cunning 300  spirit 1402
+life 13158  energy 8644  regen 27.5/s  energy_regen 301.4/s
+OA 2781  DA 2625  PTH 94.4  crit 5.4%  crit_damage +22%  crit_mult 0.96  life_leech 0.0%
+armor 1701  absorption 98.0%  atk_speed 102.0%  cast_speed 189.0%  run_speed 111.0%
+cooldown_reduction 25.0%  skill_energy_cost -38.0%  actives 16
+  Physical   resist  16.0% / cap 83  dps_share 0
+  Pierce     resist 142.0% / cap 83  dps_share 0
+  Fire       resist 212.0% / cap 83  dps_share 7627
+  Cold       resist 212.0% / cap 83  dps_share 8109
+  Lightning  resist 212.0% / cap 83  dps_share 7041
+  Aether     resist  95.0% / cap 83  dps_share 531952
+  Chaos      resist 106.0% / cap 83  dps_share 1664
+  Vitality   resist 150.0% / cap 83  dps_share 68749
+  Poison     resist 100.0% / cap 83  dps_share 0
+  Bleeding   resist 123.0% / cap 83  dps_share 0
+DPS 857190  rate 6.000/s  cooldown 0.300s  dot 16404.5/s  energy_cost 55.7/use (0.0/s)  skill pts 248  devotion pts 0
+SHEET-MODE dps 74255  per-hit 16707 x rate 4.444/s  (no crit, no enemy mitigation — verification mode, not the combat product)
+== button metrics ==
+rotation_buttons 5  setup_toggles 5  reactive 3  movement 0  transformation 0  debuff 2  ground_targeted 1
+estimated_apm 80.5  buff maintenance (min duration/cooldown) 2%  legacy button count 16
+clear score 0.000  (radius 0.0m  projectiles 0  chain 0  pierce 0%  placement util 100%  expected targets/cast 1.0  dmg/target 141179)
+pet Reap Spirit @26: 6422.3 per hit x 1.575/s (105% atk speed, OA 232, crit x1.14) + dot 0.0/s = 10115 dps x uptime 1.00 (rotation cadence) (5 pet-bonus sources)
+== life leech ==
+eligible direct 826156.9 DPS  health returned 51418.9/s
+  Skill records/skills/playerclass05/aetherray1.dbr via records/skills/itemskillsgdx1/skillmodifiers/monsterinfrequents/focus_b007_aetherray.dbr: 0.0 DPS x 9.0% local ADCTH x 100% chance = 0.0/s
+  Skill records/skills/playerclass08/reapspirit1.dbr via records/skills/itemskillsgdx1/skillmodifiers/monsterinfrequents/focus_b007_reapspirit.dbr: 342792.7 DPS x 15.0% local ADCTH x 100% chance = 51418.9/s
+  DamageOverTime records/skills/playerclass08/reapspirit1.dbr: 20917.8 DPS -> 0/s (damage over time cannot trigger ADCTH)
+  Pet records/skills/playerclass08/reapspirit1.dbr: 10115.1 DPS -> 0/s (pet damage heals the pet, not the player)
+== granted skills ==
+  record records/skills/itemskills/item_aetherchainlightning_01.dbr  level 24  source records/items/lootaffixes/suffix/b_sh104_g.dbr
+    mechanic: auto-cast proc (on attack)  relevance: damage
+    state: approximate: trigger-stream DPS 8921.9 (cadence assumption: on attack events at 59.567/s ride the default-attack filler stream (the player fills every simulated idle window with weapon attacks))
+  record records/skills/itemskills/legendary/item_aetherblast.dbr  level 2  source records/items/upgraded/gearlegs/d006_legs.dbr
+    mechanic: auto-cast proc (when hit)  relevance: damage, rr/debuff
+    state: approximate: trigger-stream DPS 2950.9 (rate assumption: when hit at 1.494/s from the documented default encounter (attacker OA 1850, 2.25 attacks/s, 30% projectiles))
+  record records/skills/itemskills/legendary/item_aetherblaze.dbr  level 2  source records/items/upgraded/gearaccessories/rings/d010_ring.dbr
+    mechanic: auto-cast proc (on attack)  relevance: damage
+    state: approximate: trigger-stream DPS 6402.2 (cadence assumption: on attack events at 59.567/s ride the default-attack filler stream (the player fills every simulated idle window with weapon attacks))
+  record records/skills/itemskills/legendary/item_aetherchainlightning_01.dbr  level 2  source records/items/upgraded/gearhands/d008_hands.dbr
+    mechanic: auto-cast proc (on attack)  relevance: damage
+    state: approximate: trigger-stream DPS 10745.9 (cadence assumption: on attack events at 59.567/s ride the default-attack filler stream (the player fills every simulated idle window with weapon attacks))
+  record records/skills/itemskills/legendary/item_clairvoyance_02.dbr  level 2  source records/items/lootsets/itemset_d010b.dbr
+    mechanic: duration buff (folded at expected uptime min(1, duration/(cooldown+cast)); rotation-scheduled)  relevance: buff, damage
+    state: evaluated (approximate: cadence assumption: on critical attack events at 28.969/s ride the default-attack filler stream (the player fills every simulated idle window with weapon attacks))
+  record records/skills/itemskills/legendary/item_momentofclarity.dbr  level 2  source records/items/upgraded/gearweapons/caster/d015_scepter.dbr
+    mechanic: duration buff (folded at expected uptime min(1, duration/(cooldown+cast)); rotation-scheduled)  relevance: buff
+    state: evaluated (approximate: cadence assumption: on attack events at 59.567/s ride the default-attack filler stream (the player fills every simulated idle window with weapon attacks))
+  record records/skills/itemskills/legendary/item_wraithwalk.dbr  level 2  source records/items/upgraded/gearfeet/d006_feet.dbr
+    mechanic: duration buff (folded at expected uptime min(1, duration/(cooldown+cast)); rotation-scheduled)  relevance: buff
+    state: evaluated (approximate: rate assumption: when hit at 1.494/s from the documented default encounter (attacker OA 1850, 2.25 attacks/s, 30% projectiles))
+  record records/skills/itemskillsgdx1/legendary/masterofspirits.dbr  level 2  source records/items/gearaccessories/rings/d108_ring.dbr
+    mechanic: duration buff (folded at expected uptime min(1, duration/(cooldown+cast)); rotation-scheduled)  relevance: stats
+    state: evaluated (approximate: cadence assumption: on attack events at 59.567/s ride the default-attack filler stream (the player fills every simulated idle window with weapon attacks))
+  record records/skills/itemskills/componentskills/comp_aetheraura_01.dbr  level 1  source records/items/materia/compa_wrathstone.dbr
+    mechanic: toggled buff (reserves energy while on)  relevance: buff, damage
+    state: evaluated
+  record records/skills/itemskillsgdx1/componentskills/compb_annihilation.dbr  level 1  source records/items/materia/compb_sealannihilation.dbr
+    mechanic: auto-cast proc (on critical attack)  relevance: buff, damage, defensive, healing, rr/debuff
+    state: evaluated (approximate: cadence assumption: on critical attack events at 28.969/s ride the default-attack filler stream (the player fills every simulated idle window with weapon attacks))
+  record records/skills/itemskillsgdx1/componentskills/compb_eldritchmirror.dbr  level 1  source records/items/materia/compb_eldritchmirror.dbr
+    mechanic: permanent passive/buff  relevance: stats
+    state: evaluated
+  record records/skills/itemskillsgdx1/relics/timeloop.dbr  level 1  source records/items/gearrelic/d109_relic.dbr
+    mechanic: auto-cast proc (on critical attack)  relevance: stats
+    state: evaluated (approximate: cadence assumption: on critical attack events at 28.969/s ride the default-attack filler stream (the player fills every simulated idle window with weapon attacks))
+  record records/skills/itemskillsgdx2/runes/teleport_d211.dbr  level 1  source records/items/enchants/runes/d211_rune.dbr
+    mechanic: pressable active skill  relevance: damage
+    state: evaluated
+== proc payload folds ==
+  records/skills/itemskills/legendary/item_aetherblaze.dbr [on attack] not folded: attack-template proc: the authored duration describes the projectile/pet lifetime, not a stat window; nothing folds
+  records/skills/itemskills/legendary/item_clairvoyance_02.dbr [on critical attack] uptime 1.000 (cooldown min(1, d/(c + 1/(p*lambda)))) — player buff [modeled]
+    rotation ledger uptime: bound stream at 0.166 triggers/s
+    characterOffensiveAbilityModifier +8.0, skillLifePercent +10.0, offensiveLifeModifier +200.0, offensiveSlowLifeModifier +200.0, offensiveAetherModifier +200.0, skillLifeBonus +750.0
+  records/skills/itemskills/legendary/item_momentofclarity.dbr [on attack] uptime 0.766 (cooldown min(1, d/(c + 1/(p*lambda)))) — player buff [modeled]
+    rotation ledger uptime: bound stream at 0.383 triggers/s
+    characterManaRegen +23.0, skillLifeBonus +842.3, skillManaBonus +53.6
+  records/skills/itemskills/legendary/item_wraithwalk.dbr [when hit] uptime 0.300 (cooldown min(1, d/(c + 1/(p*lambda)))) — player buff [approximate]
+    rotation side stream at 0.060 triggers/s from the documented default encounter
+    characterRunSpeedModifier +6.0, characterDeflectProjectile +9.0, characterDodgePercent +9.0, characterRunSpeedMaxModifier +6.0
+  records/skills/itemskillsgdx1/legendary/masterofspirits.dbr [on attack] not folded: no stat window
+  records/skills/itemskillsgdx1/componentskills/compb_annihilation.dbr [on critical attack] not folded: enemy debuff carries no RR-mappable field; the model consumes only resistance-reduction families from debuff records (OA/DA shred and damage riders stay unmodeled)
+== timed buff folds ==
+  records/skills/playerclass05/arcaneshield.dbr [tree skill] uptime 0.075 = min(1, 3.000s / 40.000s) [approximate]
+    cameraShakeAmplitude +0.0, damageAbsorptionPercent +7.5, instantCast +0.1, skillActiveDuration +0.2, retaliationLightningMin +26.3
+  records/skills/playerclass08/callofthegrave.dbr [tree skill] uptime 0.417 = min(1, 10.000s / 24.000s) [approximate]
+    cameraShakeAmplitude +0.0, offensiveCritDamageModifier +3.8, instantCast +0.4, skillActiveDuration +4.2, offensiveLifeModifier +22.9, offensiveSlowLifeModifier +22.9, offensivePoisonModifier +22.9, offensiveSlowPoisonModifier +22.9
+== energy ==
+max 8644  reserved 975  available 7669  regen 301.4/s  sustained_cost 0.0/s
+burst infs (window 14s)  recovery 12.7s (floor 50%)
+resists_ok: true
+== rotation ==
+window 30.00s  rotation DPS 847075  energy_cost 0.00/s  dry-out none (sustainable)
+pets (model); uptime: rotation cadence: 10115 DPS
+action log (2061 actions):
+  t=  0.000s  toggle on records/skills/playerclass05/elementalinfusion1.dbr
+  t=  0.000s  toggle on records/skills/playerclass05/sphereofprotection1.dbr
+  t=  0.000s  toggle on records/skills/playerclass08/masterofdeath1.dbr
+  t=  0.000s  toggle on records/skills/playerclass08/spectralarmor1.dbr
+  t=  0.000s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  0.335s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.335s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  0.670s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.670s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  1.005s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.005s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  1.340s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.340s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  1.675s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.675s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  2.011s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.011s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  2.346s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.346s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  2.681s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.681s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  3.016s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.016s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  3.351s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.351s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  3.686s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.686s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  4.021s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.021s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  4.356s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.356s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  4.691s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.691s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  5.026s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.026s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  5.362s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.362s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  5.697s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.697s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  6.032s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.032s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  6.367s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.367s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  6.702s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.702s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  7.037s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.037s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  7.372s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.372s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  7.707s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.707s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  8.042s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.042s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  8.377s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.377s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  8.713s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.713s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  9.048s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.048s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  9.383s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.383s  cast records/skills/playerclass08/reapspirit1.dbr
+  t=  9.718s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.718s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 10.053s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.053s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 10.388s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.388s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 10.723s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.723s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 11.058s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.058s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 11.393s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.393s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 11.728s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.728s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 12.063s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.063s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 12.399s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.399s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 12.734s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.734s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 13.069s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.069s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 13.404s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.404s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 13.739s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.739s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 14.074s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.074s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 14.409s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.409s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 14.744s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.744s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 15.079s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.079s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 15.414s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.414s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 15.750s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.750s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 16.085s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.085s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 16.420s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.420s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 16.755s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.755s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 17.090s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.090s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 17.425s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.425s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 17.760s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.760s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 18.095s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.095s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 18.430s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.429s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.430s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 18.765s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.429s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.765s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 19.101s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.429s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.155s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.101s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 19.436s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.429s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.155s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.436s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 19.771s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.429s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.155s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.882s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.771s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 20.106s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.429s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.155s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.882s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.106s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 20.441s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.429s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.155s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.882s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.608s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.441s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 20.776s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.429s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.155s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.882s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.608s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.776s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 21.111s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.429s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.155s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.882s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.608s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.334s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.111s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 21.446s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.429s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.155s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.882s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.608s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.334s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.446s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 21.781s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.429s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.155s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.882s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.608s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.334s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.781s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 22.116s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.429s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.155s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.882s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.608s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.334s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.060s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.116s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 22.451s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.429s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.155s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.882s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.608s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.334s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.060s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.451s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 22.787s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.429s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.155s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.882s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.608s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.334s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.060s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.786s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.787s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 23.122s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.429s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.155s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.882s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.608s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.334s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.060s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.786s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.122s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 23.457s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.429s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.155s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.882s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.608s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.334s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.060s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.786s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.513s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.457s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 23.792s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.429s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.155s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.882s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.608s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.334s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.060s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.786s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.513s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.792s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 24.127s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.429s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.155s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.882s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.608s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.334s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.060s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.786s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.513s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.239s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 24.127s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 24.462s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.429s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.155s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.882s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.608s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.334s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.060s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.786s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.513s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.239s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 24.462s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 24.797s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.429s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.155s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.882s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.608s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.334s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.060s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.786s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.513s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.239s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.965s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 24.797s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 25.132s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.357s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.524s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.429s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.155s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.882s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.608s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.334s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.060s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.786s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.513s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.239s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.965s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 25.132s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 25.467s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.151s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.878s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.604s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.330s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.056s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.782s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.509s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.235s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.961s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.687s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.414s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.140s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.866s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.592s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.318s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.045s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.771s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.497s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.223s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.950s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.676s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.402s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.128s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.854s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.581s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.307s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.033s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.759s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.485s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.212s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.938s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.664s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.390s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 24.117s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 25.467s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 25.802s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.486s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.213s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.939s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.665s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.391s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.118s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.844s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.570s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.296s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.022s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.749s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.475s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.201s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.927s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.654s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.380s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.106s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.832s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.558s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.285s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.011s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.737s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.463s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.189s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.916s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.642s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.368s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.094s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.821s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.547s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.273s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.999s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.725s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 24.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 25.802s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 26.138s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.822s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.548s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.274s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.453s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.358s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.084s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.810s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.536s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.262s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.989s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.715s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.441s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.620s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.525s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.429s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.156s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.882s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.608s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.334s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 24.061s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 24.787s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 26.138s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 26.473s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.157s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.883s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.609s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.335s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.062s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.788s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.514s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.240s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.966s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.693s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.419s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.145s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.871s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.597s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.324s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.050s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.776s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.502s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.229s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.955s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.681s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.407s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.133s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.860s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.586s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.312s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.038s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.765s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.491s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.217s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.943s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.669s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 24.396s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 25.122s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 26.473s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 26.808s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.492s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.218s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.944s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.670s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.397s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.123s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.849s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.575s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.302s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.028s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.754s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.480s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.206s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.933s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.659s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.385s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.111s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.837s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.564s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.290s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.016s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.742s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.469s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.195s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.921s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.647s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.373s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.100s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.826s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.552s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.278s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 24.004s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 24.731s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 25.457s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 26.808s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 27.143s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.827s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.553s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.279s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.006s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.732s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.458s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.184s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.910s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.637s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.363s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.089s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.815s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.541s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.268s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.994s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.720s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.446s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.173s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.899s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.625s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.351s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.077s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.804s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.530s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.256s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.982s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.709s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.435s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.161s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.887s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.613s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 24.340s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 25.066s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 25.792s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 27.143s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 27.478s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.162s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.888s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.614s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.341s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.067s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.793s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.519s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.245s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.972s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.698s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.424s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.150s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.877s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.603s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.329s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.055s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.781s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.508s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.234s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.960s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.686s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.413s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.139s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.865s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.591s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.317s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.044s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.770s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.496s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.222s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.948s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 24.675s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 25.401s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 26.127s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 27.478s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 27.813s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.497s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.223s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.950s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.676s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.402s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.128s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.854s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.581s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.307s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.033s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.759s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.485s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.212s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.938s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.664s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.390s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.117s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.843s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.569s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.295s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.021s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.748s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.474s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.200s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.926s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.652s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.379s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.105s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.831s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.557s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 24.284s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 25.010s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 25.736s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 26.462s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 27.813s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 28.148s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.832s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.558s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.285s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.011s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.737s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.463s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.189s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.916s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.642s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.368s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.094s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.821s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.547s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.273s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.999s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.725s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.178s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.904s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.630s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.356s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.083s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.809s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.535s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.261s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.988s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.714s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.440s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.166s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.892s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 24.619s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 25.345s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 26.071s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 26.797s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 28.148s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 28.483s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.167s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.893s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.620s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.346s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.072s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.798s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.525s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.251s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.977s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.703s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.429s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.156s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.882s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.608s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.334s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.061s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.787s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.513s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.239s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.965s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.692s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.418s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.144s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.870s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.596s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.323s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.049s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.775s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.501s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 24.228s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 24.954s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 25.680s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 26.406s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 27.132s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 28.483s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 28.818s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.502s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.229s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.955s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.681s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.407s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.133s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.860s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.586s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.312s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.038s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.765s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.491s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.217s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.943s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.669s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.396s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.122s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.848s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.574s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.300s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.027s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.753s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.479s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.205s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.932s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.658s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.384s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.110s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.836s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 24.563s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 25.289s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 26.015s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 26.741s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 27.468s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 28.818s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 29.153s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.837s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.564s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.290s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.016s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.742s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.469s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.195s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.921s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.647s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.373s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.100s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.826s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.552s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.278s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.004s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.731s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.457s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.183s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.909s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.636s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.362s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.088s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.814s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.540s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.267s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.993s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.719s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.445s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 24.172s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 24.898s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 25.624s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 26.350s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 27.076s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 27.803s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 29.153s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 29.489s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.173s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.899s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.625s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.351s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.077s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.804s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.530s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.256s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.982s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.709s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.435s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.161s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.887s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.613s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.340s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.066s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.792s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.518s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.244s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.971s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.697s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.423s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.149s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.876s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.602s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.328s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.054s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.780s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 24.507s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 25.233s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 25.959s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 26.685s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 27.411s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 28.138s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 29.489s  cast records/skills/playerclass08/reapspirit1.dbr
+  t= 29.824s  cast records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  channel release records/skills/playerclass05/aetherray1.dbr
+  t=  0.000s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  0.726s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  1.452s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.179s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  2.905s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  3.631s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  4.508s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.234s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  5.960s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  6.686s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  7.413s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.139s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  8.865s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t=  9.591s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 10.317s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.044s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 11.770s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 12.496s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.222s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 13.948s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 14.675s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 15.401s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.127s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 16.853s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 17.580s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 18.306s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.032s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 19.758s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 20.484s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.211s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 21.937s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 22.663s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 23.389s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 24.115s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 24.842s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 25.568s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 26.294s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 27.020s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 27.747s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 28.473s  default attack records/skills/default/defaultwpbasicattack.dbr
+  t= 29.824s  cast records/skills/playerclass08/reapspirit1.dbr
+filler stream (family #4): 1787 attacks at 59.567/s across 1297.75s of idle windows
+per-skill ledger:
+  records/skills/playerclass05/aetherray1.dbr    rate   0.000/s  per_cast  109207.6  dot      0.0/s  dps        0.0  leech       0.0/s
+  records/skills/playerclass08/reapspirit1.dbr   rate   3.000/s  per_cast  114264.2  dot  20917.8/s  dps   363710.5  leech   51418.9/s
+  records/skills/itemskillsgdx2/runes/teleport_d211.dbr rate   0.000/s  per_cast   20214.7  dot      0.0/s  dps        0.0  leech       0.0/s
+  records/skills/playerclass08/soultransfer.dbr  rate   0.000/s  per_cast    6311.7  dot      0.0/s  dps        0.0  leech       0.0/s
+  records/skills/playerclass08/callofthegrave.dbr rate   0.000/s  per_cast    6311.7  dot      0.0/s  dps        0.0  leech       0.0/s
+  records/skills/playerclass05/nullification.dbr rate   0.000/s  per_cast    6311.7  dot      0.0/s  dps        0.0  leech       0.0/s
+  records/skills/playerclass05/arcaneshield.dbr  rate   0.000/s  per_cast    6311.7  dot      0.0/s  dps        0.0  leech       0.0/s
+  default-attack filler                          rate  59.567/s  per_cast    7627.5  dot      0.0/s  dps   454343.3  leech       0.0/s
+  auto-cast trigger streams                      rate   0.000/s  per_cast       0.0  dot      0.0/s  dps    29021.0  leech       0.0/s
+  pets                                           rate   0.000/s  per_cast       0.0  dot      0.0/s  dps    10115.1  leech       0.0/s
+energy trace (2061 samples):
+  t=  0.000s  pool    7668.6  cost 0.00/s
+  t=  5.084s  pool    6372.7  cost 0.00/s
+  t=  5.084s  pool    4958.5  cost 0.00/s
+  t= 17.760s  pool    7668.6  cost 0.00/s
+  t= 19.608s  pool    7417.5  cost 0.00/s
+  t= 18.882s  pool    6390.5  cost 0.00/s
+  t= 24.117s  pool    7261.4  cost 0.00/s
+  t= 18.474s  pool    4853.4  cost 0.00/s
+  t= 26.294s  pool    6604.7  cost 0.00/s
+  t= 29.824s  pool    7668.6  cost 0.00/s
+proc binding (10 procs, 1 targets):
+  records/skills/itemskills/item_aetherchainlightning_01.dbr OnAttack p 10% icd 1.5s dur 0.0s -> default-attack filler  lambda 59.567/s  trig 0.5996/s  uptime 0.000 (instant damage proc (no uptime))  dps 8921.90  leech 0.00/s
+      candidate records/skills/playerclass08/reapspirit1.dbr trigger rate 0.2069/s
+      candidate (default-attack filler)                      trigger rate 0.5996/s
+  records/skills/itemskills/legendary/item_aetherblast.dbr HitTaken p 30% icd 3.0s dur 0.0s -> (defensive encounter stream)  lambda 1.494/s  trig 0.1912/s  uptime 0.000 (instant damage proc (no uptime))  dps 2950.93  leech 0.00/s
+  records/skills/itemskills/legendary/item_aetherblaze.dbr OnAttack p 10% icd 1.5s dur 5.0s -> default-attack filler  lambda 59.567/s  trig 0.5996/s  uptime 1.000 (cooldown min(1, d/(c + 1/(p*lambda))))  dps 6402.21  leech 0.00/s
+      candidate records/skills/playerclass08/reapspirit1.dbr trigger rate 0.2069/s
+      candidate (default-attack filler)                      trigger rate 0.5996/s
+  records/skills/itemskills/legendary/item_aetherchainlightning_01.dbr OnAttack p 10% icd 1.5s dur 0.0s -> default-attack filler  lambda 59.567/s  trig 0.5996/s  uptime 0.000 (instant damage proc (no uptime))  dps 10745.95  leech 0.00/s
+      candidate records/skills/playerclass08/reapspirit1.dbr trigger rate 0.2069/s
+      candidate (default-attack filler)                      trigger rate 0.5996/s
+  records/skills/itemskills/legendary/item_clairvoyance_02.dbr OnCrit p 100% icd 6.0s dur 10.0s -> default-attack filler  lambda 28.969/s  trig 0.1657/s  uptime 1.000 (cooldown min(1, d/(c + 1/(p*lambda))))  dps 0.00  leech 0.00/s
+      candidate records/skills/playerclass08/reapspirit1.dbr trigger rate 0.1496/s
+      candidate (default-attack filler)                      trigger rate 0.1657/s
+  records/skills/itemskills/legendary/item_momentofclarity.dbr OnAttack p 15% icd 2.5s dur 2.0s -> default-attack filler  lambda 59.567/s  trig 0.3829/s  uptime 0.766 (cooldown min(1, d/(c + 1/(p*lambda))))  dps 0.00  leech 0.00/s
+      candidate records/skills/playerclass08/reapspirit1.dbr trigger rate 0.2118/s
+      candidate (default-attack filler)                      trigger rate 0.3829/s
+  records/skills/itemskills/legendary/item_wraithwalk.dbr HitTaken p 100% icd 16.0s dur 5.0s -> (defensive encounter stream)  lambda 1.494/s  trig 0.0600/s  uptime 0.300 (cooldown min(1, d/(c + 1/(p*lambda))))  dps 0.00  leech 0.00/s
+  records/skills/itemskillsgdx1/legendary/masterofspirits.dbr OnAttack p 15% icd 6.0s dur 6.0s -> default-attack filler  lambda 59.567/s  trig 0.1636/s  uptime 0.982 (cooldown min(1, d/(c + 1/(p*lambda))))  dps 0.00  leech 0.00/s
+      candidate records/skills/playerclass08/reapspirit1.dbr trigger rate 0.1216/s
+      candidate (default-attack filler)                      trigger rate 0.1636/s
+  records/skills/itemskillsgdx1/componentskills/compb_annihilation.dbr OnCrit p 15% icd 1.0s dur 5.0s -> default-attack filler  lambda 28.969/s  trig 0.8129/s  uptime 1.000 (cooldown min(1, d/(c + 1/(p*lambda))))  dps 0.00  leech 0.00/s
+      candidate records/skills/playerclass08/reapspirit1.dbr trigger rate 0.1796/s
+      candidate (default-attack filler)                      trigger rate 0.8129/s
+  records/skills/itemskillsgdx1/relics/timeloop.dbr OnCrit p 33% icd 4.5s dur 0.0s -> default-attack filler  lambda 28.969/s  trig 0.2172/s  uptime 0.000 (instant damage proc (no uptime))  dps 0.00  leech 0.00/s
+      candidate records/skills/playerclass08/reapspirit1.dbr trigger rate 0.1520/s
+      candidate (default-attack filler)                      trigger rate 0.2172/s
+== resistance sheet (Ascendant) ==
+  Physical   raw_uncapped   16.0%  post_penalty_uncapped   16.0%  displayed  16.0% / cap 83%
+  Pierce     raw_uncapped  142.0%  post_penalty_uncapped   92.0%  displayed  83.0% / cap 83%
+  Fire       raw_uncapped  212.0%  post_penalty_uncapped  162.0%  displayed  83.0% / cap 83%
+  Cold       raw_uncapped  212.0%  post_penalty_uncapped  162.0%  displayed  83.0% / cap 83%
+  Lightning  raw_uncapped  212.0%  post_penalty_uncapped  162.0%  displayed  83.0% / cap 83%
+  Aether     raw_uncapped   95.0%  post_penalty_uncapped   70.0%  displayed  70.0% / cap 83%
+  Chaos      raw_uncapped  106.0%  post_penalty_uncapped   81.0%  displayed  81.0% / cap 83%
+  Vitality   raw_uncapped  150.0%  post_penalty_uncapped  125.0%  displayed  83.0% / cap 83%
+  Poison     raw_uncapped  100.0%  post_penalty_uncapped   50.0%  displayed  50.0% / cap 83%
+  Bleeding   raw_uncapped  123.0%  post_penalty_uncapped   98.0%  displayed  83.0% / cap 83%
+sheet_acceptance(primary resists capped after penalty): false
+fitness(resists_ok, dps) = (true, 847075)
+session assumptions:
+  target: resists [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], DA 0, armor 0, absorption 0, freeze eligible false, pack size 1, pack radius 6
+  execution: custom rotation RotationConfig { duration_seconds: 30.0, max_actions_per_minute: None, movement_uptime_loss: 0.0, movement_pause_seconds: 1.0, priority: [], execution_profile: None, energy_model: PerCast, rng_seed: 11400714819323198485, use_filler: true }
+  execution matrix: none
+  policy: none
+  roll mode: nominal (identity 7318110308922222839)
+  provenance: data fingerprint 2866015982123520430 evaluator identity 3706742198899839596
+confidence and approximation:
+confidence: absolute approximate / relative approximate
+  approximate/unsupported mechanisms (record | mechanic | expected relevance | reason):
+    records/skills/itemskills/item_aetherchainlightning_01.dbr | auto-cast proc (on attack) | headline | cadence assumption: on attack events at 59.567/s ride the default-attack filler stream (the player fills every simulated idle window with weapon attacks)
+    records/skills/itemskills/legendary/item_aetherblast.dbr | auto-cast proc (when hit) | headline | rate assumption: when hit at 1.494/s from the documented default encounter (attacker OA 1850, 2.25 attacks/s, 30% projectiles)
+    records/skills/itemskills/legendary/item_aetherblaze.dbr | auto-cast proc (on attack) | headline | cadence assumption: on attack events at 59.567/s ride the default-attack filler stream (the player fills every simulated idle window with weapon attacks)
+    records/skills/itemskills/legendary/item_aetherchainlightning_01.dbr | auto-cast proc (on attack) | headline | cadence assumption: on attack events at 59.567/s ride the default-attack filler stream (the player fills every simulated idle window with weapon attacks)
+    records/skills/itemskills/legendary/item_clairvoyance_02.dbr | duration buff (folded at expected uptime min(1, duration/(cooldown+cast)); rotation-scheduled) | headline | cadence assumption: on critical attack events at 28.969/s ride the default-attack filler stream (the player fills every simulated idle window with weapon attacks)
+    records/skills/itemskills/legendary/item_momentofclarity.dbr | duration buff (folded at expected uptime min(1, duration/(cooldown+cast)); rotation-scheduled) | minor | cadence assumption: on attack events at 59.567/s ride the default-attack filler stream (the player fills every simulated idle window with weapon attacks)
+    records/skills/itemskills/legendary/item_wraithwalk.dbr | duration buff (folded at expected uptime min(1, duration/(cooldown+cast)); rotation-scheduled) | minor | rate assumption: when hit at 1.494/s from the documented default encounter (attacker OA 1850, 2.25 attacks/s, 30% projectiles)
+    records/skills/itemskillsgdx1/legendary/masterofspirits.dbr | duration buff (folded at expected uptime min(1, duration/(cooldown+cast)); rotation-scheduled) | minor | cadence assumption: on attack events at 59.567/s ride the default-attack filler stream (the player fills every simulated idle window with weapon attacks)
+    records/skills/itemskillsgdx1/componentskills/compb_annihilation.dbr | auto-cast proc (on critical attack) | headline | cadence assumption: on critical attack events at 28.969/s ride the default-attack filler stream (the player fills every simulated idle window with weapon attacks)
+    records/skills/itemskillsgdx1/relics/timeloop.dbr | auto-cast proc (on critical attack) | minor | cadence assumption: on critical attack events at 28.969/s ride the default-attack filler stream (the player fills every simulated idle window with weapon attacks)
+    default-attack filler | idle-window default attacks | headline | Cadence assumption: 59.567 default attacks/s across the simulated idle windows (1787 attacks); the player is assumed to fill every gap with weapon attacks at the weapon rate. Real play fills less when moving or repositioning. --no-filler reproduces the pre-filler evaluation.
+    proc payload folds | stat windows at documented default uptimes (1 terms) | headline | Folded at uptimes from the documented default rate assumptions (main skill's isolated cast rate / default encounter). The real stream can differ; sensitivity is linear in uptime below 1.
+    timed buff folds | stat windows at expected uptime (2 records) | headline | Folded at min(1, duration/(cooldown+cast time)) from authored record values; cooldown reduction and cast speed are ignored, so real upkeep is usually better. Sensitivity is linear in uptime below 1.
+    survival model | life / DA / armor magnitudes | supporting | Evaluator-only magnitudes; never validated by an in-game capture.
+real 2.63
+user 2.18
+sys 0.43
+          2562867200  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+              156665  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   2  voluntary context switches
+                  11  involuntary context switches
+         29443410940  instructions retired
+          7535500618  cycles elapsed
+          2559674552  peak memory footprint
+
+EXIT_CODE=0

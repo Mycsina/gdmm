@@ -1,0 +1,116 @@
+[
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "improve",
+      "fixtures/gt-builds/WpsDar.json",
+      "--seconds",
+      "1",
+      "--top",
+      "1",
+      "--portfolio-candidate-evals",
+      "8",
+      "--execution-profile",
+      "practical",
+      "--front",
+      "evidence/m48-product-audit/cli/front/diagnostic-wpsdar-passive-1s.json"
+    ],
+    "exit": 1,
+    "elapsed_seconds": 4.2483282500033965,
+    "raw_log": "evidence/m48-product-audit/cli/raw/improve-diagnostic-wpsdar-passive-1s.txt",
+    "front": null,
+    "input": "fixtures/gt-builds/WpsDar.json"
+  },
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "improve",
+      "fixtures/gt-builds/Dot.json",
+      "--seconds",
+      "1",
+      "--top",
+      "1",
+      "--portfolio-candidate-evals",
+      "8",
+      "--execution-profile",
+      "practical",
+      "--front",
+      "evidence/m48-product-audit/cli/front/diagnostic-dot-modifier-1s.json"
+    ],
+    "exit": 1,
+    "elapsed_seconds": 4.2183299160024035,
+    "raw_log": "evidence/m48-product-audit/cli/raw/improve-diagnostic-dot-modifier-1s.txt",
+    "front": null,
+    "input": "fixtures/gt-builds/Dot.json"
+  },
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "improve",
+      "fixtures/gt-builds/Retaliation.json",
+      "--seconds",
+      "1",
+      "--top",
+      "1",
+      "--portfolio-candidate-evals",
+      "8",
+      "--execution-profile",
+      "practical",
+      "--front",
+      "evidence/m48-product-audit/cli/front/diagnostic-retaliation-modifier-1s.json"
+    ],
+    "exit": 1,
+    "elapsed_seconds": 4.17562983300013,
+    "raw_log": "evidence/m48-product-audit/cli/raw/improve-diagnostic-retaliation-modifier-1s.txt",
+    "front": null,
+    "input": "fixtures/gt-builds/Retaliation.json"
+  },
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "improve",
+      "evidence/m48-product-audit/cli/inputs/ascendant-practical/Pet-only-conflict.json",
+      "--seconds",
+      "1",
+      "--top",
+      "1",
+      "--portfolio-candidate-evals",
+      "8",
+      "--execution-profile",
+      "practical",
+      "--only",
+      "base:Head",
+      "--front",
+      "evidence/m48-product-audit/cli/front/diagnostic-pet-only-conflict-1s.json"
+    ],
+    "exit": 1,
+    "elapsed_seconds": 2.5039347499987343,
+    "raw_log": "evidence/m48-product-audit/cli/raw/improve-diagnostic-pet-only-conflict-1s.txt",
+    "front": null,
+    "input": "evidence/m48-product-audit/cli/inputs/ascendant-practical/Pet-only-conflict.json"
+  },
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "improve",
+      "evidence/m48-product-audit/cli/inputs/ascendant-practical/Pet-mainhand-base-frozen.json",
+      "--seconds",
+      "1",
+      "--top",
+      "1",
+      "--portfolio-candidate-evals",
+      "8",
+      "--execution-profile",
+      "practical",
+      "--only",
+      "base:MainHand",
+      "--front",
+      "evidence/m48-product-audit/cli/front/diagnostic-pet-mainhand-base-frozen-1s.json"
+    ],
+    "exit": 1,
+    "elapsed_seconds": 4.190743207997002,
+    "raw_log": "evidence/m48-product-audit/cli/raw/improve-diagnostic-pet-mainhand-base-frozen-1s.txt",
+    "front": null,
+    "input": "evidence/m48-product-audit/cli/inputs/ascendant-practical/Pet-mainhand-base-frozen.json"
+  }
+]

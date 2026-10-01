@@ -1,0 +1,898 @@
+{
+  "format": "gdmm-front-v1",
+  "kind": "improvement",
+  "version": 1,
+  "dimensions": [
+    "dps",
+    "clear",
+    "survival",
+    "burst",
+    "energy",
+    "buttons",
+    "apm",
+    "farm"
+  ],
+  "epsilons": {
+    "apm": 10.0,
+    "burst": 0.25,
+    "buttons": 1.0,
+    "clear": 0.05,
+    "dps": 500.0,
+    "energy": 0.1,
+    "farm": 0.25,
+    "survival": 3.0
+  },
+  "target": {
+    "resists": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "da": 3000.0,
+    "armor": 4000.0,
+    "absorption": 100.0,
+    "freeze_eligible": false
+  },
+  "generated": "",
+  "frontier_schema": {
+    "axes": [
+      {
+        "metric": "practical_dps",
+        "maximize": true,
+        "epsilon": 500.0
+      },
+      {
+        "metric": "survival",
+        "maximize": true,
+        "epsilon": 3.0
+      },
+      {
+        "metric": "dps",
+        "maximize": true,
+        "epsilon": 1.0
+      },
+      {
+        "metric": "dps",
+        "maximize": true,
+        "epsilon": 1.0
+      }
+    ],
+    "len": 2
+  },
+  "source": {
+    "character": "messi",
+    "data_fingerprint": "689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a",
+    "game_version": "steam-build-24825149",
+    "hardcore": false,
+    "import_save": "/private/tmp/gdmm-m48-cli.13szWD/_messi.player.gdc",
+    "level": 24
+  },
+  "policy": {
+    "attributes": "free",
+    "augments": {
+      "frozen": []
+    },
+    "change_budgets": {
+      "max_added_buttons": null,
+      "max_ascended_changes": null,
+      "max_attribute_points_moved": null,
+      "max_augment_changes": null,
+      "max_component_changes": null,
+      "max_constellations_different": null,
+      "max_devotion_stars_different": null,
+      "max_gear_base_changes": null,
+      "max_skill_points_moved": null
+    },
+    "components": {
+      "frozen": []
+    },
+    "devotions": {
+      "forbidden": [],
+      "frozen_to_baseline": false,
+      "required": []
+    },
+    "gear": {
+      "legacy_locks": [],
+      "slots": {}
+    },
+    "masteries": "free",
+    "rotation": "free",
+    "skills": {
+      "frozen_to_baseline": false,
+      "pins": []
+    }
+  },
+  "product": {
+    "accounting_version": 2,
+    "actual_evals": 322,
+    "aggregation": "PrimaryWithFloor",
+    "alternatives": [],
+    "assumptions": {
+      "aggregation": "PrimaryWithFloor",
+      "difficulty": "Ascendant",
+      "encounter": "sustained-boss",
+      "floors": [],
+      "roll_mode": "Nominal",
+      "scenarios": [
+        "trash-aoe",
+        "fast-small-hits",
+        "large-burst",
+        "spell-burst",
+        "sustained-boss",
+        "celestial"
+      ],
+      "source_fingerprints": {}
+    },
+    "baseline": {
+      "constraint": {
+        "burst_deficit": 0.0,
+        "energy": {
+          "available_energy": 451.0,
+          "burst_seconds": 87.0472640991211,
+          "max_energy": 611.0,
+          "recovery_seconds": 13.487724304199219,
+          "reserved_energy": 160.0,
+          "sustained_cost_per_sec": 21.899999618530273,
+          "sustained_feasible": false
+        },
+        "recovery_deficit": 0.0
+      },
+      "hash": "ee066f6615c4b820",
+      "survival": [
+        {
+          "burst_damage_percentile": 4754.75146484375,
+          "burst_percentile": 0.9900000095367432,
+          "burst_survived": true,
+          "burst_survived_no_cb": false,
+          "burst_window_seconds": 6.0,
+          "description": "dense trash packs: many small AoE hits, low OA, light CC, stunnable",
+          "dot_pressure_per_sec": 63.84000015258789,
+          "energy_absorbed_per_sec": 0.0,
+          "hit_chance_pct": 83.91647338867188,
+          "incoming_dps_base": 484.7939758300781,
+          "incoming_dps_coverage": 314.36614990234375,
+          "landed_hits_per_sec": 2.5174942016601562,
+          "leech_per_sec": 0.0,
+          "scenario": "trash-aoe",
+          "score": 12.612629890441895,
+          "survived_horizon": false,
+          "sustain_per_sec": 50.51599884033203,
+          "time_to_death_seconds": 10.811226844787598,
+          "time_to_death_sustain_seconds": 12.612629890441895
+        },
+        {
+          "burst_damage_percentile": 5706.2890625,
+          "burst_percentile": 0.9900000095367432,
+          "burst_survived": false,
+          "burst_survived_no_cb": false,
+          "burst_window_seconds": 4.0,
+          "description": "fast attack streams of small pierce/aether hits, high variance",
+          "dot_pressure_per_sec": 75.0,
+          "energy_absorbed_per_sec": 0.0,
+          "hit_chance_pct": 90.47149658203125,
+          "incoming_dps_base": 858.6194458007812,
+          "incoming_dps_coverage": 535.746337890625,
+          "landed_hits_per_sec": 4.5235748291015625,
+          "leech_per_sec": 0.0,
+          "scenario": "fast-small-hits",
+          "score": 6.858277320861816,
+          "survived_horizon": false,
+          "sustain_per_sec": 50.51599884033203,
+          "time_to_death_seconds": 6.198818683624268,
+          "time_to_death_sustain_seconds": 6.858277320861816
+        },
+        {
+          "burst_damage_percentile": 31160.97265625,
+          "burst_percentile": 0.9900000095367432,
+          "burst_survived": false,
+          "burst_survived_no_cb": false,
+          "burst_window_seconds": 3.0,
+          "description": "telegraphed boss smashes: rare enormous physical hits, stun on smash (data census), un-stunnable itself",
+          "dot_pressure_per_sec": 210.0,
+          "energy_absorbed_per_sec": 0.0,
+          "hit_chance_pct": 99.69802856445312,
+          "incoming_dps_base": 2566.260009765625,
+          "incoming_dps_coverage": 2559.478271484375,
+          "landed_hits_per_sec": 0.5981882214546204,
+          "leech_per_sec": 0.0,
+          "scenario": "large-burst",
+          "score": 1.3263827562332153,
+          "survived_horizon": false,
+          "sustain_per_sec": 50.51599884033203,
+          "time_to_death_seconds": 1.3000990152359009,
+          "time_to_death_sustain_seconds": 1.3263827562332153
+        },
+        {
+          "burst_damage_percentile": 21689.22265625,
+          "burst_percentile": 0.9900000095367432,
+          "burst_survived": false,
+          "burst_survived_no_cb": false,
+          "burst_window_seconds": 4.0,
+          "description": "caster boss: aether/chaos spell volleys with heavy stun, un-stunnable",
+          "dot_pressure_per_sec": 616.0,
+          "energy_absorbed_per_sec": 0.0,
+          "hit_chance_pct": 96.68975067138672,
+          "incoming_dps_base": 2370.1552734375,
+          "incoming_dps_coverage": 2355.386962890625,
+          "landed_hits_per_sec": 1.160277009010315,
+          "leech_per_sec": 0.0,
+          "scenario": "spell-burst",
+          "score": 1.4438310861587524,
+          "survived_horizon": false,
+          "sustain_per_sec": 50.51599884033203,
+          "time_to_death_seconds": 1.412623643875122,
+          "time_to_death_sustain_seconds": 1.4438310861587524
+        },
+        {
+          "burst_damage_percentile": 48391.54296875,
+          "burst_percentile": 0.9900000095367432,
+          "burst_survived": false,
+          "burst_survived_no_cb": false,
+          "burst_window_seconds": 10.0,
+          "description": "steady boss pressure: moderate mixed hits over long windows",
+          "dot_pressure_per_sec": 1028.0,
+          "energy_absorbed_per_sec": 0.0,
+          "hit_chance_pct": 100.0,
+          "incoming_dps_base": 3185.586181640625,
+          "incoming_dps_coverage": 3174.76416015625,
+          "landed_hits_per_sec": 1.5,
+          "leech_per_sec": 0.0,
+          "scenario": "sustained-boss",
+          "score": 1.0651664733886719,
+          "survived_horizon": false,
+          "sustain_per_sec": 50.51599884033203,
+          "time_to_death_seconds": 1.0480437278747559,
+          "time_to_death_sustain_seconds": 1.0651664733886719
+        },
+        {
+          "burst_damage_percentile": 90172.859375,
+          "burst_percentile": 0.9900000095367432,
+          "burst_survived": false,
+          "burst_survived_no_cb": false,
+          "burst_window_seconds": 8.0,
+          "description": "the celestial benchmark: highest caliber, mixed damage, heavy CC",
+          "dot_pressure_per_sec": 2595.5458984375,
+          "energy_absorbed_per_sec": 0.0,
+          "hit_chance_pct": 100.0,
+          "incoming_dps_base": 7274.42578125,
+          "incoming_dps_coverage": 7274.42578125,
+          "landed_hits_per_sec": 2.0,
+          "leech_per_sec": 0.0,
+          "scenario": "celestial",
+          "score": 0.4606707990169525,
+          "survived_horizon": false,
+          "sustain_per_sec": 50.51599884033203,
+          "time_to_death_seconds": 0.45747172832489014,
+          "time_to_death_sustain_seconds": 0.4606707990169525
+        }
+      ]
+    },
+    "budget_overrun_evals": 0,
+    "chains": [
+      {
+        "accepted": 1,
+        "candidate_evals": 3,
+        "evals": 47623,
+        "full_evaluator_requests": 51920,
+        "iterations": 1,
+        "name": "damage",
+        "work": {
+          "allocator_probes": 47623,
+          "constraint_cache_hits": 4,
+          "constraint_checks": 51917,
+          "fast_evaluator_requests": 51911,
+          "fold_cache_hits": 0,
+          "fold_requests": 0,
+          "full_evaluator_requests": 51920,
+          "imported_roll_cache_hits": 0,
+          "imported_roll_requests": 0,
+          "kernel_backend_failures": 0,
+          "kernel_completeness_gates": 0,
+          "kernel_constraint_report_gates": 0,
+          "kernel_infeasible": 0,
+          "kernel_limits": 0,
+          "kernel_model_builds": 0,
+          "kernel_policy_gates": 0,
+          "kernel_repair_requests": 0,
+          "kernel_requirement_gates": 0,
+          "kernel_set_parity_checks": 0,
+          "kernel_solve_requests": 0,
+          "kernel_translations": 0,
+          "kernel_validator_gates": 0,
+          "ledger_cache_hits": 0,
+          "ledger_requests": 0,
+          "policy_cache_hits": 9,
+          "rotation_evaluations": 51920,
+          "score_cache_hits": 590,
+          "score_requests": 51911,
+          "validation_checks": 52101
+        }
+      },
+      {
+        "accepted": 2,
+        "candidate_evals": 105,
+        "evals": 100,
+        "full_evaluator_requests": 315,
+        "iterations": 2,
+        "name": "damage-lean",
+        "work": {
+          "allocator_probes": 100,
+          "constraint_cache_hits": 6,
+          "constraint_checks": 109,
+          "fast_evaluator_requests": 0,
+          "fold_cache_hits": 0,
+          "fold_requests": 0,
+          "full_evaluator_requests": 315,
+          "imported_roll_cache_hits": 0,
+          "imported_roll_requests": 0,
+          "kernel_backend_failures": 0,
+          "kernel_completeness_gates": 0,
+          "kernel_constraint_report_gates": 0,
+          "kernel_infeasible": 0,
+          "kernel_limits": 0,
+          "kernel_model_builds": 0,
+          "kernel_policy_gates": 0,
+          "kernel_repair_requests": 0,
+          "kernel_requirement_gates": 0,
+          "kernel_set_parity_checks": 0,
+          "kernel_solve_requests": 0,
+          "kernel_translations": 0,
+          "kernel_validator_gates": 0,
+          "ledger_cache_hits": 0,
+          "ledger_requests": 0,
+          "policy_cache_hits": 211,
+          "rotation_evaluations": 315,
+          "score_cache_hits": 0,
+          "score_requests": 0,
+          "validation_checks": 393
+        }
+      },
+      {
+        "accepted": 3,
+        "candidate_evals": 6,
+        "evals": 29318,
+        "full_evaluator_requests": 18,
+        "iterations": 3,
+        "name": "balanced",
+        "work": {
+          "allocator_probes": 29339,
+          "constraint_cache_hits": 6,
+          "constraint_checks": 29329,
+          "fast_evaluator_requests": 29318,
+          "fold_cache_hits": 0,
+          "fold_requests": 7133,
+          "full_evaluator_requests": 18,
+          "imported_roll_cache_hits": 0,
+          "imported_roll_requests": 0,
+          "kernel_backend_failures": 0,
+          "kernel_completeness_gates": 0,
+          "kernel_constraint_report_gates": 0,
+          "kernel_infeasible": 0,
+          "kernel_limits": 0,
+          "kernel_model_builds": 0,
+          "kernel_policy_gates": 0,
+          "kernel_repair_requests": 0,
+          "kernel_requirement_gates": 0,
+          "kernel_set_parity_checks": 0,
+          "kernel_solve_requests": 0,
+          "kernel_translations": 0,
+          "kernel_validator_gates": 0,
+          "ledger_cache_hits": 0,
+          "ledger_requests": 0,
+          "policy_cache_hits": 15,
+          "rotation_evaluations": 18,
+          "score_cache_hits": 5677,
+          "score_requests": 29318,
+          "validation_checks": 214
+        }
+      },
+      {
+        "accepted": 2,
+        "candidate_evals": 104,
+        "evals": 96,
+        "full_evaluator_requests": 312,
+        "iterations": 3,
+        "name": "survival-lean",
+        "work": {
+          "allocator_probes": 96,
+          "constraint_cache_hits": 9,
+          "constraint_checks": 109,
+          "fast_evaluator_requests": 0,
+          "fold_cache_hits": 0,
+          "fold_requests": 0,
+          "full_evaluator_requests": 312,
+          "imported_roll_cache_hits": 0,
+          "imported_roll_requests": 0,
+          "kernel_backend_failures": 0,
+          "kernel_completeness_gates": 0,
+          "kernel_constraint_report_gates": 0,
+          "kernel_infeasible": 0,
+          "kernel_limits": 0,
+          "kernel_model_builds": 0,
+          "kernel_policy_gates": 0,
+          "kernel_repair_requests": 0,
+          "kernel_requirement_gates": 0,
+          "kernel_set_parity_checks": 0,
+          "kernel_solve_requests": 0,
+          "kernel_translations": 0,
+          "kernel_validator_gates": 0,
+          "ledger_cache_hits": 0,
+          "ledger_requests": 0,
+          "policy_cache_hits": 207,
+          "rotation_evaluations": 312,
+          "score_cache_hits": 0,
+          "score_requests": 0,
+          "validation_checks": 413
+        }
+      },
+      {
+        "accepted": 2,
+        "candidate_evals": 104,
+        "evals": 9155,
+        "full_evaluator_requests": 312,
+        "iterations": 2,
+        "name": "survival",
+        "work": {
+          "allocator_probes": 10816,
+          "constraint_cache_hits": 5,
+          "constraint_checks": 9164,
+          "fast_evaluator_requests": 9056,
+          "fold_cache_hits": 0,
+          "fold_requests": 10717,
+          "full_evaluator_requests": 312,
+          "imported_roll_cache_hits": 0,
+          "imported_roll_requests": 0,
+          "kernel_backend_failures": 0,
+          "kernel_completeness_gates": 0,
+          "kernel_constraint_report_gates": 0,
+          "kernel_infeasible": 0,
+          "kernel_limits": 0,
+          "kernel_model_builds": 0,
+          "kernel_policy_gates": 0,
+          "kernel_repair_requests": 0,
+          "kernel_requirement_gates": 0,
+          "kernel_set_parity_checks": 0,
+          "kernel_solve_requests": 0,
+          "kernel_translations": 0,
+          "kernel_validator_gates": 0,
+          "ledger_cache_hits": 0,
+          "ledger_requests": 0,
+          "policy_cache_hits": 210,
+          "rotation_evaluations": 312,
+          "score_cache_hits": 2370,
+          "score_requests": 9056,
+          "validation_checks": 405
+        }
+      }
+    ],
+    "confidence": {
+      "absolute": "approximate",
+      "flags": [
+        "FLAGGED: depends on an approximate mechanism — auto-cast proc (on block) (headline relevance): rate assumption: on block at 0.351/s from the documented default encounter (attacker OA 1850, 2.25 attacks/s, 30% projectiles)",
+        "FLAGGED: depends on an approximate mechanism — auto-cast proc (when hit) (headline relevance): rate assumption: when hit at 2.141/s from the documented default encounter (attacker OA 1850, 2.25 attacks/s, 30% projectiles)",
+        "FLAGGED: depends on an approximate mechanism — stat windows at expected uptime (1 record) (supporting relevance): Folded at min(1, duration/(cooldown+cast time)) from authored record values; cooldown reduction and cast speed are ignored, so real upkeep is usually better. Sensitivity is linear in uptime below 1.",
+        "FLAGGED: depends on an approximate mechanism — life / DA / armor magnitudes (supporting relevance): Evaluator-only magnitudes; never validated by an in-game capture."
+      ],
+      "relative": "approximate"
+    },
+    "constraints": {
+      "policy": null,
+      "selected_subsystems": null,
+      "selectors": null
+    },
+    "difficulty": "Ascendant",
+    "encounter": "sustained-boss",
+    "execution": {
+      "aggregation": "WeightedAverage",
+      "profiles": [
+        "ExecutionSpec { name: \"practical\", profile: ExecutionProfile { duration_seconds: 30.0, movement_loss: 0.15, max_apm: Some(90.0), ready_delay_seconds: 0.1, cooldown_utilization: 0.75, starting_state: Fresh, isolated_main_skill: false }, weight: 1.0 }"
+      ],
+      "rotation": {
+        "duration_seconds": 30.0,
+        "max_actions_per_minute": 90.0,
+        "movement_uptime_loss": 0.15000000596046448,
+        "use_filler": true
+      }
+    },
+    "floors": [],
+    "kind": "damage_survival_tradeoff",
+    "legacy_evals_meaning": {
+      "actual_evals": "search candidate evaluations consumed",
+      "requested_evals": "soft search candidate-evaluation target"
+    },
+    "named_recommendations": [],
+    "normalization": {
+      "dps_scale": 1.0,
+      "survival_scale": 1.0
+    },
+    "ownership": {
+      "item_pool": {
+        "entries": 0,
+        "paths": [],
+        "resolved": 0
+      },
+      "mutable_gear_requires_pool": false,
+      "source_mode": "hypothetical"
+    },
+    "policy": {
+      "attributes": "free",
+      "augments": {
+        "frozen": []
+      },
+      "change_budgets": {
+        "max_added_buttons": null,
+        "max_ascended_changes": null,
+        "max_attribute_points_moved": null,
+        "max_augment_changes": null,
+        "max_component_changes": null,
+        "max_constellations_different": null,
+        "max_devotion_stars_different": null,
+        "max_gear_base_changes": null,
+        "max_skill_points_moved": null
+      },
+      "components": {
+        "frozen": []
+      },
+      "devotions": {
+        "forbidden": [],
+        "frozen_to_baseline": false,
+        "required": []
+      },
+      "gear": {
+        "legacy_locks": [],
+        "slots": {}
+      },
+      "masteries": "free",
+      "rotation": "free",
+      "skills": {
+        "frozen_to_baseline": false,
+        "pins": []
+      }
+    },
+    "portfolio": [
+      "damage",
+      "damage-lean",
+      "balanced",
+      "survival-lean",
+      "survival"
+    ],
+    "recommendation": "none",
+    "requested_evals": 512,
+    "requested_subsystems": null,
+    "roll_mode": "Nominal",
+    "runtime": {
+      "data_fingerprint": 2866015982123520430,
+      "evaluator_semantic_identity": 3706742198899839596,
+      "roll_identity": 7318110308922222839
+    },
+    "scenarios": [
+      "trash-aoe",
+      "fast-small-hits",
+      "large-burst",
+      "spell-burst",
+      "sustained-boss",
+      "celestial"
+    ],
+    "search_actual_evals": 322,
+    "search_budget_evals": 512,
+    "seed": 42,
+    "selected": [],
+    "selectors": null,
+    "source": {
+      "character": "messi",
+      "data_fingerprint": "689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a",
+      "game_version": "steam-build-24825149",
+      "hardcore": false,
+      "import_save": "/private/tmp/gdmm-m48-cli.13szWD/_messi.player.gdc",
+      "level": 24
+    },
+    "source_fingerprints": {},
+    "status": "no_improvement",
+    "timeout_seconds": 60.0,
+    "total_evaluator_requests": 52881,
+    "work": {
+      "baseline": {
+        "allocator_probes": 0,
+        "constraint_cache_hits": 0,
+        "constraint_checks": 1,
+        "fast_evaluator_requests": 0,
+        "fold_cache_hits": 0,
+        "fold_requests": 0,
+        "full_evaluator_requests": 4,
+        "imported_roll_cache_hits": 0,
+        "imported_roll_requests": 0,
+        "kernel_backend_failures": 0,
+        "kernel_completeness_gates": 0,
+        "kernel_constraint_report_gates": 0,
+        "kernel_infeasible": 0,
+        "kernel_limits": 0,
+        "kernel_model_builds": 0,
+        "kernel_policy_gates": 0,
+        "kernel_repair_requests": 0,
+        "kernel_requirement_gates": 0,
+        "kernel_set_parity_checks": 0,
+        "kernel_solve_requests": 0,
+        "kernel_translations": 0,
+        "kernel_validator_gates": 0,
+        "ledger_cache_hits": 0,
+        "ledger_requests": 0,
+        "policy_cache_hits": 0,
+        "rotation_evaluations": 4,
+        "score_cache_hits": 0,
+        "score_requests": 0,
+        "validation_checks": 1
+      },
+      "baseline_evals": 2,
+      "postprocess": {
+        "allocator_probes": 0,
+        "constraint_cache_hits": 0,
+        "constraint_checks": 0,
+        "fast_evaluator_requests": 0,
+        "fold_cache_hits": 0,
+        "fold_requests": 0,
+        "full_evaluator_requests": 0,
+        "imported_roll_cache_hits": 0,
+        "imported_roll_requests": 0,
+        "kernel_backend_failures": 0,
+        "kernel_completeness_gates": 0,
+        "kernel_constraint_report_gates": 0,
+        "kernel_infeasible": 0,
+        "kernel_limits": 0,
+        "kernel_model_builds": 0,
+        "kernel_policy_gates": 0,
+        "kernel_repair_requests": 0,
+        "kernel_requirement_gates": 0,
+        "kernel_set_parity_checks": 0,
+        "kernel_solve_requests": 0,
+        "kernel_translations": 0,
+        "kernel_validator_gates": 0,
+        "ledger_cache_hits": 0,
+        "ledger_requests": 0,
+        "policy_cache_hits": 0,
+        "rotation_evaluations": 0,
+        "score_cache_hits": 0,
+        "score_requests": 0,
+        "validation_checks": 0
+      },
+      "postprocess_evals": 0,
+      "search": {
+        "allocator_probes": 87974,
+        "constraint_cache_hits": 30,
+        "constraint_checks": 90628,
+        "fast_evaluator_requests": 90285,
+        "fold_cache_hits": 0,
+        "fold_requests": 17850,
+        "full_evaluator_requests": 52877,
+        "imported_roll_cache_hits": 0,
+        "imported_roll_requests": 0,
+        "kernel_backend_failures": 0,
+        "kernel_completeness_gates": 0,
+        "kernel_constraint_report_gates": 0,
+        "kernel_infeasible": 0,
+        "kernel_limits": 0,
+        "kernel_model_builds": 0,
+        "kernel_policy_gates": 0,
+        "kernel_repair_requests": 0,
+        "kernel_requirement_gates": 0,
+        "kernel_set_parity_checks": 0,
+        "kernel_solve_requests": 0,
+        "kernel_translations": 0,
+        "kernel_validator_gates": 0,
+        "ledger_cache_hits": 0,
+        "ledger_requests": 0,
+        "policy_cache_hits": 652,
+        "rotation_evaluations": 52877,
+        "score_cache_hits": 8637,
+        "score_requests": 90285,
+        "validation_checks": 53526
+      },
+      "search_evals": 322,
+      "total": {
+        "allocator_probes": 87974,
+        "constraint_cache_hits": 30,
+        "constraint_checks": 90629,
+        "fast_evaluator_requests": 90285,
+        "fold_cache_hits": 0,
+        "fold_requests": 17850,
+        "full_evaluator_requests": 52881,
+        "imported_roll_cache_hits": 0,
+        "imported_roll_requests": 0,
+        "kernel_backend_failures": 0,
+        "kernel_completeness_gates": 0,
+        "kernel_constraint_report_gates": 0,
+        "kernel_infeasible": 0,
+        "kernel_limits": 0,
+        "kernel_model_builds": 0,
+        "kernel_policy_gates": 0,
+        "kernel_repair_requests": 0,
+        "kernel_requirement_gates": 0,
+        "kernel_set_parity_checks": 0,
+        "kernel_solve_requests": 0,
+        "kernel_translations": 0,
+        "kernel_validator_gates": 0,
+        "ledger_cache_hits": 0,
+        "ledger_requests": 0,
+        "policy_cache_hits": 652,
+        "rotation_evaluations": 52881,
+        "score_cache_hits": 8637,
+        "score_requests": 90285,
+        "validation_checks": 53527
+      },
+      "total_evals": 324,
+      "total_evaluator_requests": 52881
+    }
+  },
+  "baseline": {
+    "hash": "ee066f6615c4b820",
+    "build": {
+      "attributes": [
+        23,
+        0,
+        0
+      ],
+      "classes": [
+        1,
+        9
+      ],
+      "devotion_points_spent": 8,
+      "devotion_stars": [
+        "records/skills/devotion/tier1_08a.dbr",
+        "records/skills/devotion/tier1_08c.dbr",
+        "records/skills/devotion/tier1_08d.dbr",
+        "records/skills/devotion/tier1_15c.dbr",
+        "records/skills/devotion/tier1_29a.dbr",
+        "records/skills/devotion/tier1_29b.dbr",
+        "records/skills/devotion/tier1_29c.dbr",
+        "records/skills/devotion/tier1_29e_skill.dbr"
+      ],
+      "devotions": [],
+      "enemy_absorption": 100.0,
+      "enemy_armor": 4000.0,
+      "enemy_da": 3000.0,
+      "enemy_resists": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "gear": {
+        "Amulet": {
+          "item": "records/items/gearaccessories/necklaces/c027_necklace.dbr"
+        },
+        "Chest": {
+          "component": "records/items/materia/compa_polishedemerald.dbr",
+          "item": "records/items/geartorso/b003a_torso.dbr"
+        },
+        "Feet": {
+          "item": "records/items/gearfeet/a04_feet02.dbr",
+          "prefix": "records/items/lootaffixes/prefix/b_ar016_ar.dbr",
+          "suffix": "records/items/lootaffixes/suffix/a028e_off_dmg%phys_03_ar.dbr"
+        },
+        "Hands": {
+          "item": "records/items/gearhands/a05_hands01.dbr",
+          "prefix": "records/items/lootaffixes/prefix/aa007a_lifemod_01.dbr",
+          "suffix": "records/items/lootaffixes/suffix/b_ar064_ar.dbr"
+        },
+        "Head": {
+          "item": "records/items/gearhead/b016a_head.dbr",
+          "prefix": "records/items/lootaffixes/prefix/ad023a_res_bleed_01.dbr",
+          "suffix": "records/items/lootaffixes/suffix/b_ar013_ar.dbr"
+        },
+        "Legs": {
+          "item": "records/items/gearlegs/a04_legs02.dbr",
+          "prefix": "records/items/lootaffixes/prefix/ad009a_res_piercepoison_02.dbr",
+          "suffix": "records/items/lootaffixes/suffix/b_ar037_ar.dbr"
+        },
+        "Main Hand": {
+          "item": "records/items/gearweapons/guns1h/b006a_gun1h.dbr",
+          "prefix": "records/items/lootaffixes/prefix/ao005b_fire_02.dbr"
+        },
+        "Medal": {
+          "item": "records/items/gearaccessories/medals/b010a_medal.dbr",
+          "prefix": "records/items/lootaffixes/prefix/ad006b_res_piercefire_02.dbr",
+          "suffix": "records/items/lootaffixes/suffix/a041b_ch_healthregen_03.dbr"
+        },
+        "Off Hand": {
+          "item": "records/items/gearweapons/shields/a05_shield01.dbr",
+          "prefix": "records/items/lootaffixes/prefix/aa019a_lifedamod_01.dbr",
+          "suffix": "records/items/lootaffixes/suffix/b_sh018_a.dbr"
+        },
+        "Ring 1": {
+          "component": "records/items/materia/compa_polishedemerald.dbr",
+          "item": "records/items/gearaccessories/rings/a002_ring01.dbr",
+          "prefix": "records/items/lootaffixes/prefix/ad007b_res_piercecold_01.dbr",
+          "suffix": "records/items/lootaffixes/suffix/b_ar048_je.dbr"
+        },
+        "Ring 2": {
+          "item": "records/items/gearaccessories/rings/a002_ring01.dbr",
+          "prefix": "records/items/lootaffixes/prefix/ad009b_res_piercepoison_01.dbr",
+          "suffix": "records/items/lootaffixes/suffix/b_ar103_ar_a.dbr"
+        },
+        "Shoulders": {
+          "item": "records/items/gearshoulders/c001_shoulder.dbr"
+        },
+        "Waist": {
+          "item": "records/items/gearaccessories/waist/c005_waist.dbr"
+        }
+      },
+      "level": 100,
+      "main_skill": "records/skills/playerclass09/righteousfervor1.dbr",
+      "mastery": [
+        10,
+        11
+      ],
+      "skills": {
+        "records/skills/playerclass01/blitz1.dbr": 9,
+        "records/skills/playerclass01/fightingspirit1.dbr": 1,
+        "records/skills/playerclass01/overguard1.dbr": 1,
+        "records/skills/playerclass01/passive1.dbr": 4,
+        "records/skills/playerclass01/passiveshield.dbr": 1,
+        "records/skills/playerclass01/weaponpool1.dbr": 1,
+        "records/skills/playerclass01/weaponpool2.dbr": 1,
+        "records/skills/playerclass01/willtolive1.dbr": 1,
+        "records/skills/playerclass09/passive01.dbr": 12,
+        "records/skills/playerclass09/presenceofvirtue1.dbr": 12,
+        "records/skills/playerclass09/righteousfervor1.dbr": 5,
+        "records/skills/playerclass09/wpattack01.dbr": 1
+      },
+      "weapon_swap": "single"
+    },
+    "scores": {
+      "apm": 19.642857,
+      "burst": 0.036905166,
+      "buttons": 0.0,
+      "clear": 0.0,
+      "dps": 74.27829,
+      "energy": -0.2365796,
+      "farm": 8.66,
+      "survival": 1.0651665
+    },
+    "frontier": {
+      "schema": {
+        "axes": [
+          {
+            "metric": "practical_dps",
+            "maximize": true,
+            "epsilon": 500.0
+          },
+          {
+            "metric": "survival",
+            "maximize": true,
+            "epsilon": 3.0
+          },
+          {
+            "metric": "dps",
+            "maximize": true,
+            "epsilon": 1.0
+          },
+          {
+            "metric": "dps",
+            "maximize": true,
+            "epsilon": 1.0
+          }
+        ],
+        "len": 2
+      },
+      "values": [
+        74.27829,
+        1.0651665,
+        0.0,
+        0.0
+      ]
+    }
+  },
+  "improvements": []
+}

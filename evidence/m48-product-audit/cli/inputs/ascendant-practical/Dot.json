@@ -1,0 +1,148 @@
+{
+  "attributes": [
+    60,
+    16,
+    30
+  ],
+  "classes": [
+    4,
+    5
+  ],
+  "difficulty": "ascendant",
+  "enemy_absorption": 100.0,
+  "enemy_armor": 4000.0,
+  "enemy_da": 3000.0,
+  "enemy_freeze_eligible": false,
+  "enemy_resists": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "gear": {
+    "Amulet": {
+      "augment": "records/items/enchants/b111a_enchant.dbr",
+      "component": "records/items/materia/compb_sealannihilation.dbr",
+      "item": "records/items/gearaccessories/necklaces/d120_necklace.dbr"
+    },
+    "Chest": {
+      "augment": "records/items/enchants/c03a_enchant.dbr",
+      "component": "records/items/materia/compb_chainsofoleron.dbr",
+      "item": "records/items/geartorso/d108_torso.dbr"
+    },
+    "Feet": {
+      "augment": "records/items/enchants/c201a_enchant.dbr",
+      "component": "records/items/materia/compb_markofmogdrogen.dbr",
+      "item": "records/items/gearfeet/d109_feet.dbr"
+    },
+    "Hands": {
+      "augment": "records/items/enchants/c201a_enchant.dbr",
+      "component": "records/items/materia/compb_unholyinscription.dbr",
+      "item": "records/items/gearhands/d111_hands.dbr"
+    },
+    "Head": {
+      "augment": "records/items/enchants/c03a_enchant.dbr",
+      "component": "records/items/materia/compb_arcanediamond.dbr",
+      "item": "records/items/gearhead/d118_head.dbr"
+    },
+    "Legs": {
+      "augment": "records/items/enchants/c205a_enchant.dbr",
+      "component": "records/items/materia/compa_enchantedearth.dbr",
+      "item": "records/items/gearlegs/b001e_legs.dbr",
+      "prefix": "records/items/lootaffixes/prefix/ad021a_res_elemental_05.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar041_ar_f.dbr"
+    },
+    "Main Hand": {
+      "augment": "records/items/enchants/b103a_enchant.dbr",
+      "component": "records/items/materia/compa_coldstone.dbr",
+      "item": "records/items/gearweapons/blunt1h/b005f_blunt.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_wpn023_melee1h_g.dbr",
+      "suffix": "records/items/lootaffixes/suffix/a029c_off_dmg%cold_07_we.dbr"
+    },
+    "Medal": {
+      "augment": "records/items/enchants/runes/d212_rune.dbr",
+      "component": "records/items/materia/compb_arcanespark.dbr",
+      "item": "records/items/upgraded/gearaccessories/medals/d009_medal.dbr"
+    },
+    "Relic": {
+      "item": "records/items/gearrelic/d003_relic.dbr",
+      "relic_bonus": "records/items/lootaffixes/completionrelics/anight_11a.dbr"
+    },
+    "Ring 1": {
+      "augment": "records/items/enchants/b111a_enchant.dbr",
+      "component": "records/items/materia/compa_bloodiedcrystal.dbr",
+      "item": "records/items/upgraded/gearaccessories/rings/d008_ring.dbr"
+    },
+    "Ring 2": {
+      "augment": "records/items/enchants/b111a_enchant.dbr",
+      "component": "records/items/materia/compa_bloodiedcrystal.dbr",
+      "item": "records/items/gearaccessories/rings/b004e_ring.dbr",
+      "prefix": "records/items/lootaffixes/prefix/ad009b_res_piercepoison_06.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar052_je_f.dbr"
+    },
+    "Shoulders": {
+      "augment": "records/items/enchants/c201a_enchant.dbr",
+      "component": "records/items/materia/compa_enchantedearth.dbr",
+      "item": "records/items/gearshoulders/d116_shoulder.dbr"
+    },
+    "Waist": {
+      "augment": "records/items/enchants/c201a_enchant.dbr",
+      "component": "records/items/materia/compa_ugdenbogleather.dbr",
+      "item": "records/items/upgraded/gearaccessories/waist/d014_waist.dbr"
+    }
+  },
+  "main_skill": "records/skills/playerclass05/chillingsurge2.dbr",
+  "mastery": [
+    50,
+    50
+  ],
+  "skills": {
+    "records/skills/playerclass04/nightbladeenchant1.dbr": 12,
+    "records/skills/playerclass04/nightbladeenchant1b.dbr": 1,
+    "records/skills/playerclass04/nightbladeenchant2.dbr": 1,
+    "records/skills/playerclass04/nightbladeenchant3.dbr": 12,
+    "records/skills/playerclass04/passive1.dbr": 1,
+    "records/skills/playerclass04/passive2.dbr": 1,
+    "records/skills/playerclass04/passive3.dbr": 1,
+    "records/skills/playerclass04/shadowstrike.dbr": 1,
+    "records/skills/playerclass04/shadowstrike_mod1.dbr": 1,
+    "records/skills/playerclass04/shadowstrike_mod2.dbr": 2,
+    "records/skills/playerclass04/summon_bladespirit.dbr": 1,
+    "records/skills/playerclass04/veilofshadows1.dbr": 1,
+    "records/skills/playerclass04/veilofshadows2.dbr": 10,
+    "records/skills/playerclass04/wpattack0.dbr": 1,
+    "records/skills/playerclass04/wpattack1.dbr": 1,
+    "records/skills/playerclass04/wpattack2.dbr": 1,
+    "records/skills/playerclass04/wpattack3.dbr": 1,
+    "records/skills/playerclass04/wpattack5.dbr": 1,
+    "records/skills/playerclass05/arcaneshield.dbr": 1,
+    "records/skills/playerclass05/chillingsurge.dbr": 5,
+    "records/skills/playerclass05/chillingsurge2.dbr": 12,
+    "records/skills/playerclass05/elementalinfusion1.dbr": 1,
+    "records/skills/playerclass05/elementalinfusion2.dbr": 12,
+    "records/skills/playerclass05/elementalinfusion3.dbr": 12,
+    "records/skills/playerclass05/mindovermatter2.dbr": 12,
+    "records/skills/playerclass05/nullification.dbr": 1,
+    "records/skills/playerclass05/passive01.dbr": 10,
+    "records/skills/playerclass05/passive02.dbr": 1,
+    "records/skills/playerclass05/passive03.dbr": 1,
+    "records/skills/playerclass05/passive04.dbr": 1,
+    "records/skills/playerclass05/skyshard1.dbr": 1,
+    "records/skills/playerclass05/skyshard2.dbr": 10,
+    "records/skills/playerclass05/skyshard3.dbr": 1,
+    "records/skills/playerclass05/sphereofprotection1.dbr": 12,
+    "records/skills/playerclass05/sphereofprotection2.dbr": 3
+  },
+  "source": {
+    "created_for_build": "1.2.1.6",
+    "gt_build": "Dot",
+    "gt_url": "https://www.grimtools.com/calc/2jBk8Oq2",
+    "level": 100
+  }
+}

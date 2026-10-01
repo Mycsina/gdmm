@@ -1,0 +1,90 @@
+[
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "build",
+      "evidence/m48-product-audit/cli/inputs/pet-masterdeath/baseline-da0.json"
+    ],
+    "exit": 0,
+    "elapsed_seconds": 2.566522665998491,
+    "source": "fixtures/gt-builds/Pet.json",
+    "source_sha256": "c5deb1fc704483cdb57d9109fe9373433fa27b6a9a70e33458879972301dd4a8",
+    "context_input": "evidence/m48-product-audit/cli/inputs/pet-masterdeath/baseline-da0.json",
+    "context_sha256": "02ac4f10abc5331345780f32ac60f34e1e84769d18371c296d7037d7908396b3",
+    "raw_log": "evidence/m48-product-audit/cli/raw/pet-masterdeath-baseline-da0-static.txt"
+  },
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "build",
+      "evidence/m48-product-audit/cli/inputs/pet-masterdeath/baseline-da3000.json"
+    ],
+    "exit": 0,
+    "elapsed_seconds": 2.546940000000177,
+    "source": "fixtures/gt-builds/Pet.json",
+    "source_sha256": "c5deb1fc704483cdb57d9109fe9373433fa27b6a9a70e33458879972301dd4a8",
+    "context_input": "evidence/m48-product-audit/cli/inputs/pet-masterdeath/baseline-da3000.json",
+    "context_sha256": "50959d480d8596bb444afda23d3942f1c041c6105c9c4b0595874552ffb43275",
+    "raw_log": "evidence/m48-product-audit/cli/raw/pet-masterdeath-baseline-da3000-static.txt"
+  },
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "build",
+      "evidence/m48-product-audit/cli/inputs/pet-masterdeath/baseline-da3000.json",
+      "--execution-profile",
+      "practical"
+    ],
+    "exit": 0,
+    "elapsed_seconds": 2.6909844580004574,
+    "source": "fixtures/gt-builds/Pet.json",
+    "source_sha256": "c5deb1fc704483cdb57d9109fe9373433fa27b6a9a70e33458879972301dd4a8",
+    "context_input": "evidence/m48-product-audit/cli/inputs/pet-masterdeath/baseline-da3000.json",
+    "context_sha256": "50959d480d8596bb444afda23d3942f1c041c6105c9c4b0595874552ffb43275",
+    "raw_log": "evidence/m48-product-audit/cli/raw/pet-masterdeath-baseline-da3000-practical.txt"
+  },
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "build",
+      "evidence/m48-product-audit/cli/inputs/pet-masterdeath/no-masterofdeath-da0.json"
+    ],
+    "exit": 0,
+    "elapsed_seconds": 2.543055041998741,
+    "source": "evidence/m48-product-audit/pets/variants/Pet-no-masterofdeath.json",
+    "source_sha256": "5abea8d177d21d5373d707fc5af927f732c5660babdc05409ab868de2a793b94",
+    "context_input": "evidence/m48-product-audit/cli/inputs/pet-masterdeath/no-masterofdeath-da0.json",
+    "context_sha256": "559922df0ec33c7937c220b51154a6dae24e72ea3fc89361daff7a2efb9c641a",
+    "raw_log": "evidence/m48-product-audit/cli/raw/pet-masterdeath-no-masterofdeath-da0-static.txt"
+  },
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "build",
+      "evidence/m48-product-audit/cli/inputs/pet-masterdeath/no-masterofdeath-da3000.json"
+    ],
+    "exit": 0,
+    "elapsed_seconds": 2.506386166001903,
+    "source": "evidence/m48-product-audit/pets/variants/Pet-no-masterofdeath.json",
+    "source_sha256": "5abea8d177d21d5373d707fc5af927f732c5660babdc05409ab868de2a793b94",
+    "context_input": "evidence/m48-product-audit/cli/inputs/pet-masterdeath/no-masterofdeath-da3000.json",
+    "context_sha256": "4e6fdb5af13b42d90433ad83de9b878f0f50b32ebd44f680e7bda341bed69e0b",
+    "raw_log": "evidence/m48-product-audit/cli/raw/pet-masterdeath-no-masterofdeath-da3000-static.txt"
+  },
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "build",
+      "evidence/m48-product-audit/cli/inputs/pet-masterdeath/no-masterofdeath-da3000.json",
+      "--execution-profile",
+      "practical"
+    ],
+    "exit": 0,
+    "elapsed_seconds": 2.5731174159955117,
+    "source": "evidence/m48-product-audit/pets/variants/Pet-no-masterofdeath.json",
+    "source_sha256": "5abea8d177d21d5373d707fc5af927f732c5660babdc05409ab868de2a793b94",
+    "context_input": "evidence/m48-product-audit/cli/inputs/pet-masterdeath/no-masterofdeath-da3000.json",
+    "context_sha256": "4e6fdb5af13b42d90433ad83de9b878f0f50b32ebd44f680e7bda341bed69e0b",
+    "raw_log": "evidence/m48-product-audit/cli/raw/pet-masterdeath-no-masterofdeath-da3000-practical.txt"
+  }
+]

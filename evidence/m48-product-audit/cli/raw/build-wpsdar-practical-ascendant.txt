@@ -1,0 +1,577 @@
+game dir: /Users/mycsina/Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn
+data store: cache hit /Users/mycsina/Library/Caches/gdmm/store-65112f4563ec5faeebdc0dcf97ff9da41728d6d834e7a20d1f6f06e6363283e0.bin
+== provenance ==
+game version: steam-build-24825149 (source: steam-manifest)
+executable sha256: 5385c7a8b597df6d8cad64660c4aa4f41c27f1224585ff8603203cb78152e40e
+data fingerprint: 689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a
+arz root  68761caed0f5c6b1fc14e7eb990d41c9b67e681830e4e2e29a8cf0a8266459a6
+arz gdx1  a3d0917dbff0337af144ac8b89ed980a8956e72b1c81c434c7ad00098ad2d4f8
+arz gdx2  e40df57744bf751c1876a9baa785d3e759cd7bbec4529b44598b458343545a81
+arz gdx3  a5ae5024515272f2ba7158c13ebb9cd9920e5206e7f9a31535ca258ffd5ba9b2
+arc root  422d93a7815fad6e9856f762236404d0e49741a21300fa42e491a96f9f503eca
+arc gdx1  85baef4bd2a44eadadbb779c409cfa5238c4b4de2ce5182cb2ed9cf32797093a
+arc gdx2  8aec9207b5dd0b33cb981455ec867d71ebc0d1646fa27e85b59b4556e8d814a1
+arc gdx3  58383e464eeeae759b26b14e129fe73cd73bda5820e4860321aec2788cc8c180
+expansions: base+GDX1+GDX2+GDX3(FoA)
+records: 82448
+  <empty>                          12680
+  Actor                            1
+  AmbientSession                   40
+  AreaOfInterest                   291
+  ArmorJewelry_Amulet              435
+  ArmorJewelry_Medal               420
+  ArmorJewelry_Ring                431
+  ArmorProtective_Chest            764
+  ArmorProtective_Feet             204
+  ArmorProtective_Hands            238
+  ArmorProtective_Head             849
+  ArmorProtective_Legs             297
+  ArmorProtective_Shoulders        745
+  ArmorProtective_Waist            309
+  AscendantAltar                   1
+  AscendantAltarFormula            23
+  AttributePak                     118
+  BossMusicSession                 23
+  BoxTrigger                       258
+  CerberusGeyserMarker             1
+  ChallengeArea                    16
+  ChaosBeam                        28
+  CharonGeyserMarker               8
+  ControllerBaseCharacter          1
+  ControllerCharacter              1
+  ControllerGraeae                 2
+  ControllerMonster                358
+  ControllerMonsterHidden          6
+  ControllerMonsterSynergy         2
+  ControllerNpc                    1
+  ControllerNpc2                   2
+  ControllerPlayer                 1
+  ControllerSpirit                 2
+  ControllerSpiritHost             2
+  ControllerStationaryMonster      54
+  ControllerTotem                  18
+  DayNightLight                    20
+  Decal                            394
+  DecalType                        72
+  Decoration                       8405
+  Destructible                     436
+  DungeonEntrance                  365
+  DynamicDoor                      3
+  DynamicTeleporter                8
+  EffectEntity                     4745
+  EndlessBuffShrine                5
+  EndlessDungeonEntrance           2
+  EndlessDungeonExit               1
+  EndlessDungeonFloor              126
+  EndlessDungeonGenerator          16
+  FireLight                        93
+  FixedDoor                        21
+  FixedItem                        85
+  FixedItemBlastContainer          2
+  FixedItemContainer               647
+  FixedItemDoor                    171
+  FixedItemDungeonTeleport         1
+  FixedItemGravestone              1
+  FixedItemShrine                  2
+  FixedItemSkill_Buff              1
+  FixedItemTeleport                1
+  FixedLever                       10
+  FlickerLight                     1
+  Floater                          9
+  FxMesh                           151
+  FxPak                            990
+  GMIActor_Icy                     12
+  Gib                              194
+  GibEffectEntity                  73
+  GridEntrance                     1
+  GridEntranceDynamic              2
+  GridSystem                       5
+  ItemArtifact                     103
+  ItemArtifactFormula              991
+  ItemAscensionFormula             9
+  ItemAttributeReset               2
+  ItemDevotionReset                1
+  ItemDifficultyUnlock             5
+  ItemEnchantment                  386
+  ItemFactionBooster               30
+  ItemFactionWarrant               12
+  ItemNote                         317
+  ItemRandomSetFormula             2
+  ItemRelic                        107
+  ItemRerollFormula                3
+  ItemSetFormula                   1
+  ItemTransmuter                   85
+  ItemTransmuterSet                28
+  ItemUsableSkill                  17
+  LevelTable                       1280
+  Light                            8
+  LightOfRaMarker                  1
+  Lightning                        34
+  Lightning2                       12
+  LineEffect2                      17
+  LootItemTable_DynWeight          2675
+  LootMasterTable                  928
+  LootRandomizer                   7984
+  LootRandomizerTable              1081
+  Monster                          3752
+  MonsterShrine                    26
+  MusicSession                     32
+  Mutator                          27
+  NavBlocker                       3
+  NightLight                       1
+  NoiseTexture                     7
+  Npc                              677
+  NpcCaravan                       7
+  NpcCauldron                      3
+  NpcCrafter                       21
+  NpcEnchanter                     4
+  NpcItemAscension                 1
+  NpcMerchant                      66
+  NpcSkillReallocator              5
+  NpcTransmuter                    6
+  NpcWanderPoint                   4
+  OneShot_EndlessDungeon           17
+  OneShot_Food                     3
+  OneShot_Gold                     1
+  OneShot_PotionHealth             4
+  OneShot_PotionMana               1
+  OneShot_Sack                     1
+  OneShot_Scroll                   47
+  OneShot_Skill                    1
+  OneShot_SkillUnlock              33
+  PatrolPoint                      4
+  Pet                              762
+  PetPlayerScaling                 1244
+  PhysicsDecoration                5
+  Player                           3
+  PlayerSpawnPoint                 2
+  PointDisturbance                 4
+  ProjectileAreaEffect             259
+  ProjectileArrowLike              117
+  ProjectileBoomerang              36
+  ProjectileChain                  8
+  ProjectileExploding              133
+  ProjectileFireballLike           125
+  ProjectileFragmenting            3
+  ProjectileGrenade                250
+  ProjectileHoming                 20
+  ProjectileInverse                19
+  ProjectileOrbiting               71
+  ProjectileSpark                  46
+  ProjectileTerrainFollowing       49
+  Prop                             8
+  Proxy                            1180
+  ProxyAccessoryPool               117
+  ProxyAmbush                      454
+  ProxyEndless                     270
+  ProxyMenu                        1
+  PulseLight                       9
+  Punctuation                      16
+  QuestItem                        237
+  ScriptEntity                     1766
+  SetPiece                         621
+  SetPiecePart                     57
+  SetPiecePool                     587
+  SkillActivated_Suicide           2
+  SkillBuff_BuffImmobilize         1
+  SkillBuff_Contageous             41
+  SkillBuff_Debuf                  280
+  SkillBuff_DebufFreeze            9
+  SkillBuff_DebufProjectile        2
+  SkillBuff_DebufRadius            6
+  SkillBuff_DebufTrap              21
+  SkillBuff_DispelMagic            11
+  SkillBuff_Passive                273
+  SkillBuff_PassiveCharged         4
+  SkillBuff_PassiveEndless         5
+  SkillBuff_PassiveShield          2
+  SkillChanneled                   1
+  SkillSecondary_AttackProjectileAreaEffect 18
+  SkillSecondary_AttackProjectileDrop 4
+  SkillSecondary_AttackProjectileOrbiting 3
+  SkillSecondary_AttackProjectileRing 12
+  SkillSecondary_AttackRadius      13
+  SkillSecondary_AttackRadiusLightning 14
+  SkillSecondary_Bonus             1
+  SkillSecondary_BuffAttackRadiusDrop 1
+  SkillSecondary_BuffAttackRadiusDuration 3
+  SkillSecondary_BuffRadius        1
+  SkillSecondary_BuffSelfDuration  23
+  SkillSecondary_ChainBonus        10
+  SkillSecondary_ChainLightning    4
+  SkillSecondary_ForkLightning     2
+  SkillSecondary_OnHitBuffRadius   3
+  SkillSecondary_OnKillAttackRadius 3
+  SkillSecondary_PetModifier       336
+  SkillSecondary_PetSpawn          2
+  SkillSecondary_TargetedSpawnPet  22
+  SkillSecondary_Tether            14
+  SkillTree                        18
+  Skill_AktaiosLightOfRa           1
+  Skill_AktaiosMirage              4
+  Skill_AttackBuff                 140
+  Skill_AttackBuffRadius           82
+  Skill_AttackChain                42
+  Skill_AttackInherent             1
+  Skill_AttackLine                 1
+  Skill_AttackLineFan              15
+  Skill_AttackPathCharge           30
+  Skill_AttackPattern              47
+  Skill_AttackProjectile           299
+  Skill_AttackProjectileAreaEffect 234
+  Skill_AttackProjectileBurst      245
+  Skill_AttackProjectileChain      3
+  Skill_AttackProjectileDebuf      20
+  Skill_AttackProjectileDrop       71
+  Skill_AttackProjectileFan        87
+  Skill_AttackProjectileMultiHit   1
+  Skill_AttackProjectileOrbiting   56
+  Skill_AttackProjectileRing       265
+  Skill_AttackProjectileSpawnPet   14
+  Skill_AttackRadius               379
+  Skill_AttackRadiusDisengage      20
+  Skill_AttackRadiusGrow           3
+  Skill_AttackRadiusLeap           43
+  Skill_AttackRadiusLightning      26
+  Skill_AttackRadiusLightning2     16
+  Skill_AttackRadiusLightningSpawnPet 1
+  Skill_AttackRadiusSpin           4
+  Skill_AttackRadiusTeleport       24
+  Skill_AttackSpell                16
+  Skill_AttackSpellBeam            5
+  Skill_AttackSpellChaos           32
+  Skill_AttackSpellChaosSpawnPet   5
+  Skill_AttackSpellCone            6
+  Skill_AttackSpellDrain           4
+  Skill_AttackSpellReflectLink     4
+  Skill_AttackSpellTeleport        2
+  Skill_AttackSpellTeleportSelf    5
+  Skill_AttackTelekinesis          1
+  Skill_AttackWave                 360
+  Skill_AttackWeapon               344
+  Skill_AttackWeaponBlink          59
+  Skill_AttackWeaponCharge         82
+  Skill_AttackWeaponRadius         13
+  Skill_AttackWeaponRangedSpread   1
+  Skill_Buff                       1
+  Skill_BuffAttackRadiusDrop       56
+  Skill_BuffAttackRadiusDuration   59
+  Skill_BuffAttackRadiusLightning  16
+  Skill_BuffAttackRadiusToggled    93
+  Skill_BuffOther                  48
+  Skill_BuffRadius                 50
+  Skill_BuffRadiusToggled          284
+  Skill_BuffSelfColossus           4
+  Skill_BuffSelfDuration           222
+  Skill_BuffSelfImmobilize         8
+  Skill_BuffSelfInvulnerable       1
+  Skill_BuffSelfShield             15
+  Skill_BuffSelfSick               1
+  Skill_BuffSelfToggled            81
+  Skill_CerberusGeysers            1
+  Skill_ChargePotion               2
+  Skill_ChargedBuffOther           4
+  Skill_CharonGeysers              8
+  Skill_DefensiveGround            1
+  Skill_DefensiveLine              1
+  Skill_DefensiveWall              1
+  Skill_DispelMagic                8
+  Skill_DropProjectileTelekinesis  1
+  Skill_E3FauxAttack               1
+  Skill_Evade                      1
+  Skill_GiveBonus                  27
+  Skill_Kick                       1
+  Skill_Mastery                    10
+  Skill_MeleeModifierRadius        1
+  Skill_Modifier                   3425
+  Skill_MonsterGenerator           112
+  Skill_Move                       1
+  Skill_OnDeathSpawnActor          17
+  Skill_OnHitAttackRadius          13
+  Skill_OnHitBuffSelf              1
+  Skill_OrmenosChainLaser          1
+  Skill_Passive                    1378
+  Skill_PassiveDualWieldWeapon     2
+  Skill_PassiveOnCritBuffSelf      5
+  Skill_PassiveOnHitBuffSelf       5
+  Skill_PassiveOnHitBuffShield     11
+  Skill_PassiveOnLifeBuffSelf      107
+  Skill_PassiveShield              1
+  Skill_PetAttack                  1
+  Skill_PotionContainer            12
+  Skill_PotionModifier             26
+  Skill_ProjectileModifier         10
+  Skill_ProjectileTransmuter       1
+  Skill_RefreshCooldown            7
+  Skill_RefreshCooldownModifier    2
+  Skill_Shapeshift                 9
+  Skill_SpawnMegalesiosSpirit      2
+  Skill_SpawnMiniPet               10
+  Skill_SpawnPet                   149
+  Skill_SpawnPetMonster            53
+  Skill_SpawnPetTransmuter         5
+  Skill_SpawnQuestPet              1
+  Skill_TargetedSpawnPet           122
+  Skill_Transmuter                 36
+  Skill_TurretFireControl          23
+  Skill_TyphonSkillTransfer        1
+  Skill_WPAttack_AttackWave        9
+  Skill_WPAttack_BasicAttack       100
+  Skill_WPAttack_ProjectileBurst   9
+  Skill_WPAttack_RadialCrit        1
+  Skill_WPAttack_Radius            4
+  Skill_WeaponPool_BasicAttack     31
+  Skill_WeaponPool_ChargedFinale   42
+  Skill_WeaponPool_ChargedLinear   47
+  Skill_WeaponPool_ChargedScaling  22
+  Skill_WeaponPool_Default         1
+  SoundObject                      15
+  SoundPak                         1907
+  SpiritHost                       2
+  StaticRespawner                  1
+  StaticShrine                     70
+  StaticTeleporter                 86
+  TerrainDecoration                359
+  TerrainType                      322
+  TrailEffect                      5
+  Turret                           26
+  UIActorDescription               2
+  UIQuestWidget                    1
+  UISceneView                      12
+  WeaponArmor_Offhand              519
+  WeaponArmor_Shield               367
+  WeaponEnchantmentPak             46
+  WeaponHunting_Ranged1h           248
+  WeaponHunting_Ranged2h           311
+  WeaponMagical_Staff              1
+  WeaponMelee_Axe                  263
+  WeaponMelee_Axe2h                114
+  WeaponMelee_Dagger               310
+  WeaponMelee_Mace                 288
+  WeaponMelee_Mace2h               130
+  WeaponMelee_Scepter              275
+  WeaponMelee_Spear2h              117
+  WeaponMelee_Sword                282
+  WeaponMelee_Sword2h              135
+  WeaponTrail                      77
+  WeatherDecoration                4
+model built in 2.3s (vocab 627)
+roll mode: nominal
+== execution matrix (target-major, execution-minor) ==
+  target  profile                 duration  utilization       DPS  energy/s
+  primary isolated-perfect           30.0s         100%      15691      0.00
+  primary rotation-perfect           30.0s         100%      28622     91.27
+  primary practical                  30.0s          75%      26877     77.29
+  primary relaxed                    30.0s          50%      22859     53.09
+  primary burst-5s                    5.0s         100%      31488     98.80
+  primary burst-15s                  15.0s         100%      29608     95.23
+  primary sustained-30s              30.0s         100%      28622     91.27
+  primary sustained-60s              60.0s         100%      26638     57.27
+execution matrix json: {"cells":[{"cooldown_utilization":1.0,"dps":15690.8251953125,"duration_seconds":30.0,"energy_cost_per_sec":0.0,"execution_profile":"isolated-perfect"},{"cooldown_utilization":1.0,"dps":28621.505859375,"duration_seconds":30.0,"energy_cost_per_sec":91.27333068847656,"execution_profile":"rotation-perfect"},{"cooldown_utilization":0.75,"dps":26877.220703125,"duration_seconds":30.0,"energy_cost_per_sec":77.28666687011719,"execution_profile":"practical"},{"cooldown_utilization":0.5,"dps":22858.53125,"duration_seconds":30.0,"energy_cost_per_sec":53.086666107177734,"execution_profile":"relaxed"},{"cooldown_utilization":1.0,"dps":31488.171875,"duration_seconds":5.0,"energy_cost_per_sec":98.80000305175781,"execution_profile":"burst-5s"},{"cooldown_utilization":1.0,"dps":29607.982421875,"duration_seconds":15.0,"energy_cost_per_sec":95.22666931152344,"execution_profile":"burst-15s"},{"cooldown_utilization":1.0,"dps":28621.505859375,"duration_seconds":30.0,"energy_cost_per_sec":91.27333068847656,"execution_profile":"sustained-30s"},{"cooldown_utilization":1.0,"dps":26638.04296875,"duration_seconds":60.0,"energy_cost_per_sec":57.27333450317383,"execution_profile":"sustained-60s"}],"target":"primary"}
+== character sheet ==
+physique 1160  cunning 698  spirit 437
+life 9700  energy 2374  regen 74.4/s  energy_regen 24.3/s
+OA 2337  DA 2304  PTH 91.0  crit 2.0%  crit_damage +0%  crit_mult 0.91  life_leech 0.0%
+armor 2185  absorption 95.2%  atk_speed 143.0%  cast_speed 123.0%  run_speed 125.0%
+cooldown_reduction 4.0%  skill_energy_cost -0.0%  actives 11
+  Physical   resist   8.0% / cap 80  dps_share 0
+  Pierce     resist  95.0% / cap 80  dps_share 1041
+  Fire       resist 139.0% / cap 80  dps_share 39
+  Cold       resist 105.0% / cap 80  dps_share 15435
+  Lightning  resist 139.0% / cap 80  dps_share 0
+  Aether     resist 111.0% / cap 80  dps_share 0
+  Chaos      resist  70.0% / cap 80  dps_share 0
+  Vitality   resist 127.0% / cap 80  dps_share 0
+  Poison     resist 127.0% / cap 80  dps_share 0
+  Bleeding   resist 136.0% / cap 80  dps_share 0
+DPS 26877  rate 0.000/s  cooldown 0.000s  dot 11826.8/s  energy_cost 0.0/use (77.3/s)  skill pts 250  devotion pts 0
+SHEET-MODE dps 5245  per-hit 2700 x rate 1.942/s  (no crit, no enemy mitigation — verification mode, not the combat product)
+== button metrics ==
+rotation_buttons 7  setup_toggles 2  reactive 0  movement 2  transformation 0  debuff 0  ground_targeted 4
+estimated_apm 216.7  buff maintenance (min duration/cooldown) 100%  legacy button count 11
+clear score 0.000  (radius 0.0m  projectiles 0  chain 0  pierce 0%  placement util 100%  expected targets/cast 1.0  dmg/target 26877220)
+== life leech ==
+eligible direct 14981.2 DPS  health returned 269.6/s
+  Unknown records/skills/itemskills/legendary/item_alkamos_rimefire.dbr: 0.0 DPS -> 0/s (on critical attack trigger: no scheduled stream)
+  DamageOverTime records/skills/itemskills/legendary/item_ice_nova_01.dbr: 1461.9 DPS -> 0/s (damage over time cannot trigger ADCTH)
+  DamageOverTime records/skills/itemskills/legendary/item_icespikenova.dbr: 1621.9 DPS -> 0/s (damage over time cannot trigger ADCTH)
+  DevotionProc records/skills/itemskills/legendary/item_shadowbolt.dbr via records/skills/itemskills/legendary/item_shadowbolt.dbr: 526.9 DPS x 30.0% local ADCTH x 100% chance = 158.1/s
+  DamageOverTime records/skills/itemskillsgdx2/legendary/icespread.dbr: 441.2 DPS -> 0/s (damage over time cannot trigger ADCTH)
+  DamageOverTime records/skills/playerclass02/grenado1.dbr: 2924.8 DPS -> 0/s (damage over time cannot trigger ADCTH)
+  DamageOverTime records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr: 1810.8 DPS -> 0/s (damage over time cannot trigger ADCTH)
+  DamageOverTime records/skills/playerclass04/eviscerate1.dbr: 2473.1 DPS -> 0/s (damage over time cannot trigger ADCTH)
+  Skill records/skills/playerclass04/shadowstrike.dbr via records/skills/playerclass04/shadowstrike_mod2.dbr: 929.3 DPS x 12.0% local ADCTH x 100% chance = 111.5/s
+  DamageOverTime records/skills/playerclass04/shadowstrike.dbr: 1162.2 DPS -> 0/s (damage over time cannot trigger ADCTH)
+  Unknown records/skills/itemskills/legendary/item_alkamos_rimefire.dbr: 0.0 DPS -> 0/s (on critical attack trigger: no scheduled stream; no player ADCTH credited)
+== granted skills ==
+  record records/skills/itemskills/legendary/item_alkamos_rimefire.dbr  level 2  source records/items/lootsets/itemset_d027b.dbr
+    mechanic: auto-cast proc (on critical attack)  relevance: damage, rr/debuff
+    state: unsupported: on critical attack trigger: no scheduled stream
+  record records/skills/itemskills/legendary/item_ice_nova_01.dbr  level 2  source records/items/gearlegs/d204_legs.dbr
+    mechanic: auto-cast proc (when hit)  relevance: damage
+    state: approximate: trigger-stream DPS 2809.8 (rate assumption: when hit at 1.575/s from the documented default encounter (attacker OA 1850, 2.25 attacks/s, 30% projectiles))
+  record records/skills/itemskills/legendary/item_icespikenova.dbr  level 2  source records/items/gearfeet/d207_feet.dbr
+    mechanic: auto-cast proc (when hit)  relevance: damage
+    state: approximate: trigger-stream DPS 2820.2 (rate assumption: when hit at 1.575/s from the documented default encounter (attacker OA 1850, 2.25 attacks/s, 30% projectiles))
+  record records/skills/itemskills/legendary/item_shadowbolt.dbr  level 2  source records/items/upgraded/gearweapons/swords1h/d007_sword.dbr
+    mechanic: auto-cast proc (on attack)  relevance: damage, healing, rr/debuff
+    state: evaluated: trigger-stream DPS 526.9
+  record records/skills/itemskillsgdx2/legendary/icespread.dbr  level 2  source records/items/gearshoulders/d206_shoulder.dbr
+    mechanic: auto-cast proc (on attack)  relevance: damage, rr/debuff
+    state: evaluated: trigger-stream DPS 660.1
+  record records/skills/itemskills/relics/relic_summonnemesis.dbr  level 1  source records/items/gearrelic/d003_relic.dbr
+    mechanic: pressable active skill  relevance: stats
+    state: evaluated
+  record records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr  level 1  source records/items/materia/compa_sealnight.dbr
+    mechanic: pressable active skill  relevance: damage
+    state: evaluated
+  record records/skills/itemskillsgdx2/runes/leap_c214.dbr  level 1  source records/items/enchants/runes/c214_rune.dbr
+    mechanic: pressable active skill  relevance: damage
+    state: evaluated
+== proc payload folds ==
+  none (no modeled proc carries a stat window)
+== timed buff folds ==
+  records/skills/playerclass04/nightbladeenchant1.dbr [tree skill] uptime 1.000 = min(1, 60.000s / 8.000s) [approximate]
+    characterLifeRegen +201.0, characterOffensiveAbility +155.0, cameraShakeAmplitude +0.1, offensivePierceModifier +145.0, instantCast +1.0, skillActiveDuration +60.0, skillLifePercent +45.0, characterTotalSpeedModifier +17.0
+== energy ==
+max 2374  reserved 353  available 2021  regen 24.3/s  sustained_cost 77.3/s
+burst 38.1s (window 14s)  recovery 41.6s (floor 50%)
+resists_ok: false
+== rotation ==
+window 30.00s  rotation DPS 26877  energy_cost 77.29/s  dry-out none (sustainable)
+action log (48 actions):
+  t=  0.000s  toggle on records/skills/playerclass02/blastshield1.dbr
+  t=  0.000s  toggle on records/skills/playerclass04/veilofshadows1.dbr
+  t=  0.100s  cast records/skills/playerclass02/grenado1.dbr
+  t=  0.767s  cast records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr
+  t=  1.433s  cast records/skills/playerclass04/eviscerate1.dbr
+  t=  2.100s  cast records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr
+  t=  2.767s  cast records/skills/playerclass02/grenado1.dbr
+  t=  3.433s  cast records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr
+  t=  4.100s  cast records/skills/playerclass04/eviscerate1.dbr
+  t=  4.767s  cast records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr
+  t=  5.433s  cast records/skills/playerclass02/grenado1.dbr
+  t=  5.901s  movement pause
+  t=  6.667s  cast records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr
+  t=  7.333s  cast records/skills/playerclass04/eviscerate1.dbr
+  t=  8.000s  cast records/skills/playerclass02/grenado1.dbr
+  t=  8.667s  cast records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr
+  t=  9.333s  cast records/skills/playerclass04/shadowstrike.dbr
+  t= 10.000s  cast records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr
+  t= 10.667s  cast records/skills/playerclass02/grenado1.dbr
+  t= 11.333s  cast records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr
+  t= 12.000s  cast records/skills/playerclass04/eviscerate1.dbr
+  t= 12.486s  movement pause
+  t= 13.333s  cast records/skills/playerclass02/grenado1.dbr
+  t= 14.000s  cast records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr
+  t= 14.667s  cast records/skills/playerclass04/eviscerate1.dbr
+  t= 15.333s  cast records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr
+  t= 16.000s  cast records/skills/playerclass02/grenado1.dbr
+  t= 16.667s  cast records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr
+  t= 17.333s  cast records/skills/playerclass04/eviscerate1.dbr
+  t= 18.000s  cast records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr
+  t= 18.667s  cast records/skills/playerclass02/grenado1.dbr
+  t= 19.135s  movement pause
+  t= 20.000s  cast records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr
+  t= 20.667s  cast records/skills/playerclass04/eviscerate1.dbr
+  t= 21.333s  cast records/skills/playerclass02/grenado1.dbr
+  t= 22.000s  cast records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr
+  t= 22.667s  cast records/skills/playerclass04/shadowstrike.dbr
+  t= 23.333s  cast records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr
+  t= 24.000s  cast records/skills/playerclass02/grenado1.dbr
+  t= 24.667s  cast records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr
+  t= 25.333s  cast records/skills/playerclass04/eviscerate1.dbr
+  t= 25.819s  movement pause
+  t= 26.667s  cast records/skills/playerclass02/grenado1.dbr
+  t= 27.333s  cast records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr
+  t= 28.000s  cast records/skills/playerclass04/eviscerate1.dbr
+  t= 28.667s  cast records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr
+  t= 29.333s  cast records/skills/playerclass02/grenado1.dbr
+  t= 30.000s  cast records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr
+filler stream (family #4): 0 attacks at 0.000/s across 0.00s of idle windows
+per-skill ledger:
+  records/skills/playerclass02/grenado1.dbr      rate   0.400/s  per_cast   14101.4  dot   2924.8/s  dps     8565.4  leech       0.0/s
+  records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr rate   0.633/s  per_cast    4122.8  dot   1810.8/s  dps     4421.9  leech       0.0/s
+  records/skills/playerclass04/eviscerate1.dbr   rate   0.300/s  per_cast    8361.2  dot   2473.1/s  dps     4981.4  leech       0.0/s
+  records/skills/playerclass04/shadowstrike.dbr  rate   0.067/s  per_cast   13939.3  dot   1162.2/s  dps     2091.5  leech     111.5/s
+  records/skills/playerclass04/ringofsteel.dbr   rate   0.000/s  per_cast    8653.4  dot      0.0/s  dps        0.0  leech       0.0/s
+  records/skills/itemskillsgdx2/runes/leap_c214.dbr rate   0.000/s  per_cast    5727.9  dot      0.0/s  dps        0.0  leech       0.0/s
+  records/skills/playerclass04/nightbladeenchant1.dbr rate   0.000/s  per_cast    1908.5  dot      0.0/s  dps        0.0  leech       0.0/s
+  records/skills/playerclass04/summon_bladespirit.dbr rate   0.000/s  per_cast    1785.7  dot      0.0/s  dps        0.0  leech       0.0/s
+  records/skills/itemskills/relics/relic_summonnemesis.dbr rate   0.000/s  per_cast    1785.7  dot      0.0/s  dps        0.0  leech       0.0/s
+  auto-cast trigger streams                      rate   0.000/s  per_cast       0.0  dot      0.0/s  dps     6817.0  leech     158.1/s
+energy trace (48 samples):
+  t=  0.000s  pool    2021.0  cost 77.29/s
+  t=  2.767s  pool    1839.1  cost 77.29/s
+  t=  6.667s  pool    1654.0  cost 77.29/s
+  t= 10.667s  pool    1404.4  cost 77.29/s
+  t= 14.667s  pool    1208.7  cost 77.29/s
+  t= 18.667s  pool     999.2  cost 77.29/s
+  t= 22.667s  pool     776.4  cost 77.29/s
+  t= 26.667s  pool     626.9  cost 77.29/s
+  t= 30.000s  pool     428.0  cost 77.29/s
+proc binding (5 procs, 1 targets):
+  records/skills/itemskills/legendary/item_alkamos_rimefire.dbr OnCrit p 25% icd 2.0s dur 6.0s -> (defensive encounter stream)  lambda 0.000/s  trig 0.0000/s  uptime 0.000 (no modeled stream for this trigger)  dps 0.00  leech 0.00/s
+  records/skills/itemskills/legendary/item_ice_nova_01.dbr HitTaken p 33% icd 2.0s dur 0.0s -> (defensive encounter stream)  lambda 1.575/s  trig 0.2548/s  uptime 0.000 (instant damage proc (no uptime))  dps 2809.77  leech 0.00/s
+  records/skills/itemskills/legendary/item_icespikenova.dbr HitTaken p 20% icd 1.8s dur 0.0s -> (defensive encounter stream)  lambda 1.575/s  trig 0.2010/s  uptime 0.000 (instant damage proc (no uptime))  dps 2820.23  leech 0.00/s
+  records/skills/itemskills/legendary/item_shadowbolt.dbr OnAttack p 15% icd 0.5s dur 0.0s -> records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr  lambda 0.633/s  trig 0.0907/s  uptime 0.000 (instant damage proc (no uptime))  dps 526.87  leech 158.06/s
+      candidate records/skills/playerclass02/grenado1.dbr    trigger rate 0.0583/s
+      candidate records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr trigger rate 0.0907/s
+      candidate records/skills/playerclass04/eviscerate1.dbr trigger rate 0.0440/s
+      candidate records/skills/playerclass04/shadowstrike.dbr trigger rate 0.0100/s
+  records/skills/itemskillsgdx2/legendary/icespread.dbr OnAttack p 10% icd 2.5s dur 0.0s -> records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr  lambda 0.633/s  trig 0.0547/s  uptime 0.000 (instant damage proc (no uptime))  dps 660.11  leech 0.00/s
+      candidate records/skills/playerclass02/grenado1.dbr    trigger rate 0.0364/s
+      candidate records/skills/itemskillsgdx1/componentskills/compa_icespikes.dbr trigger rate 0.0547/s
+      candidate records/skills/playerclass04/eviscerate1.dbr trigger rate 0.0279/s
+      candidate records/skills/playerclass04/shadowstrike.dbr trigger rate 0.0066/s
+== resistance sheet (Ascendant) ==
+  Physical   raw_uncapped    8.0%  post_penalty_uncapped    8.0%  displayed   8.0% / cap 80%
+  Pierce     raw_uncapped   95.0%  post_penalty_uncapped   45.0%  displayed  45.0% / cap 80%
+  Fire       raw_uncapped  139.0%  post_penalty_uncapped   89.0%  displayed  80.0% / cap 80%
+  Cold       raw_uncapped  105.0%  post_penalty_uncapped   55.0%  displayed  55.0% / cap 80%
+  Lightning  raw_uncapped  139.0%  post_penalty_uncapped   89.0%  displayed  80.0% / cap 80%
+  Aether     raw_uncapped  111.0%  post_penalty_uncapped   86.0%  displayed  80.0% / cap 80%
+  Chaos      raw_uncapped   70.0%  post_penalty_uncapped   45.0%  displayed  45.0% / cap 80%
+  Vitality   raw_uncapped  127.0%  post_penalty_uncapped  102.0%  displayed  80.0% / cap 80%
+  Poison     raw_uncapped  127.0%  post_penalty_uncapped   77.0%  displayed  77.0% / cap 80%
+  Bleeding   raw_uncapped  136.0%  post_penalty_uncapped  111.0%  displayed  80.0% / cap 80%
+sheet_acceptance(primary resists capped after penalty): false
+fitness(resists_ok, dps) = (false, 26877)
+session assumptions:
+  target: resists [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], DA 3000, armor 4000, absorption 100, freeze eligible false, pack size 1, pack radius 6
+  execution: custom rotation RotationConfig { duration_seconds: 30.0, max_actions_per_minute: Some(90.0), movement_uptime_loss: 0.15, movement_pause_seconds: 1.0, priority: [], execution_profile: Some(ExecutionProfile { duration_seconds: 30.0, movement_loss: 0.15, max_apm: Some(90.0), ready_delay_seconds: 0.1, cooldown_utilization: 0.75, starting_state: Fresh, isolated_main_skill: false }), energy_model: PerCast, rng_seed: 11400714819323198485, use_filler: true }
+  execution matrix: none
+  policy: none
+  roll mode: nominal (identity 7318110308922222839)
+  provenance: data fingerprint 2866015982123520430 evaluator identity 3706742198899839596
+confidence and approximation:
+confidence: absolute unsupported / relative unsupported
+  approximate/unsupported mechanisms (record | mechanic | expected relevance | reason):
+    records/skills/itemskills/legendary/item_alkamos_rimefire.dbr | auto-cast proc (on critical attack) | headline | on critical attack trigger: no scheduled stream
+    records/skills/itemskills/legendary/item_ice_nova_01.dbr | auto-cast proc (when hit) | headline | rate assumption: when hit at 1.575/s from the documented default encounter (attacker OA 1850, 2.25 attacks/s, 30% projectiles)
+    records/skills/itemskills/legendary/item_icespikenova.dbr | auto-cast proc (when hit) | headline | rate assumption: when hit at 1.575/s from the documented default encounter (attacker OA 1850, 2.25 attacks/s, 30% projectiles)
+    records/skills/playerclass04/summon_bladespirit.dbr | pet summon damage | headline | Damage from this allocated summon is omitted from DPS. Only Pet-class attack chains are currently modeled.
+    timed buff folds | stat windows at expected uptime (1 record) | headline | Folded at min(1, duration/(cooldown+cast time)) from authored record values; cooldown reduction and cast speed are ignored, so real upkeep is usually better. Sensitivity is linear in uptime below 1.
+    survival model | life / DA / armor magnitudes | supporting | Evaluator-only magnitudes; never validated by an in-game capture.
+real 2.58
+user 2.17
+sys 0.39
+          2559442944  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+              156457  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   1  voluntary context switches
+                  10  involuntary context switches
+         29265942133  instructions retired
+          7396985770  cycles elapsed
+          2556233912  peak memory footprint
+
+EXIT_CODE=0

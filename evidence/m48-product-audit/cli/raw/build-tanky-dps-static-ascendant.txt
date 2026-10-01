@@ -1,0 +1,496 @@
+game dir: /Users/mycsina/Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn
+data store: cache hit /Users/mycsina/Library/Caches/gdmm/store-65112f4563ec5faeebdc0dcf97ff9da41728d6d834e7a20d1f6f06e6363283e0.bin
+== provenance ==
+game version: steam-build-24825149 (source: steam-manifest)
+executable sha256: 5385c7a8b597df6d8cad64660c4aa4f41c27f1224585ff8603203cb78152e40e
+data fingerprint: 689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a
+arz root  68761caed0f5c6b1fc14e7eb990d41c9b67e681830e4e2e29a8cf0a8266459a6
+arz gdx1  a3d0917dbff0337af144ac8b89ed980a8956e72b1c81c434c7ad00098ad2d4f8
+arz gdx2  e40df57744bf751c1876a9baa785d3e759cd7bbec4529b44598b458343545a81
+arz gdx3  a5ae5024515272f2ba7158c13ebb9cd9920e5206e7f9a31535ca258ffd5ba9b2
+arc root  422d93a7815fad6e9856f762236404d0e49741a21300fa42e491a96f9f503eca
+arc gdx1  85baef4bd2a44eadadbb779c409cfa5238c4b4de2ce5182cb2ed9cf32797093a
+arc gdx2  8aec9207b5dd0b33cb981455ec867d71ebc0d1646fa27e85b59b4556e8d814a1
+arc gdx3  58383e464eeeae759b26b14e129fe73cd73bda5820e4860321aec2788cc8c180
+expansions: base+GDX1+GDX2+GDX3(FoA)
+records: 82448
+  <empty>                          12680
+  Actor                            1
+  AmbientSession                   40
+  AreaOfInterest                   291
+  ArmorJewelry_Amulet              435
+  ArmorJewelry_Medal               420
+  ArmorJewelry_Ring                431
+  ArmorProtective_Chest            764
+  ArmorProtective_Feet             204
+  ArmorProtective_Hands            238
+  ArmorProtective_Head             849
+  ArmorProtective_Legs             297
+  ArmorProtective_Shoulders        745
+  ArmorProtective_Waist            309
+  AscendantAltar                   1
+  AscendantAltarFormula            23
+  AttributePak                     118
+  BossMusicSession                 23
+  BoxTrigger                       258
+  CerberusGeyserMarker             1
+  ChallengeArea                    16
+  ChaosBeam                        28
+  CharonGeyserMarker               8
+  ControllerBaseCharacter          1
+  ControllerCharacter              1
+  ControllerGraeae                 2
+  ControllerMonster                358
+  ControllerMonsterHidden          6
+  ControllerMonsterSynergy         2
+  ControllerNpc                    1
+  ControllerNpc2                   2
+  ControllerPlayer                 1
+  ControllerSpirit                 2
+  ControllerSpiritHost             2
+  ControllerStationaryMonster      54
+  ControllerTotem                  18
+  DayNightLight                    20
+  Decal                            394
+  DecalType                        72
+  Decoration                       8405
+  Destructible                     436
+  DungeonEntrance                  365
+  DynamicDoor                      3
+  DynamicTeleporter                8
+  EffectEntity                     4745
+  EndlessBuffShrine                5
+  EndlessDungeonEntrance           2
+  EndlessDungeonExit               1
+  EndlessDungeonFloor              126
+  EndlessDungeonGenerator          16
+  FireLight                        93
+  FixedDoor                        21
+  FixedItem                        85
+  FixedItemBlastContainer          2
+  FixedItemContainer               647
+  FixedItemDoor                    171
+  FixedItemDungeonTeleport         1
+  FixedItemGravestone              1
+  FixedItemShrine                  2
+  FixedItemSkill_Buff              1
+  FixedItemTeleport                1
+  FixedLever                       10
+  FlickerLight                     1
+  Floater                          9
+  FxMesh                           151
+  FxPak                            990
+  GMIActor_Icy                     12
+  Gib                              194
+  GibEffectEntity                  73
+  GridEntrance                     1
+  GridEntranceDynamic              2
+  GridSystem                       5
+  ItemArtifact                     103
+  ItemArtifactFormula              991
+  ItemAscensionFormula             9
+  ItemAttributeReset               2
+  ItemDevotionReset                1
+  ItemDifficultyUnlock             5
+  ItemEnchantment                  386
+  ItemFactionBooster               30
+  ItemFactionWarrant               12
+  ItemNote                         317
+  ItemRandomSetFormula             2
+  ItemRelic                        107
+  ItemRerollFormula                3
+  ItemSetFormula                   1
+  ItemTransmuter                   85
+  ItemTransmuterSet                28
+  ItemUsableSkill                  17
+  LevelTable                       1280
+  Light                            8
+  LightOfRaMarker                  1
+  Lightning                        34
+  Lightning2                       12
+  LineEffect2                      17
+  LootItemTable_DynWeight          2675
+  LootMasterTable                  928
+  LootRandomizer                   7984
+  LootRandomizerTable              1081
+  Monster                          3752
+  MonsterShrine                    26
+  MusicSession                     32
+  Mutator                          27
+  NavBlocker                       3
+  NightLight                       1
+  NoiseTexture                     7
+  Npc                              677
+  NpcCaravan                       7
+  NpcCauldron                      3
+  NpcCrafter                       21
+  NpcEnchanter                     4
+  NpcItemAscension                 1
+  NpcMerchant                      66
+  NpcSkillReallocator              5
+  NpcTransmuter                    6
+  NpcWanderPoint                   4
+  OneShot_EndlessDungeon           17
+  OneShot_Food                     3
+  OneShot_Gold                     1
+  OneShot_PotionHealth             4
+  OneShot_PotionMana               1
+  OneShot_Sack                     1
+  OneShot_Scroll                   47
+  OneShot_Skill                    1
+  OneShot_SkillUnlock              33
+  PatrolPoint                      4
+  Pet                              762
+  PetPlayerScaling                 1244
+  PhysicsDecoration                5
+  Player                           3
+  PlayerSpawnPoint                 2
+  PointDisturbance                 4
+  ProjectileAreaEffect             259
+  ProjectileArrowLike              117
+  ProjectileBoomerang              36
+  ProjectileChain                  8
+  ProjectileExploding              133
+  ProjectileFireballLike           125
+  ProjectileFragmenting            3
+  ProjectileGrenade                250
+  ProjectileHoming                 20
+  ProjectileInverse                19
+  ProjectileOrbiting               71
+  ProjectileSpark                  46
+  ProjectileTerrainFollowing       49
+  Prop                             8
+  Proxy                            1180
+  ProxyAccessoryPool               117
+  ProxyAmbush                      454
+  ProxyEndless                     270
+  ProxyMenu                        1
+  PulseLight                       9
+  Punctuation                      16
+  QuestItem                        237
+  ScriptEntity                     1766
+  SetPiece                         621
+  SetPiecePart                     57
+  SetPiecePool                     587
+  SkillActivated_Suicide           2
+  SkillBuff_BuffImmobilize         1
+  SkillBuff_Contageous             41
+  SkillBuff_Debuf                  280
+  SkillBuff_DebufFreeze            9
+  SkillBuff_DebufProjectile        2
+  SkillBuff_DebufRadius            6
+  SkillBuff_DebufTrap              21
+  SkillBuff_DispelMagic            11
+  SkillBuff_Passive                273
+  SkillBuff_PassiveCharged         4
+  SkillBuff_PassiveEndless         5
+  SkillBuff_PassiveShield          2
+  SkillChanneled                   1
+  SkillSecondary_AttackProjectileAreaEffect 18
+  SkillSecondary_AttackProjectileDrop 4
+  SkillSecondary_AttackProjectileOrbiting 3
+  SkillSecondary_AttackProjectileRing 12
+  SkillSecondary_AttackRadius      13
+  SkillSecondary_AttackRadiusLightning 14
+  SkillSecondary_Bonus             1
+  SkillSecondary_BuffAttackRadiusDrop 1
+  SkillSecondary_BuffAttackRadiusDuration 3
+  SkillSecondary_BuffRadius        1
+  SkillSecondary_BuffSelfDuration  23
+  SkillSecondary_ChainBonus        10
+  SkillSecondary_ChainLightning    4
+  SkillSecondary_ForkLightning     2
+  SkillSecondary_OnHitBuffRadius   3
+  SkillSecondary_OnKillAttackRadius 3
+  SkillSecondary_PetModifier       336
+  SkillSecondary_PetSpawn          2
+  SkillSecondary_TargetedSpawnPet  22
+  SkillSecondary_Tether            14
+  SkillTree                        18
+  Skill_AktaiosLightOfRa           1
+  Skill_AktaiosMirage              4
+  Skill_AttackBuff                 140
+  Skill_AttackBuffRadius           82
+  Skill_AttackChain                42
+  Skill_AttackInherent             1
+  Skill_AttackLine                 1
+  Skill_AttackLineFan              15
+  Skill_AttackPathCharge           30
+  Skill_AttackPattern              47
+  Skill_AttackProjectile           299
+  Skill_AttackProjectileAreaEffect 234
+  Skill_AttackProjectileBurst      245
+  Skill_AttackProjectileChain      3
+  Skill_AttackProjectileDebuf      20
+  Skill_AttackProjectileDrop       71
+  Skill_AttackProjectileFan        87
+  Skill_AttackProjectileMultiHit   1
+  Skill_AttackProjectileOrbiting   56
+  Skill_AttackProjectileRing       265
+  Skill_AttackProjectileSpawnPet   14
+  Skill_AttackRadius               379
+  Skill_AttackRadiusDisengage      20
+  Skill_AttackRadiusGrow           3
+  Skill_AttackRadiusLeap           43
+  Skill_AttackRadiusLightning      26
+  Skill_AttackRadiusLightning2     16
+  Skill_AttackRadiusLightningSpawnPet 1
+  Skill_AttackRadiusSpin           4
+  Skill_AttackRadiusTeleport       24
+  Skill_AttackSpell                16
+  Skill_AttackSpellBeam            5
+  Skill_AttackSpellChaos           32
+  Skill_AttackSpellChaosSpawnPet   5
+  Skill_AttackSpellCone            6
+  Skill_AttackSpellDrain           4
+  Skill_AttackSpellReflectLink     4
+  Skill_AttackSpellTeleport        2
+  Skill_AttackSpellTeleportSelf    5
+  Skill_AttackTelekinesis          1
+  Skill_AttackWave                 360
+  Skill_AttackWeapon               344
+  Skill_AttackWeaponBlink          59
+  Skill_AttackWeaponCharge         82
+  Skill_AttackWeaponRadius         13
+  Skill_AttackWeaponRangedSpread   1
+  Skill_Buff                       1
+  Skill_BuffAttackRadiusDrop       56
+  Skill_BuffAttackRadiusDuration   59
+  Skill_BuffAttackRadiusLightning  16
+  Skill_BuffAttackRadiusToggled    93
+  Skill_BuffOther                  48
+  Skill_BuffRadius                 50
+  Skill_BuffRadiusToggled          284
+  Skill_BuffSelfColossus           4
+  Skill_BuffSelfDuration           222
+  Skill_BuffSelfImmobilize         8
+  Skill_BuffSelfInvulnerable       1
+  Skill_BuffSelfShield             15
+  Skill_BuffSelfSick               1
+  Skill_BuffSelfToggled            81
+  Skill_CerberusGeysers            1
+  Skill_ChargePotion               2
+  Skill_ChargedBuffOther           4
+  Skill_CharonGeysers              8
+  Skill_DefensiveGround            1
+  Skill_DefensiveLine              1
+  Skill_DefensiveWall              1
+  Skill_DispelMagic                8
+  Skill_DropProjectileTelekinesis  1
+  Skill_E3FauxAttack               1
+  Skill_Evade                      1
+  Skill_GiveBonus                  27
+  Skill_Kick                       1
+  Skill_Mastery                    10
+  Skill_MeleeModifierRadius        1
+  Skill_Modifier                   3425
+  Skill_MonsterGenerator           112
+  Skill_Move                       1
+  Skill_OnDeathSpawnActor          17
+  Skill_OnHitAttackRadius          13
+  Skill_OnHitBuffSelf              1
+  Skill_OrmenosChainLaser          1
+  Skill_Passive                    1378
+  Skill_PassiveDualWieldWeapon     2
+  Skill_PassiveOnCritBuffSelf      5
+  Skill_PassiveOnHitBuffSelf       5
+  Skill_PassiveOnHitBuffShield     11
+  Skill_PassiveOnLifeBuffSelf      107
+  Skill_PassiveShield              1
+  Skill_PetAttack                  1
+  Skill_PotionContainer            12
+  Skill_PotionModifier             26
+  Skill_ProjectileModifier         10
+  Skill_ProjectileTransmuter       1
+  Skill_RefreshCooldown            7
+  Skill_RefreshCooldownModifier    2
+  Skill_Shapeshift                 9
+  Skill_SpawnMegalesiosSpirit      2
+  Skill_SpawnMiniPet               10
+  Skill_SpawnPet                   149
+  Skill_SpawnPetMonster            53
+  Skill_SpawnPetTransmuter         5
+  Skill_SpawnQuestPet              1
+  Skill_TargetedSpawnPet           122
+  Skill_Transmuter                 36
+  Skill_TurretFireControl          23
+  Skill_TyphonSkillTransfer        1
+  Skill_WPAttack_AttackWave        9
+  Skill_WPAttack_BasicAttack       100
+  Skill_WPAttack_ProjectileBurst   9
+  Skill_WPAttack_RadialCrit        1
+  Skill_WPAttack_Radius            4
+  Skill_WeaponPool_BasicAttack     31
+  Skill_WeaponPool_ChargedFinale   42
+  Skill_WeaponPool_ChargedLinear   47
+  Skill_WeaponPool_ChargedScaling  22
+  Skill_WeaponPool_Default         1
+  SoundObject                      15
+  SoundPak                         1907
+  SpiritHost                       2
+  StaticRespawner                  1
+  StaticShrine                     70
+  StaticTeleporter                 86
+  TerrainDecoration                359
+  TerrainType                      322
+  TrailEffect                      5
+  Turret                           26
+  UIActorDescription               2
+  UIQuestWidget                    1
+  UISceneView                      12
+  WeaponArmor_Offhand              519
+  WeaponArmor_Shield               367
+  WeaponEnchantmentPak             46
+  WeaponHunting_Ranged1h           248
+  WeaponHunting_Ranged2h           311
+  WeaponMagical_Staff              1
+  WeaponMelee_Axe                  263
+  WeaponMelee_Axe2h                114
+  WeaponMelee_Dagger               310
+  WeaponMelee_Mace                 288
+  WeaponMelee_Mace2h               130
+  WeaponMelee_Scepter              275
+  WeaponMelee_Spear2h              117
+  WeaponMelee_Sword                282
+  WeaponMelee_Sword2h              135
+  WeaponTrail                      77
+  WeatherDecoration                4
+model built in 2.3s (vocab 627)
+roll mode: nominal
+== character sheet ==
+physique 453  cunning 1262  spirit 685
+life 12240  energy 3521  regen 175.4/s  energy_regen 67.8/s
+OA 3173  DA 1795  PTH 128.8  crit 30.9%  crit_damage +22%  crit_mult 1.13  life_leech 0.0%
+armor 993  absorption 86.8%  atk_speed 145.0%  cast_speed 179.0%  run_speed 135.0%
+cooldown_reduction 15.0%  skill_energy_cost -10.0%  actives 8
+  Physical   resist  18.0% / cap 80  dps_share 0
+  Pierce     resist 202.0% / cap 80  dps_share 23
+  Fire       resist 228.0% / cap 80  dps_share 19374
+  Cold       resist 228.0% / cap 80  dps_share 444
+  Lightning  resist 328.0% / cap 80  dps_share 85618
+  Aether     resist 177.0% / cap 83  dps_share 395
+  Chaos      resist 264.0% / cap 83  dps_share 0
+  Vitality   resist 109.0% / cap 80  dps_share 25
+  Poison     resist 134.0% / cap 87  dps_share 0
+  Bleeding   resist 149.0% / cap 87  dps_share 0
+DPS 117621  charge cycle 2 charges 0.996/s = 2/(2 x 0.354s + 1.3s)  cast_time 0.354s  cooldown 1.275s  energy_cost 40.0/use (39.8/s)  skill pts 250  devotion pts 55
+RATA: 2345.1 retaliation damage added per hit
+SHEET-MODE dps 64455  per-hit 64701 x rate 0.996/s  (no crit, no enemy mitigation — verification mode, not the combat product)
+== button metrics ==
+rotation_buttons 4  setup_toggles 3  reactive 0  movement 0  transformation 0  debuff 1  ground_targeted 4
+estimated_apm 183.2  buff maintenance (min duration/cooldown) 36%  legacy button count 8
+clear score 0.000  (radius 4.5m  projectiles 1  chain 0  pierce 0%  placement util 85%  expected targets/cast 1.0  dmg/target 118070)
+== life leech ==
+eligible direct 116448.7 DPS  health returned 0.0/s
+  DamageOverTime records/skills/playerclass02/grenado1.dbr: 786.2 DPS -> 0/s (damage over time cannot trigger ADCTH)
+  DamageOverTime records/skills/devotion/tier3_03g_skill.dbr: 386.1 DPS -> 0/s (damage over time cannot trigger ADCTH)
+  Unknown records/skills/itemskills/legendary/item_tinkersingenuity.dbr: 0.0 DPS -> 0/s (low-health trigger buff: inactive at full health (native Skill_PassiveOnLifeBuffSelf equivalence); no player ADCTH credited)
+  Unknown records/skills/itemskills/legendary/item_barrelsmithcrossfire.dbr: 0.0 DPS -> 0/s (fires on default weapon attacks; static evaluation has no timeline, so there is no default-attack filler stream on this path; rotation mode schedules it)
+  Unknown records/skills/itemskills/legendary/item_barrelsmithsalvo.dbr: 0.0 DPS -> 0/s (fires on default weapon attacks; static evaluation has no timeline, so there is no default-attack filler stream on this path; rotation mode schedules it)
+  Unknown records/skills/itemskills/legendary/item_duelist.dbr: 0.0 DPS -> 0/s (fires on default weapon attacks; static evaluation has no timeline, so there is no default-attack filler stream on this path; rotation mode schedules it)
+== granted skills ==
+  record records/skills/itemskills/item_elementalseal.dbr  level 23  source records/items/lootaffixes/suffix/b_ar069_ar_f.dbr
+    mechanic: auto-cast proc (on critical attack)  relevance: damage
+    state: approximate: trigger-stream DPS 3.0 (static approximation: assumes the main skill's isolated rate 0.996/s x crit chance 0.1%)
+  record records/skills/itemskills/legendary/item_tinkersingenuity.dbr  level 2  source records/items/upgraded/gearaccessories/waist/d006_waist.dbr
+    mechanic: low-health trigger buff (inactive at full health)  relevance: buff, damage, healing
+    state: evaluated
+  record records/skills/itemskills/componentskills/compb_staticcharge.dbr  level 1  source records/items/materia/compb_lodestone.dbr
+    mechanic: auto-cast proc (when hit)  relevance: damage, rr/debuff
+    state: approximate: trigger-stream DPS 3463.4 (rate assumption: when hit at 1.879/s from the documented default encounter (attacker OA 1850, 2.25 attacks/s, 30% projectiles))
+  record records/skills/itemskills/legendary/item_barrelsmithcrossfire.dbr  level 1  source records/items/gearweapons/guns1h/d009_gun1h.dbr
+    mechanic: weapon-pool attack (fires on default weapon attacks)  relevance: damage
+    state: unsupported: fires on default weapon attacks; static evaluation has no timeline, so there is no default-attack filler stream on this path; rotation mode schedules it
+  record records/skills/itemskills/legendary/item_barrelsmithsalvo.dbr  level 1  source records/items/gearweapons/guns1h/d008_gun1h.dbr
+    mechanic: weapon-pool attack (fires on default weapon attacks)  relevance: damage
+    state: unsupported: fires on default weapon attacks; static evaluation has no timeline, so there is no default-attack filler stream on this path; rotation mode schedules it
+  record records/skills/itemskills/legendary/item_duelist.dbr  level 1  source records/items/lootsets/itemset_d008.dbr
+    mechanic: weapon-pool attack (fires on default weapon attacks)  relevance: damage
+    state: unsupported: fires on default weapon attacks; static evaluation has no timeline, so there is no default-attack filler stream on this path; rotation mode schedules it
+  record records/skills/itemskills/legendary/item_powerofgazer.dbr  level 1  source records/storyelements/questassets/q000_torso.dbr
+    mechanic: permanent passive/buff  relevance: buff, defensive, rr/debuff
+    state: evaluated
+  record records/skills/itemskills/relics/relic_elementalimbalance.dbr  level 1  source records/items/gearrelic/d021_relic.dbr
+    mechanic: duration buff (folded at expected uptime min(1, duration/(cooldown+cast)); rotation-scheduled)  relevance: damage
+    state: approximate: trigger-stream DPS 3.4 (static approximation: assumes the main skill's isolated rate 0.996/s x crit chance 0.1%)
+  record records/skills/itemskillsgdx2/runes/teleport_c205.dbr  level 1  source records/items/enchants/runes/c205_rune.dbr
+    mechanic: pressable active skill  relevance: damage, rr/debuff
+    state: evaluated
+  record records/skills/itemskillsgdx3/legendary/obsidianfaultline.dbr  level 1  source records/items/awakened/gearfeet/c303_feet.dbr
+    mechanic: auto-cast proc (when hit)  relevance: damage
+    state: approximate: trigger-stream DPS 3467.9 (rate assumption: when hit at 1.879/s from the documented default encounter (attacker OA 1850, 2.25 attacks/s, 30% projectiles))
+== proc payload folds ==
+  records/skills/devotion/tier2_30e_skill.dbr [on attack] not folded: attack-template proc: the authored duration describes the projectile/pet lifetime, not a stat window; nothing folds
+  records/skills/devotion/tier2_20f_skill.dbr [when melee-hit] uptime 0.237 (cooldown min(1, d/(c + 1/(p*lambda)))) — player buff [approximate]
+    static mode: uptime from the documented default rates (main skill's isolated rate / default encounter)
+    characterRunSpeedModifier +3.6, retaliationTotalDamageModifier +4.7, defensiveTotalSpeedResistance +9.5, retaliationFireMin +19.0, retaliationFireModifier +4.7
+  records/skills/devotion/tier2_36f_skill.dbr [when hit] uptime 0.510 (cooldown min(1, d/(c + 1/(p*lambda)))) — player buff [approximate]
+    static mode: uptime from the documented default rates (main skill's isolated rate / default encounter)
+    characterDefensiveAbility +30.6, characterManaRegen +1.3, characterOffensiveAbility +25.5, defensiveTotalSpeedResistance +12.8, defensiveTrap +12.8
+  records/skills/itemskills/item_elementalseal.dbr [on critical attack] not folded: attack-template proc: the authored duration describes the projectile/pet lifetime, not a stat window; nothing folds
+  records/skills/itemskills/relics/relic_elementalimbalance.dbr [on critical attack] uptime 0.002 (cooldown min(1, d/(c + 1/(p*lambda)))) — player buff [approximate]
+    static mode: uptime from the documented default rates (main skill's isolated rate / default encounter)
+    offensiveCritDamageModifier +0.0, offensiveSlowFireModifier +0.5, offensiveSlowLightningModifier +0.5, offensiveSlowColdModifier +0.5, offensiveElementalModifier +0.5, retaliationFreezeMin +0.0
+== timed buff folds ==
+  none (no timed self-buff carries stats)
+== energy ==
+max 3521  reserved 705  available 2816  regen 67.8/s  sustained_cost 39.8/s
+burst infs (window 14s)  recovery 20.8s (floor 50%)
+resists_ok: true
+== resistance sheet (Ascendant) ==
+  Physical   raw_uncapped   18.0%  post_penalty_uncapped   18.0%  displayed  18.0% / cap 80%
+  Pierce     raw_uncapped  202.0%  post_penalty_uncapped  152.0%  displayed  80.0% / cap 80%
+  Fire       raw_uncapped  228.0%  post_penalty_uncapped  178.0%  displayed  80.0% / cap 80%
+  Cold       raw_uncapped  228.0%  post_penalty_uncapped  178.0%  displayed  80.0% / cap 80%
+  Lightning  raw_uncapped  328.0%  post_penalty_uncapped  278.0%  displayed  80.0% / cap 80%
+  Aether     raw_uncapped  177.0%  post_penalty_uncapped  152.0%  displayed  83.0% / cap 83%
+  Chaos      raw_uncapped  264.0%  post_penalty_uncapped  239.0%  displayed  83.0% / cap 83%
+  Vitality   raw_uncapped  109.0%  post_penalty_uncapped   84.0%  displayed  80.0% / cap 80%
+  Poison     raw_uncapped  134.0%  post_penalty_uncapped   84.0%  displayed  84.0% / cap 87%
+  Bleeding   raw_uncapped  149.0%  post_penalty_uncapped  124.0%  displayed  87.0% / cap 87%
+sheet_acceptance(primary resists capped after penalty): false
+fitness(resists_ok, dps) = (true, 117621)
+session assumptions:
+  target: resists [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], DA 3000, armor 4000, absorption 100, freeze eligible false, pack size 1, pack radius 6
+  execution: static
+  execution matrix: none
+  policy: none
+  roll mode: nominal (identity 7318110308922222839)
+  provenance: data fingerprint 2866015982123520430 evaluator identity 3706742198899839596
+confidence and approximation:
+confidence: absolute unsupported / relative unsupported
+  approximate/unsupported mechanisms (record | mechanic | expected relevance | reason):
+    records/skills/itemskills/item_elementalseal.dbr | auto-cast proc (on critical attack) | headline | static approximation: assumes the main skill's isolated rate 0.996/s x crit chance 0.1%
+    records/skills/itemskills/componentskills/compb_staticcharge.dbr | auto-cast proc (when hit) | headline | rate assumption: when hit at 1.879/s from the documented default encounter (attacker OA 1850, 2.25 attacks/s, 30% projectiles)
+    records/skills/itemskills/legendary/item_barrelsmithcrossfire.dbr | weapon-pool attack (fires on default weapon attacks) | headline | fires on default weapon attacks; static evaluation has no timeline, so there is no default-attack filler stream on this path; rotation mode schedules it
+    records/skills/itemskills/legendary/item_barrelsmithsalvo.dbr | weapon-pool attack (fires on default weapon attacks) | headline | fires on default weapon attacks; static evaluation has no timeline, so there is no default-attack filler stream on this path; rotation mode schedules it
+    records/skills/itemskills/legendary/item_duelist.dbr | weapon-pool attack (fires on default weapon attacks) | headline | fires on default weapon attacks; static evaluation has no timeline, so there is no default-attack filler stream on this path; rotation mode schedules it
+    records/skills/itemskills/relics/relic_elementalimbalance.dbr | duration buff (folded at expected uptime min(1, duration/(cooldown+cast)); rotation-scheduled) | headline | static approximation: assumes the main skill's isolated rate 0.996/s x crit chance 0.1%
+    records/skills/itemskillsgdx3/legendary/obsidianfaultline.dbr | auto-cast proc (when hit) | headline | rate assumption: when hit at 1.879/s from the documented default encounter (attacker OA 1850, 2.25 attacks/s, 30% projectiles)
+    records/skills/playerclass02/thermitemines1.dbr | pet summon damage | headline | Damage from this allocated summon is omitted from DPS. Only Pet-class attack chains are currently modeled.
+    devotion stars | auto-cast trigger streams (when melee-hit, when hit) | supporting | Expected-frequency scheduling on the documented default encounter (attacker OA 1850, 2.25 attacks/s, 30% projectiles; evaluator-only calibration, never capture-validated).
+    devotion stars | auto-cast trigger stream (static isolated-rate assumption) | supporting | Static mode assumes the main skill's isolated cast rate as the proc's attack stream; the achieved rotation stream can differ.
+    proc payload folds | stat windows at documented default uptimes (3 terms) | headline | Folded at uptimes from the documented default rate assumptions (main skill's isolated cast rate / default encounter). The real stream can differ; sensitivity is linear in uptime below 1.
+    survival model | life / DA / armor magnitudes | supporting | Evaluator-only magnitudes; never validated by an in-game capture.
+real 2.54
+user 2.14
+sys 0.39
+          2560688128  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+              156532  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                  10  involuntary context switches
+         29085838806  instructions retired
+          7301661497  cycles elapsed
+          2557626552  peak memory footprint
+
+EXIT_CODE=0

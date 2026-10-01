@@ -1,0 +1,211 @@
+{
+  "attributes": [
+    5,
+    40,
+    0
+  ],
+  "classes": [
+    1,
+    2
+  ],
+  "devotion_points_spent": 12,
+  "devotion_stars": [
+    "records/skills/devotion/tier1_15c.dbr",
+    "records/skills/devotion/tier1_37a.dbr",
+    "records/skills/devotion/tier1_37b.dbr",
+    "records/skills/devotion/tier1_37c.dbr",
+    "records/skills/devotion/tier1_39a.dbr",
+    "records/skills/devotion/tier1_39b.dbr",
+    "records/skills/devotion/tier1_39c.dbr",
+    "records/skills/devotion/tier1_39d.dbr"
+  ],
+  "gear": {
+    "Amulet": {
+      "item": "records/items/gearaccessories/necklaces/b010a_necklace.dbr",
+      "prefix": "records/items/lootaffixes/prefix/ad014b_res_coldpoison_03.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar011_ne.dbr"
+    },
+    "Chest": {
+      "component": "records/items/materia/compa_scavengedplating.dbr",
+      "item": "records/storyelements/signs/signt.dbr"
+    },
+    "Feet": {
+      "component": "records/items/materia/compa_scavengedplating.dbr",
+      "item": "records/storyelements/signs/signf.dbr"
+    },
+    "Hands": {
+      "item": "records/items/gearhands/a06_hands01.dbr",
+      "prefix": "records/items/lootaffixes/prefix/aa007a_lifemod_01.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar024_ar_b.dbr"
+    },
+    "Head": {
+      "item": "records/storyelements/signs/signh.dbr"
+    },
+    "Legs": {
+      "item": "records/items/gearlegs/a06_legs01.dbr",
+      "prefix": "records/items/lootaffixes/prefix/aa010a_damod_01.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar104_ar_b.dbr"
+    },
+    "Main Hand": {
+      "item": "records/items/gearweapons/melee2h/b014b_blunt2h.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_wpn022_melee2h_b.dbr",
+      "suffix": "records/items/lootaffixes/suffix/a040d_off_dmg%pierce_02b_we2h.dbr"
+    },
+    "Medal": {
+      "item": "records/items/gearaccessories/medals/b010a_medal.dbr",
+      "prefix": "records/items/lootaffixes/prefix/aa005b_phymod_01.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar305_ar_a.dbr"
+    },
+    "Ring 1": {
+      "item": "records/endlessdungeon/items/a001_ring.dbr",
+      "prefix": "records/items/lootaffixes/prefixunique/a001.dbr"
+    },
+    "Ring 2": {
+      "item": "records/endlessdungeon/items/a001_ring.dbr",
+      "prefix": "records/items/lootaffixes/prefixunique/a001.dbr"
+    },
+    "Shoulders": {
+      "component": "records/items/materia/compa_scavengedplating.dbr",
+      "item": "records/storyelements/signs/signs.dbr"
+    },
+    "Waist": {
+      "item": "records/items/gearaccessories/waist/a02_waist001.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_ar019_je.dbr",
+      "suffix": "records/items/lootaffixes/suffix/a041b_ch_healthregen_02.dbr"
+    }
+  },
+  "main_skill": "records/skills/playerclass01/blitz1.dbr",
+  "mastery": [
+    31,
+    20
+  ],
+  "rolls": {
+    "Amulet": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 1597733202,
+      "seed_rerolls": 0
+    },
+    "Chest": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 52444536,
+      "item_seed": 279821595,
+      "seed_rerolls": 0
+    },
+    "Feet": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 52444536,
+      "item_seed": 1999564897,
+      "seed_rerolls": 0
+    },
+    "Hands": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 328113540,
+      "seed_rerolls": 0
+    },
+    "Head": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 1218220929,
+      "seed_rerolls": 0
+    },
+    "Legs": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 1061358251,
+      "seed_rerolls": 0
+    },
+    "Main Hand": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 1563890588,
+      "seed_rerolls": 0
+    },
+    "Medal": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 983441999,
+      "seed_rerolls": 0
+    },
+    "Ring 1": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 1868884265,
+      "seed_rerolls": 0
+    },
+    "Ring 2": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 330638325,
+      "seed_rerolls": 0
+    },
+    "Shoulders": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 52444536,
+      "item_seed": 1245524879,
+      "seed_rerolls": 0
+    },
+    "Waist": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 708521790,
+      "seed_rerolls": 0
+    }
+  },
+  "skills": {
+    "records/skills/playerclass01/blitz1.dbr": 1,
+    "records/skills/playerclass01/fieldcommand1.dbr": 1,
+    "records/skills/playerclass01/fightingspirit1.dbr": 1,
+    "records/skills/playerclass01/passive1.dbr": 9,
+    "records/skills/playerclass01/passive2.dbr": 3,
+    "records/skills/playerclass01/passive3.dbr": 1,
+    "records/skills/playerclass01/warcry1.dbr": 1,
+    "records/skills/playerclass01/weaponpool2.dbr": 12,
+    "records/skills/playerclass01/willtolive1.dbr": 1,
+    "records/skills/playerclass02/blastshield1.dbr": 1,
+    "records/skills/playerclass02/blastshield2.dbr": 12,
+    "records/skills/playerclass02/flamestrike1.dbr": 12,
+    "records/skills/playerclass02/flamestrike2.dbr": 12,
+    "records/skills/playerclass02/flamestrike2c.dbr": 3,
+    "records/skills/playerclass02/vindictiveflame1.dbr": 5,
+    "records/skills/playerclass02/vindictiveflame2.dbr": 1
+  },
+  "source": {
+    "character": "CCarlos",
+    "data_fingerprint": "689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a",
+    "game_version": "steam-build-24825149",
+    "hardcore": false,
+    "import_save": "/private/tmp/gdmm-m48-cli.13szWD/_CCarlos.player.gdc",
+    "level": 42
+  },
+  "difficulty": "ascendant",
+  "enemy_resists": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "enemy_da": 3000.0,
+  "enemy_armor": 4000.0,
+  "enemy_absorption": 100.0,
+  "enemy_freeze_eligible": false
+}

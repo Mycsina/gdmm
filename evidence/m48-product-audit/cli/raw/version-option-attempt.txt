@@ -1,0 +1,6 @@
+error: unexpected argument '--version' found
+
+Usage: gd-cli [OPTIONS] <COMMAND>
+
+For more information, try '--help'.
+EXIT_CODE=2

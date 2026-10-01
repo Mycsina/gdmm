@@ -1,0 +1,243 @@
+{
+  "attributes": [
+    58,
+    0,
+    13
+  ],
+  "classes": [
+    3,
+    6
+  ],
+  "devotion_points_spent": 44,
+  "devotion_stars": [
+    "records/skills/devotion/tier1_01a.dbr",
+    "records/skills/devotion/tier1_01b.dbr",
+    "records/skills/devotion/tier1_01c.dbr",
+    "records/skills/devotion/tier1_01d.dbr",
+    "records/skills/devotion/tier1_01e_skill.dbr",
+    "records/skills/devotion/tier1_04a.dbr",
+    "records/skills/devotion/tier1_04b.dbr",
+    "records/skills/devotion/tier1_04c.dbr",
+    "records/skills/devotion/tier1_11a.dbr",
+    "records/skills/devotion/tier1_11b.dbr",
+    "records/skills/devotion/tier1_11c.dbr",
+    "records/skills/devotion/tier1_14a.dbr",
+    "records/skills/devotion/tier1_14b.dbr",
+    "records/skills/devotion/tier1_14c.dbr",
+    "records/skills/devotion/tier1_14d.dbr",
+    "records/skills/devotion/tier1_15a.dbr",
+    "records/skills/devotion/tier1_15b.dbr",
+    "records/skills/devotion/tier1_25a.dbr",
+    "records/skills/devotion/tier1_25b.dbr",
+    "records/skills/devotion/tier1_25c.dbr",
+    "records/skills/devotion/tier1_25d.dbr",
+    "records/skills/devotion/tier1_35a.dbr",
+    "records/skills/devotion/tier1_35b.dbr",
+    "records/skills/devotion/tier1_35c.dbr",
+    "records/skills/devotion/tier2_03a.dbr",
+    "records/skills/devotion/tier2_03b.dbr",
+    "records/skills/devotion/tier2_03c.dbr",
+    "records/skills/devotion/tier2_03d.dbr",
+    "records/skills/devotion/tier2_03e.dbr",
+    "records/skills/devotion/tier2_03f_skill.dbr",
+    "records/skills/devotion/tier2_16a.dbr",
+    "records/skills/devotion/tier2_16b.dbr",
+    "records/skills/devotion/tier2_16c_skill.dbr",
+    "records/skills/devotion/tier2_16d.dbr",
+    "records/skills/devotion/tier2_16e.dbr",
+    "records/skills/devotion/tier2_16f.dbr",
+    "records/skills/devotion/tier2_16g.dbr",
+    "records/skills/devotion/tier3_08a.dbr",
+    "records/skills/devotion/tier3_08b.dbr",
+    "records/skills/devotion/tier3_08c.dbr",
+    "records/skills/devotion/tier3_08d.dbr",
+    "records/skills/devotion/tier1_25e_skill.dbr"
+  ],
+  "gear": {
+    "Amulet": {
+      "item": "records/items/gearaccessories/necklaces/c051_necklace.dbr"
+    },
+    "Chest": {
+      "item": "records/items/geartorso/b011c_torso.dbr",
+      "prefix": "records/items/lootaffixes/prefix/aa004a_cunmod_01.dbr",
+      "suffix": "records/items/lootaffixes/suffix/a033e_off_dmg%vitality_04_ar.dbr"
+    },
+    "Feet": {
+      "component": "records/items/materia/compa_markofthetraveler.dbr",
+      "item": "records/items/gearfeet/a08_feet02.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_ar022_ar_c.dbr",
+      "suffix": "records/items/lootaffixes/suffix/a018a_ch_oa_06.dbr"
+    },
+    "Hands": {
+      "component": "records/items/materia/compb_unholyinscription.dbr",
+      "item": "records/items/gearhands/a07_hands01.dbr",
+      "prefix": "records/items/lootaffixes/prefix/ad010a_res_firecold_03.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar007_arje_c.dbr"
+    },
+    "Head": {
+      "item": "records/items/gearhead/b103b_head.dbr",
+      "prefix": "records/items/lootaffixes/prefix/aa010a_damod_01.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar005_ar_c.dbr"
+    },
+    "Legs": {
+      "component": "records/items/materia/compa_scavengedplating.dbr",
+      "item": "records/items/gearlegs/c202_legs.dbr"
+    },
+    "Main Hand": {
+      "item": "records/items/gearweapons/melee2h/d101_axe2h.dbr"
+    },
+    "Medal": {
+      "augment": "records/items/enchants/runes/b202_rune.dbr",
+      "item": "records/items/gearaccessories/medals/b009b_medal.dbr",
+      "prefix": "records/items/lootaffixes/prefix/aa009b_oamod_01.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar047_ar_c.dbr"
+    },
+    "Relic": {
+      "item": "records/items/gearrelic/b009_relic.dbr",
+      "relic_bonus": "records/items/lootaffixes/completionrelics/ac07a_phycunspi.dbr"
+    },
+    "Ring 1": {
+      "component": "records/items/materia/compa_ectoplasm.dbr",
+      "item": "records/items/gearaccessories/rings/b102b_ring.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_ar102_ar_c.dbr",
+      "suffix": "records/items/lootaffixes/suffix/a047b_ch_energy_energyregen_07.dbr"
+    },
+    "Ring 2": {
+      "item": "records/endlessdungeon/items/a001_ring.dbr",
+      "prefix": "records/items/lootaffixes/prefixunique/a001.dbr"
+    },
+    "Shoulders": {
+      "item": "records/items/gearshoulders/a08_shoulder02.dbr",
+      "prefix": "records/items/lootaffixes/prefix/ad021b_res_elemental_03.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar004_ar_c.dbr"
+    },
+    "Waist": {
+      "component": "records/items/materia/compa_bristlyfur.dbr",
+      "item": "records/items/gearaccessories/waist/a06_waist001.dbr",
+      "prefix": "records/items/lootaffixes/prefix/ad014b_res_coldpoison_03.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar104_ar_b.dbr"
+    }
+  },
+  "main_skill": "records/skills/playerclass06/devouringswarm1.dbr",
+  "mastery": [
+    50,
+    40
+  ],
+  "rolls": {
+    "Amulet": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 271148912,
+      "seed_rerolls": 0
+    },
+    "Chest": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 663672445,
+      "seed_rerolls": 0
+    },
+    "Feet": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 1710386244,
+      "item_seed": 422225608,
+      "seed_rerolls": 0
+    },
+    "Hands": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 1594876513,
+      "item_seed": 148881049,
+      "seed_rerolls": 0
+    },
+    "Head": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 1091720092,
+      "seed_rerolls": 0
+    },
+    "Legs": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 52444536,
+      "item_seed": 907128006,
+      "seed_rerolls": 0
+    },
+    "Main Hand": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 1598078446,
+      "seed_rerolls": 0
+    },
+    "Medal": {
+      "affix_rerolls": 0,
+      "augment_seed": 1031569483,
+      "component_seed": 0,
+      "item_seed": 233064486,
+      "seed_rerolls": 0
+    },
+    "Relic": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 408084039,
+      "seed_rerolls": 0
+    },
+    "Ring 1": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 1654687322,
+      "item_seed": 1865889892,
+      "seed_rerolls": 0
+    },
+    "Ring 2": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 1916876729,
+      "seed_rerolls": 0
+    },
+    "Shoulders": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 1806654453,
+      "seed_rerolls": 0
+    },
+    "Waist": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 1519307750,
+      "item_seed": 2094733672,
+      "seed_rerolls": 0
+    }
+  },
+  "skills": {
+    "records/skills/playerclass03/bloodofdreeg1.dbr": 1,
+    "records/skills/playerclass03/bloodofdreeg2.dbr": 12,
+    "records/skills/playerclass03/curse1.dbr": 1,
+    "records/skills/playerclass03/curse2.dbr": 10,
+    "records/skills/playerclass03/possession1.dbr": 12,
+    "records/skills/playerclass06/devouringswarm1.dbr": 1,
+    "records/skills/playerclass06/natureblessing1.dbr": 1,
+    "records/skills/playerclass06/naturesblessing2.dbr": 6,
+    "records/skills/playerclass06/naturesblessing3.dbr": 10,
+    "records/skills/playerclass06/stormtotem01.dbr": 4,
+    "records/skills/playerclass06/stormtotem01b_petmodifier.dbr": 1,
+    "records/skills/playerclass06/summon_briarthorn1.dbr": 14,
+    "records/skills/playerclass06/totem1.dbr": 12,
+    "records/skills/playerclass06/totem2_petmodifier.dbr": 12
+  },
+  "source": {
+    "character": "DamWin",
+    "data_fingerprint": "689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a",
+    "game_version": "steam-build-24825149",
+    "hardcore": false,
+    "import_save": "/private/tmp/gdmm-m48-cli.13szWD/_DamWin.player.gdc",
+    "level": 68
+  }
+}

@@ -1,0 +1,151 @@
+{
+  "attributes": [
+    6,
+    29,
+    0
+  ],
+  "classes": [
+    1,
+    6
+  ],
+  "devotion_points_spent": 6,
+  "devotion_stars": [
+    "records/skills/devotion/tier1_07a.dbr",
+    "records/skills/devotion/tier1_07b.dbr",
+    "records/skills/devotion/tier1_07c.dbr",
+    "records/skills/devotion/tier1_07d.dbr",
+    "records/skills/devotion/tier1_15a.dbr"
+  ],
+  "gear": {
+    "Amulet": {
+      "item": "records/storyelements/rewards/q001_necklace.dbr"
+    },
+    "Hands": {
+      "item": "records/items/gearhands/c003_hands.dbr"
+    },
+    "Legs": {
+      "item": "records/items/gearlegs/c003_legs.dbr"
+    },
+    "Main Hand": {
+      "item": "records/items/gearweapons/melee2h/b002a_blunt2h.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_wpn001_melee2h_b.dbr",
+      "suffix": "records/items/lootaffixes/suffix/a016a_ch_speedcast_01_we.dbr"
+    },
+    "Medal": {
+      "augment": "records/items/enchants/runes/b202_rune.dbr",
+      "item": "records/items/gearaccessories/medals/a001_medal01.dbr",
+      "prefix": "records/items/lootaffixes/prefix/aa005b_phymod_01.dbr",
+      "suffix": "records/items/lootaffixes/suffix/a005a_ch_att_cunspi_03.dbr"
+    },
+    "Relic": {
+      "item": "records/items/gearrelic/b011_relic.dbr",
+      "relic_bonus": "records/items/lootaffixes/completionrelics/ad14a_da.dbr"
+    },
+    "Ring 1": {
+      "item": "records/items/gearaccessories/rings/c001_ring.dbr"
+    },
+    "Ring 2": {
+      "item": "records/items/gearaccessories/rings/b006a_ring.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_ar004_ri.dbr",
+      "suffix": "records/items/lootaffixes/suffix/a004a_ch_att_cunphy_02.dbr"
+    },
+    "Waist": {
+      "item": "records/items/gearaccessories/waist/c201_waist.dbr"
+    }
+  },
+  "mastery": [
+    20,
+    15
+  ],
+  "rolls": {
+    "Amulet": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 0,
+      "seed_rerolls": 0
+    },
+    "Hands": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 1150948177,
+      "seed_rerolls": 0
+    },
+    "Legs": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 1621311589,
+      "seed_rerolls": 0
+    },
+    "Main Hand": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 1036400972,
+      "seed_rerolls": 0
+    },
+    "Medal": {
+      "affix_rerolls": 0,
+      "augment_seed": 1031569483,
+      "component_seed": 0,
+      "item_seed": 1964974444,
+      "seed_rerolls": 0
+    },
+    "Relic": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 673379480,
+      "seed_rerolls": 0
+    },
+    "Ring 1": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 96050545,
+      "seed_rerolls": 0
+    },
+    "Ring 2": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 1883383691,
+      "seed_rerolls": 0
+    },
+    "Waist": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 1661113721,
+      "seed_rerolls": 0
+    }
+  },
+  "skills": {
+    "records/skills/playerclass01/blitz1.dbr": 1,
+    "records/skills/playerclass01/fieldcommand1.dbr": 1,
+    "records/skills/playerclass01/fightingspirit1.dbr": 1,
+    "records/skills/playerclass01/passive1.dbr": 1,
+    "records/skills/playerclass01/passive2.dbr": 1,
+    "records/skills/playerclass01/warcry1.dbr": 5,
+    "records/skills/playerclass01/weaponpool1.dbr": 9,
+    "records/skills/playerclass01/weaponpool2.dbr": 12,
+    "records/skills/playerclass01/willtolive1.dbr": 1,
+    "records/skills/playerclass06/natureblessing1.dbr": 9,
+    "records/skills/playerclass06/naturesblessing2.dbr": 1,
+    "records/skills/playerclass06/passive01.dbr": 1,
+    "records/skills/playerclass06/savagery1.dbr": 16,
+    "records/skills/playerclass06/savagery1b.dbr": 3,
+    "records/skills/playerclass06/savagery2.dbr": 2,
+    "records/skills/playerclass06/weaponpool01.dbr": 1
+  },
+  "source": {
+    "character": "eric cantona",
+    "data_fingerprint": "689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a",
+    "game_version": "steam-build-24825149",
+    "hardcore": false,
+    "import_save": "/private/tmp/gdmm-m48-cli.13szWD/_eric cantona.player.gdc",
+    "level": 33
+  }
+}

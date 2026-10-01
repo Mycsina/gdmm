@@ -1,0 +1,29 @@
+Grim Dawn minmaxer
+
+Usage: gd-cli [OPTIONS] <COMMAND>
+
+Commands:
+  build            Evaluate an arbitrary build from a JSON spec file
+  improve          Find baseline-relative improvements for an existing build
+  swap             Deterministic per-slot gear-swap advice. Owned mode reads exact inventory rows and uses stash-and-gdia sources by default. The --ownership-scope all-owned mode also includes equipped and inventory rows. The --general flag scans player-usable bases as a separate mode. Repairs are local to the replacement and the affected slot
+  rerank           Re-score an existing build result (spec or search output) under another stat roll mode without re-running the search
+  import-save      Import a Grim Dawn character save (player.gdc) into a build spec with the per-item roll seeds attached
+  inventory-build  Merge player, shared-transfer, and GDIA owned-item sources into one versioned physical-inventory envelope
+  respec           Print a devotion construction/respec sequence for a build spec's final devotion layout: an ordered allocation order from zero points (or from `--from-layout`) in which every prefix is legal under the shared DevotionRules, with star names, point costs, and running affinity. Unreachable layouts get a blocking-affinity report
+  why              Answer `why is <stat> <value>?` for one folded stat of a build spec: every source (character base, gear piece + affix, set tier, skill at its effective level, mastery bar, devotion star) with its exact contribution, summing to the folded value
+  explain          The ablation report of a build spec — per gear slot (DPS/survival delta if the piece is removed, constraints repaired, set bonuses enabled, skill bonuses contributed, best alternative from the slot's searched candidates), per-skill per-point marginals with mastery unlock notes, and per-constellation devotion ablation (granted stats, affinity dependency chain, proc binding). Every reported delta is verified against a full re-evaluation (round-trip honesty); any inconsistency fails the run
+  tooltip          Predict per-hit damage and DPS for a skill at each level (no gear)
+  resolve          Resolve record paths by tag/name fragment across item/skill/affix name fields (used to map GrimTools build links to local records)
+  map-tags         Map GrimTools name tags (or exact record paths) to local records. Reads a JSON object {"tags": ["tagGDX2WeaponMelee2hD201", ...]} and writes {"tag": [{"path", "class", "fields"}]} candidates per tag, matching itemNameTag / affixNameTag / lootRandomizerName / skillName / skillDisplayName / description fields exactly (description carries the name tag of components, enchants and relics). An optional "queries" array of {"fields": {name: [values]}} runs a stat-field search (all listed fields must equal one of their values), for items whose name tag is not indexed by GrimTools
+  search           Run the minmax search for a class combination and main skill
+  completions      Print a shell completion script for the given shell to stdout, for sourcing into the shell (see docs/user-guide.md "Shell completions")
+  guide            Print a section of the player guide (docs/user-guide.md). With no topic, print the topic list
+  optimize         Optimize selected domains of an existing build spec. Scope 1 searches components and augments; scope 2 adds attributes; scope 3 adds only Ring1/Ring2/Medal gear; scope 4 adds devotions with all gear fixed. Skills, mastery, rotation, and the relic completion bonus stay fixed; feasibility gates every candidate, so the build stays legal
+  discover         Discover new builds from the bounded production portfolio: materialize canonical feasible starts, run independent uniform-LNS branches, and pool their ordinary archive entries
+  front            Render a front file (`search --front` or `improve --front`) as a table or CSV over a dimension subset. Reads the file only — no game data needed
+  dev              Maintenance, benchmark, and corpus commands (not part of the user-facing build/search workflow)
+  help             Print this message or the help of the given subcommand(s)
+
+Options:
+      --game-dir <GAME_DIR>  Grim Dawn install directory (default: auto-discovered CrossOver bottle)
+  -h, --help                 Print help

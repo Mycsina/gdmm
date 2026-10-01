@@ -349,6 +349,19 @@ that row and its 3/3 start gates pass.
 
 ## Evidence limits and next work
 
+M48 evidence-only GUI/CLI/diverse-build audit is complete at
+`tasks/M48-PRODUCT-EXPLORATION-AUDIT.md`; root interpretation and reproducible
+observations are indexed in `evidence/m48-product-audit/REPORT.md`.
+Current blockers include imported level defaulting to 100, GUI omission of
+charged attack replacers, zero practical main rates on those cases, missing
+pet multiplicity/passive contribution routes, and owned-pool intake rejection.
+Three bounded nominal searches retained no alternatives; current GUI acceptance
+is partial (baseline-only Results), with equipment/chart overlaps confirmed.
+These are observations, not calibrated game accuracy or global-optimum claims.
+Production code/tests and original game saves were unchanged. Audit scratch
+was removed; M39 work and owner files were preserved. Fixes need explicit
+semantic preflights and current behavior proof rather than historical repins.
+
 M47 correctness-first test trim is complete. See
 `tasks/M47-CORRECTNESS-TEST-TRIM.md` and `TESTING.md`. Historical
 output locks and presentation assertions were removed, and circular pet-crit

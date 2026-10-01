@@ -1,0 +1,212 @@
+[
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "build",
+      "evidence/m48-product-audit/cli/inputs/imported-saves/ascendant-product-context/ccarlos.json",
+      "--roll-mode",
+      "imported"
+    ],
+    "exit": 0,
+    "elapsed_seconds": 2.623956250004994,
+    "stdout_log": "evidence/m48-product-audit/cli/raw/build-save-ccarlos-static.txt",
+    "source_spec_sha256": "8e1e6a72b460018193277b45531466c7ad3ca2a4af3b9b6603d3b74fe56656bf",
+    "context_spec_sha256": "e4d6d1c17e4486705521e567d8202d5d9c135f457479758b09c5f1bd0c849da2"
+  },
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "build",
+      "evidence/m48-product-audit/cli/inputs/imported-saves/ascendant-product-context/ccarlos.json",
+      "--roll-mode",
+      "imported",
+      "--execution-profile",
+      "practical"
+    ],
+    "exit": 0,
+    "elapsed_seconds": 2.6379986659958377,
+    "stdout_log": "evidence/m48-product-audit/cli/raw/build-save-ccarlos-practical.txt",
+    "source_spec_sha256": "8e1e6a72b460018193277b45531466c7ad3ca2a4af3b9b6603d3b74fe56656bf",
+    "context_spec_sha256": "e4d6d1c17e4486705521e567d8202d5d9c135f457479758b09c5f1bd0c849da2"
+  },
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "build",
+      "evidence/m48-product-audit/cli/inputs/imported-saves/ascendant-product-context/damwin.json",
+      "--roll-mode",
+      "imported"
+    ],
+    "exit": 1,
+    "elapsed_seconds": 2.611228082998423,
+    "stdout_log": "evidence/m48-product-audit/cli/raw/build-save-damwin-static.txt",
+    "source_spec_sha256": "b1fabbd1646eb2be26049cd68270f0981330bf6407ddeb8552349f8efb42319a",
+    "context_spec_sha256": "112a7320198abe31fac9eb074d9fef1c79282b238641dc2dfa31b22c0286bdf9"
+  },
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "build",
+      "evidence/m48-product-audit/cli/inputs/imported-saves/ascendant-product-context/damwin.json",
+      "--roll-mode",
+      "imported",
+      "--execution-profile",
+      "practical"
+    ],
+    "exit": 1,
+    "elapsed_seconds": 2.603734374999476,
+    "stdout_log": "evidence/m48-product-audit/cli/raw/build-save-damwin-practical.txt",
+    "source_spec_sha256": "b1fabbd1646eb2be26049cd68270f0981330bf6407ddeb8552349f8efb42319a",
+    "context_spec_sha256": "112a7320198abe31fac9eb074d9fef1c79282b238641dc2dfa31b22c0286bdf9"
+  },
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "build",
+      "evidence/m48-product-audit/cli/inputs/imported-saves/ascendant-product-context/asd.json",
+      "--roll-mode",
+      "imported"
+    ],
+    "exit": 1,
+    "elapsed_seconds": 2.5611214169985033,
+    "stdout_log": "evidence/m48-product-audit/cli/raw/build-save-asd-static.txt",
+    "source_spec_sha256": "6759e931309d2ef5d5a5ef8b79de7fb38b6411b9682a41f3a0d553af5a573724",
+    "context_spec_sha256": "bdab05119035161c11730ea8fd13dce2f3062e8c5e0bf4338a0d3583d2d58216"
+  },
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "build",
+      "evidence/m48-product-audit/cli/inputs/imported-saves/ascendant-product-context/asd.json",
+      "--roll-mode",
+      "imported",
+      "--execution-profile",
+      "practical"
+    ],
+    "exit": 1,
+    "elapsed_seconds": 2.634183916998154,
+    "stdout_log": "evidence/m48-product-audit/cli/raw/build-save-asd-practical.txt",
+    "source_spec_sha256": "6759e931309d2ef5d5a5ef8b79de7fb38b6411b9682a41f3a0d553af5a573724",
+    "context_spec_sha256": "bdab05119035161c11730ea8fd13dce2f3062e8c5e0bf4338a0d3583d2d58216"
+  },
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "build",
+      "evidence/m48-product-audit/cli/inputs/imported-saves/ascendant-product-context/bate-em-mim.json",
+      "--roll-mode",
+      "imported"
+    ],
+    "exit": 0,
+    "elapsed_seconds": 2.593422500001907,
+    "stdout_log": "evidence/m48-product-audit/cli/raw/build-save-bate-em-mim-static.txt",
+    "source_spec_sha256": "123224acd852ee1a6035e07c3e05b85a390fb6707ac69eadd9e41ac1e0bbf15d",
+    "context_spec_sha256": "c22e2fc55e8677f1ac129ba73df5f7f436c63864e2e7fd4e69937768aa005822"
+  },
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "build",
+      "evidence/m48-product-audit/cli/inputs/imported-saves/ascendant-product-context/bate-em-mim.json",
+      "--roll-mode",
+      "imported",
+      "--execution-profile",
+      "practical"
+    ],
+    "exit": 0,
+    "elapsed_seconds": 2.650429917004658,
+    "stdout_log": "evidence/m48-product-audit/cli/raw/build-save-bate-em-mim-practical.txt",
+    "source_spec_sha256": "123224acd852ee1a6035e07c3e05b85a390fb6707ac69eadd9e41ac1e0bbf15d",
+    "context_spec_sha256": "c22e2fc55e8677f1ac129ba73df5f7f436c63864e2e7fd4e69937768aa005822"
+  },
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "build",
+      "evidence/m48-product-audit/cli/inputs/imported-saves/ascendant-product-context/eric-cantona.json",
+      "--roll-mode",
+      "imported"
+    ],
+    "exit": 0,
+    "elapsed_seconds": 2.7544419999976526,
+    "stdout_log": "evidence/m48-product-audit/cli/raw/build-save-eric-cantona-static.txt",
+    "source_spec_sha256": "d2ce78d16caaab77a1b6396587f7b5e06aba05a70f7590efe03fd076a9b0e419",
+    "context_spec_sha256": "edc272ae5d9afd10cd012e8165eba67d33441c0c3120d3712ee661779891cb70"
+  },
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "build",
+      "evidence/m48-product-audit/cli/inputs/imported-saves/ascendant-product-context/eric-cantona.json",
+      "--roll-mode",
+      "imported",
+      "--execution-profile",
+      "practical"
+    ],
+    "exit": 0,
+    "elapsed_seconds": 2.6137397500060615,
+    "stdout_log": "evidence/m48-product-audit/cli/raw/build-save-eric-cantona-practical.txt",
+    "source_spec_sha256": "d2ce78d16caaab77a1b6396587f7b5e06aba05a70f7590efe03fd076a9b0e419",
+    "context_spec_sha256": "edc272ae5d9afd10cd012e8165eba67d33441c0c3120d3712ee661779891cb70"
+  },
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "build",
+      "evidence/m48-product-audit/cli/inputs/imported-saves/ascendant-product-context/messi.json",
+      "--roll-mode",
+      "imported"
+    ],
+    "exit": 0,
+    "elapsed_seconds": 2.588919458001328,
+    "stdout_log": "evidence/m48-product-audit/cli/raw/build-save-messi-static.txt",
+    "source_spec_sha256": "e105bbbd8851d8f57eddc47892a740cdffdda36a8940c596340bfd5d1efe66fe",
+    "context_spec_sha256": "7203c9eae6fd1ce3bd8037089d3d0e5f62c698e9c017db0ab981380b5b77131a"
+  },
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "build",
+      "evidence/m48-product-audit/cli/inputs/imported-saves/ascendant-product-context/messi.json",
+      "--roll-mode",
+      "imported",
+      "--execution-profile",
+      "practical"
+    ],
+    "exit": 0,
+    "elapsed_seconds": 2.672388917002536,
+    "stdout_log": "evidence/m48-product-audit/cli/raw/build-save-messi-practical.txt",
+    "source_spec_sha256": "e105bbbd8851d8f57eddc47892a740cdffdda36a8940c596340bfd5d1efe66fe",
+    "context_spec_sha256": "7203c9eae6fd1ce3bd8037089d3d0e5f62c698e9c017db0ab981380b5b77131a"
+  },
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "build",
+      "evidence/m48-product-audit/cli/inputs/imported-saves/ascendant-product-context/sabrina-carpenter.json",
+      "--roll-mode",
+      "imported"
+    ],
+    "exit": 1,
+    "elapsed_seconds": 2.5705311659985455,
+    "stdout_log": "evidence/m48-product-audit/cli/raw/build-save-sabrina-carpenter-static.txt",
+    "source_spec_sha256": "5d0c97ec3ed831f195b0d980bf18d1672f71e582b2ea4dfc69df80e6557fd9d9",
+    "context_spec_sha256": "420a1e9fb8583c63e4acfa348b85d27ee1139317eaa3eb39b57bdc9234488e49"
+  },
+  {
+    "argv": [
+      "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+      "build",
+      "evidence/m48-product-audit/cli/inputs/imported-saves/ascendant-product-context/sabrina-carpenter.json",
+      "--roll-mode",
+      "imported",
+      "--execution-profile",
+      "practical"
+    ],
+    "exit": 1,
+    "elapsed_seconds": 2.5981188340010704,
+    "stdout_log": "evidence/m48-product-audit/cli/raw/build-save-sabrina-carpenter-practical.txt",
+    "source_spec_sha256": "5d0c97ec3ed831f195b0d980bf18d1672f71e582b2ea4dfc69df80e6557fd9d9",
+    "context_spec_sha256": "420a1e9fb8583c63e4acfa348b85d27ee1139317eaa3eb39b57bdc9234488e49"
+  }
+]

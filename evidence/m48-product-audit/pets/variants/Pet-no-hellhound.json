@@ -1,0 +1,112 @@
+{
+  "attributes": [
+    80,
+    8,
+    20
+  ],
+  "classes": [
+    3,
+    8
+  ],
+  "gear": {
+    "Amulet": {
+      "augment": "records/items/enchants/b19a_enchant.dbr",
+      "component": "records/items/materia/compb_sealancestry.dbr",
+      "item": "records/items/gearaccessories/necklaces/d213_necklace.dbr"
+    },
+    "Chest": {
+      "component": "records/items/materia/compb_hallowedground.dbr",
+      "item": "records/items/geartorso/d121_torso.dbr"
+    },
+    "Feet": {
+      "augment": "records/items/enchants/c05a_enchant.dbr",
+      "component": "records/items/materia/compb_markofmogdrogen.dbr",
+      "item": "records/items/gearfeet/d105_feet.dbr"
+    },
+    "Hands": {
+      "augment": "records/items/enchants/c05a_enchant.dbr",
+      "component": "records/items/materia/compa_spellscorchedplating.dbr",
+      "item": "records/items/upgraded/gearhands/d004_hands.dbr"
+    },
+    "Head": {
+      "augment": "records/items/enchants/c01a_enchant.dbr",
+      "component": "records/items/materia/compa_polishedemerald.dbr",
+      "item": "records/items/gearhead/d124_head.dbr"
+    },
+    "Legs": {
+      "augment": "records/items/enchants/c06a_enchant.dbr",
+      "component": "records/items/materia/compa_scalyhide.dbr",
+      "item": "records/items/gearlegs/d205_legs.dbr"
+    },
+    "Main Hand": {
+      "augment": "records/items/enchants/b133a_enchant.dbr",
+      "item": "records/items/gearweapons/caster/b308f_dagger.dbr",
+      "prefix": "records/items/lootaffixes/prefix/ao013b_chaos_09.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_wpn012_melee1h_g.dbr"
+    },
+    "Medal": {
+      "augment": "records/items/enchants/runes/b204_rune.dbr",
+      "component": "records/items/materia/compa_viciousjawbone.dbr",
+      "item": "records/items/gearaccessories/medals/c112_medal.dbr"
+    },
+    "Off Hand": {
+      "augment": "records/items/enchants/b133a_enchant.dbr",
+      "component": "records/items/materia/compa_sealmight.dbr",
+      "item": "records/items/gearweapons/focus/d116_focus.dbr"
+    },
+    "Relic": {
+      "item": "records/items/gearrelic/d113_relic.dbr",
+      "relic_bonus": "records/items/lootaffixes/completionrelics/ad08c_chaosresist.dbr"
+    },
+    "Ring 1": {
+      "augment": "records/items/enchants/b19a_enchant.dbr",
+      "component": "records/items/materia/compa_markofillusions.dbr",
+      "item": "records/items/gearaccessories/rings/d109_ring.dbr"
+    },
+    "Ring 2": {
+      "augment": "records/items/enchants/b19a_enchant.dbr",
+      "component": "records/items/materia/compa_markofillusions.dbr",
+      "item": "records/items/gearaccessories/rings/d109_ring.dbr"
+    },
+    "Shoulders": {
+      "augment": "records/items/enchants/c05a_enchant.dbr",
+      "component": "records/items/materia/compa_scalyhide.dbr",
+      "item": "records/items/gearshoulders/d120_shoulder.dbr"
+    },
+    "Waist": {
+      "augment": "records/items/enchants/c06a_enchant.dbr",
+      "item": "records/items/gearaccessories/waist/c111_waist.dbr"
+    }
+  },
+  "main_skill": "records/skills/playerclass08/summon_skeleton1.dbr",
+  "mastery": [
+    50,
+    50
+  ],
+  "skills": {
+    "records/skills/playerclass03/bloodofdreeg1.dbr": 4,
+    "records/skills/playerclass03/bloodofdreeg2.dbr": 3,
+    "records/skills/playerclass03/bondsofbysmiel1.dbr": 1,
+    "records/skills/playerclass03/bondsofbysmiel2.dbr": 12,
+    "records/skills/playerclass03/curse1.dbr": 1,
+    "records/skills/playerclass03/curse2.dbr": 1,
+    "records/skills/playerclass03/summon_raven1.dbr": 4,
+    "records/skills/playerclass03/witchfire1.dbr": 1,
+    "records/skills/playerclass08/callofthegrave.dbr": 7,
+    "records/skills/playerclass08/masterofdeath1.dbr": 12,
+    "records/skills/playerclass08/reapspirit1.dbr": 16,
+    "records/skills/playerclass08/soulscythe1.dbr": 1,
+    "records/skills/playerclass08/soulscythe3.dbr": 1,
+    "records/skills/playerclass08/spectralarmor1.dbr": 1,
+    "records/skills/playerclass08/spectralarmor2.dbr": 1,
+    "records/skills/playerclass08/summon_blightbeast1.dbr": 1,
+    "records/skills/playerclass08/summon_skeleton1.dbr": 13,
+    "records/skills/playerclass08/summon_skeleton2.dbr": 12
+  },
+  "source": {
+    "created_for_build": "1.3.0.8",
+    "gt_build": "Pet",
+    "gt_url": "https://www.grimtools.com/calc/ZoXG4R9N",
+    "level": 100
+  }
+}
