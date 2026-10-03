@@ -358,6 +358,24 @@ and source evidence, then repair input/action/ownership/pet semantics before
 judging search quality. GUI layout work can proceed independently; trusted
 alternative inspection depends on genuine supported retained results.
 
+The first M49 integration at `2928e86` repairs canonical imported level and
+seeded CLI search level propagation, classifies known non-gear inventory while
+retaining complete physical rows, and refuses owned swap advice on unresolved
+source rows. Independent current-format decoding cross-checks all nine saved
+levels without changing the originals. Evidence is indexed in
+`evidence/m49/A-import.md`, `A2-independent-decoder.md`, `C-owned.md`, and
+`integration-A-C1.md`. Focused checks, workspace compilation, formatting and
+Clippy passed; the final M49 default/full checkpoint gate has not run.
+Evaluator identity remains v12; no formula changed in these repairs.
+
+B1 shared action admission, G source-faithful conversion, and B2/D engine-rule
+investigation are active. Pet bonus E has a typed-data preflight and waits for
+the B1 model writer. Exact-owned replay, full save conservation, story-item
+general loot eligibility, and GUI alternatives acceptance remain unclosed;
+the four story records resolve under the existing model predicate, which is
+not independent evidence of a general loot rule. Integrated A/C1 worktrees
+are removed; active worker trees and the older M39 work are preserved.
+
 M48 evidence-only GUI/CLI/diverse-build audit is complete at
 `tasks/M48-PRODUCT-EXPLORATION-AUDIT.md`; root interpretation and reproducible
 observations are indexed in `evidence/m48-product-audit/REPORT.md`.
