@@ -76,7 +76,30 @@ pub fn parse_mastery(spec: &serde_json::Value) -> Result<[u16; 2]> {
     Ok(out)
 }
 
+fn parse_build_level(spec: &serde_json::Value) -> Result<u32> {
+    let Some(value) = spec.get("level") else {
+        if spec
+            .get("source")
+            .and_then(|source| source.get("level"))
+            .is_some()
+        {
+            bail!(
+                "build spec has only source.level; re-import the save or add an explicit top-level level"
+            )
+        }
+        return Ok(100);
+    };
+    let level = value
+        .as_u64()
+        .ok_or_else(|| anyhow::anyhow!("build spec level must be an integer from 1 to 100"))?;
+    if !(1..=100).contains(&level) {
+        bail!("build spec level {level} must be in 1-100");
+    }
+    Ok(level as u32)
+}
+
 pub fn parse_attributes(spec: &serde_json::Value) -> Result<[u16; 3]> {
+    let level = parse_build_level(spec)?;
     if spec.get("attributes").is_none() {
         return Ok([0, 0, 0]);
     }
@@ -101,10 +124,11 @@ pub fn parse_attributes(spec: &serde_json::Value) -> Result<[u16; 3]> {
         out[i] = n as u16;
         total += n as u64;
     }
-    let budget = gd_model::charsheet::attribute_points_total(100) as u64;
+    let budget = gd_model::charsheet::attribute_points_total(level) as u64;
     if total > budget {
         bail!(
-            "build spec \"attributes\" sum {total} exceeds the {budget} attribute points available at level 100"
+            "build spec \"attributes\" sum {total} exceeds the {budget} attribute points available at level {}",
+            level
         );
     }
     Ok(out)
@@ -218,10 +242,11 @@ pub fn parse_build_spec(
 
     let [c1, c2] = parse_classes(spec, store)?;
     let mastery = parse_mastery(spec)?;
+    let level = parse_build_level(spec)?;
     let attributes = parse_attributes(spec)?;
 
     let mut build = Build {
-        level: 100,
+        level,
         classes: [c1, c2],
         mastery,
         attributes,
@@ -598,7 +623,7 @@ pub fn parse_build_spec(
     // The evaluator's `fold_skills` folds mastery attribute bonuses from the
     // training records' cumulative per-point arrays. A fold into CharConfig
     // here counts those bonuses twice.
-    let char_cfg = CharConfig::from_allocations(100, attributes, mastery);
+    let char_cfg = CharConfig::from_allocations(level, attributes, mastery);
     if let Some(rolls_value) = spec.get("rolls") {
         let rolls = rolls_value
             .as_object()
@@ -626,4 +651,108 @@ pub fn parse_build_spec(
     }
     let main_skill = build.main_skill.clone();
     Ok((build, main_skill, target, char_cfg))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_attributes, parse_build_level, parse_build_spec};
+
+    #[test]
+    fn level_defaults_only_for_source_neutral_specs_and_limits_attribute_budget() {
+        assert_eq!(parse_build_level(&serde_json::json!({})).unwrap(), 100);
+        assert!(
+            parse_build_level(&serde_json::json!({
+                "source": { "level": 33 }
+            }))
+            .is_err()
+        );
+        assert_eq!(
+            parse_build_level(&serde_json::json!({
+                "level": 47,
+                "source": { "level": 33 }
+            }))
+            .unwrap(),
+            47
+        );
+        for level in [
+            serde_json::json!(0),
+            serde_json::json!(101),
+            serde_json::json!(-1),
+            serde_json::json!(1.5),
+            serde_json::json!("33"),
+            serde_json::Value::Null,
+        ] {
+            assert!(parse_build_level(&serde_json::json!({ "level": level })).is_err());
+        }
+        assert_eq!(
+            parse_attributes(&serde_json::json!({ "level": 1, "attributes": [10, 0, 0] })).unwrap(),
+            [10, 0, 0]
+        );
+        assert!(
+            parse_attributes(&serde_json::json!({
+                "level": 1,
+                "attributes": [11, 0, 0]
+            }))
+            .is_err()
+        );
+        assert!(
+            parse_attributes(&serde_json::json!({
+                "level": 100,
+                "attributes": [110, 0, 0]
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn parsed_build_and_character_config_share_the_canonical_level() {
+        let store = gd_model::store::Store {
+            records: Default::default(),
+            tags: Default::default(),
+            anim_durations: Default::default(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let mut vocab = gd_model::vocab::StatVocab::new();
+        let mut trees = Vec::new();
+        let items = gd_model::items::ItemDb::default();
+        let devotions = gd_model::devotions::DevotionDb {
+            constellations: Default::default(),
+            names: Default::default(),
+            star_stats: Default::default(),
+            affinity: Default::default(),
+            procs: Default::default(),
+        };
+
+        for (spec, expected) in [
+            (serde_json::json!({ "classes": [1, 2] }), 100),
+            (
+                serde_json::json!({ "classes": [1, 2], "level": 33, "source": { "level": 42 } }),
+                33,
+            ),
+        ] {
+            let (build, _, _, char_cfg) =
+                parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions)
+                    .unwrap();
+            assert_eq!(build.level, expected);
+            assert_eq!(char_cfg.level, expected);
+        }
+
+        let legacy_save = serde_json::json!({
+            "classes": [1, 2],
+            "source": { "level": 33 }
+        });
+        assert!(
+            parse_build_spec(
+                &legacy_save,
+                &store,
+                &mut vocab,
+                &mut trees,
+                &items,
+                &devotions,
+            )
+            .is_err()
+        );
+    }
 }

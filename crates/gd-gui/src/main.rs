@@ -2697,6 +2697,18 @@ impl Gui {
                 gd_model::charsheet::attribute_points_total(draft.build.level)
             ));
         });
+        if let Some(source_level) = self
+            .source_metadata
+            .as_ref()
+            .and_then(|source| source.get("level"))
+            .and_then(serde_json::Value::as_u64)
+            .filter(|level| *level != u64::from(draft.build.level))
+        {
+            ui.small(format!(
+                "Imported save level {source_level}; current build level is {}.",
+                draft.build.level
+            ));
+        }
         ui.horizontal_wrapped(|ui| {
             let original_classes = draft.build.classes;
             for class_slot in 0..2 {
