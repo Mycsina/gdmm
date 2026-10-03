@@ -16310,27 +16310,6 @@ mod tests {
     }
 
     #[test]
-    fn builds_equal_detects_identical_and_distinct() {
-        let a = Build {
-            classes: [1, 2],
-            mastery: [35, 40],
-            ..Default::default()
-        };
-        let b = Build {
-            classes: [1, 2],
-            mastery: [35, 40],
-            ..Default::default()
-        };
-        let c = Build {
-            classes: [1, 3],
-            mastery: [35, 40],
-            ..Default::default()
-        };
-        assert!(builds_equal(&a, &b));
-        assert!(!builds_equal(&a, &c));
-    }
-
-    #[test]
     fn accepted_candidate_precedes_reseed_and_reseed_hash_survives_iteration() {
         let original = Build {
             classes: [1, 2],
@@ -17147,42 +17126,6 @@ mod tests {
         let mut evals = 0u64;
         engine.set_repair(&mut build, &pools, &db, &mut evals, deadline);
         assert_eq!(evals, 0, "set_repair must stop before any set attempt");
-    }
-
-    #[test]
-    fn distant_deadline_leaves_phase_output_deterministic() {
-        let mut vocab = StatVocab::new();
-        let main = main_skill(&mut vocab);
-        let tree = ClassTree {
-            id: 0,
-            name: "Test".to_string(),
-            mastery: empty_skill(),
-            skills: vec![main],
-        };
-        let trees = [tree];
-        let (items, sets, cfg) = deadline_fixture_setup();
-        let db = db_with(items, sets.clone());
-        let ev = evaluator(&trees, &vocab, &sets, &db);
-        let mut engine = SearchEngine::new(ev, cfg);
-        let pools = engine.build_pools(&db);
-        let mut build_a = Build {
-            classes: [0, 0],
-            main_skill: Some("main".to_string()),
-            ..Default::default()
-        };
-        let mut build_b = build_a.clone();
-        // A far-future deadline must never trip, so two runs with the same
-        // seed produce identical evals and identical gear.
-        let deadline = Instant::now() + Duration::from_secs(3600);
-
-        let mut evals_a = 0u64;
-        engine.gear_beam(&mut build_a, &pools, &mut evals_a, deadline);
-        let mut evals_b = 0u64;
-        engine.gear_beam(&mut build_b, &pools, &mut evals_b, deadline);
-
-        assert!(evals_a > 0, "distant deadline must still run the scan");
-        assert_eq!(evals_a, evals_b);
-        assert_eq!(build_a.gear.items, build_b.gear.items);
     }
 
     fn result_with_sheet(sheet: Sheet, dps: f32) -> BuildResult {
@@ -19185,56 +19128,6 @@ mod tests {
             .expect("ensemble mode reports scores");
         assert_eq!(es.profile_dps.len(), 2);
         assert!((es.aggregate - es.profile_dps[0].min(es.profile_dps[1])).abs() < 1.0);
-    }
-
-    #[test]
-    fn ordinary_search_creates_no_reports_and_retained_delta_counts_one() {
-        let before = crate::delta::test_report_count();
-        let mut vocab = StatVocab::new();
-        let fire = flat_skill(&mut vocab, "fire", "Fire", &[(damage::FIRE, 1_000.0)]);
-        let trees = [
-            ClassTree {
-                id: 0,
-                name: "Test".to_string(),
-                mastery: empty_skill(),
-                skills: vec![fire.clone()],
-            },
-            ClassTree {
-                id: 1,
-                name: "Test2".to_string(),
-                mastery: empty_skill(),
-                skills: Vec::new(),
-            },
-        ];
-        let sets = HashMap::new();
-        let db = empty_db();
-        let mut engine = SearchEngine::new(
-            evaluator(&trees, &vocab, &sets, &db),
-            SearchConfig {
-                classes: [0, 1],
-                main_skill: Some("fire".to_string()),
-                constraints: noop_constraints(),
-                // Keep this report-accounting test independent of machine
-                // startup jitter. Its assertion is about the one explicit
-                // report, not a 100 ms search deadline.
-                timeout: Duration::from_secs(1),
-                top_n: 1,
-                beam_width: 2,
-                search_source: SearchSource::Hypothetical,
-                ..Default::default()
-            },
-        );
-        let outcome = engine.run(&db);
-        assert_eq!(crate::delta::test_report_count(), before);
-        let build = outcome
-            .builds
-            .first()
-            .map(|(_, build, _)| build.clone())
-            .expect("ordinary search fixture returns a build");
-        let scored = engine.evaluate_once(&build);
-        let point = engine.archive_point_for_build(&build, &scored).unwrap();
-        let _ = engine.actionable_delta(&build, &scored, point, &build, &scored, point, None, None);
-        assert_eq!(crate::delta::test_report_count(), before + 1);
     }
 
     /// The soft APM term: with --max-apm unset, two equally-damaging

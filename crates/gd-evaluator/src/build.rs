@@ -7981,29 +7981,6 @@ mod tests {
     }
 
     #[test]
-    fn gear_bonus_cache_reuses_one_snapshot_for_concurrent_equal_builds() {
-        let vocab = StatVocab::new();
-        let trees = [tree0()];
-        let sets = HashMap::new();
-        let items = empty_items();
-        let ev = evaluator(&trees, &vocab, &sets, &items);
-        let build = Build::default();
-
-        let snapshots = std::thread::scope(|scope| {
-            (0..8)
-                .map(|_| scope.spawn(|| ev.bonus_cache.get(&ev, &build)))
-                .collect::<Vec<_>>()
-                .into_iter()
-                .map(|thread| thread.join().expect("cache worker"))
-                .collect::<Vec<_>>()
-        });
-
-        for snapshot in &snapshots[1..] {
-            assert!(std::sync::Arc::ptr_eq(&snapshots[0], snapshot));
-        }
-    }
-
-    #[test]
     fn secondary_rider_pools_fold_into_the_parent_hit() {
         // an allocated SkillSecondary_AttackRadius node attached
         // as its parent's modifier contributes its flat pools to the
@@ -11428,41 +11405,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn resists_only_entry_points_delegate_to_zero_defense_target() {
-        let mut vocab = StatVocab::new();
-        vocab.intern("characterLife");
-        let sets = HashMap::new();
-        let items = empty_items();
-        let trees = [tree0()];
-        let ev = evaluator(&trees, &vocab, &sets, &items);
-
-        let build = Build::default();
-        let cfg = CharConfig::default();
-        let enemy_resist = [15.0; N_TYPES];
-
-        let a = ev.evaluate(&build, None, &enemy_resist, &cfg);
-        let b = ev.evaluate_target(
-            &build,
-            None,
-            &TargetProfile::from_resists(&enemy_resist),
-            &cfg,
-        );
-        assert!((a.sheet.life - b.sheet.life).abs() < 1e-6);
-        assert_eq!(a.dps, b.dps);
-
-        let base = vec![0.0; vocab.len()];
-        let s1 = ev.score(&base, &[], &build, &enemy_resist, &[]);
-        let s2 = ev.score_target(
-            &base,
-            &[],
-            &build,
-            &TargetProfile::from_resists(&enemy_resist),
-            &[],
-        );
-        assert_eq!(s1.dps, s2.dps);
-    }
-
     // ----: archetype evaluator mechanics ----
 
     fn skill_with(path: &str, type_name: &str, stats: Vec<SparseStat>) -> Skill {
@@ -13162,52 +13104,6 @@ mod tests {
             .ascended
             .insert(Slot::Ring1, "ascended".to_string());
         (ev, build)
-    }
-
-    #[test]
-    fn fold_cache_nominal_imported_nominal_reproduces_the_same_nominal_results() {
-        let mut vocab = StatVocab::new();
-        vocab.intern("characterLife");
-        let (mut ev, build) = roll_fixture(&vocab);
-        let cfg = CharConfig::default();
-        let target = TargetProfile::default();
-        let life_of = |results: &[BuildResult]| results[0].sheet.life;
-
-        let nominal = life_of(&ev.evaluate_targets(&build, None, &[target], &cfg));
-        assert_eq!(
-            nominal, 750.0,
-            "nominal folds the 400-life affix and fixed 100-life Ascended bonus"
-        );
-
-        // Actual: the same structural build under RollMode::Imported with
-        // reconstructed rolls. With caching enabled, this must recompute —
-        // never be served the nominal entry.
-        ev.roll_mode = gd_model::rolls::RollMode::Imported;
-        ev.imported_slot_rolls = Arc::new(HashMap::from([(
-            Slot::Ring1,
-            HashMap::from([(vocab.get("characterLife").unwrap(), 450.0)]),
-        )]));
-        let imported = life_of(&ev.evaluate_targets(&build, None, &[target], &cfg));
-        assert_eq!(
-            imported, 800.0,
-            "the imported evaluation must fold the reconstructed 450-life roll plus Ascended"
-        );
-
-        // Nominal again: the second nominal result must be bit-identical to
-        // the first (and served from the cache, not recomputed).
-        ev.roll_mode = gd_model::rolls::RollMode::Nominal;
-        ev.imported_slot_rolls = Arc::new(HashMap::new());
-        let nominal_again = life_of(&ev.evaluate_targets(&build, None, &[target], &cfg));
-        assert_eq!(
-            nominal_again, nominal,
-            "nominal -> imported -> nominal must reproduce the same nominal result"
-        );
-        let stats = ev.cache.stats();
-        assert_eq!(stats.fold_requests, 3);
-        assert_eq!(
-            stats.fold_hits, 1,
-            "the second nominal request must hit the first nominal entry"
-        );
     }
 
     #[test]

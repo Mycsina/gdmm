@@ -316,3 +316,53 @@ the reported counts. The imported-owned case had two failed diagnostic runs
 before root approved removing the invalid fixture/string-pinning tests; neither
 is counted as a passing gate. No complete workspace nextest or final project
 gate ran. Do not treat the earlier pre-trim M49 gate as final proof.
+
+## Batch 3 — owner-approved low-signal core cuts
+
+Status: exact approved test functions removed; source/format checks only, no
+Rust build or test gate run. This is test-only `EVIDENCE`; production behavior,
+data, semantics, and fingerprints are unchanged.
+
+Removed three evaluator tests from `crates/gd-evaluator/src/build.rs`:
+
+- `gear_bonus_cache_reuses_one_snapshot_for_concurrent_equal_builds` asserted
+  only that eight concurrent equal-build requests returned pointer-identical
+  `Arc`s. Lost proof: same-key concurrent cache coalescing.
+- `resists_only_entry_points_delegate_to_zero_defense_target` compared the
+  resist-array evaluate/score wrappers with calls using
+  `TargetProfile::from_resists`. Lost proof: wrapper delegation parity for
+  life and DPS.
+- `fold_cache_nominal_imported_nominal_reproduces_the_same_nominal_results`
+  pinned nominal life at 750 and imported life at 800, then checked nominal
+  replay equality and a cache hit after changing roll mode twice. The expected
+  life arithmetic was authored in fixture comments (250 base + 400 affix +
+  100 Ascended; imported 250 + 450 + 100). Lost proof: these two expected
+  totals plus nominal cache replay/hit identity. The retained neighboring
+  `fold_cache_does_not_share_roll_dependent_results_between_imported_roll_sets`
+  still checks separate imported outputs (700 and 810) and cache identity
+  between distinct roll sets; it does not replace nominal replay proof.
+
+Removed three search tests from `crates/gd-search/src/search.rs`:
+
+- `distant_deadline_leaves_phase_output_deterministic` ran the same fixture's
+  gear beam twice with a distant deadline and asserted equal evaluation counts
+  and gear output. Lost proof: seeded phase replay determinism.
+- `builds_equal_detects_identical_and_distinct` passed identical builds and a
+  one-class-different build to the helper. Lost proof: this direct two-case
+  equality assertion; no exhaustive identity oracle was present.
+- `ordinary_search_creates_no_reports_and_retained_delta_counts_one` checked
+  a test-only report counter around one synthetic ordinary search and a later
+  explicit `actionable_delta` call. Lost proof: private report-allocation
+  counts (zero for ordinary search, one for the explicit report).
+
+Removed `compiled_policy_is_deterministic_and_ordered` from
+`crates/gd-model/src/build_policy.rs`. It compiled the same default fixture
+twice and asserted equality. Despite the name, it did not independently
+inspect ordering. Lost proof: repeated default-compile equality; no ordering
+oracle was asserted.
+
+**Net:** 7 test functions removed. No existing test is claimed to replace the
+specific concurrency, wrapper-parity, nominal-replay, phase-replay, helper
+equality, report-counter, or repeated-compile assertions above. No production
+line changed. The evaluator/search/policy tests still under inventory require
+individual assertion and oracle review; no further cuts are included here.

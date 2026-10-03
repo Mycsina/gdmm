@@ -4834,17 +4834,6 @@ mod tests {
     }
 
     #[test]
-    fn compiled_policy_is_deterministic_and_ordered() {
-        // BTree-backed maps/sets: the compiled policy's canonical ordering
-        // is stable, so callers can diff two compiled policies or hash them.
-        let (trees, items, devotions) = fixture_context();
-        let user = UserPolicy::default();
-        let a = compile_ok(&user, &base_ctx(&trees, &items, &devotions, None));
-        let b = compile_ok(&user, &base_ctx(&trees, &items, &devotions, None));
-        assert_eq!(a, b);
-    }
-
-    #[test]
     fn skill_pins_refer_to_hard_ranks_not_effective_levels() {
         // The compile-time contract pins the baseline's HARD invested
         // points: gear/grant bonuses never enter the compiled policy.

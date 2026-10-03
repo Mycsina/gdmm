@@ -2,7 +2,10 @@
 
 Status: ACTIVE. The first reviewed batches are integrated; focused gates are
 recorded in the manifest. Further pruning, real workflow acceptance, and the
-post-trim full project gate remain pending coordinated compute windows.
+post-trim full project gate remain pending coordinated compute windows. The
+seven owner-approved Batch 3 core test cuts are now source-edited on an
+isolated branch; their exact proof losses are in the manifest, with focused
+compile/test gates still pending.
 
 The owner authorized reducing implementation-mirroring tests and prioritizing
 real public-workflow E2E and integration checks without mocks. Test counts are
