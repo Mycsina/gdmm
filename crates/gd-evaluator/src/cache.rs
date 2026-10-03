@@ -1469,46 +1469,6 @@ mod tests {
     }
 
     #[test]
-    fn work_meter_is_opt_in_and_cache_hits_reconcile() {
-        let cache = EvalCache::new(16, 16, 16);
-        let identity = EvalIdentity::default();
-        let key = FoldKey {
-            build: 1,
-            main_skill: 0,
-            target: 0,
-            cfg: 0,
-            roll: identity.roll_key(),
-            semantics: identity.semantics_key(),
-        };
-        let sig = sig_of(&[1]);
-        assert_eq!(cache.work_snapshot(), WorkSnapshot::default());
-
-        cache.enable_work_meter();
-        cache.fold_get_or(&key, &identity, &sig, || Arc::new(Vec::new()));
-        cache.fold_get_or(&key, &identity, &sig, || Arc::new(Vec::new()));
-        let work = cache.work_snapshot();
-        let cache_stats = cache.stats();
-        assert_eq!(work.fold_requests, 2);
-        assert_eq!(work.fold_cache_hits, 1);
-        assert_eq!(work.fold_requests, cache_stats.fold_requests);
-        assert_eq!(work.fold_cache_hits, cache_stats.fold_hits);
-
-        let gear = HashMap::new();
-        let prefix = HashMap::new();
-        let suffix = HashMap::new();
-        let seeds = BTreeMap::new();
-        cache.rolls_get_or(&gear, &prefix, &suffix, &seeds, || {
-            Some(Arc::new(HashMap::new()))
-        });
-        cache.rolls_get_or(&gear, &prefix, &suffix, &seeds, || {
-            Some(Arc::new(HashMap::new()))
-        });
-        let work = cache.work_snapshot();
-        assert_eq!(work.imported_roll_requests, 2);
-        assert_eq!(work.imported_roll_cache_hits, 1);
-    }
-
-    #[test]
     fn work_meter_reset_is_rejected_during_a_run() {
         let cache = EvalCache::default();
         let guard = cache.begin_work_run().expect("run starts idle");
@@ -1844,50 +1804,5 @@ mod tests {
         let stats = cache.stats();
         assert_eq!(stats.ledger_hits, 1);
         assert_eq!(stats.ledger_requests, 5);
-    }
-
-    #[test]
-    fn evaluator_timing_is_opt_in_and_counts_computed_work() {
-        let cache = EvalCache::default();
-        {
-            let _guard = cache.timing_guard(TimingPhase::StaticFold);
-        }
-        assert_eq!(cache.timing_snapshot(), TimingSnapshot::default());
-
-        cache.enable_timing();
-        {
-            let _guard = cache.timing_guard(TimingPhase::StaticFold);
-            std::thread::sleep(std::time::Duration::from_micros(10));
-        }
-        let snapshot = cache.timing_snapshot();
-        assert_eq!(snapshot.static_fold_calls, 1);
-        assert!(snapshot.static_fold_ns > 0);
-
-        cache.reset_timing();
-        assert_eq!(cache.timing_snapshot(), TimingSnapshot::default());
-        cache.disable_timing();
-        {
-            let _guard = cache.timing_guard(TimingPhase::FastScore);
-        }
-        assert_eq!(cache.timing_snapshot(), TimingSnapshot::default());
-    }
-
-    #[test]
-    fn evaluator_timing_accumulates_across_workers() {
-        let cache = Arc::new(EvalCache::default());
-        cache.enable_timing();
-        const WORKERS: usize = 8;
-        std::thread::scope(|scope| {
-            for _ in 0..WORKERS {
-                let cache = Arc::clone(&cache);
-                scope.spawn(move || {
-                    let _guard = cache.timing_guard(TimingPhase::FastScore);
-                    std::hint::spin_loop();
-                });
-            }
-        });
-        let snapshot = cache.timing_snapshot();
-        assert_eq!(snapshot.fast_score_calls, WORKERS as u64);
-        assert!(snapshot.fast_score_ns > 0);
     }
 }

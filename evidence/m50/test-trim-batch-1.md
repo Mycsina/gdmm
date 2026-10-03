@@ -432,3 +432,78 @@ inventory note.
 These evidence gaps relate to `INV-EVAL-04/05`: unsupported material rules
 must remain explicit and confidence must account for them. No source change,
 confidence change, or game claim is made here.
+
+### Current source-only reduction proposal approved by root
+
+This batch removes five test functions and reduces two mixed-oracle tests.
+No production source changed. Proof losses are explicit:
+
+- Removed `gd-constraints/src/highs_backend.rs::repeated_solves_are_deterministic`:
+  repeated tiny-model fingerprint and assignment equality had no independently
+  expected assignment.
+- Removed `gd-cli/src/study/checkpoint.rs::incremental_seconds_follow_the_locked_schedule`:
+  this checked `incremental_seconds` against `WarmStartBudgetPlan` and rejected
+  30 seconds. The separately authored locked-schedule test remains; no claim is
+  made that it covers invalid-budget rejection.
+- Reduced `gd-model/src/charsheet.rs::compute_sheet_matches_compute_sheet_refs`
+  to independent outputs from the name-based path: absorption 78.4, attack,
+  cast, and run speeds 140/128/145, and fire resistance 25. Lost same-input
+  equality against the precomputed-index path across the other sheet fields.
+- Changed `gd-constraints/src/lib.rs` ordering test to assert the full expected
+  canonical variable-name sequence for normal and reversed Head domains.
+  Removed only equality of two generated fingerprints; no fingerprint is
+  claimed as an independent ordering oracle.
+- Removed `gd-model/src/rolls.rs::mode_labels_round_trip_through_parse`:
+  lost five label-to-parser round trips; parser accepted/rejected-token cases
+  remain.
+- Removed `gd-data/src/registry.rs::unpinned_message_names_the_repin_command`:
+  lost test assertions on guidance wording, build IDs, repin command token,
+  and `--plan`.
+- Removed `gd-search/src/portfolio.rs::one_branch_matches_direct_uniform_search_path`:
+  lost same-seed wrapper/direct evaluation-count and archive-hash parity plus
+  reconciliation of wrapper classifications/allocator diagnostics against
+  their own telemetry. No independently expected candidate or score existed.
+
+The ledger cache roll-mode case is unchanged. Its independent fixture oracle is
+available for a possible later simplification: existing ledger tests establish
+600 fire hit for `(100 converted physical + 50 item fire) x 4`; its imported
+case supplies 60 fire min/max from the slot map, deriving 640. Expected
+nominal/imported/nominal values are therefore 600/640/600, while requests and
+hits are cache implementation counters. This numerical inference follows the
+existing fixture rule and `slot_flat_stats` imported-source behavior; it has
+not been run as a new assertion.
+
+Focused compile/test gates were not run by this source-only step. Rustfmt and
+`git diff --check` passed. No game-data or live-evidence claim follows from
+these synthetic inputs.
+
+### Approved continuation before focused gate
+
+Root approved four additional simplifications in the same source batch:
+
+- Rewrote `gd-evaluator/src/ledger.rs::ledger_cache_nominal_imported_nominal_reproduces_the_same_ledger`
+  as `ledger_cache_uses_the_expected_imported_roll_values`. It now asserts
+  `final_per_type[Fire]` is 600, 640, then 600 for nominal/imported/nominal.
+  The independent fixture arithmetic is documented above and elsewhere pins
+  the nominal 600; 640 follows from imported fire min/max 60 plus the fixture's
+  100 converted physical and 300% fire modifier. Removed only the nominal
+  self-equality and 3-request/1-hit cache-counter assertions. The assertion is
+  a per-type hit value, not DPS. It remains synthetic model arithmetic.
+- Removed `gd-evaluator/src/cache.rs::work_meter_is_opt_in_and_cache_hits_reconcile`,
+  `evaluator_timing_is_opt_in_and_counts_computed_work`, and
+  `evaluator_timing_accumulates_across_workers`. Lost proof: WorkSnapshot
+  fold requests=2/hits=1 matching CacheStats, imported-roll requests=2/hits=1,
+  disabled/default/reset timing behavior, one StaticFold call and positive ns,
+  and eight-worker FastScore call accumulation with positive ns. These are
+  diagnostic counters/timing contracts, not evaluation-number or cache-key
+  correctness oracles. Cache hit/miss identity tests remain.
+- Removed `gd-rotation/src/lib.rs::execution_profile_one_is_exact_legacy_schedule_parity`.
+  Lost default-config versus `rotation-perfect` cast-time and target-DPS
+  equality across the wrapper path; this was synthetic equivalent-entrypoint
+  parity with no independent schedule expectation.
+
+`energy_per_cast_mode_is_identical_when_energy_never_binds` and
+`filler_disabled_reproduces_the_pre_change_schedule_bytes` remain untouched:
+the former has no independent schedule oracle identified yet; the latter has
+more than wrapper parity because filler enablement also tests its effect on
+the schedule. No blanket characterization is made for either case.

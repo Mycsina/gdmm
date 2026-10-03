@@ -1397,13 +1397,40 @@ mod tests {
     }
 
     #[test]
-    fn ordering_and_fingerprint_are_deterministic() {
+    fn input_domain_order_does_not_change_canonical_variable_order() {
         let a = compile_layer1(&request()).unwrap();
         let mut r = request();
         r.domains.get_mut(&Slot::Head).unwrap().reverse();
         let b = compile_layer1(&r).unwrap();
-        assert_eq!(a.model.fingerprint, b.model.fingerprint);
-        assert_eq!(a.model.variables[0].name, "gear/Head/a");
+        let expected_names = [
+            "gear/Head/a",
+            "gear/Head/z",
+            "gear/Shoulders/a",
+            "gear/Chest/a",
+            "gear/Hands/a",
+            "gear/Legs/a",
+            "gear/Waist/a",
+            "gear/Feet/a",
+            "gear/Amulet/a",
+            "gear/Medal/a",
+            "gear/Ring 1/a",
+            "gear/Ring 2/a",
+            "gear/Main Hand/a",
+            "gear/Off Hand/a",
+            "gear/OffHand/Empty",
+            "gear/Relic/a",
+        ];
+        for compiled in [&a, &b] {
+            assert_eq!(
+                compiled
+                    .model
+                    .variables
+                    .iter()
+                    .map(|variable| variable.name.as_str())
+                    .collect::<Vec<_>>(),
+                expected_names
+            );
+        }
     }
 
     #[test]
