@@ -8349,7 +8349,7 @@ mod tests {
     }
 
     #[test]
-    fn gear_skill_bonus_includes_ascended_affixes_augments_and_components() {
+    fn gear_skill_bonus_sums_its_equipped_layers() {
         let mut vocab = StatVocab::new();
         vocab.intern("characterLife");
         let sets = HashMap::new();
@@ -8392,106 +8392,11 @@ mod tests {
             .insert(Slot::Head, "component".to_string());
         build.gear.relic_bonus = Some("relic-bonus".to_string());
 
-        // Lazy cold/warm semantics from a clean baseline: the cold public
-        // query pays one get and one resolve; a warm public query pays one
-        // get and zero resolves; the prepare pays one get, zero resolves;
-        // and every prepared query pays nothing.
-        let (gets0, resolves0) = ev.bonus_cache.counters();
         assert_eq!(ev.gear_skill_bonus(&build, skill), 16);
-        let (gets1, resolves1) = ev.bonus_cache.counters();
-        assert_eq!(gets1 - gets0, 1, "cold query pays one get");
-        assert_eq!(resolves1 - resolves0, 1, "cold query resolves the snapshot");
-        assert_eq!(ev.gear_skill_bonus(&build, skill), 16);
-        let (gets2, resolves2) = ev.bonus_cache.counters();
-        assert_eq!(gets2 - gets1, 1, "warm public query still pays one get");
-        assert_eq!(resolves2, resolves1, "but zero re-resolves on a warm hit");
-        let prepared = ev.prepare_gear_bonuses(&build);
-        let (gets3, resolves3) = ev.bonus_cache.counters();
-        assert_eq!(gets3 - gets2, 1, "prepare pays one get");
-        assert_eq!(resolves3, resolves2, "and zero resolves on a warm cache");
-        for _ in 0..32 {
-            assert_eq!(prepared.skill_bonus(skill), 16);
-        }
-        let (gets4, resolves4) = ev.bonus_cache.counters();
-        assert_eq!(
-            gets4, gets3,
-            "repeated prepared queries pay zero cache gets"
-        );
-        assert_eq!(resolves4, resolves3, "and zero re-resolves");
-        let mut variants = Vec::new();
-        for layer in 0..7 {
-            let mut changed = build.clone();
-            match layer {
-                0 => {
-                    changed.gear.items.clear();
-                }
-                1 => {
-                    changed.gear.prefix.clear();
-                }
-                2 => {
-                    changed.gear.ascended.clear();
-                }
-                3 => {
-                    changed.gear.augment.clear();
-                }
-                4 => {
-                    changed.gear.component.clear();
-                }
-                5 => {
-                    changed.gear.relic_bonus = None;
-                }
-                _ => {
-                    changed.skills.points.insert(skill.to_string(), 7);
-                }
-            }
-            variants.push(changed);
-        }
-        std::thread::scope(|scope| {
-            let workers = variants
-                .iter()
-                .map(|changed| {
-                    scope.spawn(|| {
-                        let candidate = ev.prepare_gear_bonuses(changed);
-                        let reference = crate::gearbonus::GearBonusSources::resolve(&ev, changed);
-                        for _ in 0..32 {
-                            assert_eq!(
-                                candidate.skill_bonus(skill),
-                                reference.skill_bonus(&ev, skill)
-                            );
-                        }
-                    })
-                })
-                .collect::<Vec<_>>();
-            for worker in workers {
-                worker.join().unwrap();
-            }
-        });
-        // Other candidates can replace cache shards but never this snapshot.
-        assert_eq!(prepared.skill_bonus(skill), 16);
-        assert_eq!(ev.prepare_gear_bonuses(&variants[6]).skill_bonus(skill), 16);
-        // This suffix state has not been queried. Even with no matching
-        // affix record (unchanged value), its first query must resolve.
-        let mut suffix = build.clone();
-        suffix.gear.suffix.insert(
-            Slot::Head,
-            "records/items/affix/test_suffix.dbr".to_string(),
-        );
-        let before = ev.gear_skill_bonus(&build, skill);
-        let (gets3, resolves3) = ev.bonus_cache.counters();
-        assert_eq!(ev.gear_skill_bonus(&suffix, skill), before);
-        let (gets4, resolves4) = ev.bonus_cache.counters();
-        assert_eq!(gets4 - gets3, 1, "suffix query paid one get");
-        assert_eq!(
-            resolves4 - resolves3,
-            1,
-            "the mutated build resolved a fresh snapshot"
-        );
     }
 
-    /// Deterministic same-shard eviction proof: force a prefix variant into
-    /// the base build's shard via the test-only shard helper. The bounded
-    /// scan verified a collision on this run; that is not a portable
-    /// pigeonhole guarantee, and the expect message reports it honestly.
+    /// Same-shard cache identity check: the fixture's base skill bonus is 1,
+    /// while the prefix variant adds 1 and must return 2.
     #[test]
     fn same_shard_prefix_collision_alternates_snapshots_exactly() {
         let mut vocab = StatVocab::new();
@@ -8532,66 +8437,12 @@ mod tests {
         }
         let (_, twin) = twin.expect("no same-shard collision found in 64 candidates this run");
         assert_eq!(shard_of(&twin), shard_of(&base), "forced same-shard pair");
-        // Cold base query first: it resolves the base snapshot and caches it.
-        let (g0, r0) = ev.bonus_cache.counters();
-        assert_eq!(ev.gear_skill_bonus(&base, skill), 1);
-        let (g1, r1) = ev.bonus_cache.counters();
-        assert_eq!(g1 - g0, 1);
-        assert_eq!(r1 - r0, 1, "cold base query resolves exactly once");
-        // Hold one prepared context across every eviction of the shared
-        // shard: other candidates may replace the cache slot, but the
-        // context's Arc snapshot keeps its exact resolved sources. This
-        // prepare hits the warm cache (no new resolve).
-        let held = ev.prepare_gear_bonuses(&base);
-        assert_eq!(held.skill_bonus(skill), 1);
-        let (_, warm_resolves) = ev.bonus_cache.counters();
-        assert_eq!(warm_resolves, r1, "held prepare adds no resolve");
-        // Alternate the two builds. Each twin query must evict the base
-        // snapshot (same shard, exact key walk) and resolve freshly; the
-        // next prepare must re-cache the base snapshot freshly (the twin
-        // evicted it), and the following base query must then be a hit.
-        let mut twin_resolves = 0u64;
-        for round in 0..6 {
-            let (ga, ra) = ev.bonus_cache.counters();
-            assert_eq!(ev.gear_skill_bonus(&twin, skill), 2);
-            let (gb, rb) = ev.bonus_cache.counters();
-            assert_eq!(gb - ga, 1, "twin query pays one get");
-            assert_eq!(rb - ra, 1, "twin resolves freshly over the base snapshot");
-            twin_resolves += rb - ra;
-            assert_eq!(
-                twin_resolves,
-                round as u64 + 1,
-                "twin re-resolved each round (same shard, exact key walk)"
-            );
-            // The held context must survive the eviction with unchanged
-            // values, and a fresh prepare must re-resolve (the twin evicted
-            // the base snapshot) and agree with the held values.
-            assert_eq!(held.skill_bonus(skill), 1, "held context survives eviction");
-            let (gc, rc) = ev.bonus_cache.counters();
-            let fresh = ev.prepare_gear_bonuses(&base);
-            let (gd, rd) = ev.bonus_cache.counters();
-            assert_eq!(gd - gc, 1, "fresh prepare pays one get");
-            assert_eq!(rd - rc, 1, "evicted base snapshot is re-resolved");
-            assert_eq!(
-                held.skill_bonus(skill),
-                fresh.skill_bonus(skill),
-                "stale context equals fresh values after evictions"
-            );
-            // The fresh prepare re-cached the base snapshot, so a plain base
-            // query must now hit without a new resolve.
-            let (ge, re) = ev.bonus_cache.counters();
+        // Alternating exact expected values detects either build receiving
+        // the other build's cached snapshot.
+        for _ in 0..6 {
             assert_eq!(ev.gear_skill_bonus(&base, skill), 1);
-            let (gf, rf) = ev.bonus_cache.counters();
-            assert_eq!(gf - ge, 1, "base query pays one get");
-            assert_eq!(rf - re, 0, "re-cached base snapshot hits without resolve");
+            assert_eq!(ev.gear_skill_bonus(&twin, skill), 2);
         }
-        // The final prepare re-cached the base snapshot; one more twin
-        // query must resolve again, closing the alternation proof.
-        let (ge, re) = ev.bonus_cache.counters();
-        assert_eq!(ev.gear_skill_bonus(&twin, skill), 2);
-        let (gf, rf) = ev.bonus_cache.counters();
-        assert_eq!(gf - ge, 1);
-        assert_eq!(rf - re, 1, "final twin query resolved freshly");
     }
 
     #[test]
@@ -13104,6 +12955,32 @@ mod tests {
             .ascended
             .insert(Slot::Ring1, "ascended".to_string());
         (ev, build)
+    }
+
+    #[test]
+    fn fold_cache_separates_nominal_and_imported_roll_values() {
+        let mut vocab = StatVocab::new();
+        vocab.intern("characterLife");
+        let (mut ev, build) = roll_fixture(&vocab);
+        let cfg = CharConfig::default();
+        let target = TargetProfile::default();
+        let life_of = |results: &[BuildResult]| results[0].sheet.life;
+
+        let nominal = life_of(&ev.evaluate_targets(&build, None, &[target], &cfg));
+        assert_eq!(nominal, 750.0); // base 250 + nominal affix 400 + Ascended 100
+
+        ev.roll_mode = gd_model::rolls::RollMode::Imported;
+        ev.imported_slot_rolls = Arc::new(HashMap::from([(
+            Slot::Ring1,
+            HashMap::from([(vocab.get("characterLife").unwrap(), 450.0)]),
+        )]));
+        let imported = life_of(&ev.evaluate_targets(&build, None, &[target], &cfg));
+        assert_eq!(imported, 800.0); // base 250 + imported affix 450 + Ascended 100
+
+        ev.roll_mode = gd_model::rolls::RollMode::Nominal;
+        ev.imported_slot_rolls = Arc::new(HashMap::new());
+        let nominal_again = life_of(&ev.evaluate_targets(&build, None, &[target], &cfg));
+        assert_eq!(nominal_again, 750.0);
     }
 
     #[test]

@@ -319,11 +319,12 @@ gate ran. Do not treat the earlier pre-trim M49 gate as final proof.
 
 ## Batch 3 — owner-approved low-signal core cuts
 
-Status: exact approved test functions removed; source/format checks only, no
-Rust build or test gate run. This is test-only `EVIDENCE`; production behavior,
-data, semantics, and fingerprints are unchanged.
+Status: owner-approved removals and simplifications are source-edited;
+format/diff checks only, no Rust build or test gate run. This is test-only
+`EVIDENCE`; production behavior, data, semantics, and fingerprints are
+unchanged.
 
-Removed three evaluator tests from `crates/gd-evaluator/src/build.rs`:
+Removed two evaluator tests from `crates/gd-evaluator/src/build.rs`:
 
 - `gear_bonus_cache_reuses_one_snapshot_for_concurrent_equal_builds` asserted
   only that eight concurrent equal-build requests returned pointer-identical
@@ -332,15 +333,26 @@ Removed three evaluator tests from `crates/gd-evaluator/src/build.rs`:
   resist-array evaluate/score wrappers with calls using
   `TargetProfile::from_resists`. Lost proof: wrapper delegation parity for
   life and DPS.
-- `fold_cache_nominal_imported_nominal_reproduces_the_same_nominal_results`
-  pinned nominal life at 750 and imported life at 800, then checked nominal
-  replay equality and a cache hit after changing roll mode twice. The expected
-  life arithmetic was authored in fixture comments (250 base + 400 affix +
-  100 Ascended; imported 250 + 450 + 100). Lost proof: these two expected
-  totals plus nominal cache replay/hit identity. The retained neighboring
-  `fold_cache_does_not_share_roll_dependent_results_between_imported_roll_sets`
-  still checks separate imported outputs (700 and 810) and cache identity
-  between distinct roll sets; it does not replace nominal replay proof.
+
+Rewrote the nominal/imported fold cache case as
+`fold_cache_separates_nominal_and_imported_roll_values`, asserting exact
+fixture-derived totals 750, 800, then 750 (base 250 + affix 400 + Ascended
+100; base 250 + imported affix 450 + Ascended 100; nominal again 750). Removed
+the cache request/hit counters and self-equality comparison. The neighboring
+`fold_cache_does_not_share_roll_dependent_results_between_imported_roll_sets`
+only checks Imported 350→460→350 with expected life 700/810 and does not
+exercise the Nominal↔Imported fold-mode distinction.
+
+Simplified `gear_skill_bonus_includes_ascended_affixes_augments_and_components`
+to `gear_skill_bonus_sums_its_equipped_layers`: it retains the explicit layer
+sum 1+2+5+3+4+1=16 and drops cold/warm cache counters, prepared-query repeats,
+parallel resolve parity, suffix invalidation counters, and seven other
+cache-path checks. Simplified
+`same_shard_prefix_collision_alternates_snapshots_exactly` to retain only
+alternating independent expected outputs for two distinct builds (base=1,
+prefix twin=2) forced into the same shard. Those expected values still detect
+stale cross-build cache reuse; removed get/resolve counters and held-vs-fresh
+same-context comparisons.
 
 Removed three search tests from `crates/gd-search/src/search.rs`:
 
@@ -361,8 +373,12 @@ twice and asserted equality. Despite the name, it did not independently
 inspect ordering. Lost proof: repeated default-compile equality; no ordering
 oracle was asserted.
 
-**Net:** 7 test functions removed. No existing test is claimed to replace the
-specific concurrency, wrapper-parity, nominal-replay, phase-replay, helper
-equality, report-counter, or repeated-compile assertions above. No production
-line changed. The evaluator/search/policy tests still under inventory require
-individual assertion and oracle review; no further cuts are included here.
+**Net:** 6 test functions removed, one nominal/imported fold test rewritten to
+preserve independently expected values, and two cache tests simplified. No
+existing test is claimed to replace the specific concurrency, wrapper-parity,
+nominal replay/cache-hit, phase-replay, helper equality, report-counter, or
+repeated-compile assertions above. The same-shard expected 1/2 checks remain a
+cross-build cache identity proof; no independent game-data claim follows from
+that synthetic cache test. No production line changed. The evaluator/search/
+policy tests still under inventory require individual assertion and oracle
+review; no further cuts are included here.
