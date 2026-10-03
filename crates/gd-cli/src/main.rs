@@ -1775,6 +1775,10 @@ fn render_session_result_assumptions(
         gd_evaluator::confidence::build_confidence_components(evaluator, build, main_skill, result),
     );
     let mut out = render_session_assumptions(assumptions);
+    out.push_str(&format!(
+        "build level: {} (specs without top-level level default to 100)\n",
+        build.level
+    ));
     out.push_str("confidence and approximation:\n");
     out.push_str(&confidence.render());
     out

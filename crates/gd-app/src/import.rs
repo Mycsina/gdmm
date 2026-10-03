@@ -112,6 +112,7 @@ pub fn character_spec(
     // resolves one; the user pins it (or the sheet comparison runs without
     // a DPS number).
     Ok(serde_json::json!({
+        "level": character.level,
         "source": {
             "import_save": save_path.display().to_string(),
             "character": character.name,
@@ -262,4 +263,28 @@ pub fn import_save_spec(
         data_fingerprint: fingerprint,
         game_version: model.store.provenance.game_version.clone(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::character_spec;
+
+    #[test]
+    fn canonical_level_matches_decoded_save_metadata() {
+        let character = gd_model::save::SaveCharacter {
+            class_info: "tagSkillClassName0205".into(),
+            level: 33,
+            ..Default::default()
+        };
+        let spec = character_spec(
+            &character,
+            &gd_model::items::ItemDb::default(),
+            std::path::Path::new("read-only.player.gdc"),
+            "fingerprint",
+            "game-version",
+        )
+        .unwrap();
+        assert_eq!(spec["level"], 33);
+        assert_eq!(spec["source"]["level"], 33);
+    }
 }
