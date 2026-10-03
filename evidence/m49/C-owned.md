@@ -48,3 +48,132 @@ Focused code gates passed before this census: `cargo test -p gd-model --lib`
 `cargo test -p gd-cli owned_mode_rejects_legacy_pool_rows --bin gd-cli` (1
 passed). The one-shot census also asserted row/fingerprint conservation. Its
 temporary example source was removed after the run.
+
+## C2 integrated real-source acceptance (2026-10-03)
+
+This acceptance uses the integrated B1 and C2 implementation from code commit
+`689ef8bcff64d226bd319b566c70f6b5fcb3b879` (B1 `11d7c69`, C2 resolver
+`4d1961e`, evaluator identity v13 from root commit `689ef8b`). During evidence
+capture, `main` advanced to `d7b0dfab855e9469b0202e38874747b6bcd4b599`; that
+commit changes only `STATE.md`, so the production source used by the binary is
+still exactly the `689ef8b` source tree. The one release binary was built with
+`cargo build --release -p gd-cli --bin gd-cli` (exit 0, 1m22s); its SHA-256 is
+`c78c5cd6660f016bb138eb78d0e0b49d17f0559f4416db988fed9591c240b22c`.
+
+The copied live inputs were the Steam Cloud files
+`.../remote/save/main/_CCarlos/player.gdc` (21,927 bytes) and
+`.../remote/save/transfer.gst` (8,234 bytes). Their original and isolated-copy
+hashes matched before and after all commands:
+
+| Input | SHA-256 before/after, original and copy |
+|---|---|
+| `player.gdc` | `37c1286a69f3de196afdaea07a63896db0dfa158d88981f920194fd1a0859d6e` |
+| `transfer.gst` | `94c9ad3e24376833c49a68333947b52e886ac6641313333f7a11926277e5d985` |
+
+No game/save file was written. The independent A2 reader had already decoded
+this save as header v2/archive v8, level 42 matching `BioLevel`, class tag
+`tagSkillClassName0102`, two allowed masteries, 18 class-skill rows, and 12
+equipped records. The GDMM import produced level 42, classes `[1,2]`, mastery
+bars `[31,20]`, and 16 non-mastery skill entries. This difference is expected:
+the A2 count includes the two mastery-bar records. A2's equipped records
+include the same 12 physical bases retained by C1.
+
+First, the exact command
+`target/release/gd-cli inventory-build --player /tmp/m49-integrated-YgGOBIhy/player.gdc --transfer /tmp/m49-integrated-YgGOBIhy/transfer.gst --output /tmp/m49-integrated-YgGOBIhy/inventory.json`
+returned exit 0. It emitted `gdmm-inventory-v1` with 95 rows, 95 distinct
+physical IDs, no unresolved rows, and two source fingerprints matching the
+hashes above. The output SHA-256 was
+`9e1bdb6099cf703519ba66d727e85c798fdf0b47538689946df7ea28f421bf56`. After
+canonical JSON sorting, all 95 full rows exactly matched the equipped,
+save-inventory, and `transfer.gst` rows selected from the retained C1
+210-row envelope. This is a correspondence check against the earlier GDMM
+source envelope, not an independent decoder of inventory IDs or rolls. The
+installed store was Steam build `24825149`, data fingerprint
+`689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a`; the
+game executable SHA-256 was
+`5385c7a8b597df6d8cad64660c4aa4f41c27f1224585ff8603203cb78152e40e`.
+
+The requested Grenado prerequisite did not hold for this live character.
+`target/release/gd-cli import-save /tmp/m49-integrated-YgGOBIhy/player.gdc --main-skill Grenado --output /tmp/m49-integrated-YgGOBIhy/grenado.json`
+failed closed with `validating imported main action: main action
+"records/skills/playerclass02/grenado1.dbr" has no effective rank: invest in
+it or provide an equipped grant or allocated form`. Neither the A2 class rows
+nor the imported spec contain Grenado. This explicitly supersedes the
+assumption that Grenado is already available on the CCarlos save. No skill
+allocation or save data was changed. The acceptance therefore used the
+genuinely learned rank-12 Flame Strike at
+`records/skills/playerclass02/flamestrike1.dbr`; import and `gd-cli build`
+both succeeded with that selected action. The build confidence was approximate,
+which permits product gating but does not validate Flame Strike damage. The
+reported mechanisms were the item duration buff and on-hit proc rate
+assumptions, headline proc-stat uptime assumptions, and evaluator-only life/
+DA/armor magnitudes. Charge-dependent weapon/skill-local mechanics and
+in-game damage calibration remain open.
+
+Two owned improve runs used the same copied sources, imported Flame Strike
+spec, exact owned pool, and `--only base` (all other gear layers, skills,
+attributes, and devotions frozen). The 3-second command used
+`--seconds 3 --top 1`; the CLI resolved 53 owned base records with zero
+dropped rows, but exited 1 with `completed portfolio has no improvement
+file`. Its `--save` artifact remains the unchanged imported build and is not
+a candidate; the requested front file was absent. This is retained as the
+short-run no-improvement result.
+
+The longer command was
+`target/release/gd-cli improve /tmp/m49-integrated-YgGOBIhy/flamestrike.json --seconds 30 --top 1 --only base --portfolio-candidate-evals 100 --item-pool /tmp/m49-integrated-YgGOBIhy/inventory.json --save /tmp/m49-integrated-YgGOBIhy/selected-30s.json --front /tmp/m49-integrated-YgGOBIhy/front-30s.json`.
+It exited 0 before the 30-second timeout, returned `no_improvement`, and
+reported zero selected recommendations and zero improvements. Its 100
+candidate-evaluation target was soft: 107 were performed (7 overrun) and 325
+full evaluator requests were recorded. The five actual chains were damage,
+damage-lean, balanced, survival-lean, and survival; each accepted zero
+candidates. The three CLI preference choices are not the chain count. The
+front SHA-256 was
+`c9fc3ed232cc69fe1a833cbfa088dcd73285ac1e50be1e63891a112546e64ba2`; it
+contains zero improvements, baseline hash `24f74730c08d2cb1`, and the inventory
+content hash plus both current source fingerprints. The selected JSON SHA-256
+was `121be7f305725346e980067e125096066e14b30e7fd37b383e27eb7d20c3931d`; it
+also records `no_improvement` and is not a changed candidate. No alternative
+was found in these bounded runs; this does not prove that none exists.
+
+The successful front retained 12 baseline physical-source rows. An exact
+canonical-JSON comparison against the 12 equipped rows in the fresh envelope
+passed: IDs, source slots, base, every represented layer, all item/component/
+augment seeds, reroll counters, and stack counts matched. The imported build
+projection also matched all 12 bases/layers/seeds/rerolls; the two identical
+ring bases remained distinct (`item_seed` 1868884265 and 330638325). The
+front's execution record uses imported rolls, sustained-boss encounter, and a
+30-second practical profile with 15% movement loss; it records data identity
+`2866015982123520430`, evaluator semantic identity
+`15147400212353045857`, and roll identity `11525352723644276046`.
+
+There is no CLI archive-replay command in this integrated surface, and the
+front has no changed candidate to replay or check for changed-source staleness.
+The baseline provenance/source-fingerprint comparison is established; exact
+candidate replay remains unproved by this no-alternative run. The independent
+A2 decoder structurally covers the player save's listed blocks, but does not
+independently decode the transfer inventory's physical IDs or roll seeds.
+Story-record loot eligibility and combat calibration are not claimed.
+
+Integrated focused tests passed (1 each):
+`cargo test -p gd-app --lib parsed_fixed_level_item_grant_keeps_rank_and_enters_search_as_a_grant`,
+`cargo test -p gd-cli --bin gd-cli owned_baseline_resolver_requires_unique_complete_physical_rows`,
+`cargo test -p gd-search --lib shared_output_admission_keeps_only_resolvable_builds_and_archive_rows`, and
+`cargo test -p gd-search --lib configured_item_grant_anchor_requires_equipped_pressable_witness`.
+These verify the integrated fixed-grant/search handoff, strict physical
+resolver, and shared main-action admission seams; the full workspace gate is
+deferred to the coordinated checkpoint.
+
+### Evidence correction — 3-second run status
+
+The preceding description of the 3-second run as a completed `no_improvement`
+result is superseded. Source inspection of the integrated path shows that
+`gd-app::product` returns `ProductRunStatus::Canceled` with `file: None` when
+its operation deadline expires (`crates/gd-app/src/product.rs`, portfolio
+deadline returns). In `crates/gd-cli/src/main.rs`, the tradeoff path writes
+the `--save` output before it unwraps the missing front with the error
+`completed portfolio has no improvement file`; it derives saved status from
+the empty selection and therefore labels the unchanged baseline
+`no_improvement`. This run did not complete its 3-second portfolio search,
+and that saved baseline is not evidence of a completed search. The 30-second
+run is the completed owned-search result above; its explicit front status is
+`no_improvement`, with five chain records and zero accepted candidates.
