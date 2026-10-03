@@ -1,0 +1,318 @@
+# M50 test-pruning batch 1
+
+Status: source edits complete; no compile, test, CLI, or search gate run yet.
+This is a test-only `EVIDENCE` change. It does not change production semantics,
+game data, evaluator identity, or persisted identity. The isolated worktree is
+based on integrated M49 B1 `689ef8b`.
+
+## Preflight and scope
+
+Current test behavior in this batch was implementation parity, presentation or
+operator-policy pins, or a synthetic backend exercise. Those checks do not
+establish game behavior. The independent oracles retained elsewhere include
+mathematical/exhaustive kernels, source-integrity validation, and live-data
+workflow tests. Test source location is not used as the classification rule.
+
+Affected modules: `gd-search::alns`, `gd-session`, `gd-evaluator::delta`, and
+`gd-constraints::CompiledLayer1::assignment`. No production lines were changed.
+No cross-cutting semantic invariant is changed; later real public-workflow
+checks target `INV-INT-05` (owned improve intake/replay) and
+`INV-EVAL-04/05` (unsupported headline confidence and registration).
+
+## Exact batch manifest
+
+Removed 10 ALNS implementation/presentation/operator tests from
+`crates/gd-search/src/alns.rs`:
+
+`direction_bias_shifts_operator_selection_weights`,
+`operator_signatures_cover_the_full_pools`,
+`typed_frontier_signals_bias_nonlegacy_metrics`,
+`operator_availability_excludes_frozen_domains_from_roulette`,
+`study_selectors_use_the_same_enabled_operator_set`,
+`uniform_joint_selection_is_seed_deterministic_and_typed_on_empty`,
+`adaptive_joint_weights_follow_segments_and_keep_a_floor`,
+`ucb_cold_starts_in_action_id_order_and_uses_bounded_rewards`,
+`joint_action_history_survives_temporary_inapplicability`, and
+`all_joint_selectors_use_only_the_same_applicable_set`.
+
+The lost proof is internal selection weights, operator roster/availability,
+seeded selector parity, and controller policy. Root's accepted reason is that
+these mirror the current ALNS implementation and do not prove candidate
+quality or coverage. Production strategies, independent solver oracles, and
+real workflow checks are retained. Removed test-only `joint_actions()` and
+`joint_controller(seed)` helpers after their references disappeared.
+
+Removed 5 session parity/delegation tests from `crates/gd-session/src/lib.rs`:
+
+`complete_static_identity_and_build_delta_mutation_parity`,
+`every_typed_mutation_matches_a_fresh_standalone_evaluator`,
+`rotation_target_and_execution_configuration_have_standalone_parity`,
+`complete_rotation_config_preserves_direct_rotation_identity`, and
+`improve_delegation_matches_search_engine_on_deterministic_fixture`.
+
+The lost proof is session-vs-direct evaluator/search equivalence on fixtures.
+It is replaced in the pivot by real imported-save public session/action/CLI
+checks that compare canonical role, effective skill levels, and output
+provenance against source facts. No claim about numerical combat follows from
+round-trip or exit status.
+
+Removed 5 evaluator-delta self-parity/invalidation tests from
+`crates/gd-evaluator/src/delta.rs`:
+
+`boots_change_recomputes_only_the_gear_slice`,
+`incremental_base_matches_a_full_fold`,
+`gear_with_skill_bonus_marks_the_skill_slice_dirty`,
+`metamorphic_incremental_equals_full_on_1000_random_mutations_live_data`, and
+`incremental_fold_matches_fresh_fold_on_min_only_mutations`.
+
+The lost proof is which internal slices are marked dirty and parity between
+two paths sharing evaluator semantics. The 1,000-mutation case used live data
+but had no independent game-mechanics oracle. Retain independent math,
+integrity, exhaustive, and real-data checks; require a game sheet, tooltip, or
+controlled capture before accepting combat output.
+
+Removed 3 fake-backend tests from `crates/gd-constraints/src/lib.rs`:
+
+`invalid_request_never_calls_backend_and_no_fallback`,
+`solved_assignment_translates_only_to_gear_choices`, and
+`typed_backend_statuses_are_preserved`.
+
+They pinned no-call, fake solution, and synthetic status propagation through
+the outer solve path. Those backend/event/status propagation proofs are now
+uncovered by this batch; the synthetic `Layer1Request` is not native game
+input and the rewrite below does not replace outer propagation coverage.
+
+Rewrote `malformed_backend_assignments_fail_closed_with_typed_diagnostics`
+as `malformed_assignment_vectors_return_typed_errors`. It directly calls the
+existing `CompiledLayer1::assignment` validator with malformed typed outcomes
+for length, non-binary value, multiple gear choices, and missing choice, and
+asserts only the four stable error codes. This is one retained
+integrity-kernel test without a fake backend; it pins neither diagnostic text
+nor solve status or telemetry. No production helper was added.
+
+**Net:** 23 test functions removed, one rewritten as a direct validator
+integrity test, and two now-unused ALNS test helpers removed. Independent
+algorithm/math/integrity kernels, actual public-boundary and real-data tests,
+and production code remain outside this batch.
+
+## Real-data input evidence and acceptance boundary
+
+The preflight found nine current CrossOver Steam Cloud `player.gdc` files
+under `userdata/182501360/219990/remote/save/main/`. Their hashes matched the
+M48 copied-save index/A2 decoder artifacts at observation time. That proves
+those copies matched the indexed source bytes then; it does not establish
+current gameplay freshness. `database.arz` was present. The checked-in
+`fixtures/import/owner_60420b38.gdc` and Sorcerer save fixtures are frozen
+regressions, not current-source evidence. The checked-in
+`fixtures/swap/owner-stash.json` labels its source as a synthetic fixture.
+An existing transfer file's observed metadata does not make its contents a
+current ownership oracle.
+
+For a future live gate, first copy source saves read-only to a task-scoped
+temporary directory, record SHA-256 for both original and copy, then invoke
+the existing CLI import/build/session/improve commands using only the copy.
+Require `database.arz`; fail closed if absent. Verify the copied input hash
+again after the commands. Confirm CLI syntax from current `gd-cli --help`
+before execution; this batch deliberately did not execute it or claim E2E
+evidence.
+
+Acceptance checks and independent proof needed:
+
+- Import: level, skill records/ranks/enabled flags, UID and layers against the
+  independent decoder or visible game data. A2 currently provides independent
+  header/tag/level, Block8 skill record/rank/enabled, and Block3 equipped base
+  path facts. UID, layer details, and seed accuracy still require independent
+  owner/game evidence; do not claim the decoder covers them.
+- Ownership: exact duplicate-instance and source provenance conservation,
+  stale source rejection, hypothetical-vs-owned lock scope, then improve and
+  replay on copied player plus transfer data. Require a row-by-row independent
+  copied-source census before ownership success claims.
+- Legality/confidence: use current installed data to check Ascended legal
+  pool/tier metadata and ensure unsupported headline mechanics remain visible
+  in product confidence. These facts do not prove damage accuracy.
+- Public interaction: selected role and effective skill level survive CLI and
+  session action flows. Require independent source facts at boundaries.
+- Combat: compare diverse damage/survival claims to independent sheet,
+  tooltip, or controlled in-game witnesses. Pet count/level/uptime,
+  charged-replacer cadence, proc streams, and other unsupported mechanics
+  remain unknown until their own game/source evidence exists.
+- GUI persistence: wait for a real isolated settings directory and restart
+  check; the fake `MemoryStorage` test is outside this approved batch.
+
+## Files and checks
+
+Implementation files in scope: the four Rust files above. Control/evidence
+files: this task brief and this manifest. Current `git diff --check` is the
+only allowed check so far. Focused Rust tests, full release nextest, fmt,
+clippy, doc tests, CLI import, and search/model gates remain pending root's
+serialized compute window. Do not treat the pre-trim M49 gate as final proof.
+
+Stop if any production hunk appears, source hashes change during a live gate,
+required game data is missing, independent source identity is ambiguous, an
+owned row becomes stale/unresolved, or a new semantic mismatch appears. No
+production abstraction/behavior changes, mock-backend replacement suite,
+game/save writes, network access, publication, or fabricated game evidence are
+part of this batch.
+
+## Batch 2 — owner-approved source edits
+
+Status: source edits complete; no format, compile, test, CLI, or search gate for
+this batch has run yet. Root approved 23 further deletions, no production
+changes, and one small black-box invalid-argument test. The handoff must report
+the fake-solver rejection/status proof below as uncovered; ordinary Highs
+legal-path tests do not replace it.
+
+Removed 12 parser/default/help tests from `crates/gd-cli/src/main.rs`:
+
+`cli_help_smoke`,
+`init_build_flag_parses_to_a_path`,
+`init_build_rejects_unparsable_specs`,
+`init_build_accepts_a_saved_spec_shape`,
+`optimize_flag_defaults_and_parses`,
+`parse_classes_accepts_two_ids_or_names`,
+`parse_classes_requires_exactly_two_entries`,
+`parse_classes_rejects_invalid_class_without_fallback`,
+`parse_mastery_validates_shape_and_range`,
+`parse_attributes_validates_shape_and_budget`,
+`optional_target_number_is_strict_but_defaults_to_zero`, and
+`archive_flags_parse_and_validate`.
+
+Lost proof: internal helper parsing/default/error cases and help rendering.
+No one-for-one subprocess copies replace these. The retained public command
+flows cover accepted invocation behavior where they exercise it; a single new
+generic binary integration checks that an invalid search option exits
+nonzero and creates no requested front artifact. It pins no text, exit code,
+or game semantics.
+
+Removed 5 CLI/session parity tests from `crates/gd-cli/src/main.rs`:
+
+`session_workflow_seam_preserves_static_and_rotation_results`,
+`session_workflow_seam_preserves_imported_roll_identity`,
+`optimize_session_baseline_matches_standalone_nominal_and_imported`,
+`why_stat_session_runtime_matches_standalone_provenance`, and
+`nominal_improve_uses_session_named_delta_and_preserves_policy_context`.
+
+Lost proof: standalone-vs-session output, identity, provenance, and delta
+parity on tiny synthetic models. Public session/action integration now owns
+the boundary obligation; numerical combat still requires an independent
+game witness. Keep owned tests `imported_improve_requires_exact_owned_source`
+and `owned_improve_materializes_candidate_rolls_for_save_and_replay` until a
+copied current-save public workflow proves the same source and replay claims.
+
+Removed 6 fake-solver `ConstraintKernel` tests from
+`crates/gd-search/src/constraint_kernel.rs`:
+
+`fake_backend_assignment_reaches_authoritative_gates`,
+`authoritative_gates_reject_backend_assignment_that_breaks_loadout_legality`,
+`restricted_repair_statuses_are_typed_and_never_fallback`,
+`absent_offhand_addon_pin_is_rejected_before_backend`,
+`fake_backend_empty_offhand_translates_to_complete_build`, and
+`backend_statuses_are_typed_and_never_fallback`.
+
+Removed the test-only `BackendMode`/`FakeBackend` callback fixture and its
+`Rc<Cell<_>>` call counters/imports. Lost proof is precisely the outer
+translation/authoritative-gate rejection of a fabricated invalid solver
+assignment, typed status propagation, malformed-solver no-fallback, and the
+fake call-count proofs for pre-solve rejection/empty-offhand translation.
+`highs_service_accepts_two_hand_with_no_offhand_candidates` and
+`highs_service_honors_frozen_absent_offhand` exercise valid paths only and do
+not replace any rejected/failed solver-output proof. Keep this gap named; no
+nonmock current public workflow can force an external solver to return an
+invalid assignment.
+
+Three nearby kernel tests remain with source-only adjustments.
+`selected_set_tier_must_match_selected_gear_count`
+now directly calls the existing `CompiledLayer1::assignment` validator with
+a complete typed gear vector but no selected set tier and checks only
+`MALFORMED_ASSIGNMENT_SET_TIER`. This is an integrity input, not a fake
+backend. `invalid_limits_are_rejected_and_emit_an_event` now constructs the
+real `HighsBackend` and supplies invalid limits; it retains the rejection
+event assertion without a spy implementation. In
+In `restricted_repair_rejects_state_on_absent_offhand_before_backend`, the
+invalid-baseline check now uses real `HighsBackend`; its old explicit fake
+call-counter assertion is dropped while the typed `InvalidBaseline` result
+remains.
+
+Added `crates/gd-cli/tests/invalid_args.rs::invalid_public_search_argument_exits_without_writing_front`.
+It invokes the actual built CLI with a valid search command shape plus an
+unknown option and a unique temp output path. It asserts only nonzero exit and
+no output artifact, without game data, mocks, message pins, or successful
+combat claims.
+
+**Batch 2 approved core net:** 23 test functions removed across `gd-cli` and
+`constraint_kernel`; three retained constraint tests now use existing
+validation/solver boundaries without test doubles; one integration test added.
+Two further session cache/parity tests and two imported-improve unit tests were
+removed on root review below. Across all approved cuts, 50 test functions have
+been removed and two integrity tests were rewritten as direct validator cases
+(the rewrites do not change test count).
+
+Batch 2 files: `crates/gd-cli/src/main.rs`,
+`crates/gd-search/src/constraint_kernel.rs`,
+`crates/gd-constraints/src/lib.rs`, and new
+`crates/gd-cli/tests/invalid_args.rs`, plus this existing task and manifest.
+`MemoryStorage` in `crates/gd-gui/src/settings.rs` remains deferred pending
+the real isolated-settings GUI restart check (F); it was not converted into
+another fake persistence suite.
+
+## Focused gate disposition and final approved removals
+
+The first session run on base `689ef8b` ran 14 tests: 11 passed and 3 failed.
+Two failures were tests that only pinned work counters/cache invalidation on
+synthetic `archive_front_instance` models, with no independent value oracle:
+`gear_plus_skill_changes_invalidate_the_skill_fold` and
+`repeated_session_evaluation_reuses_existing_work_and_typed_changes_recompute`.
+Both were removed with root approval. The third failure,
+`restrictive_policy_is_projected_into_improve_without_operation_override`, had
+a level-0 main action. Its only fixture change was investing one point in the
+existing main action (mastery `[3,0]` already unlocks it); the frozen-attribute
+policy and all original assertions remain. After those changes the full
+remaining `gd-session` suite ran 12 tests: 12 passed.
+
+Root approved removing the two CLI tests that asserted an imported-improve
+negative case using the same invalid synthetic fixture and a display string:
+`imported_improve_uses_candidate_aware_session_boundary` and
+`imported_improve_requires_exact_owned_source`. The latter was tried with a
+rank-1 main action. `tiny_loaded_model(false)` reuses the main skill record
+as tree 1 mastery and skill and tree 2 mastery; `frozen_to_baseline` then
+creates conflicting `Exact(1)` and `Exact(0)` pins for the same path, so the
+actual chain was `invalid top-level policy: skill
+records/skills/test/main.dbr: pin Exact(0) conflicts with another pin`.
+No valid typed imported-owned rejection was observed from these cases. The
+negative exact-owned public boundary remains uncovered until the later
+real-data copied-save CLI gate (FlameStrike C2); the passing synthetic
+`owned_improve_materializes_candidate_rolls_for_save_and_replay` proves its
+positive materialization/replay fixture only and is not a replacement.
+
+Actual post-edit focused results (zero-match attempts are excluded and are not
+passes):
+
+- `gd-constraints`: 7/7 passed, including direct malformed assignment and
+  set-tier validation plus real Highs offhand/invalid-limit cases.
+- `gd-search`: 7/7 passed, including retained ALNS applicability/repair and
+  real Highs service/restricted-repair paths.
+- `gd-session`: 12/12 passed after the two cache-test removals and learned
+  main-action fixture correction.
+- CLI binary invalid-argument integration: 1/1 passed. The owned
+  candidate materialize/save/replay unit case: 1/1 passed.
+- `cargo check --release -p gd-evaluator --all-targets`: passed; this is the
+  compile proof after removing its entire implementation-parity `cfg(test)`
+  module, not a behavioral evaluator gate.
+- `cargo clippy --release -p gd-constraints -p gd-search -p gd-session -p
+  gd-cli -p gd-evaluator --all-targets`: exit 0 with warnings. The output
+  includes dead-code warnings for `Archive::compact_from_entries` and
+  `SharedArchive::{submit, submit_with_admission_timing, submit_with_writer}`;
+  no production code was changed in response.
+- `cargo fmt --all -- --check` and `git diff --check`: pass after final source
+  edits.
+
+The post-edit source inventory is 1,307 `#[test]` annotations in 99 Rust
+files, including the one new binary integration test. This is a static count,
+not executed-test or coverage data.
+
+One initial `gd-constraints` filter written with `or` and one CLI attempt using
+`--lib` matched zero tests; corrected filters/target selection above produced
+the reported counts. The imported-owned case had two failed diagnostic runs
+before root approved removing the invalid fixture/string-pinning tests; neither
+is counted as a passing gate. No complete workspace nextest or final project
+gate ran. Do not treat the earlier pre-trim M49 gate as final proof.
