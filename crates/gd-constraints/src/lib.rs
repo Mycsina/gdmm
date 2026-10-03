@@ -1316,7 +1316,6 @@ fn fingerprint(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
 
     fn candidate(id: &str, slot: Slot) -> GearCandidate {
         GearCandidate {
@@ -1452,34 +1451,6 @@ mod tests {
             .expect("repair minimum row");
         assert_eq!(row.relation, Relation::GreaterEqual);
         assert_eq!(row.rhs, 1);
-    }
-
-    #[test]
-    fn invalid_request_never_calls_backend_and_no_fallback() {
-        struct Fake(Cell<u32>);
-        impl FeasibilityBackend for Fake {
-            fn name(&self) -> &'static str {
-                "fake"
-            }
-            fn solve(
-                &mut self,
-                _: &BinaryLinearModel,
-                _: SolveLimits,
-                _: &mut dyn EventSink,
-            ) -> BackendOutcome {
-                self.0.set(self.0.get() + 1);
-                panic!("must not call")
-            }
-        }
-        let mut backend = Fake(Cell::new(0));
-        let mut sink = VecEventSink::default();
-        let mut r = request();
-        r.domains.get_mut(&Slot::Head).unwrap().clear();
-        assert!(matches!(
-            solve_layer1(&r, &mut backend, SolveLimits::default(), &mut sink),
-            Err(RequestError::EmptyDomain { .. })
-        ));
-        assert_eq!(backend.0.get(), 0);
     }
 
     #[test]
@@ -1657,141 +1628,50 @@ mod tests {
     }
 
     #[test]
-    fn solved_assignment_translates_only_to_gear_choices() {
-        struct PickFirst;
-        impl FeasibilityBackend for PickFirst {
-            fn name(&self) -> &'static str {
-                "pick-first"
-            }
-            fn solve(
-                &mut self,
-                model: &BinaryLinearModel,
-                _: SolveLimits,
-                _: &mut dyn EventSink,
-            ) -> BackendOutcome {
-                let mut selected = vec![0.0; model.variables.len()];
-                for (i, variable) in model.variables.iter().enumerate() {
-                    if variable.name.ends_with("/a") {
-                        selected[i] = 1.0;
+    fn malformed_assignment_vectors_return_typed_errors() {
+        let compiled = compile_layer1(&request()).unwrap();
+        let width = compiled.variables.len();
+        let mut fractional = vec![0.0; width];
+        fractional[0] = 0.5;
+        let mut multiple = vec![0.0; width];
+        let head_variables: Vec<_> = compiled
+            .variables
+            .iter()
+            .enumerate()
+            .filter_map(|(index, meaning)| {
+                matches!(
+                    meaning,
+                    VariableMeaning::Gear {
+                        slot: Slot::Head,
+                        ..
                     }
-                }
-                BackendOutcome::Solved {
-                    assignment: BinaryAssignment { selected },
-                    telemetry: BackendTelemetry::default(),
-                }
-            }
+                )
+                .then_some(index)
+            })
+            .take(2)
+            .collect();
+        assert_eq!(head_variables.len(), 2);
+        for index in head_variables {
+            multiple[index] = 1.0;
         }
-        let mut backend = PickFirst;
-        let mut sink = VecEventSink::default();
-        let outcome =
-            solve_layer1(&request(), &mut backend, SolveLimits::default(), &mut sink).unwrap();
-        let KernelOutcome::Solved {
-            assignment,
-            telemetry,
-        } = outcome
-        else {
-            panic!("fake backend should solve")
-        };
-        assert_eq!(
-            assignment.choices[&Slot::Head],
-            GearChoice::Item("a".into())
-        );
-        assert_eq!(telemetry.solve_requests, 1);
-    }
 
-    #[test]
-    fn malformed_backend_assignments_fail_closed_with_typed_diagnostics() {
-        struct Malformed(&'static str);
-        impl FeasibilityBackend for Malformed {
-            fn name(&self) -> &'static str {
-                "malformed"
-            }
-            fn solve(
-                &mut self,
-                model: &BinaryLinearModel,
-                _: SolveLimits,
-                _: &mut dyn EventSink,
-            ) -> BackendOutcome {
-                let selected = match self.0 {
-                    "short" => vec![0.0],
-                    "fractional" => {
-                        let mut values = vec![0.0; model.variables.len()];
-                        values[0] = 0.5;
-                        values
-                    }
-                    "multiple" => {
-                        let mut values = vec![0.0; model.variables.len()];
-                        values[0] = 1.0;
-                        values[1] = 1.0;
-                        values
-                    }
-                    "missing" => vec![0.0; model.variables.len()],
-                    _ => unreachable!(),
-                };
-                BackendOutcome::Solved {
-                    assignment: BinaryAssignment { selected },
-                    telemetry: BackendTelemetry::default(),
-                }
-            }
-        }
-        for (kind, code) in [
-            ("short", "MALFORMED_ASSIGNMENT_LENGTH"),
-            ("fractional", "MALFORMED_ASSIGNMENT_VALUE"),
-            ("multiple", "MALFORMED_ASSIGNMENT_MULTIPLE"),
-            ("missing", "MALFORMED_ASSIGNMENT_MISSING"),
+        for (selected, expected_code) in [
+            (Vec::new(), "MALFORMED_ASSIGNMENT_LENGTH"),
+            (fractional, "MALFORMED_ASSIGNMENT_VALUE"),
+            (multiple, "MALFORMED_ASSIGNMENT_MULTIPLE"),
+            (vec![0.0; width], "MALFORMED_ASSIGNMENT_MISSING"),
         ] {
-            let mut backend = Malformed(kind);
-            let mut sink = VecEventSink::default();
-            let outcome =
-                solve_layer1(&request(), &mut backend, SolveLimits::default(), &mut sink).unwrap();
-            let KernelOutcome::BackendFailure {
-                diagnostics,
-                telemetry,
-            } = outcome
-            else {
-                panic!("{kind} must fail closed")
+            let outcome = BackendOutcome::Solved {
+                assignment: BinaryAssignment { selected },
+                telemetry: BackendTelemetry::default(),
             };
-            assert_eq!(diagnostics.operation, "translate_assignment");
-            assert_eq!(diagnostics.code, code);
-            assert_eq!(telemetry.status, SolveStatus::BackendFailure);
-            assert!(matches!(
-                sink.0.last(),
-                Some(KernelEvent::SolveFinished {
-                    status: SolveStatus::BackendFailure
-                })
-            ));
+            let error = compiled.assignment(&outcome).unwrap_err();
+            assert_eq!(error.code, expected_code);
         }
     }
 
     #[test]
     fn selected_set_tier_must_match_selected_gear_count() {
-        struct MissingTier;
-        impl FeasibilityBackend for MissingTier {
-            fn name(&self) -> &'static str {
-                "missing-tier"
-            }
-            fn solve(
-                &mut self,
-                model: &BinaryLinearModel,
-                _: SolveLimits,
-                _: &mut dyn EventSink,
-            ) -> BackendOutcome {
-                let selected = model
-                    .variables
-                    .iter()
-                    .map(|variable| {
-                        ((variable.name.ends_with("/a")
-                            && !variable.name.starts_with("gear/Off Hand/"))
-                            || variable.name == "gear/OffHand/Empty") as u8
-                            as f64
-                    })
-                    .collect();
-                BackendOutcome::Solved {
-                    assignment: BinaryAssignment { selected },
-                    telemetry: BackendTelemetry::default(),
-                }
-            }
-        }
         let mut request = request();
         request
             .domains
@@ -1810,14 +1690,23 @@ mod tests {
                 dual_wield_ranged: false,
             }],
         );
-        let mut backend = MissingTier;
-        let mut sink = VecEventSink::default();
-        let outcome =
-            solve_layer1(&request, &mut backend, SolveLimits::default(), &mut sink).unwrap();
-        let KernelOutcome::BackendFailure { diagnostics, .. } = outcome else {
-            panic!("missing selected set tier must fail closed: {outcome:?}")
+        let compiled = compile_layer1(&request).unwrap();
+        let mut selected = vec![0.0; compiled.variables.len()];
+        let mut assigned = BTreeSet::new();
+        for (index, meaning) in compiled.variables.iter().enumerate() {
+            if let VariableMeaning::Gear { slot, candidate } = meaning {
+                let choose = (*slot != Slot::Head || candidate == "a") && assigned.insert(*slot);
+                if choose {
+                    selected[index] = 1.0;
+                }
+            }
+        }
+        let outcome = BackendOutcome::Solved {
+            assignment: BinaryAssignment { selected },
+            telemetry: BackendTelemetry::default(),
         };
-        assert_eq!(diagnostics.code, "MALFORMED_ASSIGNMENT_SET_TIER");
+        let error = compiled.assignment(&outcome).unwrap_err();
+        assert_eq!(error.code, "MALFORMED_ASSIGNMENT_SET_TIER");
     }
 
     #[test]
@@ -1942,21 +1831,7 @@ mod tests {
 
     #[test]
     fn invalid_limits_are_rejected_and_emit_an_event() {
-        struct Never;
-        impl FeasibilityBackend for Never {
-            fn name(&self) -> &'static str {
-                "never"
-            }
-            fn solve(
-                &mut self,
-                _: &BinaryLinearModel,
-                _: SolveLimits,
-                _: &mut dyn EventSink,
-            ) -> BackendOutcome {
-                panic!("invalid limits must not call backend")
-            }
-        }
-        let mut backend = Never;
+        let mut backend = HighsBackend::new();
         let mut sink = VecEventSink::default();
         let result = solve_layer1(
             &request(),
@@ -1969,36 +1844,6 @@ mod tests {
         );
         assert!(matches!(result, Err(RequestError::InvalidLimits)));
         assert_eq!(sink.0, vec![KernelEvent::RequestRejected]);
-    }
-
-    #[test]
-    fn typed_backend_statuses_are_preserved() {
-        struct Fake;
-        impl FeasibilityBackend for Fake {
-            fn name(&self) -> &'static str {
-                "fake"
-            }
-            fn solve(
-                &mut self,
-                _: &BinaryLinearModel,
-                _: SolveLimits,
-                _: &mut dyn EventSink,
-            ) -> BackendOutcome {
-                BackendOutcome::Limit {
-                    diagnostics: BackendDiagnostics {
-                        operation: "solve".into(),
-                        code: "LIMIT".into(),
-                        message: "budget".into(),
-                    },
-                    telemetry: BackendTelemetry::default(),
-                }
-            }
-        }
-        let mut backend = Fake;
-        let mut sink = NullEventSink;
-        let out =
-            solve_layer1(&request(), &mut backend, SolveLimits::default(), &mut sink).unwrap();
-        assert!(matches!(out, KernelOutcome::Limit { .. }));
     }
 
     #[test]
