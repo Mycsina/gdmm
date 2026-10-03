@@ -5376,62 +5376,6 @@ fn compose_subsystem_policy(
     Ok(preset)
 }
 
-fn resolve_owned_baseline_candidate(
-    build: &gd_model::build_spec::Build,
-    source_items: &[gd_model::inventory::OwnedItemInstance],
-    source_fingerprints: &std::collections::BTreeMap<String, String>,
-) -> Result<gd_model::build_spec::CandidateBuild> {
-    let mut selected_rows = std::collections::BTreeMap::new();
-    let mut used_instance_ids = std::collections::BTreeSet::new();
-    for (slot, base) in &build.gear.items {
-        let matches_layer = |actual: &str, expected: Option<&String>| {
-            expected.map_or(actual.is_empty(), |expected| expected == actual)
-        };
-        let row = source_items.iter().find(|row| {
-            row.base_record == *base
-                && !used_instance_ids.contains(&row.instance_id)
-                && build.rolls.get(slot.name()).is_none_or(|rolls| {
-                    rolls.item_seed == row.item_seed
-                        && rolls.component_seed == row.component_seed
-                        && rolls.augment_seed == row.augment_seed
-                        && rolls.seed_rerolls == row.seed_rerolls
-                        && rolls.affix_rerolls == row.affix_rerolls
-                })
-                && matches_layer(row.prefix_record.as_str(), build.gear.prefix.get(slot))
-                && matches_layer(row.suffix_record.as_str(), build.gear.suffix.get(slot))
-                && matches_layer(
-                    row.component_record.as_str(),
-                    build.gear.component.get(slot),
-                )
-                && matches_layer(row.augment_record.as_str(), build.gear.augment.get(slot))
-                && matches_layer(
-                    row.ascended_affix_record.as_str(),
-                    build.gear.ascended.get(slot),
-                )
-                && (*slot != gd_model::items::Slot::Relic
-                    || matches_layer(
-                        row.relic_completion_bonus_record.as_str(),
-                        build.gear.relic_bonus.as_ref(),
-                    ))
-        });
-        let Some(row) = row else {
-            bail!(
-                "--item-pool has no exact physical baseline row for {} ({})",
-                slot.name(),
-                base
-            );
-        };
-        used_instance_ids.insert(row.instance_id.clone());
-        selected_rows.insert(*slot, row.clone());
-    }
-    gd_model::build_spec::CandidateBuild::from_owned_complete(
-        build.clone(),
-        selected_rows,
-        source_fingerprints.clone(),
-    )
-    .map_err(|error| anyhow::anyhow!("invalid owned baseline candidate: {error}"))
-}
-
 fn change_cost_weights_from_spec(
     raw: &serde_json::Value,
     overrides: &[String],
@@ -5697,7 +5641,7 @@ fn run_improve_with_profile(
             if paths.is_empty() {
                 bail!("--item-pool resolves to zero owned base records; refusing empty pool");
             }
-            let initial_candidate = resolve_owned_baseline_candidate(
+            let initial_candidate = gd_app::product::resolve_owned_baseline_candidate(
                 &build,
                 &physical.items,
                 &physical.source_fingerprints,
@@ -14232,22 +14176,31 @@ mod tests {
     }
 
     #[test]
-    fn owned_baseline_resolver_matches_duplicate_copy_by_all_rolls() {
+    fn owned_baseline_resolver_requires_unique_complete_physical_rows() {
         let mut build = gd_model::build_spec::Build::default();
         build
             .gear
             .items
-            .insert(gd_model::items::Slot::Head, "head".into());
-        build.rolls.insert(
-            "Head".into(),
-            gd_model::build_spec::SlotRollSeeds {
-                item_seed: 2,
-                component_seed: 3,
-                augment_seed: 4,
-                seed_rerolls: 5,
-                affix_rerolls: 6,
-            },
-        );
+            .insert(gd_model::items::Slot::Ring1, "ring".into());
+        build
+            .gear
+            .items
+            .insert(gd_model::items::Slot::Ring2, "ring".into());
+        for (slot, item_seed) in [
+            (gd_model::items::Slot::Ring1, 1),
+            (gd_model::items::Slot::Ring2, 2),
+        ] {
+            build.rolls.insert(
+                slot.name().into(),
+                gd_model::build_spec::SlotRollSeeds {
+                    item_seed,
+                    component_seed: 3,
+                    augment_seed: 4,
+                    seed_rerolls: 5,
+                    affix_rerolls: 6,
+                },
+            );
+        }
         let row = |id: i64, item_seed: u32| gd_model::inventory::OwnedItemInstance {
             instance_id: format!("gdia:db:{id}"),
             source: gd_model::inventory::InventorySource::Gdia {
@@ -14255,7 +14208,7 @@ mod tests {
                 gdia_id: id,
             },
             position: None,
-            base_record: "head".into(),
+            base_record: "ring".into(),
             prefix_record: String::new(),
             suffix_record: String::new(),
             modifier_record: String::new(),
@@ -14272,25 +14225,42 @@ mod tests {
             affix_rerolls: 6,
             stack_count: 1,
         };
-        let selected = resolve_owned_baseline_candidate(
-            &build,
-            &[row(1, 1), row(2, 2)],
-            &std::collections::BTreeMap::from([(String::from("gdia"), String::from("db"))]),
-        )
-        .unwrap();
+        let rows = [row(1, 1), row(2, 2)];
+        let fingerprints =
+            std::collections::BTreeMap::from([(String::from("gdia"), String::from("db"))]);
+        let selected =
+            gd_app::product::resolve_owned_baseline_candidate(&build, &rows, &fingerprints)
+                .unwrap();
         assert_eq!(
-            selected.owned_items[&gd_model::items::Slot::Head].instance_id,
+            selected.owned_items[&gd_model::items::Slot::Ring1].instance_id,
+            "gdia:db:1"
+        );
+        assert_eq!(
+            selected.owned_items[&gd_model::items::Slot::Ring2].instance_id,
             "gdia:db:2"
         );
-        build.rolls.get_mut("Head").unwrap().affix_rerolls = 7;
-        assert!(
-            resolve_owned_baseline_candidate(
-                &build,
-                &[row(1, 1), row(2, 2)],
-                &std::collections::BTreeMap::from([(String::from("gdia"), String::from("db"))]),
-            )
-            .is_err()
+        assert_ne!(
+            selected.owned_items[&gd_model::items::Slot::Ring1].instance_id,
+            selected.owned_items[&gd_model::items::Slot::Ring2].instance_id
         );
+
+        let mut ambiguous = build.clone();
+        ambiguous.rolls.clear();
+        let error =
+            gd_app::product::resolve_owned_baseline_candidate(&ambiguous, &rows, &fingerprints)
+                .unwrap_err()
+                .to_string();
+        assert!(error.contains("multiple matching copies"), "{error}");
+
+        build
+            .rolls
+            .get_mut(gd_model::items::Slot::Ring1.name())
+            .unwrap()
+            .affix_rerolls = 7;
+        let error = gd_app::product::resolve_owned_baseline_candidate(&build, &rows, &fingerprints)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no exact baseline row"), "{error}");
     }
 
     #[test]

@@ -1510,7 +1510,10 @@ fn product_config(
     })
 }
 
-fn resolve_owned_baseline_candidate(
+/// Resolve every equipped slot to one exact, unused physical source row.
+/// Baselines without enough roll identity to distinguish duplicate copies
+/// fail closed instead of depending on source iteration order.
+pub fn resolve_owned_baseline_candidate(
     build: &Build,
     source_items: &[gd_model::inventory::OwnedItemInstance],
     source_fingerprints: &BTreeMap<String, String>,
@@ -1560,7 +1563,7 @@ fn resolve_owned_baseline_candidate(
         used.insert(row.instance_id.clone());
         selected.insert(*slot, row.clone());
     }
-    CandidateBuild::from_owned(build.clone(), selected, source_fingerprints.clone())
+    CandidateBuild::from_owned_complete(build.clone(), selected, source_fingerprints.clone())
         .map_err(anyhow::Error::msg)
 }
 
