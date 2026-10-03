@@ -3487,11 +3487,16 @@ impl Gui {
                                 } else {
                                     "no level requirement".into()
                                 };
-                                let level_response = ui.small(format!(
-                                    "For {} · {level} · {:?}",
-                                    pretty_slot(slot.name()),
-                                    item.classification
-                                ));
+                                let candidate_details = if layer == ItemLayer::Base {
+                                    format!(
+                                        "For {} · {level} · {:?}",
+                                        pretty_slot(slot.name()),
+                                        item.classification
+                                    )
+                                } else {
+                                    format!("For {} · {level}", pretty_slot(slot.name()))
+                                };
+                                let level_response = ui.small(candidate_details);
                                 if !available_at_level {
                                     level_response.on_hover_text(format!(
                                         "This item requires level {required_level}; the current build is level {}.",
