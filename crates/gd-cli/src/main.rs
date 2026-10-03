@@ -6297,6 +6297,11 @@ fn run_tradeoff_improve(
         policy_metadata: raw.get("policy").cloned(),
     };
     let result = app.improve_product(request)?;
+    if result.status == gd_app::ProductRunStatus::Canceled {
+        bail!(
+            "Search did not finish within the time limit or was canceled; no output files were changed"
+        );
+    }
     let front = result.front;
     let selected = select_tradeoff_choices(&front.ordered_candidates());
     let deltas = result
