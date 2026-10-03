@@ -742,6 +742,12 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         if !structural.is_empty() {
             return Err(SessionError::Structural(structural));
         }
+        if let Some(path) = build.main_skill.as_deref() {
+            self.runtime
+                .evaluator
+                .main_action_role(Some(build), build.classes, path, true)
+                .map_err(SessionError::Evaluator)?;
+        }
         if let Some(policy) = &self.policy {
             let report = policy.validate(
                 build,
@@ -1975,6 +1981,7 @@ mod tests {
                 targeting_mode_point: false,
                 has_debuff_fields: false,
                 has_defensive_fields: false,
+                damage_payload_levels: vec![],
                 is_charge_skill: false,
             },
             skills: Vec::new(),
@@ -2344,6 +2351,65 @@ mod tests {
                 "typed mutation",
             );
         }
+    }
+
+    #[test]
+    fn session_rejects_passive_main_action_but_allows_blank_builds() {
+        let mut first = tree(1);
+        let mut passive = first.mastery.clone();
+        passive.path = "records/skills/playerclass01/passive.dbr".into();
+        passive.name = "Passive".into();
+        passive.type_name = "Skill_Passive".into();
+        first.skills.push(passive);
+        let trees = vec![first, tree(2)];
+        let items = ItemDb::default();
+        let devotions = DevotionDb {
+            constellations: Default::default(),
+            names: Default::default(),
+            star_stats: Default::default(),
+            affinity: Default::default(),
+            procs: Default::default(),
+        };
+        let vocab = StatVocab::default();
+        let blank = Build {
+            classes: [1, 2],
+            level: 1,
+            ..Build::default()
+        };
+        let mut runtime = EvaluationRuntime::from_model(
+            &trees,
+            &items,
+            &devotions,
+            &vocab,
+            0,
+            RollMode::Nominal,
+            &blank,
+        )
+        .unwrap();
+        let mut session =
+            EvaluationSession::new(&mut runtime, blank.clone(), SessionContext::default(), None)
+                .unwrap();
+        session
+            .evaluate()
+            .expect("a blank build remains inspectable");
+        assert!(matches!(
+            session.set_main_skill(Some("records/skills/playerclass01/passive.dbr".into())),
+            Err(SessionError::Evaluator(_))
+        ));
+        assert_eq!(session.current().main_skill, None);
+        drop(session);
+
+        let mut invalid_baseline = blank;
+        invalid_baseline.main_skill = Some("records/skills/playerclass01/passive.dbr".into());
+        assert!(matches!(
+            EvaluationSession::new(
+                &mut runtime,
+                invalid_baseline,
+                SessionContext::default(),
+                None
+            ),
+            Err(SessionError::Evaluator(_))
+        ));
     }
 
     #[test]
@@ -3478,13 +3544,13 @@ mod tests {
         let result = session.evaluate().unwrap();
         assert_eq!(result.dps_total(), 0.0);
 
-        let changed = session
-            .set_main_skill(Some("missing-skill".to_string()))
-            .unwrap();
-        assert!(changed.main_skill);
-        assert!(changed.rotation);
-        assert!(session.revisions().main_skill > before.main_skill);
-        assert!(session.revisions().rotation > before.rotation);
+        let before_invalid_main = session.revisions();
+        assert!(matches!(
+            session.set_main_skill(Some("missing-skill".to_string())),
+            Err(SessionError::Evaluator(_))
+        ));
+        assert_eq!(session.current().main_skill, None);
+        assert_eq!(session.revisions(), before_invalid_main);
 
         let candidate = session.current().clone();
         session.compare_named("same", candidate).unwrap();

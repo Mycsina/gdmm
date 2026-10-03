@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 /// Interns stat field names into dense indices so builds can use compact
 /// `u16`-indexed vectors instead of string lookups.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct StatVocab {
     names: Vec<String>,
     index: HashMap<String, u16>,

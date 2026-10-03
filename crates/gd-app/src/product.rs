@@ -598,6 +598,9 @@ impl Application {
             .main_skill
             .clone()
             .ok_or_else(|| anyhow::anyhow!("product improve requires build.main_skill"))?;
+        self.model
+            .validate_main_action(&request.build, &main_skill)
+            .context("validating product main action")?;
         let practical = request
             .context
             .rotation
@@ -1908,6 +1911,10 @@ mod tests {
         build.level = 100;
         build.classes = [1, 2];
         build.main_skill = Some("records/skills/test/main.dbr".into());
+        build
+            .skills
+            .points
+            .insert("records/skills/test/main.dbr".into(), 1);
         build
             .gear
             .items

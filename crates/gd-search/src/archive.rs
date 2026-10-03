@@ -3874,6 +3874,7 @@ mod tests {
             grants: gd_model::procs::GrantDb::default(),
             not_player_usable: std::collections::HashSet::new(),
             known_non_gear_by_path: std::collections::HashMap::new(),
+            native_default_attack: None,
         };
         // The ascended affix's table tier: a fake ascending table whose leaf
         // list reaches the affix, registered in both the leaf table and the
@@ -3967,6 +3968,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let mastery = gd_model::skills::Skill {

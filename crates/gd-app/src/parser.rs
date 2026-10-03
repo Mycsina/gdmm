@@ -565,22 +565,34 @@ pub fn parse_build_spec(
                     .to_ascii_lowercase()
                     .contains(&s.to_ascii_lowercase())
         }) {
-            Some(sk) => Some(sk.path.clone()),
+            Some(sk) => {
+                crate::validate_main_action(trees, items, vocab, devotions, &build, &sk.path)?;
+                Some(sk.path.clone())
+            }
             None => {
-                // Non-tree record path (default attack, granted item skills):
-                // synthesize a Skill from the store record so the build can
-                // evaluate it like any other main skill.
-                let rec = store
-                    .records
-                    .get(s)
+                let matches = |skill: &gd_model::skills::Skill| {
+                    skill.path == s
+                        || skill.path.ends_with(&format!("/{s}.dbr"))
+                        || skill
+                            .name
+                            .to_ascii_lowercase()
+                            .contains(&s.to_ascii_lowercase())
+                };
+                // The canonical default stream is loaded as a native action,
+                // separately from mastery membership and item grants.
+                let native_default = items
+                    .native_default_attack
+                    .as_ref()
+                    .filter(|skill| matches(skill));
+                let skill = native_default
+                    .or_else(|| {
+                        // Non-tree grants stay in their registry; never insert
+                        // one into mastery membership as a parser convenience.
+                        items.grants.skills.values().find(|skill| matches(skill))
+                    })
                     .ok_or_else(|| anyhow::anyhow!("no skill matches {s:?}"))?;
-                let skill = gd_model::skills::parse_skill(rec, store, vocab);
                 let path = skill.path.clone();
-                let tree = trees
-                    .iter_mut()
-                    .find(|t| t.id == c1)
-                    .expect("selected class tree exists");
-                tree.skills.push(skill);
+                crate::validate_main_action(trees, items, vocab, devotions, &build, &path)?;
                 Some(path)
             }
         },
@@ -754,5 +766,106 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn parsed_fixed_level_item_grant_keeps_rank_and_enters_search_as_a_grant() {
+        use gd_data::record::{Field, FieldValue, Record};
+
+        let grant_path = "records/skills/items/active_grant.dbr";
+        let item_path = "records/items/questrelic/grant_ring.dbr";
+        let field = |name: &str, values: Vec<FieldValue>| Field {
+            name: name.to_string(),
+            values,
+        };
+        let floats = |name: &str, values: &[f32]| {
+            field(
+                name,
+                values.iter().copied().map(FieldValue::Float).collect(),
+            )
+        };
+        let string =
+            |name: &str, value: &str| field(name, vec![FieldValue::Str(value.to_string())]);
+        let records = [
+            Record {
+                path: item_path.to_string(),
+                type_name: "ArmorJewelry_Ring".to_string(),
+                fields: vec![
+                    floats("itemLevel", &[1.0]),
+                    string("itemClassification", "Magical"),
+                    string("itemSkillName", grant_path),
+                    string("itemSkillLevelEq", "2"),
+                ],
+            },
+            Record {
+                path: grant_path.to_string(),
+                type_name: "Skill_AttackWeapon".to_string(),
+                fields: vec![
+                    floats("skillMaxLevel", &[2.0]),
+                    floats("skillUltimateLevel", &[2.0]),
+                    floats("offensivePhysicalMin", &[10.0, 40.0]),
+                    floats("offensivePhysicalMax", &[20.0, 80.0]),
+                ],
+            },
+        ];
+        let store = gd_model::store::Store {
+            records: records
+                .into_iter()
+                .map(|record| (record.path.clone(), record))
+                .collect(),
+            tags: Default::default(),
+            anim_durations: Default::default(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let mut vocab = gd_model::vocab::StatVocab::new();
+        let mut trees = Vec::new();
+        let items = gd_model::items::build_item_db(&store, &mut vocab);
+        let devotions = gd_model::devotions::build_devotion_db(&store, &mut vocab);
+        let spec = serde_json::json!({
+            "classes": [1, 2],
+            "mastery": [0, 0],
+            "gear": { "Ring 1": "grant_ring" },
+            "main_skill": grant_path,
+        });
+
+        let (build, selected, _, _) =
+            parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions).unwrap();
+        assert_eq!(selected.as_deref(), Some(grant_path));
+        assert_eq!(build.skills.points.get(grant_path), None);
+        assert!(
+            trees
+                .iter()
+                .all(|tree| { tree.skills.iter().all(|skill| skill.path != grant_path) })
+        );
+
+        let model = crate::LoadedModel {
+            store,
+            vocab,
+            trees,
+            items,
+            devotions,
+        };
+        let evaluator = model.evaluator();
+        let skill = evaluator.find_action_skill(grant_path).unwrap();
+        assert_eq!(evaluator.effective_skill_level(&build, grant_path), Some(2));
+        let rank_two = evaluator.skill_at(skill, 2);
+        let stat = |name: &str| {
+            rank_two
+                .iter()
+                .find(|(id, _)| model.vocab.name(*id) == name)
+                .map(|(_, value)| *value)
+        };
+        assert_eq!(stat("offensivePhysicalMin"), Some(40.0));
+        assert_eq!(stat("offensivePhysicalMax"), Some(80.0));
+
+        let cfg = gd_search::search::SearchConfig {
+            classes: build.classes,
+            main_skill: Some(grant_path.to_string()),
+            initial_build: Some(build),
+            ..Default::default()
+        };
+        assert!(gd_search::search::SearchEngine::try_new(evaluator, cfg).is_ok());
     }
 }

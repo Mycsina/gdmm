@@ -1126,6 +1126,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         }
     }
@@ -1219,6 +1220,7 @@ mod tests {
             grants: crate::procs::GrantDb::default(),
             not_player_usable: std::collections::HashSet::new(),
             known_non_gear_by_path: std::collections::HashMap::new(),
+            native_default_attack: None,
         };
         for (i, it) in db.items.iter_mut().enumerate() {
             it.id = i as u32;

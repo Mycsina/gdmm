@@ -234,6 +234,8 @@ pub fn import_save_spec(
                 .trees
                 .iter()
                 .flat_map(|tree| tree.skills.iter())
+                .chain(model.items.grants.skills.values())
+                .chain(model.items.native_default_attack.iter())
                 .find(|skill| {
                     skill.path == fragment
                         || skill
@@ -256,6 +258,17 @@ pub fn import_save_spec(
         spec.as_object_mut()
             .expect("character_spec returns an object")
             .insert("main_skill".into(), serde_json::Value::from(path));
+        let mut vocab = model.vocab.clone();
+        let mut trees = model.trees.clone();
+        crate::parse_build_spec(
+            &spec,
+            &model.store,
+            &mut vocab,
+            &mut trees,
+            &model.items,
+            &model.devotions,
+        )
+        .context("validating imported main action")?;
     }
     Ok(SaveImport {
         character,
