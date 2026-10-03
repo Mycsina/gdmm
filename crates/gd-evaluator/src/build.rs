@@ -8437,11 +8437,14 @@ mod tests {
         }
         let (_, twin) = twin.expect("no same-shard collision found in 64 candidates this run");
         assert_eq!(shard_of(&twin), shard_of(&base), "forced same-shard pair");
+        let held = ev.prepare_gear_bonuses(&base);
+        assert_eq!(held.skill_bonus(skill), 1);
         // Alternating exact expected values detects either build receiving
         // the other build's cached snapshot.
         for _ in 0..6 {
             assert_eq!(ev.gear_skill_bonus(&base, skill), 1);
             assert_eq!(ev.gear_skill_bonus(&twin, skill), 2);
+            assert_eq!(held.skill_bonus(skill), 1);
         }
     }
 

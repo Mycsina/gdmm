@@ -351,8 +351,9 @@ cache-path checks. Simplified
 `same_shard_prefix_collision_alternates_snapshots_exactly` to retain only
 alternating independent expected outputs for two distinct builds (base=1,
 prefix twin=2) forced into the same shard. Those expected values still detect
-stale cross-build cache reuse; removed get/resolve counters and held-vs-fresh
-same-context comparisons.
+stale cross-build cache reuse. It also keeps a prepared base snapshot and
+asserts its independently expected value remains 1 after cache-slot reuse;
+removed get/resolve counters and held-vs-fresh same-context comparisons.
 
 Removed three search tests from `crates/gd-search/src/search.rs`:
 
@@ -382,3 +383,52 @@ cross-build cache identity proof; no independent game-data claim follows from
 that synthetic cache test. No production line changed. The evaluator/search/
 policy tests still under inventory require individual assertion and oracle
 review; no further cuts are included here.
+
+### Current-source evidence disposition for evaluator assumption tests
+
+The following fixture tests assert code/model rules, not verified game truth.
+Their results are conditional on the authored synthetic records unless an
+independent source or capture is added:
+
+- `local_bonus_armor_is_region_weighted_and_belt_armor_is_global` expects 15
+  armor from a 100 `defensiveBonusProtection` bonus in Head, with 100 in Waist
+  and zero in Amulet. `docs/mechanics-matrix.md` marks equipped armor capture
+  pending; the test does not cite the 15% head weight. Source-field presence
+  does not independently establish slot weighting.
+- `full_health_baseline_excludes_life_triggered_buffs_but_keeps_permanent_skills`
+  excludes a `Skill_PassiveOnLifeBuffSelf` and its linked buff from the full-
+  health sheet, while retaining passive/toggle stats. No current mechanics
+  matrix entry or in-game capture was found for this fold rule. The similar
+  `on_hit_regen_toggle_folds_and_lowlife_proc_stays_inactive` assumes the
+  synthetic `Skill_OnHitAttackRadius` contributes at full health and the
+  low-life passive does not; `gd-model/src/procs.rs` classification comments
+  describe intended behavior but are not independent observations.
+- `only_the_highest_level_exclusive_contributes_stats` assumes highest rank
+  exclusivity and first-tree tie breaking. `docs/mechanics-matrix.md` calls
+  this a rule-only row and marks toggle capture pending. No independent game
+  source for the tie rule is cited.
+- `skill_pool_terms_do_not_follow_conversions` and
+  `converted_damage_gets_only_the_new_types_percentage_bonuses` assume
+  conversion order and post-conversion percentage routing. The mechanics
+  matrix marks both captures pending, and `docs/capture-protocol.md` calls
+  for local/global conversion captures. The architecture description records
+  implementation order, not independent evidence.
+
+The active-count candidate in evaluator test 15,
+`active_skill_count_matches_press_toggle_and_replacer_types`, asserts count 4
+for a synthetic allocation with direct attacks, one weapon-pool replacer,
+one toggle, and non-button passive/proc/modifier rows. It has overlapping model
+coverage: `gd-model/src/skills.rs::button_metrics_count_per_class_and_legacy_equals_the_sum`
+asserts the `count_active_skills` wrapper and per-class count sum for another
+synthetic build; `every_old_active_family_maps_onto_exactly_one_legacy_class`
+includes `Skill_AttackProjectileBurst`; and `old_inactive_families_are_proc_not_button_or_documented_new_buttons`
+covers passive/proc categories. The evaluator case uniquely composes the
+legacy count over a mixed allocation including burst and weapon-pool
+replacement, but does not establish an independent game button classification.
+It is a candidate for deletion once the public build/CLI acceptance reports
+the count against a real allocated build. No test/helper was removed in this
+inventory note.
+
+These evidence gaps relate to `INV-EVAL-04/05`: unsupported material rules
+must remain explicit and confidence must account for them. No source change,
+confidence change, or game claim is made here.
