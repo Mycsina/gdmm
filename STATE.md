@@ -357,11 +357,16 @@ B1 is integrated, G has bounded source research release, and F GUI corrections
 are in implementation. E waits for the next serialized shared-model window.
 
 The owner also authorized a test-strategy pivot toward real E2E and integration
-tests without mocks. A dedicated Luna High worker is implementing the first
-reviewed batch in `tasks/M50-E2E-INTEGRATION-TEST-PIVOT.md`: 23 deletions and
-one direct malformed-assignment integrity check replacing a fake backend.
-Verification and further batch review remain pending; M49 shared files stay
-serialized.
+tests without mocks. The first reviewed M50 batches are integrated from
+`04ad720`: 50 test deletions, two direct integrity checks replacing fake-backed
+checks, and one real binary argument check. Focused constraints 7/7, search
+7/7, session 12/12, CLI argument 1/1 and synthetic owned materialization 1/1
+passed; evaluator all-target compilation, Clippy and formatting passed. These
+are focused proofs, not the final workspace gate or damage calibration.
+The invalid synthetic generic imported-owned negative tests were removed;
+that public negative path needs copied-save E2E. Further pruning and the final
+post-trim gate remain pending. See `evidence/m50/test-trim-batch-1.md`;
+M49 shared files stay serialized.
 First reconcile contracts
 and source evidence, then repair input/action/ownership/pet semantics before
 judging search quality. GUI layout work can proceed independently; trusted
