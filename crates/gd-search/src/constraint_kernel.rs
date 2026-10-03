@@ -2335,9 +2335,7 @@ mod tests {
     use gd_model::items::Classification;
     use gd_model::skills::{ClassTree, Skill};
     use gd_model::vocab::StatVocab;
-    use std::cell::Cell;
     use std::collections::HashMap;
-    use std::rc::Rc;
 
     fn test_item(path: &str, slot: Slot) -> Item {
         Item {
@@ -2404,6 +2402,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         }
@@ -2616,105 +2615,6 @@ mod tests {
             character: fixture.character,
             validator: fixture.validator,
             limits: SolveLimits::default(),
-        }
-    }
-
-    #[derive(Debug, Clone, Copy)]
-    enum BackendMode {
-        Solved,
-        EmptyOffhand,
-        Infeasible,
-        Limit,
-        Failure,
-        Malformed,
-    }
-
-    #[derive(Debug, Clone)]
-    struct FakeBackend {
-        mode: BackendMode,
-        calls: Rc<Cell<u32>>,
-    }
-
-    impl FakeBackend {
-        fn diagnostics(code: &str) -> BackendDiagnostics {
-            BackendDiagnostics {
-                operation: "test.backend".into(),
-                code: code.into(),
-                message: code.into(),
-            }
-        }
-    }
-
-    impl FeasibilityBackend for FakeBackend {
-        fn name(&self) -> &'static str {
-            "fake"
-        }
-
-        fn solve(
-            &mut self,
-            model: &gd_constraints::BinaryLinearModel,
-            _limits: SolveLimits,
-            _sink: &mut dyn gd_constraints::EventSink,
-        ) -> gd_constraints::BackendOutcome {
-            self.calls.set(self.calls.get() + 1);
-            let telemetry = gd_constraints::BackendTelemetry {
-                nodes: None,
-                iterations: None,
-                wall_time_ms: 0,
-            };
-            match self.mode {
-                BackendMode::Solved | BackendMode::EmptyOffhand => {
-                    let empty_offhand = matches!(self.mode, BackendMode::EmptyOffhand);
-                    gd_constraints::BackendOutcome::Solved {
-                        assignment: gd_constraints::BinaryAssignment {
-                            selected: {
-                                let mut selected = vec![0.0; model.variables.len()];
-                                let mut slots = BTreeSet::new();
-                                for (index, variable) in model.variables.iter().enumerate() {
-                                    let parts: Vec<_> = variable.name.split('/').collect();
-                                    let is_empty = parts.get(2) == Some(&"Empty");
-                                    if parts.first() == Some(&"gear")
-                                        && if is_empty {
-                                            empty_offhand
-                                                && parts.get(1) == Some(&"OffHand")
-                                                && slots.insert("OffHand")
-                                        } else {
-                                            !(empty_offhand && parts.get(1) == Some(&"Off Hand"))
-                                                && slots.insert(
-                                                    parts.get(1).copied().unwrap_or_default(),
-                                                )
-                                        }
-                                    {
-                                        selected[index] = 1.0;
-                                    } else if parts.first() == Some(&"set")
-                                        && variable.name.ends_with("tier-1")
-                                    {
-                                        selected[index] = 1.0;
-                                    }
-                                }
-                                selected
-                            },
-                        },
-                        telemetry,
-                    }
-                }
-                BackendMode::Malformed => gd_constraints::BackendOutcome::Solved {
-                    assignment: gd_constraints::BinaryAssignment { selected: vec![] },
-                    telemetry,
-                },
-                BackendMode::Infeasible => gd_constraints::BackendOutcome::Infeasible {
-                    diagnostics: Self::diagnostics("INFEASIBLE"),
-                    telemetry,
-                },
-                BackendMode::Limit => gd_constraints::BackendOutcome::Limit {
-                    diagnostics: Self::diagnostics("LIMIT"),
-                    telemetry,
-                },
-                BackendMode::Failure => gd_constraints::BackendOutcome::BackendFailure {
-                    diagnostics: Self::diagnostics("FAILURE"),
-                    telemetry,
-                },
-            }
         }
     }
 
@@ -3084,43 +2984,6 @@ mod tests {
     }
 
     #[test]
-    fn fake_backend_assignment_reaches_authoritative_gates() {
-        let fixture = test_fixture();
-        let calls = Rc::new(Cell::new(0));
-        let mut kernel = ConstraintKernel::new(FakeBackend {
-            mode: BackendMode::Solved,
-            calls: calls.clone(),
-        });
-        let outcome = kernel.solve(&make_request(fixture));
-        assert!(matches!(outcome, Layer1Outcome::Validated(_)));
-        assert_eq!(calls.get(), 1);
-        if let Layer1Outcome::Validated(value) = outcome {
-            assert!(value.gates.complete);
-            assert!(value.gates.validator);
-            assert!(value.gates.policy);
-            assert!(value.gates.requirements);
-            assert!(value.gates.constraint_report);
-            assert!(value.gates.set_parity);
-        }
-    }
-
-    #[test]
-    fn authoritative_gates_reject_backend_assignment_that_breaks_loadout_legality() {
-        let fixture = test_fixture_with_two_hand(true);
-        let calls = Rc::new(Cell::new(0));
-        let mut kernel = ConstraintKernel::new(FakeBackend {
-            mode: BackendMode::Solved,
-            calls: calls.clone(),
-        });
-
-        assert!(matches!(
-            kernel.solve(&make_request(fixture)),
-            Layer1Outcome::AuthoritativeRejection { .. }
-        ));
-        assert_eq!(calls.get(), 1);
-    }
-
-    #[test]
     fn restricted_repair_requires_and_reports_an_actual_base_change() {
         let fixture = test_fixture();
         fixture.evaluator.cache.enable_work_meter();
@@ -3264,48 +3127,6 @@ mod tests {
             kernel.repair(&request),
             RepairOutcome::Infeasible { .. }
         ));
-    }
-
-    #[test]
-    fn restricted_repair_statuses_are_typed_and_never_fallback() {
-        let fixture = test_fixture();
-        for mode in [
-            BackendMode::Infeasible,
-            BackendMode::Limit,
-            BackendMode::Failure,
-            BackendMode::Malformed,
-        ] {
-            let calls = Rc::new(Cell::new(0));
-            let request = RestrictedRepairRequest {
-                baseline: &fixture.template,
-                free_slots: BTreeSet::from([Slot::Head]),
-                candidates: BTreeMap::from([(
-                    Slot::Head,
-                    Layer1Candidates(vec!["test/Head".into(), "test/Head-alt".into()]),
-                )]),
-                policy: None,
-                constraints: fixture.constraints,
-                evaluator: fixture.evaluator,
-                character: fixture.character,
-                validator: fixture.validator,
-                limits: SolveLimits::default(),
-                min_base_changes: None,
-                max_base_changes: Some(1),
-            };
-            let mut kernel = ConstraintKernel::new(FakeBackend {
-                mode,
-                calls: calls.clone(),
-            });
-            let outcome = kernel.repair(&request);
-            assert_eq!(calls.get(), 1, "repair mode {mode:?}");
-            assert!(matches!(
-                (mode, outcome),
-                (BackendMode::Infeasible, RepairOutcome::Infeasible { .. })
-                    | (BackendMode::Limit, RepairOutcome::Limit { .. })
-                    | (BackendMode::Failure, RepairOutcome::BackendFailure { .. })
-                    | (BackendMode::Malformed, RepairOutcome::BackendFailure { .. })
-            ));
-        }
     }
 
     #[test]
@@ -3504,11 +3325,7 @@ mod tests {
             min_base_changes: None,
             max_base_changes: None,
         };
-        let calls = Rc::new(Cell::new(0));
-        let mut kernel = ConstraintKernel::new(FakeBackend {
-            mode: BackendMode::Solved,
-            calls: calls.clone(),
-        });
+        let mut kernel = ConstraintKernel::new(gd_constraints::HighsBackend::new());
         assert!(matches!(
             kernel.repair(&request),
             RepairOutcome::InvalidBaseline {
@@ -3518,7 +3335,6 @@ mod tests {
                 }
             }
         ));
-        assert_eq!(calls.get(), 0);
     }
 
     #[test]
@@ -3612,35 +3428,6 @@ mod tests {
     }
 
     #[test]
-    fn fake_backend_empty_offhand_translates_to_complete_build() {
-        let fixture = test_fixture();
-        let calls = Rc::new(Cell::new(0));
-        let mut kernel = ConstraintKernel::new(FakeBackend {
-            mode: BackendMode::EmptyOffhand,
-            calls: calls.clone(),
-        });
-        let outcome = kernel.solve(&make_request(fixture));
-        assert_eq!(calls.get(), 1);
-        if let Layer1Outcome::AuthoritativeRejection { gates, .. } = &outcome {
-            eprintln!("empty gates: {gates:?}");
-        }
-        let value = match outcome {
-            Layer1Outcome::Validated(value) => value,
-            Layer1Outcome::Infeasible { diagnostics, .. } => panic!("infeasible: {diagnostics:?}"),
-            Layer1Outcome::Limit { diagnostics, .. } => panic!("limit: {diagnostics:?}"),
-            Layer1Outcome::BackendFailure { diagnostics, .. } => panic!("backend: {diagnostics:?}"),
-            Layer1Outcome::TranslationFailure { error, .. } => panic!("translation: {error:?}"),
-            Layer1Outcome::AuthoritativeRejection { gates, .. } => panic!("gates: {gates:?}"),
-            Layer1Outcome::InvalidRequest { error } => panic!("request: {error:?}"),
-        };
-        assert!(!value.build.gear.items.contains_key(&Slot::OffHand));
-        assert_eq!(
-            value.translation.slots[&Slot::OffHand].component,
-            StateDisposition::ClearedFree
-        );
-    }
-
-    #[test]
     fn highs_service_accepts_two_hand_with_no_offhand_candidates() {
         let fixture = test_fixture_with_two_hand(true);
         let mut request = make_request(fixture);
@@ -3655,34 +3442,6 @@ mod tests {
             panic!("two-handed build with no offhand candidates should solve")
         };
         assert!(!value.build.gear.items.contains_key(&Slot::OffHand));
-    }
-
-    #[test]
-    fn absent_offhand_addon_pin_is_rejected_before_backend() {
-        let fixture = test_fixture_with_two_hand(true);
-        let mut request = make_request(fixture);
-        request
-            .candidates
-            .insert(Slot::OffHand, Layer1Candidates(Vec::new()));
-        let mut policy = CompiledBuildPolicy::default();
-        policy.components.frozen.insert(Slot::OffHand, None);
-        request.policy = Some(&policy);
-        let calls = Rc::new(Cell::new(0));
-        let mut kernel = ConstraintKernel::new(FakeBackend {
-            mode: BackendMode::Solved,
-            calls: calls.clone(),
-        });
-        let Layer1Outcome::InvalidRequest { error } = kernel.solve(&request) else {
-            panic!("absent offhand addon pin must fail before backend")
-        };
-        assert!(matches!(
-            error,
-            Layer1Error::UnsupportedPolicy {
-                code: "EMPTY_OFFHAND_ADDON_PIN",
-                ..
-            }
-        ));
-        assert_eq!(calls.get(), 0);
     }
 
     #[test]
@@ -3701,32 +3460,6 @@ mod tests {
             panic!("frozen absent offhand should pass authoritative gates")
         };
         assert!(!value.build.gear.items.contains_key(&Slot::OffHand));
-    }
-
-    #[test]
-    fn backend_statuses_are_typed_and_never_fallback() {
-        let fixture = test_fixture();
-        for mode in [
-            BackendMode::Infeasible,
-            BackendMode::Limit,
-            BackendMode::Failure,
-            BackendMode::Malformed,
-        ] {
-            let calls = Rc::new(Cell::new(0));
-            let mut kernel = ConstraintKernel::new(FakeBackend {
-                mode,
-                calls: calls.clone(),
-            });
-            let outcome = kernel.solve(&make_request(fixture));
-            assert_eq!(calls.get(), 1, "backend mode {mode:?}");
-            match (mode, outcome) {
-                (BackendMode::Infeasible, Layer1Outcome::Infeasible { .. })
-                | (BackendMode::Limit, Layer1Outcome::Limit { .. })
-                | (BackendMode::Failure, Layer1Outcome::BackendFailure { .. })
-                | (BackendMode::Malformed, Layer1Outcome::BackendFailure { .. }) => {}
-                _ => panic!("unexpected backend outcome"),
-            }
-        }
     }
 
     #[test]

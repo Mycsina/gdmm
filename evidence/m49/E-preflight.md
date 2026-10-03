@@ -213,3 +213,44 @@ debug output (`build.rs:6278-6293,7227`; `crates/gd-rotation/src/lib.rs:2202-221
 diagnostic data. If a later UI/CLI output starts persisting it, handle that as
 a separate persistence review rather than pre-emptively changing Build or
 checkpoint formats.
+
+## Implementation follow-up (2026-10-04)
+
+The accepted bounded route is implemented in the E worktree. `Skill` now holds
+typed rank buckets only for direct links resolving to `petbonus.tpl`; missing
+or unsupported links retain their path without becoming an empty successful
+payload. The evaluator folds eligible active permanent class-source values
+into each Pet-class row, records source path, linked path, rank, and applied
+stats, and keeps the pet pool separate from player stats. OA uses the shared
+percentage-points lane: for the synthetic `B=1000`, gear `P=5`, and class `C=12`
+case, the independent expectations are 1050 (gear only), 1120 (class only),
+and 1170 (combined). The installed rank-12 raw census supports the +85 global
+pet damage and +12 pet OA source values; it does not calibrate total in-game
+pet DPS.
+
+Confidence now registers a new Unsupported component for unproved pet bio
+level and expected active count on supported Pet rows. The engine evidence in
+[`D-rule-ledger.md`](D-rule-ledger.md) proves only a narrow
+`Skill_SpawnPet` activation clamp, not the bio-level input or expected active
+count. Thus product admission blocks builds with allocated supported Pet rows
+pending that evidence; diagnostic evaluation still reports the corrected
+numbers and the named unknown. Unresolved class `petBonusName` links are
+Headline/Unsupported only when an allocated typed pet spawn or an allocated
+unmodeled summon establishes a pet stream. An invested but unused pet aura on
+a pure-player build adds no pet-bonus confidence component. This guard uses
+allocation/source witnesses rather than requiring nonzero DPS or returned pet
+rows, so zero or omitted output cannot hide an affected allocated pet.
+
+Focused checks observed during implementation:
+
+- `cargo test -p gd-model pet_bonus_name_parses_only_direct_petbonus_template_rank_stats -- --nocapture`: 1 passed.
+- `cargo test -p gd-evaluator class_pet_bonus_rank_and_oa_percent_share_the_pet_pool_only`: 1 passed.
+- `cargo test -p gd-evaluator pet_bonus_stats_never_leak_into_player_and_vice_versa`: 1 passed.
+- Final confidence revision: `cargo test -p gd-evaluator confidence_traversal_flags_combo_and_unmodeled_summon -- --nocapture`: 1 passed, including pure-player unused-link and allocated-pet/omitted-row cases.
+- Targeted `cargo check` and test-binary compilation across model/evaluator/CLI/rotation/search/session/survival passed before the final confidence-only applicability guard. `cargo clippy -p gd-model -p gd-evaluator --all-targets` completed with warnings; `-D warnings` remains blocked by existing `gd-model/src/build_spec.rs` type-complexity lint. `rustfmt` on the final confidence source and `git diff --check` pass.
+
+The semantic changes affect model parsing, pet evaluation values, and
+confidence/product admission. Root owns the v14 evaluator identity update;
+this implementation does not change Build/cache schemas or hashes. No game
+capture validates pet bio level/count or aggregate damage, and these results
+must not be described as combat calibration.

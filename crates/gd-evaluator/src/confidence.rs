@@ -1012,7 +1012,8 @@ fn build_confidence_components_prepared(
     // an explicit component so a pet-dependent delta cannot hide behind
     // unclassified assumptions. Relevance is headline when the pets carry
     // more DPS than the character's own stream.
-    for skill in active_unmodeled_pet_spawns(ev, build) {
+    let unmodeled_pet_spawns = active_unmodeled_pet_spawns(ev, build);
+    for skill in &unmodeled_pet_spawns {
         components.push(ComponentConfidence::new(
             skill.path.clone(),
             "pet summon damage",
@@ -1022,6 +1023,14 @@ fn build_confidence_components_prepared(
              attack chains are currently modeled.",
         ));
     }
+    let has_allocated_typed_pet_spawn = ev.trees.iter().any(|tree| {
+        tree.skills.iter().any(|skill| {
+            skill.pet_spawn.is_some()
+                && build.skills.points.get(&skill.path).copied().unwrap_or(0) > 0
+        })
+    });
+    let has_allocated_pet_stream =
+        has_allocated_typed_pet_spawn || !unmodeled_pet_spawns.is_empty();
 
     let pet_dps_sum: f32 = result.pets.iter().map(|p| p.dps).sum();
     if !result.pets.is_empty() {
@@ -1030,6 +1039,13 @@ fn build_confidence_components_prepared(
         } else {
             Relevance::Supporting
         };
+        components.push(ComponentConfidence::new(
+            "pets",
+            "pet bio level and expected active count",
+            relevance,
+            Confidence::Unsupported,
+            "Each supported Pet-class row uses effective summon rank for linked pet-stat ranks and, where a bio equation is parsed, substitutes it for charLevel; the evaluator reports one copy per allocated summon. The engine trace proves only a narrow Skill_SpawnPet activation clamp; it does not establish the bio level input, spawn variant/count distribution, applicability to other summon types, or expected alive count. Do not treat the aggregate pet contribution as calibrated.",
+        ));
         components.push(ComponentConfidence::new(
             "pets",
             "pet attack speed",
@@ -1120,6 +1136,36 @@ fn build_confidence_components_prepared(
                 "Allocated SkillSecondary_PetModifier nodes fold their \
                  pet-skill arrays into the pet's pool; the authored \
                  weapon-scaling on claw upgrades has no modeled analog.",
+            ));
+        }
+    }
+
+    // The proved direct `petBonusName` class route is modeled only for
+    // invested permanent sheet sources. Keep every unresolved or unsupported
+    // linked target explicit so a retained source path cannot look like a
+    // successfully parsed zero bonus.
+    let pet_headline = pet_dps_sum > result.dps;
+    if has_allocated_pet_stream {
+        for source in ev.active_pet_bonus_sources(prepared) {
+            let resolved = source.stats.is_some();
+            components.push(ComponentConfidence::new(
+                source.skill_path,
+                format!("class pet bonus {} at rank {}", source.bonus_path, source.rank),
+                if !resolved || pet_headline {
+                    Relevance::Headline
+                } else {
+                    Relevance::Supporting
+                },
+                if resolved {
+                    Confidence::Modeled
+                } else {
+                    Confidence::Unsupported
+                },
+                if resolved {
+                    "Ranked petBonusName stats are folded into each modeled Pet-class pet's separate pool. Permanent class toggles are assumed on."
+                } else {
+                    "This invested permanent source links a petBonusName record that is unresolved or outside the supported direct petbonus.tpl shape; its pet effect is omitted. Permanent class toggles are assumed on."
+                },
             ));
         }
     }
@@ -1680,6 +1726,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -1707,6 +1754,33 @@ mod tests {
             vec![],
         );
         let targeted_spawn = skill(thermite_path, "Skill_TargetedSpawnPet", vec![], vec![]);
+        let mut unresolved_pet_bonus = skill(
+            "records/synthetic/masterofdeath.dbr",
+            "Skill_BuffSelfToggled",
+            vec![],
+            vec![],
+        );
+        unresolved_pet_bonus.links.push((
+            "petBonusName".to_string(),
+            "records/synthetic/unresolved_petbonus.dbr".to_string(),
+        ));
+        let resolved_source_path = "records/synthetic/resolved_source.dbr";
+        let resolved_bonus_path = "records/synthetic/resolved_petbonus.dbr";
+        let mut resolved_pet_bonus = skill(
+            resolved_source_path,
+            "Skill_BuffSelfToggled",
+            vec![],
+            vec![],
+        );
+        resolved_pet_bonus
+            .links
+            .push(("petBonusName".to_string(), resolved_bonus_path.to_string()));
+        resolved_pet_bonus
+            .pet_bonuses
+            .push(gd_model::skills::PetBonus {
+                path: resolved_bonus_path.to_string(),
+                level_stats: vec![vec![]; 3],
+            });
         let mut pet_class_spawn = skill(pet_control_path, "Skill_TargetedSpawnPet", vec![], vec![]);
         pet_class_spawn.pet_spawn = Some(gd_model::skills::PetSpawn {
             attack: Box::new(ordinary.clone()),
@@ -1728,6 +1802,8 @@ mod tests {
                     unallocated,
                     targeted_spawn,
                     pet_class_spawn,
+                    unresolved_pet_bonus,
+                    resolved_pet_bonus,
                 ],
             },
             gd_model::skills::ClassTree {
@@ -1782,6 +1858,15 @@ mod tests {
         build.skills.points.insert(ordinary_path.to_string(), 1);
         build.skills.points.insert(unallocated_path.to_string(), 0);
         build.skills.points.insert(thermite_path.to_string(), 1);
+        build.skills.points.insert(pet_control_path.to_string(), 1);
+        build
+            .skills
+            .points
+            .insert("records/synthetic/masterofdeath.dbr".to_string(), 12);
+        build
+            .skills
+            .points
+            .insert(resolved_source_path.to_string(), 1);
 
         let prepared = ev.prepare_gear_bonuses(&build);
         let sources = active_combo_charge_sources_prepared(&prepared, &ev, Some(active_path));
@@ -1809,6 +1894,27 @@ mod tests {
             ConfidenceReport::new(components.clone()).absolute(),
             Confidence::Unsupported
         );
+        let class_pet_bonuses: Vec<_> = components
+            .iter()
+            .filter(|component| component.mechanic.starts_with("class pet bonus "))
+            .collect();
+        assert_eq!(class_pet_bonuses.len(), 2);
+        let unresolved = class_pet_bonuses
+            .iter()
+            .find(|component| component.record == "records/synthetic/masterofdeath.dbr")
+            .unwrap();
+        assert_eq!(unresolved.confidence, Confidence::Unsupported);
+        let resolved = class_pet_bonuses
+            .iter()
+            .find(|component| component.record == resolved_source_path)
+            .unwrap();
+        assert_eq!(resolved.confidence, Confidence::Modeled);
+        let pet_progression = components
+            .iter()
+            .find(|component| component.mechanic == "pet bio level and expected active count")
+            .expect("supported Pet-class rows keep D's open level/count evidence visible");
+        assert_eq!(pet_progression.confidence, Confidence::Unsupported);
+        assert_eq!(pet_progression.relevance, Relevance::Supporting);
 
         let mut pet_class_only = build.clone();
         pet_class_only
@@ -1820,6 +1926,53 @@ mod tests {
             .points
             .insert(pet_control_path.to_string(), 1);
         assert!(active_unmodeled_pet_spawns(&ev, &pet_class_only).is_empty());
+        let mut omitted_pet_result = ev.evaluate(
+            &pet_class_only,
+            Some(active_path),
+            &[0.0; gd_model::damage::N_TYPES],
+            &gd_model::charsheet::CharConfig::default(),
+        );
+        omitted_pet_result.pets.clear();
+        omitted_pet_result.dps = f32::MAX;
+        let omitted_pet_components = build_confidence_components(
+            &ev,
+            &pet_class_only,
+            Some(active_path),
+            &omitted_pet_result,
+        );
+        let unresolved_pet_bonus = omitted_pet_components
+            .iter()
+            .find(|component| {
+                component.record == "records/synthetic/masterofdeath.dbr"
+                    && component.mechanic.starts_with("class pet bonus ")
+            })
+            .expect("an allocated typed pet keeps its linked bonus relevant when output rows are absent");
+        assert_eq!(unresolved_pet_bonus.confidence, Confidence::Unsupported);
+        assert_eq!(unresolved_pet_bonus.relevance, Relevance::Headline);
+
+        let mut player_only = build.clone();
+        player_only
+            .skills
+            .points
+            .insert(thermite_path.to_string(), 0);
+        player_only
+            .skills
+            .points
+            .insert(pet_control_path.to_string(), 0);
+        let mut player_result = ev.evaluate(
+            &player_only,
+            Some(active_path),
+            &[0.0; gd_model::damage::N_TYPES],
+            &gd_model::charsheet::CharConfig::default(),
+        );
+        player_result.pets.clear();
+        let player_components =
+            build_confidence_components(&ev, &player_only, Some(active_path), &player_result);
+        assert!(
+            player_components
+                .iter()
+                .all(|component| !component.mechanic.starts_with("class pet bonus "))
+        );
 
         let combo: Vec<_> = components
             .iter()

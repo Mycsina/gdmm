@@ -5799,6 +5799,7 @@ impl<'a> Evaluator<'a> {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         }
@@ -6173,6 +6174,18 @@ impl<'a> Evaluator<'a> {
         cadence: Option<&HashMap<String, f64>>,
     ) -> Vec<PetDps> {
         let build = prepared.build();
+        let class_pet_bonus_applications: Vec<PetBonusApplication> = self
+            .active_pet_bonus_sources(prepared)
+            .into_iter()
+            .filter_map(|source| {
+                source.stats.map(|stats| PetBonusApplication {
+                    skill_path: source.skill_path,
+                    bonus_path: source.bonus_path,
+                    rank: source.rank,
+                    stats,
+                })
+            })
+            .collect();
         let mut out = Vec::new();
         for tree in self.trees {
             for summon in &tree.skills {
@@ -6239,6 +6252,12 @@ impl<'a> Evaluator<'a> {
                     let idx = (lvl.saturating_sub(1)).min(node.level_stats.len() - 1);
                     for &(i, v) in &node.level_stats[idx] {
                         pet_base[i as usize] += v;
+                    }
+                }
+                let class_bonus_applications = class_pet_bonus_applications.clone();
+                for application in &class_bonus_applications {
+                    for &(i, value) in &application.stats {
+                        pet_base[i as usize] += value;
                     }
                 }
                 for slot in gd_model::items::SLOTS {
@@ -6328,6 +6347,9 @@ impl<'a> Evaluator<'a> {
                         .unwrap_or("CharacterAttackSpeedAverage"),
                 );
                 let rate = base_rate * attack_speed_pct / 100.0;
+                // Pet OA percentage modifiers add as percentage points,
+                // then scale the bio-derived base once, matching the player
+                // sheet lane; they are not flat OA.
                 // Pet crit: pet monster records carry `criticalHitSound` and
                 // 83 pet-bonus records carry `offensiveCritDamageModifier`,
                 // so pets roll the engine's shared OA-vs-DA crit table.
@@ -6338,7 +6360,8 @@ impl<'a> Evaluator<'a> {
                 // pet, so this term is Modeled confidence.
                 // Assumption: DoTs crit like direct hits here, mirroring the
                 // player DPS pipeline's convention.
-                let oa = pet.base_oa.map_or(0.0, |(a, b)| a * level as f32 + b) + at(oa_mod);
+                let oa_base = pet.base_oa.map_or(0.0, |(a, b)| a * level as f32 + b);
+                let oa = oa_base * (1.0 + at(oa_mod) / 100.0);
                 // No derivable OA at all -> no crit roll either: fail closed
                 // to a neutral multiplier instead of inventing the low-PTH
                 // reduced-damage band for an unknown value.
@@ -6464,7 +6487,63 @@ impl<'a> Evaluator<'a> {
                     uptime,
                     uptime_source,
                     pet_bonus_sources: bonus_sources,
+                    class_bonus_applications,
                 });
+            }
+        }
+        out
+    }
+
+    /// Resolve the currently active class pet-bonus links once for both the
+    /// evaluator fold and confidence reporting. `None` stats means the source
+    /// path is retained but its target or template is unsupported/unresolved;
+    /// `Some(empty)` is a successfully resolved zero payload.
+    pub(crate) fn active_pet_bonus_sources(
+        &self,
+        prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
+    ) -> Vec<ActivePetBonusSource> {
+        let build = prepared.build();
+        let active_exclusive = self.active_exclusive_path(build);
+        let mut seen_sources = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for class in &build.classes {
+            for source in &self.tree(*class).skills {
+                let Some(&points) = build.skills.points.get(&source.path) else {
+                    continue;
+                };
+                if points == 0
+                    || !seen_sources.insert(source.path.as_str())
+                    || !Self::is_permanent_sheet_skill(source)
+                    || Self::is_timed_record(source)
+                    || (source.exclusive && active_exclusive != Some(source.path.as_str()))
+                {
+                    continue;
+                }
+                let rank = (points + prepared.skill_bonus(&source.path)).min(source.ultimate);
+                if rank == 0 {
+                    continue;
+                }
+                for (_, bonus_path) in source
+                    .links
+                    .iter()
+                    .filter(|(field, _)| field == "petBonusName")
+                {
+                    let stats = source
+                        .pet_bonuses
+                        .iter()
+                        .find(|bonus| bonus.path == *bonus_path)
+                        .map(|bonus| {
+                            let index = usize::from(rank.saturating_sub(1))
+                                .min(bonus.level_stats.len().saturating_sub(1));
+                            bonus.level_stats.get(index).cloned().unwrap_or_default()
+                        });
+                    out.push(ActivePetBonusSource {
+                        skill_path: source.path.clone(),
+                        bonus_path: bonus_path.clone(),
+                        rank,
+                        stats,
+                    });
+                }
             }
         }
         out
@@ -7158,6 +7237,26 @@ pub struct PetDps {
     pub uptime_source: gd_model::skills::UptimeSource,
     /// Number of equipped pet-bonus records folded into the pet base.
     pub pet_bonus_sources: usize,
+    /// Active permanent class `petBonusName` sources folded into this pet.
+    pub class_bonus_applications: Vec<PetBonusApplication>,
+}
+
+/// One typed class-skill pet-bonus source applied at its effective skill rank.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PetBonusApplication {
+    pub skill_path: String,
+    pub bonus_path: String,
+    pub rank: u8,
+    pub stats: Vec<SparseStat>,
+}
+
+/// Active allocated class-source link shared by pet evaluation and
+/// confidence. An absent stat vector retains unresolved/unsupported evidence.
+pub(crate) struct ActivePetBonusSource {
+    pub skill_path: String,
+    pub bonus_path: String,
+    pub rank: u8,
+    pub stats: Option<Vec<SparseStat>>,
 }
 
 /// Fold a full build into a dense base, mirroring `Evaluator::evaluate_target`'s
@@ -7775,6 +7874,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         }
@@ -7877,29 +7977,6 @@ mod tests {
             name: "Test".to_string(),
             mastery: empty_skill(),
             skills: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn gear_bonus_cache_reuses_one_snapshot_for_concurrent_equal_builds() {
-        let vocab = StatVocab::new();
-        let trees = [tree0()];
-        let sets = HashMap::new();
-        let items = empty_items();
-        let ev = evaluator(&trees, &vocab, &sets, &items);
-        let build = Build::default();
-
-        let snapshots = std::thread::scope(|scope| {
-            (0..8)
-                .map(|_| scope.spawn(|| ev.bonus_cache.get(&ev, &build)))
-                .collect::<Vec<_>>()
-                .into_iter()
-                .map(|thread| thread.join().expect("cache worker"))
-                .collect::<Vec<_>>()
-        });
-
-        for snapshot in &snapshots[1..] {
-            assert!(std::sync::Arc::ptr_eq(&snapshots[0], snapshot));
         }
     }
 
@@ -8272,7 +8349,7 @@ mod tests {
     }
 
     #[test]
-    fn gear_skill_bonus_includes_ascended_affixes_augments_and_components() {
+    fn gear_skill_bonus_sums_its_equipped_layers() {
         let mut vocab = StatVocab::new();
         vocab.intern("characterLife");
         let sets = HashMap::new();
@@ -8315,106 +8392,11 @@ mod tests {
             .insert(Slot::Head, "component".to_string());
         build.gear.relic_bonus = Some("relic-bonus".to_string());
 
-        // Lazy cold/warm semantics from a clean baseline: the cold public
-        // query pays one get and one resolve; a warm public query pays one
-        // get and zero resolves; the prepare pays one get, zero resolves;
-        // and every prepared query pays nothing.
-        let (gets0, resolves0) = ev.bonus_cache.counters();
         assert_eq!(ev.gear_skill_bonus(&build, skill), 16);
-        let (gets1, resolves1) = ev.bonus_cache.counters();
-        assert_eq!(gets1 - gets0, 1, "cold query pays one get");
-        assert_eq!(resolves1 - resolves0, 1, "cold query resolves the snapshot");
-        assert_eq!(ev.gear_skill_bonus(&build, skill), 16);
-        let (gets2, resolves2) = ev.bonus_cache.counters();
-        assert_eq!(gets2 - gets1, 1, "warm public query still pays one get");
-        assert_eq!(resolves2, resolves1, "but zero re-resolves on a warm hit");
-        let prepared = ev.prepare_gear_bonuses(&build);
-        let (gets3, resolves3) = ev.bonus_cache.counters();
-        assert_eq!(gets3 - gets2, 1, "prepare pays one get");
-        assert_eq!(resolves3, resolves2, "and zero resolves on a warm cache");
-        for _ in 0..32 {
-            assert_eq!(prepared.skill_bonus(skill), 16);
-        }
-        let (gets4, resolves4) = ev.bonus_cache.counters();
-        assert_eq!(
-            gets4, gets3,
-            "repeated prepared queries pay zero cache gets"
-        );
-        assert_eq!(resolves4, resolves3, "and zero re-resolves");
-        let mut variants = Vec::new();
-        for layer in 0..7 {
-            let mut changed = build.clone();
-            match layer {
-                0 => {
-                    changed.gear.items.clear();
-                }
-                1 => {
-                    changed.gear.prefix.clear();
-                }
-                2 => {
-                    changed.gear.ascended.clear();
-                }
-                3 => {
-                    changed.gear.augment.clear();
-                }
-                4 => {
-                    changed.gear.component.clear();
-                }
-                5 => {
-                    changed.gear.relic_bonus = None;
-                }
-                _ => {
-                    changed.skills.points.insert(skill.to_string(), 7);
-                }
-            }
-            variants.push(changed);
-        }
-        std::thread::scope(|scope| {
-            let workers = variants
-                .iter()
-                .map(|changed| {
-                    scope.spawn(|| {
-                        let candidate = ev.prepare_gear_bonuses(changed);
-                        let reference = crate::gearbonus::GearBonusSources::resolve(&ev, changed);
-                        for _ in 0..32 {
-                            assert_eq!(
-                                candidate.skill_bonus(skill),
-                                reference.skill_bonus(&ev, skill)
-                            );
-                        }
-                    })
-                })
-                .collect::<Vec<_>>();
-            for worker in workers {
-                worker.join().unwrap();
-            }
-        });
-        // Other candidates can replace cache shards but never this snapshot.
-        assert_eq!(prepared.skill_bonus(skill), 16);
-        assert_eq!(ev.prepare_gear_bonuses(&variants[6]).skill_bonus(skill), 16);
-        // This suffix state has not been queried. Even with no matching
-        // affix record (unchanged value), its first query must resolve.
-        let mut suffix = build.clone();
-        suffix.gear.suffix.insert(
-            Slot::Head,
-            "records/items/affix/test_suffix.dbr".to_string(),
-        );
-        let before = ev.gear_skill_bonus(&build, skill);
-        let (gets3, resolves3) = ev.bonus_cache.counters();
-        assert_eq!(ev.gear_skill_bonus(&suffix, skill), before);
-        let (gets4, resolves4) = ev.bonus_cache.counters();
-        assert_eq!(gets4 - gets3, 1, "suffix query paid one get");
-        assert_eq!(
-            resolves4 - resolves3,
-            1,
-            "the mutated build resolved a fresh snapshot"
-        );
     }
 
-    /// Deterministic same-shard eviction proof: force a prefix variant into
-    /// the base build's shard via the test-only shard helper. The bounded
-    /// scan verified a collision on this run; that is not a portable
-    /// pigeonhole guarantee, and the expect message reports it honestly.
+    /// Same-shard cache identity check: the fixture's base skill bonus is 1,
+    /// while the prefix variant adds 1 and must return 2.
     #[test]
     fn same_shard_prefix_collision_alternates_snapshots_exactly() {
         let mut vocab = StatVocab::new();
@@ -8455,66 +8437,15 @@ mod tests {
         }
         let (_, twin) = twin.expect("no same-shard collision found in 64 candidates this run");
         assert_eq!(shard_of(&twin), shard_of(&base), "forced same-shard pair");
-        // Cold base query first: it resolves the base snapshot and caches it.
-        let (g0, r0) = ev.bonus_cache.counters();
-        assert_eq!(ev.gear_skill_bonus(&base, skill), 1);
-        let (g1, r1) = ev.bonus_cache.counters();
-        assert_eq!(g1 - g0, 1);
-        assert_eq!(r1 - r0, 1, "cold base query resolves exactly once");
-        // Hold one prepared context across every eviction of the shared
-        // shard: other candidates may replace the cache slot, but the
-        // context's Arc snapshot keeps its exact resolved sources. This
-        // prepare hits the warm cache (no new resolve).
         let held = ev.prepare_gear_bonuses(&base);
         assert_eq!(held.skill_bonus(skill), 1);
-        let (_, warm_resolves) = ev.bonus_cache.counters();
-        assert_eq!(warm_resolves, r1, "held prepare adds no resolve");
-        // Alternate the two builds. Each twin query must evict the base
-        // snapshot (same shard, exact key walk) and resolve freshly; the
-        // next prepare must re-cache the base snapshot freshly (the twin
-        // evicted it), and the following base query must then be a hit.
-        let mut twin_resolves = 0u64;
-        for round in 0..6 {
-            let (ga, ra) = ev.bonus_cache.counters();
-            assert_eq!(ev.gear_skill_bonus(&twin, skill), 2);
-            let (gb, rb) = ev.bonus_cache.counters();
-            assert_eq!(gb - ga, 1, "twin query pays one get");
-            assert_eq!(rb - ra, 1, "twin resolves freshly over the base snapshot");
-            twin_resolves += rb - ra;
-            assert_eq!(
-                twin_resolves,
-                round as u64 + 1,
-                "twin re-resolved each round (same shard, exact key walk)"
-            );
-            // The held context must survive the eviction with unchanged
-            // values, and a fresh prepare must re-resolve (the twin evicted
-            // the base snapshot) and agree with the held values.
-            assert_eq!(held.skill_bonus(skill), 1, "held context survives eviction");
-            let (gc, rc) = ev.bonus_cache.counters();
-            let fresh = ev.prepare_gear_bonuses(&base);
-            let (gd, rd) = ev.bonus_cache.counters();
-            assert_eq!(gd - gc, 1, "fresh prepare pays one get");
-            assert_eq!(rd - rc, 1, "evicted base snapshot is re-resolved");
-            assert_eq!(
-                held.skill_bonus(skill),
-                fresh.skill_bonus(skill),
-                "stale context equals fresh values after evictions"
-            );
-            // The fresh prepare re-cached the base snapshot, so a plain base
-            // query must now hit without a new resolve.
-            let (ge, re) = ev.bonus_cache.counters();
+        // Alternating exact expected values detects either build receiving
+        // the other build's cached snapshot.
+        for _ in 0..6 {
             assert_eq!(ev.gear_skill_bonus(&base, skill), 1);
-            let (gf, rf) = ev.bonus_cache.counters();
-            assert_eq!(gf - ge, 1, "base query pays one get");
-            assert_eq!(rf - re, 0, "re-cached base snapshot hits without resolve");
+            assert_eq!(ev.gear_skill_bonus(&twin, skill), 2);
+            assert_eq!(held.skill_bonus(skill), 1);
         }
-        // The final prepare re-cached the base snapshot; one more twin
-        // query must resolve again, closing the alternation proof.
-        let (ge, re) = ev.bonus_cache.counters();
-        assert_eq!(ev.gear_skill_bonus(&twin, skill), 2);
-        let (gf, rf) = ev.bonus_cache.counters();
-        assert_eq!(gf - ge, 1);
-        assert_eq!(rf - re, 1, "final twin query resolved freshly");
     }
 
     #[test]
@@ -8588,6 +8519,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -8697,6 +8629,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -8776,6 +8709,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -8855,6 +8789,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -8951,6 +8886,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9026,6 +8962,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9061,6 +8998,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9158,6 +9096,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9190,6 +9129,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9274,6 +9214,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9358,6 +9299,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9435,6 +9377,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9516,6 +9459,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9642,6 +9586,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9677,6 +9622,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9798,6 +9744,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9948,6 +9895,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9980,6 +9928,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -10078,6 +10027,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -10186,6 +10136,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -10218,6 +10169,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -10307,6 +10259,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: true,
         };
@@ -10394,6 +10347,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -10956,6 +10910,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -11045,6 +11000,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -11153,6 +11109,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -11300,41 +11257,6 @@ mod tests {
             "life was {}",
             res.sheet.life
         );
-    }
-
-    #[test]
-    fn resists_only_entry_points_delegate_to_zero_defense_target() {
-        let mut vocab = StatVocab::new();
-        vocab.intern("characterLife");
-        let sets = HashMap::new();
-        let items = empty_items();
-        let trees = [tree0()];
-        let ev = evaluator(&trees, &vocab, &sets, &items);
-
-        let build = Build::default();
-        let cfg = CharConfig::default();
-        let enemy_resist = [15.0; N_TYPES];
-
-        let a = ev.evaluate(&build, None, &enemy_resist, &cfg);
-        let b = ev.evaluate_target(
-            &build,
-            None,
-            &TargetProfile::from_resists(&enemy_resist),
-            &cfg,
-        );
-        assert!((a.sheet.life - b.sheet.life).abs() < 1e-6);
-        assert_eq!(a.dps, b.dps);
-
-        let base = vec![0.0; vocab.len()];
-        let s1 = ev.score(&base, &[], &build, &enemy_resist, &[]);
-        let s2 = ev.score_target(
-            &base,
-            &[],
-            &build,
-            &TargetProfile::from_resists(&enemy_resist),
-            &[],
-        );
-        assert_eq!(s1.dps, s2.dps);
     }
 
     // ----: archetype evaluator mechanics ----
@@ -12357,6 +12279,100 @@ mod tests {
     }
 
     #[test]
+    fn class_pet_bonus_rank_and_oa_percent_share_the_pet_pool_only() {
+        let mut vocab = StatVocab::new();
+        let fire_min = vocab.intern("offensiveFireMin");
+        let total_damage = vocab.intern("offensiveTotalDamageModifier");
+        let oa_pct = vocab.intern("characterOffensiveAbilityModifier");
+        let source_path = "skills/master_of_death.dbr";
+        let bonus_path = "skills/master_of_death_petbonus.dbr";
+        let summon_path = "skills/summon.dbr";
+
+        let mut attack = skill_with(
+            "skills/pet_attack.dbr",
+            "Skill_AttackProjectile",
+            vec![(fire_min, 100.0)],
+        );
+        attack.max_level = 1;
+        attack.ultimate = 1;
+        let mut summon = skill_with(summon_path, "Skill_SpawnPet", vec![]);
+        summon.max_level = 1;
+        summon.ultimate = 1;
+        summon.pet_spawn = Some(gd_model::skills::PetSpawn {
+            modifier_nodes: Vec::new(),
+            attack: Box::new(attack),
+            innate: None,
+            attack_speed_tag: None,
+            pet_type: "Pet".to_string(),
+            ttl_seconds: None,
+            base_oa: Some((0.0, 1_000.0)),
+        });
+        let mut source = skill_with(source_path, "Skill_BuffSelfToggled", vec![]);
+        source.max_level = 12;
+        source.ultimate = 12;
+        // The toggled source's own +12% player OA remains in the normal
+        // player fold; its linked +12% pet OA is represented separately.
+        source.level_stats = vec![vec![(oa_pct, 12.0)]; 12];
+        source
+            .links
+            .push(("petBonusName".into(), bonus_path.into()));
+        let mut levels = vec![vec![]; 12];
+        levels[11] = vec![(oa_pct, 12.0), (total_damage, 85.0)];
+        source.pet_bonuses.push(gd_model::skills::PetBonus {
+            path: bonus_path.to_string(),
+            level_stats: levels,
+        });
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![summon, source],
+        }];
+
+        let mut ring = item("gear/ring.dbr", Slot::Ring1, vec![]);
+        ring.pet_bonus = vec![(oa_pct, 5.0)];
+        let mut items = empty_items();
+        items.items.push(ring);
+        items.by_path.insert("gear/ring.dbr".to_string(), 0);
+        let sets = HashMap::new();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build.skills.points.insert(summon_path.into(), 1);
+        build.skills.points.insert(source_path.into(), 12);
+        build.gear.items.insert(Slot::Ring1, "gear/ring.dbr".into());
+        let cfg = CharConfig::from_allocations(100, [0; 3], [0, 0]);
+        let target = TargetProfile::from_resists(&[0.0; N_TYPES]);
+
+        let combined = ev.evaluate_target(&build, Some(summon_path), &target, &cfg);
+        let pet = &combined.pets[0];
+        assert_eq!(pet.oa, 1_170.0); // 1000 * (1 + (5 + 12) / 100)
+        assert_eq!(pet.class_bonus_applications.len(), 1);
+        let application = &pet.class_bonus_applications[0];
+        assert_eq!(application.skill_path, source_path);
+        assert_eq!(application.bonus_path, bonus_path);
+        assert_eq!(application.rank, 12);
+        assert_eq!(
+            application.stats,
+            vec![(oa_pct, 12.0), (total_damage, 85.0)]
+        );
+        assert!((pet.hit[damage::FIRE as usize] - 185.0 * pet.crit).abs() < 1e-3);
+
+        // The gear-only percentage pool gives 1050 OA; class rank 12 adds
+        // twelve percentage points to that same pool, not twelve flat OA.
+        let mut gear_only = build.clone();
+        gear_only.skills.points.insert(source_path.into(), 0);
+        let gear_result = ev.evaluate_target(&gear_only, Some(summon_path), &target, &cfg);
+        assert_eq!(gear_result.pets[0].oa, 1_050.0);
+        assert!(gear_result.pets[0].class_bonus_applications.is_empty());
+
+        // The linked +85% damage and +12% pet OA remain out of the player's
+        // pool; the source skill's own +12% player OA is still folded there.
+        let (player_base, _, _) = fold_build_base(&ev, &build, &cfg);
+        assert_eq!(player_base[total_damage as usize], 0.0);
+        assert_eq!(player_base[oa_pct as usize], 12.0);
+    }
+
+    #[test]
     fn pet_attack_speed_modifiers_scale_the_pet_rate() {
         // Gear pet bonuses carry `characterAttackSpeedModifier` (83 of 903
         // pet-bonus records); the pet rate must consume them like the
@@ -12945,7 +12961,7 @@ mod tests {
     }
 
     #[test]
-    fn fold_cache_nominal_imported_nominal_reproduces_the_same_nominal_results() {
+    fn fold_cache_separates_nominal_and_imported_roll_values() {
         let mut vocab = StatVocab::new();
         vocab.intern("characterLife");
         let (mut ev, build) = roll_fixture(&vocab);
@@ -12954,40 +12970,20 @@ mod tests {
         let life_of = |results: &[BuildResult]| results[0].sheet.life;
 
         let nominal = life_of(&ev.evaluate_targets(&build, None, &[target], &cfg));
-        assert_eq!(
-            nominal, 750.0,
-            "nominal folds the 400-life affix and fixed 100-life Ascended bonus"
-        );
+        assert_eq!(nominal, 750.0); // base 250 + nominal affix 400 + Ascended 100
 
-        // Actual: the same structural build under RollMode::Imported with
-        // reconstructed rolls. With caching enabled, this must recompute —
-        // never be served the nominal entry.
         ev.roll_mode = gd_model::rolls::RollMode::Imported;
         ev.imported_slot_rolls = Arc::new(HashMap::from([(
             Slot::Ring1,
             HashMap::from([(vocab.get("characterLife").unwrap(), 450.0)]),
         )]));
         let imported = life_of(&ev.evaluate_targets(&build, None, &[target], &cfg));
-        assert_eq!(
-            imported, 800.0,
-            "the imported evaluation must fold the reconstructed 450-life roll plus Ascended"
-        );
+        assert_eq!(imported, 800.0); // base 250 + imported affix 450 + Ascended 100
 
-        // Nominal again: the second nominal result must be bit-identical to
-        // the first (and served from the cache, not recomputed).
         ev.roll_mode = gd_model::rolls::RollMode::Nominal;
         ev.imported_slot_rolls = Arc::new(HashMap::new());
         let nominal_again = life_of(&ev.evaluate_targets(&build, None, &[target], &cfg));
-        assert_eq!(
-            nominal_again, nominal,
-            "nominal -> imported -> nominal must reproduce the same nominal result"
-        );
-        let stats = ev.cache.stats();
-        assert_eq!(stats.fold_requests, 3);
-        assert_eq!(
-            stats.fold_hits, 1,
-            "the second nominal request must hit the first nominal entry"
-        );
+        assert_eq!(nominal_again, 750.0);
     }
 
     #[test]

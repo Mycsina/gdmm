@@ -2587,6 +2587,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         }
@@ -4830,17 +4831,6 @@ mod tests {
         let v = serde_json::to_value(&user).unwrap();
         let parsed: UserPolicy = serde_json::from_value(v).unwrap();
         assert_eq!(user, parsed);
-    }
-
-    #[test]
-    fn compiled_policy_is_deterministic_and_ordered() {
-        // BTree-backed maps/sets: the compiled policy's canonical ordering
-        // is stable, so callers can diff two compiled policies or hash them.
-        let (trees, items, devotions) = fixture_context();
-        let user = UserPolicy::default();
-        let a = compile_ok(&user, &base_ctx(&trees, &items, &devotions, None));
-        let b = compile_ok(&user, &base_ctx(&trees, &items, &devotions, None));
-        assert_eq!(a, b);
     }
 
     #[test]
