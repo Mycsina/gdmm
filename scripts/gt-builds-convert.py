@@ -2,34 +2,37 @@
 """Convert GrimTools calc build exports to gdmm build specs.
 
 Pipeline:
-  1. Parse the GrimTools item database (itemdb.js) and the calc skill data
-     (calc.js) with node (they are JS object literals, not JSON), keeping
-     the maps keyed by GT record IDs (itXXXX / preXXXX / sufXXXX / skXXXX /
-     btaXXX).
+  1. Parse the GrimTools item database (itemdb.js) and calc data (calc.js)
+     with node (they are JS object literals, not JSON), keeping maps keyed
+     by GT IDs and extracting the primary devotion constellation/button graph.
   2. For each buildInfo JSON under the raw dir, collect the GT ID -> name-tag
      lookups: itemNameTag in `a`, affix tags in `c`, component/enchant/relic
      name tags in `d`, class skill tags in dbMasteryData.
-  3. Resolve tags to local record candidates with `gdmm map-tags` (one store
-     load), then pick the candidate whose numeric fields match the GT entry
-     (exact stats, itemLevel included). Relic completion bonuses (bta) have
-     no name tag: they are matched by order through the relic's own bonus
-     table on both sides (GT bonusTables vs the local LootRandomizerTable).
-  4. Emit the gdmm build spec under fixtures/gt-builds/<name>.json and print
-     a per-build mapping summary.
+  3. Resolve devotion IDs through exact local constellation tag, affinity,
+     button ordinal, button record, and skillName paths. Resolve other tags
+     to local records with `gdmm map-tags`, then match numeric fields.
+     Relic completion bonuses (bta) are mapped through each relic's bonus
+     table on both sides.
+  4. Reject unrepresented source fields before emitting any build spec;
+     otherwise emit under fixtures/gt-builds/<name>.json.
 
 Requires: node (itemdb.js parsing), a release build of gdmm, and the game
 data auto-discovered by gdmm.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 
 ITEMDB_MAPS = [
     "allItems",
+    "ascensionAffixes",
+    "ascensionAffixData",
     "prefixes",
     "suffixes",
     "bonusTableAffixes",
@@ -70,8 +73,77 @@ for (const name of JSON.parse(process.argv[2])) {
 }
 const calc = fs.readFileSync(files.calc, 'utf8');
 out['eSkills'] = eval(grab('eSkills', calc));
+const devotionButtons = {};
+const devotionGraph = [];
+const constellationRe = /devotionConstellation\d+\s*:\s*\{/g;
+let match;
+while ((match = constellationRe.exec(calc))) {
+  const start = constellationRe.lastIndex - 1;
+  let i = start, depth = 0, instr = false, quote = '', esc = false;
+  for (; i < calc.length; i++) {
+    const c = calc[i];
+    if (instr) {
+      if (esc) esc = false;
+      else if (c === '\\') esc = true;
+      else if (c === quote) instr = false;
+    } else if (c === '"' || c === "'") { instr = true; quote = c; }
+    else if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) { i++; break; }
+  }
+  const constellation = eval('(' + calc.slice(start, i) + ')');
+  const constellationId = match[0].match(/devotionConstellation\d+/)[0];
+  const graphButtons = [];
+  for (const [key, button] of Object.entries(constellation)) {
+    if (/^devotionButton\d+$/.test(key) && button.X) {
+      if (Object.prototype.hasOwnProperty.call(devotionButtons, button.X)) {
+        throw new Error('duplicate devotion button skill ' + button.X);
+      }
+      devotionButtons[button.X] = {
+        constellation: constellation.ta || '',
+        constellation_id: constellationId,
+        button: Number(key.match(/\d+/)[0]),
+      };
+      graphButtons.push({button: Number(key.match(/\d+/)[0]), skill_id: button.X});
+    }
+  }
+  const affinities = [];
+  for (let n = 1; n <= 5; n++) {
+    if (constellation[`affinityGivenName${n}`] || constellation[`affinityRequiredName${n}`]) {
+      affinities.push({
+        given_name: constellation[`affinityGivenName${n}`] || null,
+        given: constellation[`affinityGiven${n}`] || 0,
+        required_name: constellation[`affinityRequiredName${n}`] || null,
+        required: constellation[`affinityRequired${n}`] || 0,
+      });
+    }
+  }
+  devotionGraph.push({id: constellationId, tag: constellation.ta || '',
+                      affinities, buttons: graphButtons});
+  constellationRe.lastIndex = i;
+}
+out['devotionButtons'] = devotionButtons;
+out['devotionGraph'] = devotionGraph;
 process.stdout.write(JSON.stringify(out));
 """
+
+# A GT skill ID only has meaning with the calc.js snapshot that assigned it.
+# This adapter is deliberately limited to the current 1.3.0.8 batch.
+GT_MAPPING_ADAPTERS = {
+    "1.3.0.8": {
+        "itemdb.js": "a2b5f1f3e2c8ca08e5bfc2933dd890a5313a06dba7b7036770c72a133e051842",
+        "calc.js": "263c223b5efcd8aaf57dcf4b46913dac844f3521f969de3863756c4419ae0964",
+    },
+}
+GT_ASSET_URLS = {
+    "itemdb.js": "https://www.grimtools.com/db/itemdb/itemdb.js?1789115170",
+    "calc.js": "https://www.grimtools.com/calc/calc.js?1789115170",
+}
+GT_BUILD_URLS = {
+    "cabalist_ZoXG4R9N": "https://www.grimtools.com/calc/ZoXG4R9N",
+    "cold_conjurer_NnMYM8AZ": "https://www.grimtools.com/calc/NnMYM8AZ",
+    "conjurer_2ELAo6PN": "https://www.grimtools.com/calc/2ELAo6PN",
+    "ritualist_N4DWQyxN": "https://www.grimtools.com/calc/N4DWQyxN",
+}
 
 GT_SLOT_TO_SPEC = {
     "weapon1": "Main Hand",
@@ -90,61 +162,218 @@ GT_SLOT_TO_SPEC = {
     "relic": "Relic",
 }
 
-DEFAULT_ATTACK_TAG = "tagSkillDefaultAttackName01"
-
-
 class UnsupportedConversionError(Exception):
     """The source contains fields the emitted build spec cannot represent."""
 
 
-def source_unsupported_features(build, maps):
-    """Return populated GrimTools fields that this importer cannot preserve.
-
-    This check runs before tag mapping and spec emission.  A source field that
-    is ignored here would make the resulting build look valid while changing
-    its meaning, so conversion must stop instead.
-    """
-    data = build["data"]
-    e_skills = maps.get("eSkills", {})
-    db_mastery = maps.get("dbMasteryData", {})
-    auto_cast_targets = {
-        skill.get("autoCastSkill")
-        for skill in data.get("skills", [])
-        if skill.get("autoCastSkill")
-    }
-
-    devotion_skills = []
-    current_constellation = None
-    for skill in data.get("skills", []):
-        skill_id = skill.get("name")
-        entry = e_skills.get(skill_id, {})
-        display_name = entry.get("skillDisplayName", "")
-        if "Devotion" in display_name:
-            current_constellation = display_name
-        is_devotion = "Devotion" in display_name or (
-            skill_id in auto_cast_targets and current_constellation is not None
+def validate_mapping_lineage(source_version, itemdb_path, calc_path):
+    """Require the payload version and exact lookup bytes for this adapter."""
+    expected = GT_MAPPING_ADAPTERS.get(source_version)
+    if expected is None:
+        raise UnsupportedConversionError(
+            f"source version {source_version!r} has no pinned GT lookup adapter"
         )
-        if skill_id not in db_mastery and is_devotion:
-            devotion_skills.append({
-                "id": skill_id,
-                "level": skill.get("level"),
-                "constellation": current_constellation or display_name,
-            })
-
-    features = []
-    if devotion_skills:
-        by_constellation = {}
-        for skill in devotion_skills:
-            by_constellation.setdefault(skill["constellation"], []).append(
-                skill["id"]
+    for label, path in (("itemdb.js", itemdb_path), ("calc.js", calc_path)):
+        with open(path, "rb") as asset:
+            observed = hashlib.sha256(asset.read()).hexdigest()
+        if observed != expected[label]:
+            raise UnsupportedConversionError(
+                f"{label} lookup SHA-256 {observed} does not match the "
+                f"{source_version} adapter {expected[label]}"
             )
+
+
+def devotion_skill_rows(build, maps):
+    """Separate graph-listed devotion stars from other GT skill rows."""
+    buttons = maps.get("devotionButtons", {})
+    rows = []
+    unknown = []
+    for row in build.get("data", {}).get("skills", []):
+        skill_id = row.get("name")
+        if skill_id in buttons:
+            rows.append({
+                "id": skill_id,
+                "level": row.get("level"),
+                "constellation": buttons[skill_id]["constellation"],
+                "constellation_id": buttons[skill_id]["constellation_id"],
+                "button": buttons[skill_id]["button"],
+            })
+        elif skill_id not in maps.get("dbMasteryData", {}):
+            unknown.append(skill_id)
+    return rows, unknown
+
+
+def local_constellation_signature(fields):
+    """Return the UI button ordinals and affinities from a Store row."""
+    ordinals = sorted(
+        int(key[len("devotionButton"):]) for key in fields
+        if key.startswith("devotionButton")
+    )
+    affinities = []
+    for index in range(1, 6):
+        given_name = (fields.get(f"affinityGivenName{index}") or [None])[0]
+        given = (fields.get(f"affinityGiven{index}") or [0])[0]
+        required_name = (fields.get(f"affinityRequiredName{index}") or [None])[0]
+        required = (fields.get(f"affinityRequired{index}") or [0])[0]
+        if given_name or required_name:
+            affinities.append((given_name, float(given), required_name,
+                               float(required)))
+    return ordinals, affinities
+
+
+def source_constellation_signature(graph):
+    """Return the corresponding structural signature from pinned calc.js."""
+    return (
+        sorted(button["button"] for button in graph["buttons"]),
+        [(row["given_name"], float(row["given"]), row["required_name"],
+          float(row["required"])) for row in graph["affinities"]],
+    )
+
+
+def resolve_devotion_button_paths(builds, maps, constellation_records):
+    """Resolve GT devotion IDs through tag, affinity, and the UI button graph."""
+    graphs = {graph["id"]: graph for graph in maps.get("devotionGraph", [])}
+    by_tag = {}
+    for record in constellation_records:
+        tag = (record.get("fields", {}).get("constellationDisplayTag") or [None])[0]
+        if tag:
+            by_tag.setdefault(tag, []).append(record)
+
+    resolved = {}
+    errors = {}
+    for name, build in builds.items():
+        stars, unknown = devotion_skill_rows(build, maps)
+        mapping = {}
+        for star in stars:
+            graph = graphs.get(star["constellation_id"])
+            if graph is None or not graph["tag"]:
+                errors.setdefault(name, []).append(
+                    f"{star['id']}: missing pinned constellation graph"
+                )
+                continue
+            signature = source_constellation_signature(graph)
+            matches = [record for record in by_tag.get(graph["tag"], [])
+                       if local_constellation_signature(record["fields"]) == signature]
+            if len(matches) != 1:
+                errors.setdefault(name, []).append(
+                    f"{star['id']}: {len(matches)} local constellation records match "
+                    f"tag, affinity, and button graph"
+                )
+                continue
+            field = f"devotionButton{star['button']}"
+            button_paths = matches[0]["fields"].get(field, [])
+            if len(button_paths) != 1 or not isinstance(button_paths[0], str):
+                errors.setdefault(name, []).append(
+                    f"{star['id']}: {matches[0]['path']} has no unique {field} record"
+                )
+                continue
+            mapping[star["id"]] = button_paths[0]
+        if unknown:
+            errors.setdefault(name, []).extend(
+                f"{skill_id}: source skill ID is not in the pinned graph"
+                for skill_id in unknown
+            )
+        if len(mapping) != len(stars):
+            errors.setdefault(name, []).append(
+                "source devotion rows do not have distinct resolved button paths"
+            )
+        resolved[name] = mapping
+    return resolved, errors
+
+
+def resolve_devotion_skill_paths(builds, button_paths, button_records):
+    """Resolve exact button record paths to their unique local skill paths."""
+    resolved = {}
+    errors = {}
+    for name, mapping in button_paths.items():
+        skill_paths = {}
+        for skill_id, button_path in mapping.items():
+            candidates = button_records.get(button_path, [])
+            if len(candidates) != 1:
+                errors.setdefault(name, []).append(
+                    f"{skill_id}: {button_path} has {len(candidates)} local records"
+                )
+                continue
+            values = candidates[0]["fields"].get("skillName", [])
+            if len(values) != 1 or not isinstance(values[0], str):
+                errors.setdefault(name, []).append(
+                    f"{skill_id}: {button_path} has no unique skillName path"
+                )
+                continue
+            skill_paths[skill_id] = values[0]
+        by_path = {}
+        for skill_id, skill_path in skill_paths.items():
+            by_path.setdefault(skill_path, []).append(skill_id)
+        for skill_path, skill_ids in by_path.items():
+            if len(skill_ids) > 1:
+                errors.setdefault(name, []).append(
+                    f"{skill_path}: multiple GT star IDs resolve to this skill path"
+                )
+        resolved[name] = skill_paths
+    # The `builds` argument makes missing build maps visible instead of
+    # silently returning a partial source set.
+    for name in builds:
+        resolved.setdefault(name, {})
+    return resolved, errors
+
+
+def source_unsupported_features(build, maps, resolved_devotion_paths=None,
+                                devotion_resolution_errors=None):
+    """Return populated semantic fields that cannot enter a faithful BuildSpec."""
+    data = build["data"]
+    devotion_skills, unknown_skills = devotion_skill_rows(build, maps)
+    resolved_devotion_paths = resolved_devotion_paths or {}
+    missing_devotion_paths = [
+        row for row in devotion_skills
+        if not resolved_devotion_paths.get(row["id"])
+    ]
+    features = []
+    if missing_devotion_paths or devotion_resolution_errors:
         features.append({
-            "feature": "devotion_allocations",
-            "count": len(devotion_skills),
-            "skills": devotion_skills,
-            "constellations": {
-                name: ids for name, ids in sorted(by_constellation.items())
-            },
+            "feature": "devotion_star_record_paths",
+            "reason": "GT devotion button IDs lack a unique local skill path",
+            "count": max(len(missing_devotion_paths),
+                         len(devotion_resolution_errors or [])),
+            "entries": missing_devotion_paths,
+            "resolution_errors": devotion_resolution_errors or [],
+        })
+    if unknown_skills:
+        features.append({
+            "feature": "unclassified_skill_rows",
+            "reason": "skill ID is neither a pinned devotion button nor in dbMasteryData",
+            "count": len(unknown_skills),
+            "ids": unknown_skills,
+        })
+
+    bindings = [
+        {"source_path": f"data.skills[{index}].autoCastSkill",
+         "skill_id": row.get("name"), "target_id": row["autoCastSkill"]}
+        for index, row in enumerate(data.get("skills", []))
+        if row.get("autoCastSkill")
+    ]
+    if bindings:
+        features.append({
+            "feature": "devotion_proc_bindings",
+            "reason": "GT source-skill-to-target-star edges are not conserved against local proc bindings",
+            "count": len(bindings),
+            "entries": bindings,
+        })
+
+    item_skills = data.get("itemSkills", [])
+    if item_skills:
+        features.append({
+            "feature": "item_granted_skill_rows",
+            "reason": "GT item/grant/binding rows are not verified against gear-derived local grants",
+            "count": len(item_skills),
+            "entries": item_skills,
+        })
+
+    potions = data.get("potions", {})
+    if potions:
+        features.append({
+            "feature": "potion_configuration",
+            "reason": "Build has no potion grant/configuration field",
+            "entries": potions,
         })
 
     ascended = []
@@ -156,7 +385,8 @@ def source_unsupported_features(build, maps):
             ascended.append({"slot": slot, "id": affix})
     if ascended:
         features.append({
-            "feature": "ascended_affix_modifiers",
+            "feature": "ascended_affix_record_paths",
+            "reason": "GT ascension IDs need unambiguous local record paths",
             "count": len(ascended),
             "entries": ascended,
         })
@@ -164,47 +394,72 @@ def source_unsupported_features(build, maps):
     return features
 
 
-def validate_source_supported(name, build, maps):
+def validate_source_supported(name, build, maps, resolved_devotion_paths=None,
+                              devotion_resolution_errors=None):
     """Raise with a precise field list before an unsupported spec is emitted."""
-    features = source_unsupported_features(build, maps)
+    features = source_unsupported_features(
+        build, maps, resolved_devotion_paths, devotion_resolution_errors
+    )
     if not features:
         return
     details = []
     for feature in features:
-        if feature["feature"] == "devotion_allocations":
+        if feature["feature"] == "devotion_star_record_paths":
             details.append(
-                f"devotion allocations ({feature['count']} stars; "
-                f"{', '.join(feature['constellations'])})"
+                f"{feature['count']} devotion star path mappings are missing or ambiguous"
             )
-        elif feature["feature"] == "ascended_affix_modifiers":
+        elif feature["feature"] == "devotion_proc_bindings":
             details.append(
-                f"ascendedAffix modifiers ({feature['count']} equipment entries)"
+                f"{feature['count']} GT skill-to-star proc bindings need local verification"
             )
+        elif feature["feature"] == "item_granted_skill_rows":
+            details.append(f"{feature['count']} unverified item-granted skill rows")
+        elif feature["feature"] == "potion_configuration":
+            details.append("unrepresented potion configuration")
+        elif feature["feature"] == "ascended_affix_record_paths":
+            details.append(
+                f"{feature['count']} Ascended slot IDs need exact local paths"
+            )
+        elif feature["feature"] == "unclassified_skill_rows":
+            details.append(f"{feature['count']} unclassified GT skill IDs")
     raise UnsupportedConversionError(
         f"{name}: unsupported source fields cannot be represented faithfully: "
         + "; ".join(details)
     )
 
 
-def rejection_report(builds, maps, error):
+def rejection_report(builds, maps, error, resolved_devotion_paths=None,
+                     devotion_resolution_errors=None):
     """Build a stable, reviewable report for a rejected conversion."""
     return {
         "status": "rejected",
         "reason": str(error),
         "builds": {
             name: {
-                "unsupported": source_unsupported_features(build, maps),
+                "unsupported": source_unsupported_features(
+                    build, maps,
+                    (resolved_devotion_paths or {}).get(name, {}),
+                    (devotion_resolution_errors or {}).get(name, []),
+                ),
             }
             for name, build in sorted(builds.items())
-            if source_unsupported_features(build, maps)
+            if source_unsupported_features(
+                build, maps,
+                (resolved_devotion_paths or {}).get(name, {}),
+                (devotion_resolution_errors or {}).get(name, []),
+            )
         },
     }
 
 
-def write_rejection_report(path, builds, maps, error):
+def write_rejection_report(path, builds, maps, error, resolved_devotion_paths=None,
+                           devotion_resolution_errors=None):
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
-        json.dump(rejection_report(builds, maps, error), f, indent=1)
+        json.dump(rejection_report(
+            builds, maps, error, resolved_devotion_paths,
+            devotion_resolution_errors,
+        ), f, indent=1)
         f.write("\n")
 
 GT_SKIP_NUMERIC = {
@@ -253,21 +508,27 @@ def match_score(gt_numeric, rec_fields):
 
 
 def pick_candidate(candidates, gt_entry):
-    """Pick the local record whose stats match the GT entry; (None, why)."""
+    """Pick one uniquely best stat match; return ambiguity instead of guessing."""
     if not candidates:
         return None, "no candidates"
     gt_numeric = numeric_fields(gt_entry)
     if not gt_numeric:
         return None, "GT entry has no numeric stats to match"
-    best = None
+    best_score = None
+    best_candidates = []
     for cand in candidates:
         score = match_score(gt_numeric, cand["fields"])
-        if best is None or score > best[1]:
-            best = (cand, score)
-    cand, (matched, total) = best
+        if best_score is None or score > best_score:
+            best_score = score
+            best_candidates = [cand]
+        elif score == best_score:
+            best_candidates.append(cand)
+    matched, total = best_score
     if matched < total:
         return None, f"stats match {matched}/{total}"
-    return cand, f"stats match {matched}/{total}"
+    if len(best_candidates) != 1:
+        return None, f"{len(best_candidates)} candidates tie at stats match {matched}/{total}"
+    return best_candidates[0], f"stats match {matched}/{total}"
 
 
 def run_map_tags(gdmm, tags, queries=None):
@@ -318,28 +579,41 @@ def main():
     builds = {n: json.load(open(os.path.join(args.raw_dir, f"{n}.json"), encoding="utf-8"))
               for n in names}
 
-    # Validate the source before any mapping or output.  Existing output files
-    # are intentionally left untouched when a source cannot be represented.
+    versions = {build.get("created_for_build") for build in builds.values()}
+    if len(versions) != 1:
+        sys.exit(f"mixed or missing source versions cannot share one GT lookup: {sorted(versions)}")
+    source_version = next(iter(versions))
     try:
-        for name, build in builds.items():
-            validate_source_supported(name, build, maps)
+        validate_mapping_lineage(source_version, args.itemdb, args.calc)
     except UnsupportedConversionError as error:
-        status_out = args.status_out or os.path.join(
-            os.path.dirname(args.out_dir) or ".", "conversion-rejected.json"
-        )
-        write_rejection_report(status_out, builds, maps, error)
         sys.exit(str(error))
+    asset_hashes = dict(GT_MAPPING_ADAPTERS[source_version])
+    source_hashes = {
+        name: hashlib.sha256(
+            open(os.path.join(args.raw_dir, f"{name}.json"), "rb").read()
+        ).hexdigest()
+        for name in names
+    }
 
-    tag_requests = {DEFAULT_ATTACK_TAG}
-    missing_gt_ids = []
+    tag_requests = set()
     per_build = {}
 
     for name, build in builds.items():
         info = {"item_tags": {}, "affix_tags": {}, "skill_tags": {},
-                "granted_skills": {}, "mastery_skills": {}, "relic_bonus": None}
+                "granted_skills": {}, "mastery_skills": {}, "relic_bonus": None,
+                "unresolved": []}
         data = build["data"]
+        seen_skill_ids = set()
         for sk in data["skills"]:
             sk_id = sk["name"]
+            if sk_id in seen_skill_ids:
+                info["unresolved"].append({
+                    "field": "data.skills",
+                    "source_id": sk_id,
+                    "reason": "duplicate source skill rows cannot be merged unambiguously",
+                })
+                continue
+            seen_skill_ids.add(sk_id)
             m = db_mastery.get(sk_id)
             if not m:
                 continue
@@ -350,17 +624,27 @@ def main():
             else:
                 info["skill_tags"][sk_id] = m["name"]
                 tag_requests.add(m["name"])
-        mouse1 = (data["quickbar"].get("mouse1") or {}).get("left") or {}
-        if mouse1.get("isSkill") and mouse1.get("skillName") != "sk1350":
-            sk_id = mouse1.get("skillName")
-            m = db_mastery.get(sk_id)
-            tag = m["name"] if m else (maps["eSkills"].get(sk_id) or {}).get(
-                "skillDisplayName")
-            if tag:
-                tag_requests.add(tag)
         for gt_slot, slot_data in data["equipment"].items():
-            if not slot_data or gt_slot not in GT_SLOT_TO_SPEC:
+            if not slot_data:
                 continue
+            if gt_slot not in GT_SLOT_TO_SPEC:
+                info["unresolved"].append({
+                    "field": f"data.equipment.{gt_slot}",
+                    "source_id": slot_data,
+                    "reason": "populated equipment slot has no BuildSpec destination",
+                })
+                continue
+            supported_layers = {
+                "item", "prefix", "suffix", "component", "augment",
+                "relicBonus", "ascendedAffix",
+            }
+            for layer, value in slot_data.items():
+                if value and layer not in supported_layers:
+                    info["unresolved"].append({
+                        "field": f"data.equipment.{gt_slot}.{layer}",
+                        "source_id": value,
+                        "reason": "populated equipment layer has no BuildSpec destination",
+                    })
             for kind in ("item", "prefix", "suffix", "component", "augment"):
                 gt_id = slot_data.get(kind)
                 if not gt_id:
@@ -373,26 +657,86 @@ def main():
                         info["affix_tags"][(gt_slot, kind)] = tag
                         tag_requests.add(tag)
                     elif entry is None:
-                        missing_gt_ids.append(gt_id)
+                        info["unresolved"].append({
+                            "field": f"data.equipment.{gt_slot}.{kind}",
+                            "source_id": gt_id,
+                            "reason": f"ID is absent from the pinned {kind} lookup",
+                        })
                     else:
                         info["affix_tags"][(gt_slot, kind)] = None
                 else:
                     entry = all_items.get(gt_id)
                     tag = (entry.get("a") or entry.get("d")) if entry else None
                     if not tag:
-                        missing_gt_ids.append(gt_id)
+                        info["unresolved"].append({
+                            "field": f"data.equipment.{gt_slot}.{kind}",
+                            "source_id": gt_id,
+                            "reason": ("ID is absent from the pinned item lookup" if entry is None
+                                       else "pinned item lookup has no local name tag"),
+                        })
                         continue
                     info["item_tags"][(gt_slot, kind)] = tag
                     tag_requests.add(tag)
             relic_bonus = slot_data.get("relicBonus")
             if relic_bonus:
                 if relic_bonus not in bta:
-                    missing_gt_ids.append(relic_bonus)
-                info["relic_bonus"] = relic_bonus
+                    info["unresolved"].append({
+                        "field": f"data.equipment.{gt_slot}.relicBonus",
+                        "source_id": relic_bonus,
+                        "reason": "ID is absent from the pinned relic-bonus lookup",
+                    })
+                else:
+                    info["relic_bonus"] = relic_bonus
         per_build[name] = info
 
-    # Round 1: map the direct tags; discover the local relic bonus tables.
-    candidate_map = run_map_tags(args.gdmm, sorted(tag_requests))
+    # Resolve the pinned GT devotion graph through exact local UI records.
+    graph_by_id = {graph["id"]: graph for graph in maps["devotionGraph"]}
+    devotion_tags = sorted({
+        graph_by_id[map_data["devotionButtons"][row["name"]]["constellation_id"]]["tag"]
+        for build in builds.values()
+        for row in build.get("data", {}).get("skills", [])
+        if row.get("name") in maps["devotionButtons"]
+    })
+    devotion_queries = ([{"fields": {"constellationDisplayTag": devotion_tags}}]
+                        if devotion_tags else None)
+
+    # Round 1: map direct tags and constellation identities in one Store pass.
+    candidate_map = run_map_tags(
+        args.gdmm, sorted(tag_requests), queries=devotion_queries
+    )
+    constellation_records = candidate_map.pop("_query0", [])
+    button_paths, graph_errors = resolve_devotion_button_paths(
+        builds, maps, constellation_records
+    )
+    exact_button_paths = sorted({
+        path for mapping in button_paths.values() for path in mapping.values()
+    })
+    button_records = (run_map_tags(args.gdmm, exact_button_paths)
+                      if exact_button_paths else {})
+    devotion_paths, button_errors = resolve_devotion_skill_paths(
+        builds, button_paths, button_records
+    )
+    devotion_errors = {
+        name: graph_errors.get(name, []) + button_errors.get(name, [])
+        for name in builds
+        if graph_errors.get(name) or button_errors.get(name)
+    }
+    try:
+        for name, build in builds.items():
+            validate_source_supported(
+                name, build, maps, devotion_paths.get(name, {}),
+                devotion_errors.get(name, []),
+            )
+    except UnsupportedConversionError as error:
+        status_out = args.status_out or os.path.join(
+            os.path.dirname(args.out_dir) or ".", "conversion-rejected.json"
+        )
+        write_rejection_report(
+            status_out, builds, maps, error, devotion_paths, devotion_errors
+        )
+        sys.exit(str(error))
+
+    # Continue the normal mapping rounds after the source-wide semantic gate.
     for name, build in builds.items():
         info = per_build[name]
         if info["relic_bonus"]:
@@ -469,9 +813,9 @@ def main():
                 base = buff_base_path(c["path"])
                 if base:
                     tag_requests.add(base)
-        for class_id in builds[name]["masteries"]:
-            tag_requests.add(f"records/skills/playerclass{int(class_id):02d}/"
-                             f"_classtree_class{int(class_id):02d}.dbr")
+        for class_id in source_mastery_ids(builds[name]):
+            tag_requests.add(f"records/skills/playerclass{class_id:02d}/"
+                             f"_classtree_class{class_id:02d}.dbr")
     queries = []
     tagless_queries = {}
     for name, info in per_build.items():
@@ -508,40 +852,109 @@ def main():
         if len(cands) > 1:
             print(f"multi-candidate tag {tag}: {len(cands)}")
 
-    os.makedirs(args.out_dir, exist_ok=True)
+    converted = {}
     for name in names:
-        spec, report, unresolved = build_spec(
+        converted[name] = build_spec(
             name, builds[name], per_build[name], maps, candidate_map,
-            tagless_queries)
+            tagless_queries, source_hash=source_hashes[name],
+            asset_hashes=asset_hashes,
+            devotion_paths=devotion_paths.get(name, {}))
+
+    try:
+        publish_specs(converted, args.out_dir, args.gdmm)
+    except UnsupportedConversionError as error:
+        status_out = args.status_out or os.path.join(
+            os.path.dirname(args.out_dir) or ".", "conversion-rejected.json"
+        )
+        write_output_rejection(status_out, converted, error)
+        sys.exit(str(error))
+
+    for name, (spec, report, _) in converted.items():
         out_path = os.path.join(args.out_dir, f"{name}.json")
-        with open(out_path, "w", encoding="utf-8") as f:
-            json.dump(spec, f, indent=1)
-            f.write("\n")
         print(f"== {name} -> {out_path}")
-        validate_emitted_spec(args.gdmm, out_path, report)
         for line in report:
             print("  " + line)
         print()
 
 
-def validate_emitted_spec(gdmm, out_path, report):
-    """Check the emitted spec without changing or dropping source fields."""
+def validate_emitted_spec(gdmm, out_path):
+    """Reject a staged spec unless the canonical CLI accepts it."""
     run = subprocess.run([gdmm, "build", str(out_path)],
                          capture_output=True, text=True)
     if run.returncode == 0:
         return
-    report.append("gdmm build rejected the emitted spec; source fields were kept:")
-    for line in run.stderr.splitlines():
-        if line.startswith("Error") or line.startswith("  [Error]"):
-            report.append("  " + line.strip())
+    details = [line.strip() for line in run.stderr.splitlines()
+               if line.startswith("Error") or line.startswith("  [Error]")]
+    raise UnsupportedConversionError(
+        f"canonical build validation rejected {os.path.basename(out_path)}: "
+        + ("; ".join(details) if details else run.stderr.strip() or "unknown error")
+    )
 
 
-def build_spec(name, build, info, maps, candidate_map, tagless_queries=None):
+def publish_specs(converted, out_dir, gdmm):
+    """Validate every complete spec in staging before replacing any output."""
+    unresolved = {
+        name: rows
+        for name, (_, _, rows) in converted.items()
+        if rows
+    }
+    if unresolved:
+        details = "; ".join(
+            f"{name}: " + ", ".join(
+                f"{entry['field']}={entry['source_id']} ({entry['reason']})"
+                for entry in rows
+            )
+            for name, rows in sorted(unresolved.items())
+        )
+        raise UnsupportedConversionError(
+            "ordinary source fields have missing or ambiguous local mappings: " + details
+        )
+
+    os.makedirs(out_dir, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".gt-builds-stage-", dir=out_dir) as staging:
+        staged = {}
+        for name, (spec, _, _) in converted.items():
+            path = os.path.join(staging, f"{name}.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(spec, f, indent=1)
+                f.write("\n")
+            validate_emitted_spec(gdmm, path)
+            staged[name] = path
+        for name, path in staged.items():
+            os.replace(path, os.path.join(out_dir, f"{name}.json"))
+
+
+def write_output_rejection(path, converted, error):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    report = {
+        "status": "rejected",
+        "reason": str(error),
+        "builds": {
+            name: {
+                "unresolved": unresolved,
+                "source": spec.get("source", {}),
+            }
+            for name, (spec, _, unresolved) in sorted(converted.items())
+            if unresolved
+        },
+    }
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2, sort_keys=True)
+        f.write("\n")
+
+
+def build_spec(name, build, info, maps, candidate_map, tagless_queries=None,
+               source_hash=None, asset_hashes=None, devotion_paths=None):
     tagless_queries = tagless_queries or {}
     data = build["data"]
+    devotion_paths = devotion_paths or {}
     bio = data["bio"]
     report = []
-    unresolved = []
+    unresolved = list(info.get("unresolved", []))
+    for entry in unresolved:
+        report.append(
+            f"{entry['field']} {entry['source_id']}: unresolved ({entry['reason']})"
+        )
 
     attributes = [
         (bio["physique"] - 50) // 8,
@@ -553,13 +966,32 @@ def build_spec(name, build, info, maps, candidate_map, tagless_queries=None):
                              ("spirit", attributes[2], bio["spirit"])):
         if raw != 50 + 8 * attr:
             report.append(f"attribute {label}: raw {raw} not 50 + 8*{attr}")
+            unresolved.append({
+                "field": f"data.bio.{label}",
+                "source_id": raw,
+                "reason": "raw attribute value is not exactly representable in BuildSpec",
+            })
 
-    classes = [int(m) for m in build["masteries"]]
-    mastery_skills = {class_of_tag(tag): level for level, tag in info["mastery_skills"].values()}
+    classes = source_mastery_ids(build)
+    mastery_skills = {}
+    for gt_id, (level, tag) in info["mastery_skills"].items():
+        class_id = class_of_tag(tag)
+        if class_id in mastery_skills:
+            unresolved.append({
+                "field": "data.skills",
+                "source_id": gt_id,
+                "reason": f"multiple source mastery rows map to class {class_id}",
+            })
+        mastery_skills[class_id] = level
     missing_mastery = [c for c in classes if c not in mastery_skills]
     mastery = [mastery_skills.get(c, 50) for c in classes]
     if missing_mastery:
         report.append(f"mastery levels missing for classes {missing_mastery}: {mastery_skills}")
+        unresolved.extend({
+            "field": "data.skills",
+            "source_id": None,
+            "reason": f"mastery level missing for class {class_id}",
+        } for class_id in missing_mastery)
 
     skills = {}
     tree_skills = collect_tree_skills(candidate_map, classes)
@@ -568,13 +1000,22 @@ def build_spec(name, build, info, maps, candidate_map, tagless_queries=None):
         path = pick_skill(candidate_map.get(tag, []), report, f"skill {sk_id}",
                           candidate_map, tree_skills)
         if path and level is not None:
-            skills[path] = level
+            if path in skills:
+                unresolved.append({
+                    "field": "data.skills",
+                    "source_id": sk_id,
+                    "reason": f"multiple source skill rows map to local path {path}",
+                })
+            else:
+                skills[path] = level
         elif level is not None:
             report.append(f"skill {sk_id} ({tag}): not a class-tree skill "
                           "(pet sub-skill), excluded from the spec")
-            unresolved.append(("skill", sk_id))
+            unresolved.append({"field": "data.skills", "source_id": sk_id,
+                               "reason": "skill tag did not resolve to an allocated class-tree skill"})
         else:
-            unresolved.append(("skill", sk_id))
+            unresolved.append({"field": "data.skills", "source_id": sk_id,
+                               "reason": "skill rank row has no source level"})
 
     gear = {}
     all_items = maps["allItems"]
@@ -583,7 +1024,9 @@ def build_spec(name, build, info, maps, candidate_map, tagless_queries=None):
         gt_id = data["equipment"][gt_slot][kind]
         cand, note = pick_candidate(candidate_map.get(tag, []), all_items.get(gt_id, {}))
         if not cand:
-            unresolved.append((f"{spec_slot}/{kind}", gt_id))
+            unresolved.append({"field": f"data.equipment.{gt_slot}.{kind}",
+                               "source_id": gt_id,
+                               "reason": f"local candidates unresolved ({note})"})
             report.append(f"{spec_slot} {kind} {gt_id} ({tag}): unresolved ({note})")
             continue
         gear.setdefault(spec_slot, {})[kind] = cand["path"]
@@ -601,11 +1044,15 @@ def build_spec(name, build, info, maps, candidate_map, tagless_queries=None):
                 entry, report)
         cand, note = pick_candidate(candidates, entry)
         if not cand:
-            unresolved.append((f"{spec_slot}/{kind}", gt_id))
+            unresolved.append({"field": f"data.equipment.{gt_slot}.{kind}",
+                               "source_id": gt_id,
+                               "reason": f"local candidates unresolved ({note})"})
             report.append(f"{spec_slot} {kind} {gt_id} ({tag}): unresolved ({note})")
             continue
         if "/prefixunique/" in cand["path"] or "/suffixunique/" in cand["path"]:
-            unresolved.append((f"{spec_slot}/{kind}", gt_id))
+            unresolved.append({"field": f"data.equipment.{gt_slot}.{kind}",
+                               "source_id": gt_id,
+                               "reason": "unique affix is outside the model's legal affix pools"})
             report.append(f"{spec_slot} {kind} {gt_id}: unique affix {cand['path']} "
                           "is not in gdmm's affix pools (model gap)")
             continue
@@ -621,14 +1068,13 @@ def build_spec(name, build, info, maps, candidate_map, tagless_queries=None):
     oh_class = next((c["class"] for cands in candidate_map.values() for c in cands
                      if c["path"] == oh), None)
     if mh and oh and mh_class and mh_class.endswith("2h"):
-        report.append("Off Hand dropped: GrimTools clears weapon2 when weapon1 "
-                      "is two-handed")
-        del gear["Off Hand"]
+        report.append("source has an Off Hand alongside a two-handed Main Hand; "
+                      "both source layers are retained for central validation")
     elif mh and oh and mh_class in one_hand and oh_class in one_hand:
-        report.append("Off Hand dropped: dual-wielding two one-hand weapons "
+        report.append("source has two one-hand weapons; both source layers are "
+                      "retained for central validation because dual-wield "
                       "requires a set-tier dual-wield grant that this build "
-                      "has no set for (gdmm validator TwoHandWithOffhand)")
-        del gear["Off Hand"]
+                      "may reject (gdmm validator TwoHandWithOffhand)")
 
     relic_bonus_id = info["relic_bonus"]
     if relic_bonus_id:
@@ -651,12 +1097,24 @@ def build_spec(name, build, info, maps, candidate_map, tagless_queries=None):
             members = [next((c for cands in candidate_map.values() for c in cands
                              if c["path"] == path), None) for path in local_order]
             members = [m for m in members if m]
+            local_members_missing = len(members) != len(local_order)
             gt_order = list(bonus_tables_of(maps, relic_bonus_id))
             if relic_bonus_id not in gt_order:
+                unresolved.append({"field": "data.equipment.relic.relicBonus",
+                                   "source_id": relic_bonus_id,
+                                   "reason": "source relic bonus is not in the mapped local bonus table"})
                 report.append(f"relic_bonus {relic_bonus_id}: not in its GT bonus table")
             elif len(gt_order) != len(local_order):
+                unresolved.append({"field": "data.equipment.relic.relicBonus",
+                                   "source_id": relic_bonus_id,
+                                   "reason": "local and source relic bonus tables differ in size"})
                 report.append(f"relic table size mismatch: GT {len(gt_order)} "
                               f"vs local {len(local_order)}")
+            elif local_members_missing:
+                unresolved.append({"field": "data.equipment.relic.relicBonus",
+                                   "source_id": relic_bonus_id,
+                                   "reason": "one or more local relic table members are unresolved"})
+                report.append("relic table has local member paths absent from the mapping results")
             else:
                 bta_entry = maps["bonusTableAffixes"][relic_bonus_id]
                 path_to_tag = {
@@ -692,53 +1150,56 @@ def build_spec(name, build, info, maps, candidate_map, tagless_queries=None):
                 if len(matches) == 1:
                     gear.setdefault("Relic", {})["relic_bonus"] = matches[0]["path"]
                 elif not matches:
-                    unresolved.append(("Relic/relic_bonus", relic_bonus_id))
+                    unresolved.append({"field": "data.equipment.relic.relicBonus",
+                                       "source_id": relic_bonus_id,
+                                       "reason": "no relic table member matches source stats"})
                     report.append(f"relic_bonus {relic_bonus_id}: no table member "
                                   "matches its stats")
                 else:
+                    unresolved.append({"field": "data.equipment.relic.relicBonus",
+                                       "source_id": relic_bonus_id,
+                                       "reason": "multiple relic table members match source stats"})
                     report.append(f"relic_bonus {relic_bonus_id}: {len(matches)} "
-                                  "table members match (identical bonuses), picked "
-                                  f"{matches[0]['path']}")
-                    gear.setdefault("Relic", {})["relic_bonus"] = matches[0]["path"]
+                                  "table members match; exact source member is "
+                                  "ambiguous and was not selected")
         else:
-            unresolved.append(("Relic/relic_bonus", relic_bonus_id))
+            unresolved.append({"field": "data.equipment.relic.relicBonus",
+                               "source_id": relic_bonus_id,
+                               "reason": "source relic bonus has no mapped relic table"})
             report.append("relic bonus skipped: relic item unresolved")
 
     main_skill = None
-    tree_skills = collect_tree_skills(candidate_map, classes)
-    mouse1 = (data["quickbar"].get("mouse1") or {}).get("left") or {}
-    if mouse1.get("isSkill") and mouse1.get("skillName"):
-        sk_id = mouse1["skillName"]
-        if sk_id == "sk1350":
-            cand = pick_default_attack(candidate_map.get(DEFAULT_ATTACK_TAG, []))
-            if cand:
-                main_skill = cand["path"]
-        else:
-            m = maps["dbMasteryData"].get(sk_id)
-            tag = m["name"] if m else (maps["eSkills"].get(sk_id) or {}).get("skillDisplayName")
-            main_skill = (pick_skill(candidate_map.get(tag, []), report,
-                                     f"main skill {sk_id}", candidate_map,
-                                     tree_skills) if tag else None)
-        if not main_skill:
-            report.append(f"main skill {sk_id}: no Skill_WeaponPool_Default candidate")
-    else:
-        report.append("quickbar mouse1: no skill bound")
+    report.append("main skill omitted: quickbar commands/actions do not prove a "
+                  "valid role-based damage anchor; explicit selection required")
 
     spec = {
+        "level": bio["level"],
         "attributes": attributes,
         "classes": classes,
         "mastery": mastery,
         "skills": skills,
         "gear": gear,
+        "devotion_stars": [
+            devotion_paths[row["name"]]
+            for row in data.get("skills", [])
+            if row.get("name") in devotion_paths
+        ],
     }
     if main_skill:
         spec["main_skill"] = main_skill
     spec["source"] = {
         "gt_build": name,
-        "gt_url": build.get("gt_url", ""),
+        "gt_url": build.get("gt_url") or GT_BUILD_URLS.get(name, ""),
         "created_for_build": build.get("created_for_build"),
         "level": bio["level"],
     }
+    if source_hash:
+        spec["source"]["gt_payload_sha256"] = source_hash
+    if asset_hashes:
+        spec["source"]["gt_lookup_assets"] = {
+            asset: {"url": GT_ASSET_URLS[asset], "sha256": asset_hashes[asset]}
+            for asset in ("itemdb.js", "calc.js")
+        }
 
     allocated = sum(skills.values())
     total = allocated + sum(mastery) + int(bio.get("skillPoints", 0))
@@ -753,8 +1214,10 @@ def build_spec(name, build, info, maps, candidate_map, tagless_queries=None):
     report.append(f"gear: {len(gear)}/{slots} slots mapped")
     if unresolved:
         report.append(f"UNRESOLVED ({len(unresolved)}):")
-        for kind, gt_id in unresolved:
-            report.append(f"  {kind} {gt_id}")
+        for entry in unresolved:
+            report.append(
+                f"  {entry['field']} {entry['source_id']}: {entry['reason']}"
+            )
     return spec, report, unresolved
 
 
@@ -763,6 +1226,39 @@ def level_of(data, sk_id):
         if s["name"] == sk_id:
             return s["level"]
     return None
+
+
+def source_mastery_ids(build):
+    """Return source mastery IDs in their indexed class-slot order."""
+    masteries = build["masteries"]
+
+    def source_integer(value):
+        if isinstance(value, bool):
+            raise ValueError
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str) and value.isascii() and value.isdigit():
+            return int(value)
+        raise ValueError
+
+    try:
+        if isinstance(masteries, dict):
+            slot_ids = [source_integer(key) for key in masteries]
+            if sorted(slot_ids) != [0, 1]:
+                raise UnsupportedConversionError(
+                    "source mastery object must have exactly slots 0 and 1"
+                )
+            ids = [source_integer(masteries[key])
+                   for key in sorted(masteries, key=source_integer)]
+        else:
+            ids = [source_integer(master_id) for master_id in masteries]
+    except (TypeError, ValueError):
+        raise UnsupportedConversionError("source mastery IDs must be integers") from None
+    if len(ids) != 2 or len(set(ids)) != 2:
+        raise UnsupportedConversionError(
+            f"source must contain exactly two distinct mastery IDs, got {ids}"
+        )
+    return ids
 
 
 def class_of_tag(tag):
@@ -909,13 +1405,6 @@ def tagless_candidates(candidate_map, tagless_queries, info, name, gt_slot,
                 if len(slugged) == 1:
                     return slugged
     return full if len(full) == 1 else []
-
-
-def pick_default_attack(candidates):
-    for c in candidates:
-        if c["class"] == "Skill_WeaponPool_Default":
-            return c
-    return None
 
 
 if __name__ == "__main__":

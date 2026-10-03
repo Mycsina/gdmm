@@ -1,0 +1,29 @@
+{
+  "argv_request_path": "/tmp/m49-gt-devotion-graph-request.json",
+  "binary": "/Volumes/Projects/gd/gdmm/target/release/gd-cli",
+  "binary_sha256": "f119bf811576534ed598a17019fda9133deb4d22b2e904290f52c85f82281d98",
+  "binary_source": "cf66fb9c8018208b7ea533d5e9d744aa5082b9a5 (evidence/m48-product-audit/cli/run-index.md)",
+  "command": "/Volumes/Projects/gd/gdmm/target/release/gd-cli map-tags /tmp/m49-gt-devotion-graph-request.json --out /tmp/m49-gt-devotion-graph-results.json",
+  "data": {
+    "data_fingerprint_sha256": "689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a",
+    "executable_sha256": "5385c7a8b597df6d8cad64660c4aa4f41c27f1224585ff8603203cb78152e40e",
+    "expansions": "base+GDX1+GDX2+GDX3 (FoA)",
+    "game_build": "steam-build-24825149",
+    "record_count": 82448,
+    "store_cache": "store-b51a687127457d06d19e71761eacf664330fc8195889e68a7cdc1285078b5f96.bin"
+  },
+  "purpose": "Read-only exact structural devotion path lookup; no canonical BuildSpec output emitted.",
+  "raw_result_bytes": 229926,
+  "raw_result_scratch_path": "/tmp/m49-gt-devotion-graph-results.json",
+  "raw_result_sha256": "7f0aadb0b14f39baae135285dddf90b4675ca4ad375f249bfd65fb84e666676a",
+  "request_artifact": "evidence/m49/G-map-tags-devotion-graph-request.json",
+  "request_bytes": 7096,
+  "request_query_count": 2,
+  "request_sha256": "506157ddd0986794074008c44d95b305ed775bb6a7e79491605c6aef7326abaa",
+  "request_tag_count": 0,
+  "result_counts": {
+    "_missing": 0,
+    "_query0_constellation_records": 34,
+    "_query1_button_records": 134
+  }
+}
