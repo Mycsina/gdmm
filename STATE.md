@@ -353,12 +353,15 @@ M49 follow-on remediation is ACTIVE (authorized 2026-10-03) in
 `tasks/M49-PRODUCT-CORRECTNESS-PLAN.md`. It defines Luna High worker packages,
 dependencies, independent oracles, write ownership, stop conditions, and current
 CLI/GUI acceptance. Package 0 contracts and A/C1 implementation are integrated;
-B1 and G have package release, while E waits for the shared model writer.
+B1 is integrated, G has bounded source research release, and F GUI corrections
+are in implementation. E waits for the next serialized shared-model window.
 
 The owner also authorized a test-strategy pivot toward real E2E and integration
-tests without mocks. `tasks/M50-E2E-INTEGRATION-TEST-PIVOT.md` is in PREFLIGHT
-with a dedicated Luna High inventory worker. Its exact pruning/replacement
-batches are reviewed before editing; M49 shared files remain serialized.
+tests without mocks. A dedicated Luna High worker is implementing the first
+reviewed batch in `tasks/M50-E2E-INTEGRATION-TEST-PIVOT.md`: 23 deletions and
+one direct malformed-assignment integrity check replacing a fake backend.
+Verification and further batch review remain pending; M49 shared files stay
+serialized.
 First reconcile contracts
 and source evidence, then repair input/action/ownership/pet semantics before
 judging search quality. GUI layout work can proceed independently; trusted
@@ -376,7 +379,7 @@ Evaluator identity remains v12; no formula changed in these repairs.
 
 B1 shared action admission, G source-faithful conversion, and B2/D engine-rule
 investigation are active. Pet bonus E has a typed-data preflight and waits for
-the B1 model writer. Exact-owned replay, full save conservation, story-item
+the next shared-model window. Exact-owned replay, full save conservation, story-item
 general loot eligibility, and GUI alternatives acceptance remain unclosed;
 the four story records resolve under the existing model predicate, which is
 not independent evidence of a general loot rule. Integrated A/C1 worktrees
@@ -405,7 +408,15 @@ responsibilities. The quota interruption is no longer the active blocker.
   test-edit incident remain in `B1-search-failure-inventory.md`.
   The fixed-level item-grant numerical correction and confidence changes bump
   evaluator identity to v13. No persistence schema changes. Post-integration
-  gates and real-source E2E still need their coordinated compute window.
+  focused gates passed one parser/grant, one physical baseline, one ordinary
+  output admission, and one equipped-grant check. Real-source E2E is running
+  serially against copied Steam Cloud sources. CCarlos is level 42 with learned
+  Flame Strike and no Grenado allocation; Grenado selection correctly fails
+  with no effective rank. The acceptance workflow therefore uses learned
+  Flame Strike without altering the save. Its 95-row inventory has two source
+  fingerprints and matches the corresponding retained C1 physical rows
+  exactly; this is correspondence evidence, not independent raw seed decoding.
+  Owned improvement and replay acceptance remain pending.
   The observed unseeded Coordinate movement case found no feasible build in
   ten seconds despite a known legal three-point witness; this is a named
   search-coverage limit. Raw CLI unsupported-confidence exposure and charge
@@ -430,7 +441,9 @@ responsibilities. The quota interruption is no longer the active blocker.
   snapshot. Real source/replay acceptance remains pending. The merged, clean
   implementation worktree and branch were removed after ancestry verification.
 - E and F preflights are accepted in `evidence/m49/E-preflight.md` and
-  `F-preflight.md`; production implementations await the shared B1 writer.
+  `F-preflight.md`. F is implementing interaction-only corrections from v13;
+  E awaits the shared model writer. Heavy GUI loading and gates wait for the
+  current CLI acceptance run to finish.
   C2's preflight is `C2-preflight.md`; the initial B1 review remains preserved
   in `B1-review-initial.md`. Resume these existing responsibilities and trees,
   rather than creating duplicate workers or evidence indexes.
