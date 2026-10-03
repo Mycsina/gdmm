@@ -416,12 +416,19 @@ responsibilities. The quota interruption is no longer the active blocker.
   Flame Strike without altering the save. Its 95-row inventory has two source
   fingerprints and matches the corresponding retained C1 physical rows
   exactly; this is correspondence evidence, not independent raw seed decoding.
-  Owned improvement and replay acceptance remain pending.
+  A completed owned base-only search found no alternative: five chains,
+  107 candidate evaluations against a soft target of 100, and 325 evaluator
+  requests. Twelve baseline physical rows match the fresh envelope, including
+  distinct ring seeds. This proves baseline correspondence, not useful
+  alternative or candidate replay acceptance. The three-second run instead
+  ended at its deadline; the CLI incorrectly saved it as `no_improvement` and
+  errored exporting the absent front. This interaction defect remains open;
+  see the correction in `evidence/m49/C-owned.md`.
   The observed unseeded Coordinate movement case found no feasible build in
   ten seconds despite a known legal three-point witness; this is a named
   search-coverage limit. Raw CLI unsupported-confidence exposure and charge
-  mechanics/calibration remain open. The clean implementation worktree awaits
-  checkpoint ancestry verification and cleanup.
+  mechanics/calibration remain open. The clean implementation worktree and
+  branch were removed after root verified complete ancestry on main.
 - G safety corrections through `5744743` are reviewed and integrated at
   `89c29a7`. The converter rejects unresolved ordinary mappings, validates all
   staged specs before publication, and preserves source mastery IDs without
@@ -438,7 +445,8 @@ responsibilities. The quota interruption is no longer the active blocker.
 - C2 commit `33b0c3d` replaces CLI first-match baseline selection with the
   shared strict resolver. Root reviewed and integrated it at `4d1961e`;
   all Rust production/test source exactly matches its three-check passing
-  snapshot. Real source/replay acceptance remains pending. The merged, clean
+  snapshot. Real-source baseline conservation is recorded above; useful
+  candidate/replay acceptance remains pending. The merged, clean
   implementation worktree and branch were removed after ancestry verification.
 - E and F preflights are accepted in `evidence/m49/E-preflight.md` and
   `F-preflight.md`. F is implementing interaction-only corrections from v13;
