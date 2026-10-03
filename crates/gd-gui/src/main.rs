@@ -6131,11 +6131,11 @@ fn classification_color(classification: gd_model::items::Classification) -> egui
     use gd_model::items::Classification;
     match classification {
         Classification::Common => egui::Color32::LIGHT_GRAY,
-        Classification::Magical => egui::Color32::from_rgb(90, 165, 255),
-        Classification::Rare => egui::Color32::from_rgb(255, 218, 90),
-        Classification::Epic => egui::Color32::from_rgb(180, 115, 255),
-        Classification::Legendary => egui::Color32::from_rgb(255, 150, 70),
-        Classification::Set => egui::Color32::from_rgb(115, 220, 125),
+        Classification::Magical => egui::Color32::from_rgb(255, 218, 90),
+        Classification::Rare => egui::Color32::from_rgb(115, 220, 125),
+        Classification::Epic => egui::Color32::from_rgb(90, 165, 255),
+        Classification::Legendary => egui::Color32::from_rgb(180, 115, 255),
+        Classification::Set => egui::Color32::LIGHT_GRAY,
         Classification::Other => egui::Color32::DARK_GRAY,
     }
 }
