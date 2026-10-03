@@ -316,3 +316,119 @@ the reported counts. The imported-owned case had two failed diagnostic runs
 before root approved removing the invalid fixture/string-pinning tests; neither
 is counted as a passing gate. No complete workspace nextest or final project
 gate ran. Do not treat the earlier pre-trim M49 gate as final proof.
+
+## Batch 3 — owner-approved low-signal core cuts
+
+Status: owner-approved removals and simplifications are source-edited;
+format/diff checks only, no Rust build or test gate run. This is test-only
+`EVIDENCE`; production behavior, data, semantics, and fingerprints are
+unchanged.
+
+Removed two evaluator tests from `crates/gd-evaluator/src/build.rs`:
+
+- `gear_bonus_cache_reuses_one_snapshot_for_concurrent_equal_builds` asserted
+  only that eight concurrent equal-build requests returned pointer-identical
+  `Arc`s. Lost proof: same-key concurrent cache coalescing.
+- `resists_only_entry_points_delegate_to_zero_defense_target` compared the
+  resist-array evaluate/score wrappers with calls using
+  `TargetProfile::from_resists`. Lost proof: wrapper delegation parity for
+  life and DPS.
+
+Rewrote the nominal/imported fold cache case as
+`fold_cache_separates_nominal_and_imported_roll_values`, asserting exact
+fixture-derived totals 750, 800, then 750 (base 250 + affix 400 + Ascended
+100; base 250 + imported affix 450 + Ascended 100; nominal again 750). Removed
+the cache request/hit counters and self-equality comparison. The neighboring
+`fold_cache_does_not_share_roll_dependent_results_between_imported_roll_sets`
+only checks Imported 350→460→350 with expected life 700/810 and does not
+exercise the Nominal↔Imported fold-mode distinction.
+
+Simplified `gear_skill_bonus_includes_ascended_affixes_augments_and_components`
+to `gear_skill_bonus_sums_its_equipped_layers`: it retains the explicit layer
+sum 1+2+5+3+4+1=16 and drops cold/warm cache counters, prepared-query repeats,
+parallel resolve parity, suffix invalidation counters, and seven other
+cache-path checks. Simplified
+`same_shard_prefix_collision_alternates_snapshots_exactly` to retain only
+alternating independent expected outputs for two distinct builds (base=1,
+prefix twin=2) forced into the same shard. Those expected values still detect
+stale cross-build cache reuse. It also keeps a prepared base snapshot and
+asserts its independently expected value remains 1 after cache-slot reuse;
+removed get/resolve counters and held-vs-fresh same-context comparisons.
+
+Removed three search tests from `crates/gd-search/src/search.rs`:
+
+- `distant_deadline_leaves_phase_output_deterministic` ran the same fixture's
+  gear beam twice with a distant deadline and asserted equal evaluation counts
+  and gear output. Lost proof: seeded phase replay determinism.
+- `builds_equal_detects_identical_and_distinct` passed identical builds and a
+  one-class-different build to the helper. Lost proof: this direct two-case
+  equality assertion; no exhaustive identity oracle was present.
+- `ordinary_search_creates_no_reports_and_retained_delta_counts_one` checked
+  a test-only report counter around one synthetic ordinary search and a later
+  explicit `actionable_delta` call. Lost proof: private report-allocation
+  counts (zero for ordinary search, one for the explicit report).
+
+Removed `compiled_policy_is_deterministic_and_ordered` from
+`crates/gd-model/src/build_policy.rs`. It compiled the same default fixture
+twice and asserted equality. Despite the name, it did not independently
+inspect ordering. Lost proof: repeated default-compile equality; no ordering
+oracle was asserted.
+
+**Net:** 6 test functions removed, one nominal/imported fold test rewritten to
+preserve independently expected values, and two cache tests simplified. No
+existing test is claimed to replace the specific concurrency, wrapper-parity,
+nominal replay/cache-hit, phase-replay, helper equality, report-counter, or
+repeated-compile assertions above. The same-shard expected 1/2 checks remain a
+cross-build cache identity proof; no independent game-data claim follows from
+that synthetic cache test. No production line changed. The evaluator/search/
+policy tests still under inventory require individual assertion and oracle
+review; no further cuts are included here.
+
+### Current-source evidence disposition for evaluator assumption tests
+
+The following fixture tests assert code/model rules, not verified game truth.
+Their results are conditional on the authored synthetic records unless an
+independent source or capture is added:
+
+- `local_bonus_armor_is_region_weighted_and_belt_armor_is_global` expects 15
+  armor from a 100 `defensiveBonusProtection` bonus in Head, with 100 in Waist
+  and zero in Amulet. `docs/mechanics-matrix.md` marks equipped armor capture
+  pending; the test does not cite the 15% head weight. Source-field presence
+  does not independently establish slot weighting.
+- `full_health_baseline_excludes_life_triggered_buffs_but_keeps_permanent_skills`
+  excludes a `Skill_PassiveOnLifeBuffSelf` and its linked buff from the full-
+  health sheet, while retaining passive/toggle stats. No current mechanics
+  matrix entry or in-game capture was found for this fold rule. The similar
+  `on_hit_regen_toggle_folds_and_lowlife_proc_stays_inactive` assumes the
+  synthetic `Skill_OnHitAttackRadius` contributes at full health and the
+  low-life passive does not; `gd-model/src/procs.rs` classification comments
+  describe intended behavior but are not independent observations.
+- `only_the_highest_level_exclusive_contributes_stats` assumes highest rank
+  exclusivity and first-tree tie breaking. `docs/mechanics-matrix.md` calls
+  this a rule-only row and marks toggle capture pending. No independent game
+  source for the tie rule is cited.
+- `skill_pool_terms_do_not_follow_conversions` and
+  `converted_damage_gets_only_the_new_types_percentage_bonuses` assume
+  conversion order and post-conversion percentage routing. The mechanics
+  matrix marks both captures pending, and `docs/capture-protocol.md` calls
+  for local/global conversion captures. The architecture description records
+  implementation order, not independent evidence.
+
+The active-count candidate in evaluator test 15,
+`active_skill_count_matches_press_toggle_and_replacer_types`, asserts count 4
+for a synthetic allocation with direct attacks, one weapon-pool replacer,
+one toggle, and non-button passive/proc/modifier rows. It has overlapping model
+coverage: `gd-model/src/skills.rs::button_metrics_count_per_class_and_legacy_equals_the_sum`
+asserts the `count_active_skills` wrapper and per-class count sum for another
+synthetic build; `every_old_active_family_maps_onto_exactly_one_legacy_class`
+includes `Skill_AttackProjectileBurst`; and `old_inactive_families_are_proc_not_button_or_documented_new_buttons`
+covers passive/proc categories. The evaluator case uniquely composes the
+legacy count over a mixed allocation including burst and weapon-pool
+replacement, but does not establish an independent game button classification.
+It is a candidate for deletion once the public build/CLI acceptance reports
+the count against a real allocated build. No test/helper was removed in this
+inventory note.
+
+These evidence gaps relate to `INV-EVAL-04/05`: unsupported material rules
+must remain explicit and confidence must account for them. No source change,
+confidence change, or game claim is made here.
