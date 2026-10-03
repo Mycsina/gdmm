@@ -15,33 +15,261 @@ spec.loader.exec_module(convert)
 
 
 class ConverterTest(unittest.TestCase):
-    def test_unsupported_source_fields_fail_closed(self):
+    def test_semantic_fields_without_buildspec_representation_fail_closed(self):
         build = {
             "data": {
-                "skills": [{"name": "sk-devotion", "level": 1}],
+                "skills": [
+                    {"name": "sk-class", "level": 12,
+                     "autoCastSkill": "sk-proc"},
+                    {"name": "sk-proc", "level": 1},
+                ],
                 "equipment": {
                     "waist": {"ascendedAffix": "aa-waist"},
                     "weapon1": {"ascendedAffix": "aa-weapon"},
                 },
+                "itemSkills": [{"name": "sk-item", "level": 1}],
+                "potions": {"potionHealth": {"container": "it-health"}},
             }
         }
         maps = {
-            "dbMasteryData": {},
-            "eSkills": {
-                "sk-devotion": {"skillDisplayName": "tagDevotion_A08"},
-            },
+            "dbMasteryData": {"sk-class": {"name": "tagClass01SkillName01A"}},
+            "eSkills": {},
+            "devotionButtons": {"sk-proc": {
+                "constellation": "tagDevotion_A08",
+                "constellation_id": "devotionConstellation08",
+                "button": 3,
+            }},
         }
         features = convert.source_unsupported_features(build, maps)
-        self.assertEqual(features[0]["feature"], "devotion_allocations")
-        self.assertEqual(features[0]["count"], 1)
-        self.assertEqual(features[1]["feature"], "ascended_affix_modifiers")
-        self.assertEqual(features[1]["count"], 2)
+        by_feature = {feature["feature"]: feature for feature in features}
+        self.assertEqual(by_feature["devotion_star_record_paths"]["count"], 1)
+        self.assertEqual(by_feature["devotion_proc_bindings"]["count"], 1)
+        self.assertEqual(by_feature["item_granted_skill_rows"]["count"], 1)
+        self.assertIn("potion_configuration", by_feature)
+        self.assertEqual(by_feature["ascended_affix_record_paths"]["count"], 2)
         with self.assertRaisesRegex(
             convert.UnsupportedConversionError,
-            r"unsupported source fields.*devotion allocations \(1 stars.*"
-            r"ascendedAffix modifiers \(2 equipment entries\)",
+            r"unsupported source fields.*1 devotion star path mappings.*"
+            r"1 GT skill-to-star proc bindings need local verification.*"
+            r"2 Ascended slot IDs need exact local paths",
         ):
             convert.validate_source_supported("synthetic", build, maps)
+
+    def test_current_primary_devotion_graph_classifies_four_payloads(self):
+        raw = Path("evidence/m48-product-audit/corpus/raw-gt")
+        maps = convert.parse_maps(str(raw / "itemdb.js"), str(raw / "calc.js"))
+        self.assertEqual(len(maps["devotionButtons"]), 559)
+        crossroads = [
+            graph for graph in maps["devotionGraph"]
+            if graph["tag"] == "tagDevotion_A15"
+        ]
+        self.assertEqual(
+            {graph["affinities"][0]["given_name"] for graph in crossroads
+             if graph["affinities"]},
+            {"Chaos", "Order", "Eldritch", "Ascendant", "Primordial"},
+        )
+        for name in (
+            "cabalist_ZoXG4R9N", "cold_conjurer_NnMYM8AZ",
+            "conjurer_2ELAo6PN", "ritualist_N4DWQyxN",
+        ):
+            build = __import__("json").loads((raw / f"{name}.json").read_text())
+            stars, unknown = convert.devotion_skill_rows(build, maps)
+            self.assertEqual(len(stars), 55, name)
+            self.assertEqual(unknown, [], name)
+            self.assertTrue(all(star["level"] == 1 for star in stars), name)
+
+    def test_lookup_version_and_asset_hash_must_match_adapter(self):
+        raw = Path("evidence/m48-product-audit/corpus/raw-gt")
+        itemdb, calc = raw / "itemdb.js", raw / "calc.js"
+        convert.validate_mapping_lineage("1.3.0.8", itemdb, calc)
+        with self.assertRaisesRegex(convert.UnsupportedConversionError,
+                                   "no pinned GT lookup adapter"):
+            convert.validate_mapping_lineage("1.3.0.6", itemdb, calc)
+        with tempfile.TemporaryDirectory() as directory:
+            wrong = Path(directory) / "calc.js"
+            wrong.write_text("different lookup")
+            with self.assertRaisesRegex(convert.UnsupportedConversionError,
+                                       "does not match the 1.3.0.8 adapter"):
+                convert.validate_mapping_lineage("1.3.0.8", itemdb, wrong)
+
+    def test_devotion_resolver_fails_closed_on_duplicate_graph_and_button_rows(self):
+        builds = {"sample": {"data": {"skills": [
+            {"name": "sk-star", "level": 1},
+        ]}}}
+        maps = {
+            "dbMasteryData": {},
+            "devotionButtons": {"sk-star": {
+                "constellation": "tagDevotion_test",
+                "constellation_id": "devotionConstellation1",
+                "button": 1,
+            }},
+            "devotionGraph": [{
+                "id": "devotionConstellation1",
+                "tag": "tagDevotion_test",
+                "affinities": [],
+                "buttons": [{"button": 1, "skill_id": "sk-star"}],
+            }],
+        }
+        local_constellation = {
+            "path": "records/ui/constellations/sample.dbr",
+            "fields": {
+                "constellationDisplayTag": ["tagDevotion_test"],
+                "devotionButton1": ["records/ui/buttons/sample.dbr"],
+            },
+        }
+        paths, errors = convert.resolve_devotion_button_paths(
+            builds, maps, [local_constellation, local_constellation]
+        )
+        self.assertEqual(paths["sample"], {})
+        self.assertIn("2 local constellation records", errors["sample"][0])
+        resolved, errors = convert.resolve_devotion_skill_paths(
+            builds, {"sample": {"sk-star": "records/ui/buttons/sample.dbr"}},
+            {"records/ui/buttons/sample.dbr": [
+                {"fields": {"skillName": ["records/skills/devotion/a_skill.dbr"]}},
+                {"fields": {"skillName": ["records/skills/devotion/a_skill.dbr"]}},
+            ]},
+        )
+        self.assertEqual(resolved["sample"], {})
+        self.assertIn("2 local records", errors["sample"][0])
+
+    def test_build_spec_emits_resolved_devotion_star_paths(self):
+        build = {
+            "masteries": [],
+            "data": {
+                "bio": {
+                    "level": 100, "physique": 50,
+                    "cunning": 50, "spirit": 50, "skillPoints": 0,
+                },
+                "skills": [{"name": "sk-star", "level": 1}],
+                "equipment": {},
+            },
+        }
+        info = {
+            "item_tags": {}, "affix_tags": {}, "skill_tags": {},
+            "granted_skills": {}, "mastery_skills": {}, "relic_bonus": None,
+        }
+        emitted, _, _ = convert.build_spec(
+            "sample", build, info,
+            {"allItems": {}, "prefixes": {}, "suffixes": {}}, {},
+            devotion_paths={"sk-star": "records/skills/devotion/sample_skill.dbr"},
+        )
+        self.assertEqual(
+            emitted["devotion_stars"],
+            ["records/skills/devotion/sample_skill.dbr"],
+        )
+
+    def test_devotion_path_map_conserves_raw_rows_through_local_graph(self):
+        raw = Path("evidence/m48-product-audit/corpus/raw-gt")
+        maps = convert.parse_maps(str(raw / "itemdb.js"), str(raw / "calc.js"))
+        proof = __import__("json").loads(
+            Path("evidence/m49/G-devotion-path-conservation.json").read_text()
+        )
+        local = __import__("json").loads(
+            Path("evidence/m49/G-devotion-store-graph-evidence.json").read_text()
+        )
+        constellations = local["constellation_records"]
+        buttons = {row["path"]: row["skillName"]
+                   for row in local["button_records"]}
+        button_records = {
+            row["path"]: [{"path": row["path"],
+                           "fields": {"skillName": row["skillName"]}}]
+            for row in local["button_records"]
+        }
+        graph = {row["id"]: row for row in maps["devotionGraph"]}
+
+        def local_signature(fields):
+            ordinals = sorted(
+                int(key.removeprefix("devotionButton"))
+                for key in fields if key.startswith("devotionButton")
+            )
+            affinities = []
+            for index in range(1, 6):
+                given_name = (fields.get(f"affinityGivenName{index}") or [None])[0]
+                given = (fields.get(f"affinityGiven{index}") or [0])[0]
+                required_name = (fields.get(f"affinityRequiredName{index}") or [None])[0]
+                required = (fields.get(f"affinityRequired{index}") or [0])[0]
+                if given_name or required_name:
+                    affinities.append((given_name, float(given), required_name,
+                                       float(required)))
+            return ordinals, affinities
+
+        builds = {
+            name: __import__("json").loads((raw / f"{name}.json").read_text())
+            for name in (
+                "cabalist_ZoXG4R9N", "cold_conjurer_NnMYM8AZ",
+                "conjurer_2ELAo6PN", "ritualist_N4DWQyxN",
+            )
+        }
+        button_paths, graph_errors = convert.resolve_devotion_button_paths(
+            builds, maps, constellations
+        )
+        self.assertEqual(graph_errors, {})
+        resolved_paths, button_errors = convert.resolve_devotion_skill_paths(
+            builds, button_paths, button_records
+        )
+        self.assertEqual(button_errors, {})
+
+        total_rows = 0
+        for name, build in builds.items():
+            stars, unknown = convert.devotion_skill_rows(build, maps)
+            self.assertEqual(unknown, [], name)
+            roster = proof["payload_rosters"][name]
+            self.assertEqual(
+                {(row["gt_skill_id"], row["level"]) for row in roster},
+                {(row["id"], row["level"]) for row in stars},
+                name,
+            )
+            self.assertEqual(len(roster), 55, name)
+            for star in stars:
+                target = proof["gt_skills"][star["id"]]
+                source_graph = graph[star["constellation_id"]]
+                expected_signature = (
+                    sorted(row["button"] for row in source_graph["buttons"]),
+                    [(row["given_name"], float(row["given"]),
+                      row["required_name"], float(row["required"]))
+                     for row in source_graph["affinities"]],
+                )
+                matches = [row for row in constellations
+                           if (row["fields"].get("constellationDisplayTag") or [None])[0]
+                           == source_graph["tag"]
+                           and local_signature(row["fields"]) == expected_signature]
+                self.assertEqual([row["path"] for row in matches],
+                                 [target["local_constellation"]], star["id"])
+                self.assertEqual(
+                    matches[0]["fields"][f"devotionButton{star['button']}"],
+                    [target["local_button"]], star["id"],
+                )
+                self.assertEqual(buttons[target["local_button"]],
+                                 [target["local_skill"]], star["id"])
+                self.assertEqual(
+                    button_paths[name][star["id"]], target["local_button"],
+                    star["id"],
+                )
+                self.assertEqual(
+                    resolved_paths[name][star["id"]], target["local_skill"],
+                    star["id"],
+                )
+            total_rows += len(stars)
+            unsupported = convert.source_unsupported_features(
+                build, maps, resolved_paths[name]
+            )
+            self.assertNotIn(
+                "devotion_star_record_paths",
+                {feature["feature"] for feature in unsupported},
+                name,
+            )
+        self.assertEqual(total_rows, 220)
+
+    def test_equal_stat_candidates_are_rejected_as_ambiguous(self):
+        candidates = [
+            {"path": "records/a.dbr", "fields": {"damageMin": [12.0]}},
+            {"path": "records/b.dbr", "fields": {"damageMin": [12.0]}},
+        ]
+        candidate, reason = convert.pick_candidate(
+            candidates, {"damageMin": 12.0}
+        )
+        self.assertIsNone(candidate)
+        self.assertIn("2 candidates tie", reason)
 
     def test_rejection_report_does_not_create_a_spec(self):
         build = {
@@ -55,6 +283,7 @@ class ConverterTest(unittest.TestCase):
             "eSkills": {
                 "sk-devotion": {"skillDisplayName": "tagDevotion_A08"},
             },
+            "devotionButtons": {},
         }
         error = convert.UnsupportedConversionError("synthetic rejected")
         with tempfile.TemporaryDirectory() as directory:
@@ -65,7 +294,7 @@ class ConverterTest(unittest.TestCase):
             self.assertTrue(status.exists())
             self.assertFalse((Path(directory) / "synthetic.json").exists())
 
-    def test_final_map_and_two_hand_active_skill(self):
+    def test_final_map_preserves_source_slots_and_does_not_guess_main_skill(self):
         self.assertEqual(
             convert.buff_base_path(
                 "records/skills/playerclass01/fieldcommand1buff.dbr"
@@ -145,8 +374,11 @@ class ConverterTest(unittest.TestCase):
         )
         self.assertEqual(unresolved, [])
         self.assertEqual(result["skills"], {skill: 12})
-        self.assertEqual(result["main_skill"], skill)
-        self.assertEqual(result["gear"], {"Main Hand": {"item": weapon}})
+        self.assertNotIn("main_skill", result)
+        self.assertEqual(result["gear"], {
+            "Main Hand": {"item": weapon},
+            "Off Hand": {"item": weapon},
+        })
 
 
 if __name__ == "__main__":
