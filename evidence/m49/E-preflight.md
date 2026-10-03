@@ -2,6 +2,12 @@
 
 Status: read-only source and evidence review. No production edits or test runs.
 
+Root disposition (2026-10-03): the bounded typed payload and shared pet OA
+percentage-lane correction are approved for implementation after the B1 model
+writer integrates. This refines the earlier preflight: +12 OA modifier means
+percentage points, not +12 flat OA. No numerical acceptance is claimed here;
+pet progression/count unknowns and fresh evaluator identity remain required.
+
 ## Confirmed M48 route
 
 The installed-record census shows `records/skills/playerclass08/masterofdeath1.dbr`
@@ -53,36 +59,105 @@ paths, not the pet pool ([`build.rs:1491-1500, 1531-1545`](../../crates/gd-evalu
 avoid routing those records through the new class-buff source fold and counting
 them twice.
 
-## Minimum implementation seam and conflict
+## Minimum typed model and evaluator seam
 
 The evaluator has no `Store` reference; it receives parsed `ClassTree`s and
-`ItemDb` ([`build.rs:192-210`](../../crates/gd-evaluator/src/build.rs)).
-`Skill.links` carries the MofD pet-bonus path but cannot supply rank values to
-the evaluator. Therefore the route cannot be completed with the current typed
-fields alone. The minimum honest seam is to preserve the linked pet-bonus
-rank arrays in parsed model data at `parse_skill`, then have
-`pet_dps_inner_prepared` fold eligible allocated source skills into every
-modeled pet's shared pool. This appears to require a typed model payload
-(naturally on `Skill`) in addition to the evaluator fold. It does not require
-an activation field or new `EvaluationContext`; eligibility should use the
-existing permanent-toggle and exclusive selection logic.
+`ItemDb` (`crates/gd-evaluator/src/build.rs:192-210`). `Skill.links` retains
+the MofD `petBonusName` path, but does not carry its rank arrays. Root resolved
+that a narrow typed model payload is permitted; this does not add an activation
+context, canonical Build/schema field, or pet-only optimizer contract.
 
-This conflicts with a literal reading of “no new context or field.” If that
-prohibits adding any parsed model field, stop for owner resolution before
-implementation: the existing evaluator boundary has neither the raw `Store`
-nor a typed rank-indexed payload. No alternate scratch field or misuse of
-`PetSpawn.modifier_nodes` is semantically safe.
+Minimal typed representation proposal:
+
+```rust
+pub struct PetBonus {
+    pub path: String,                    // linked petBonusName record
+    pub level_stats: Vec<Vec<SparseStat>>, // [rank - 1], sorted sparse stats
+}
+// Skill: pub pet_bonuses: Vec<PetBonus>
+```
+
+`parse_skill` should resolve only the `petBonusName` link(s) on the existing
+skill/buff chain (`skills.rs:897-929,1001-1019`) and build the same rank-bucket
+representation as `level_stats` from the linked record's nonzero numeric
+arrays (`skills.rs:875-893,1052-1087`). One-element arrays remain
+level-independent constants expanded across buckets; the payload should have
+at least `source.ultimate` buckets and enough buckets for the longest linked
+array. Multi-element arrays use `[rank-1]`, clamped only by the same selected
+source-rank bound used by `skill_at`. Retain the linked path for provenance.
+For the accepted Master of Death route, the single installed
+`petBonusName` target is a direct pet-bonus template record, not the
+`SkillSecondary_PetModifier` indirection used by item pet bonuses
+(`items.rs:934-980`); do not conflate those two resolution rules. Missing,
+unresolved, or unsupported target shapes must remain visible from the retained
+link and become unsupported confidence, never an empty successful bonus.
+
+At evaluation, `pet_dps_inner_prepared` is the shared fold used by static
+`pet_dps` and rotation `pet_dps_with_cadence` (`build.rs:5953-6000`). Before
+building each modeled pet pool, collect invested class skills with a typed
+pet-bonus payload using the existing effective source rank
+`min(points + skill_bonus, source.ultimate)`, and use the same one-based
+rank-to-level slice/clamp convention as `skill_at`. Apply the selected sparse
+stats to each eligible modeled pet's `pet_base`, record source skill path,
+linked record path, selected rank, and applied sparse values, then continue
+through the unchanged shared pet damage calculation. The payload is separate
+from player `level_stats`, so these linked stats do not enter the player pool.
+The pet class-buff effects that already live on the source skill remain subject
+to the ordinary player fold.
+
+Applicability must reuse existing semantics: accept only
+`Evaluator::is_permanent_sheet_skill` sources (`build.rs:1430-1435`), skip
+`is_timed_record` sources (`build.rs:2230-2235`), skip allocated but inactive
+exclusives using `active_exclusive_path` (`build.rs:1437-1459`), and require
+invested points. The current assumption is that eligible permanent class
+toggles are on; label that assumption. For wrapper links whose terminal buff is
+timed, match the existing linked-buff/timed behavior (`build.rs:1595-1625`)
+rather than folding it as permanently active. Any linked source family outside
+these proved conditions stays omitted and named unsupported. Do not infer
+timed uptime, auto-activation, pet-player scaling, or devotion applicability.
+
+The evaluator trace should retain source identity in `PetDps` alongside its
+current aggregate `pet_bonus_sources` count (`build.rs:7003-7031`). A compact
+class-route `PetBonusApplication` ledger can carry `skill_path`, `bonus_path`,
+`rank`, and `stats`. Keep incrementing `pet_bonus_sources` for existing gear,
+tree, and relic routes; it is not derivable from the new class-route ledger.
+This is diagnostic output, not Build state or a persisted schema.
 
 ## Proof needed for this bounded route
 
-The minimal independent source oracle is the installed `masterofdeath1_petbonus`
-record at rank 12: select index 11 of its two arrays and assert the resulting
-typed values are exactly `+85` total-damage modifier and `+12` OA modifier.
-Keep the build's summon path and effective summon level fixed. A controlled
-single-`PetDps` fixture then proves local application: exactly one source entry
-for the MofD record, +12 pet OA, and direct per-hit damage equal to the same
-baseline pool with +85 points of total-damage modifier. Do not infer a summon
-count or additional pet level progression from the one-row fixture.
+Independent expected values are the installed `masterofdeath1_petbonus` row at
+rank 12, index 11: exactly `+85 offensiveTotalDamageModifier` and `+12
+characterOffensiveAbilityModifier` (raw census paths cited above). These are
+modifier points; the OA value is a percentage, not 12 flat OA. Hold the summon
+path, attack stats, pet rank/level, gear, target and all other pet sources
+constant. A one-pet evaluator fixture should assert exactly one class-route
+ledger application for the source skill/link at rank 12. For damage, with a
+synthetic 100 fire flat attack, zero typed fire percent, zero target resistance,
+and baseline global damage modifier `G`, assert pre-crit damage changes from
+`100 * (1 + G/100)` to `100 * (1 + (G+85)/100)`; this isolates the linked
+modifier points without claiming an unconditional 1.85 DPS multiplier. For OA,
+use a controlled bio-derived base OA `B=1000` and no other OA percentage pool:
+the independent expected effective OA is `1000 * (1 + 12/100) = 1120`, and
+the crit expectation is `damage::crit_mult(1120, target.da,
+existing_pet_crit_bonus)`. A second shared-lane regression with the existing
+gear/tree pool set to `P=5` must produce `1000 * (1 + (5+12)/100) = 1170`;
+the gear-only control must produce `1050`. This verifies the class source adds
+to the same percentage points before one multiplication.
+This follows the player sheet's established percent lane
+`(base OA + 0.5*cunning) * (1 + oa_mod/100) + 53`
+(`gd-model/src/charsheet.rs:423`), while the pet bio supplies its independent
+base `A*level+B` (`gd-model/src/skills.rs:224-231`). Current pet gear and tree
+bonuses already share the `pet_base` stat pool, including this field, so the
+correct lane applies once to the combined additive percentage points regardless
+of whether they came from gear, tree, or the new class route. Current pet code
+instead adds the percentage value to base OA as flat (`build.rs:6128-6138,
+6160-6173`); E should correct that shared lane and test an existing gear-pool
+case as well as the class route. No pet-specific cap or alternative order is
+established here; do not add one. Hold pet level, count, and every other input
+fixed. Check these pool contributions, not aggregate DPS. A separate pool-isolation
+assertion must show the linked pet arrays do not change the player pool; if the
+actual Master of Death source skill has ordinary player stats, keep and account
+for those genuine player effects separately.
 
 Retain the existing player/pet-isolation proof, adding a check that pet-only
 source values never enter the player damage pool; account separately for the
@@ -92,10 +167,49 @@ aggregate `pet_bonus_sources` count cannot establish one-time application.
 Confidence should name the modeled pet-bonus route while leaving affected
 headlines unsupported for unresolved D count/level/progression mechanics.
 
-Minimum likely write files/functions after owner resolves the model-payload
-point: `crates/gd-model/src/skills.rs::Skill` and `parse_skill` for ranked link
-data; `crates/gd-evaluator/src/build.rs::pet_dps_inner_prepared` and `PetDps`
-for shared folding and source attribution; `crates/gd-evaluator/src/confidence.rs::build_confidence_components_prepared`
-for an explicit confidence component; focused tests beside parser tests in
-`skills.rs` and pet-pool tests in `build.rs`. This preflight does not release
-those edits.
+Minimum implementation files after B1 releases the shared `skills.rs` hot
+file: `crates/gd-model/src/skills.rs` (`PetBonus`, `Skill`, `parse_skill`,
+parser test); `crates/gd-evaluator/src/build.rs` (`pet_dps_inner_prepared`,
+`PetDps` class-route ledger, shared pet OA percent-lane correction, and focused
+pool/isolation tests); and
+`crates/gd-evaluator/src/confidence.rs` (a named component for the supported
+class pet-bonus route and its assume-on toggle boundary). The semantic impact is
+`MODEL` plus `EVALUATION`: source fields are parsed into typed rank buckets and
+the new bonus changes pet-pool numbers; the OA correction also changes existing
+pet gear/tree bonus results from additive flat treatment to the percentage lane
+already used by the player sheet. No edits are proposed to `Build`, `BuildSpec`,
+`EvaluationContext`, `Store`, cache format, rotation
+schedule, item/gear pet-bonus folding, devotion folds, or pet-count logic.
+
+Adding a `Skill` field currently affects 99 direct `Skill { ... }` literal
+matches across 22 Rust files, largely synthetic test constructors. The bounded
+initializer census is `rg --count '(^|[^[:alnum:]_])Skill \\{' crates --glob
+'*.rs'`; current matching files/counts are `gd-cli/src/fuzz.rs` (2),
+`gd-evaluator/src/build.rs` (32), `confidence.rs` (1), `delta.rs` (2),
+`ledger.rs` (4), `proccredit.rs` (2), `procstream.rs` (4),
+`gd-model/src/build_policy.rs` (3), `validation.rs` (2), `skills.rs` (7),
+`skeleton.rs` (2), `rollengine.rs` (1), `gd-rotation/src/lib.rs` (5),
+`gd-search/src/ablation.rs` (2), `allocator.rs` (3), `archive.rs` (2),
+`bench.rs` (3), `constraint_kernel.rs` (2), `delta.rs` (1), `search.rs` (9),
+`gd-session/src/lib.rs` (8), and `gd-survival/src/lib.rs` (2). Production parser
+construction is at
+`skills.rs:1090-1128`; defaults/fallback literals are at `skills.rs:1625` and
+the `skill_of` test helper at `skills.rs:2572-...`. Before edits, inspect these
+direct literals and add the empty payload in a contained pass. `Skill` and
+`ClassTree` derive only `Debug, Clone` (`skills.rs:31,651`), and are not the
+on-disk model cache payload. `gd-app::load_model_with_cache` loads/caches raw
+`Store`, then freshly rebuilds typed trees with `class_trees` on each load
+(`crates/gd-app/src/lib.rs:44-58`). The Store cache persists `Store`, not
+`ClassTree`/`Skill` (`crates/gd-model/src/store_cache.rs:1-21,157-203`), so a
+typed field requires no Store-cache schema bump. It does change evaluated
+numbers for identical builds and must receive a fresh evaluator semantic
+identity before trusted results; current identity is v12
+(`crates/gd-evaluator/src/hashes.rs:151-159`). Root owns the exact identity.
+
+`PetDps` is not serialized in the Build/checkpoint schema in the inspected
+consumer path; it feeds `dps_total`, rotation pet summation, CLI totals and
+debug output (`build.rs:6278-6293,7227`; `crates/gd-rotation/src/lib.rs:2202-2213`;
+`crates/gd-cli/src/archetypes.rs:198`). The new source ledger is runtime
+diagnostic data. If a later UI/CLI output starts persisting it, handle that as
+a separate persistence review rather than pre-emptively changing Build or
+checkpoint formats.
