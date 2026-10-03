@@ -134,7 +134,7 @@ class ConverterTest(unittest.TestCase):
 
     def test_build_spec_emits_resolved_devotion_star_paths(self):
         build = {
-            "masteries": [],
+            "masteries": ["01", "02"],
             "data": {
                 "bio": {
                     "level": 100, "physique": 50,
@@ -146,7 +146,12 @@ class ConverterTest(unittest.TestCase):
         }
         info = {
             "item_tags": {}, "affix_tags": {}, "skill_tags": {},
-            "granted_skills": {}, "mastery_skills": {}, "relic_bonus": None,
+            "granted_skills": {},
+            "mastery_skills": {
+                "mastery-01": (50, "tagClass01SkillName00A"),
+                "mastery-02": (50, "tagClass02SkillName00A"),
+            },
+            "relic_bonus": None,
         }
         emitted, _, _ = convert.build_spec(
             "sample", build, info,
@@ -157,6 +162,43 @@ class ConverterTest(unittest.TestCase):
             emitted["devotion_stars"],
             ["records/skills/devotion/sample_skill.dbr"],
         )
+
+    def test_build_spec_preserves_object_mastery_slots_in_numeric_order(self):
+        raw = __import__("json").loads(
+            Path("evidence/m48-product-audit/corpus/raw-gt/ritualist_N4DWQyxN.json")
+            .read_text()
+        )
+        build = {
+            "masteries": raw["masteries"],
+            "data": {
+                "bio": {"level": 100, "physique": 50, "cunning": 50,
+                        "spirit": 50, "skillPoints": 0},
+                "skills": [], "equipment": {},
+            },
+        }
+        info = {
+            "item_tags": {}, "affix_tags": {}, "skill_tags": {},
+            "granted_skills": {},
+            "mastery_skills": {
+                "mastery-08": (50, "tagClass08SkillName00A"),
+                "mastery-06": (50, "tagClass06SkillName00A"),
+            },
+            "relic_bonus": None,
+        }
+        emitted, _, unresolved = convert.build_spec(
+            "ritualist", build, info,
+            {"allItems": {}, "prefixes": {}, "suffixes": {}}, {},
+        )
+        self.assertEqual(emitted["classes"], [8, 6])
+        self.assertEqual(emitted["mastery"], [50, 50])
+        self.assertEqual(unresolved, [])
+
+    def test_mastery_ids_reject_invalid_or_non_two_class_sources(self):
+        for masteries in (["03"], ["03", "03"], ["03", "08", "06"],
+                          ["invalid", "08"], {"1": "06", "2": "08"}):
+            with self.subTest(masteries=masteries):
+                with self.assertRaises(convert.UnsupportedConversionError):
+                    convert.source_mastery_ids({"masteries": masteries})
 
     def test_devotion_path_map_conserves_raw_rows_through_local_graph(self):
         raw = Path("evidence/m48-product-audit/corpus/raw-gt")
@@ -271,6 +313,96 @@ class ConverterTest(unittest.TestCase):
         self.assertIsNone(candidate)
         self.assertIn("2 candidates tie", reason)
 
+    def test_missing_or_ambiguous_equipped_item_mapping_blocks_publication(self):
+        build = {
+            "masteries": ["01", "02"],
+            "data": {
+                "bio": {"level": 100, "physique": 50, "cunning": 50,
+                        "spirit": 50, "skillPoints": 0},
+                "skills": [],
+                "equipment": {"head": {"item": "it-head"}},
+            },
+        }
+        info = {
+            "item_tags": {("head", "item"): "tagHead"},
+            "affix_tags": {}, "skill_tags": {}, "granted_skills": {},
+            "mastery_skills": {
+                "mastery-01": (50, "tagClass01SkillName00A"),
+                "mastery-02": (50, "tagClass02SkillName00A"),
+            },
+            "relic_bonus": None, "unresolved": [],
+        }
+        maps = {"allItems": {"it-head": {"armorPhysical": 12.0}},
+                "prefixes": {}, "suffixes": {}}
+        candidate_sets = {
+            "missing": [],
+            "ambiguous": [
+                {"path": "records/a.dbr", "fields": {"armorPhysical": [12.0]}},
+                {"path": "records/b.dbr", "fields": {"armorPhysical": [12.0]}},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            out_dir = Path(directory) / "fixtures"
+            out_dir.mkdir()
+            previous = out_dir / "sample.json"
+            previous.write_text("previous\n")
+            for label, candidates in candidate_sets.items():
+                with self.subTest(label=label):
+                    _, _, unresolved = convert.build_spec(
+                        "sample", build, info, maps, {"tagHead": candidates}
+                    )
+                    self.assertEqual(unresolved[0]["field"], "data.equipment.head.item")
+                    self.assertEqual(unresolved[0]["source_id"], "it-head")
+                    with self.assertRaises(convert.UnsupportedConversionError):
+                        convert.publish_specs(
+                            {"sample": ({}, [], unresolved)}, str(out_dir), "unused"
+                        )
+                    self.assertEqual(previous.read_text(), "previous\n")
+                    self.assertEqual(sorted(p.name for p in out_dir.glob("*.json")),
+                                     ["sample.json"])
+
+            lookup_info = dict(info)
+            lookup_info["item_tags"] = {}
+            lookup_info["unresolved"] = [{
+                "field": "data.equipment.head.item", "source_id": "it-head",
+                "reason": "ID is absent from the pinned item lookup",
+            }]
+            _, _, unresolved = convert.build_spec(
+                "sample", build, lookup_info, maps, {}
+            )
+            self.assertEqual(unresolved[0]["source_id"], "it-head")
+            with self.assertRaises(convert.UnsupportedConversionError):
+                convert.publish_specs({"sample": ({}, [], unresolved)}, str(out_dir), "unused")
+            self.assertEqual(previous.read_text(), "previous\n")
+
+    def test_canonical_validation_failure_publishes_no_spec_and_preserves_existing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out_dir = Path(directory) / "fixtures"
+            out_dir.mkdir()
+            previous = out_dir / "sample.json"
+            previous.write_text("previous\n")
+            original_run = convert.subprocess.run
+
+            def reject(args, capture_output, text):
+                return convert.subprocess.CompletedProcess(
+                    args, 1, stdout="", stderr="Error: invalid build"
+                )
+
+            convert.subprocess.run = reject
+            try:
+                with self.assertRaisesRegex(
+                    convert.UnsupportedConversionError, "canonical build validation rejected"
+                ):
+                    convert.publish_specs(
+                        {"sample": ({"level": 100}, [], [])}, str(out_dir), "gdmm"
+                    )
+            finally:
+                convert.subprocess.run = original_run
+            self.assertEqual(previous.read_text(), "previous\n")
+            self.assertEqual(sorted(p.name for p in out_dir.glob("*.json")),
+                             ["sample.json"])
+            self.assertEqual(list(out_dir.glob(".gt-builds-stage-*")), [])
+
     def test_rejection_report_does_not_create_a_spec(self):
         build = {
             "data": {
@@ -358,7 +490,10 @@ class ConverterTest(unittest.TestCase):
             "affix_tags": {},
             "skill_tags": {"sk-grenado": "tagClass02SkillName03A"},
             "granted_skills": {},
-            "mastery_skills": {},
+            "mastery_skills": {
+                "mastery-02": (50, "tagClass02SkillName00A"),
+                "mastery-01": (50, "tagClass01SkillName00A"),
+            },
             "relic_bonus": None,
         }
         maps = {

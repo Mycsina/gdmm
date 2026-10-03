@@ -27,6 +27,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 
 ITEMDB_MAPS = [
     "allItems",
@@ -160,9 +161,6 @@ GT_SLOT_TO_SPEC = {
     "medal": "Medal",
     "relic": "Relic",
 }
-
-DEFAULT_ATTACK_TAG = "tagSkillDefaultAttackName01"
-
 
 class UnsupportedConversionError(Exception):
     """The source contains fields the emitted build spec cannot represent."""
@@ -597,16 +595,25 @@ def main():
         for name in names
     }
 
-    tag_requests = {DEFAULT_ATTACK_TAG}
-    missing_gt_ids = []
+    tag_requests = set()
     per_build = {}
 
     for name, build in builds.items():
         info = {"item_tags": {}, "affix_tags": {}, "skill_tags": {},
-                "granted_skills": {}, "mastery_skills": {}, "relic_bonus": None}
+                "granted_skills": {}, "mastery_skills": {}, "relic_bonus": None,
+                "unresolved": []}
         data = build["data"]
+        seen_skill_ids = set()
         for sk in data["skills"]:
             sk_id = sk["name"]
+            if sk_id in seen_skill_ids:
+                info["unresolved"].append({
+                    "field": "data.skills",
+                    "source_id": sk_id,
+                    "reason": "duplicate source skill rows cannot be merged unambiguously",
+                })
+                continue
+            seen_skill_ids.add(sk_id)
             m = db_mastery.get(sk_id)
             if not m:
                 continue
@@ -618,8 +625,26 @@ def main():
                 info["skill_tags"][sk_id] = m["name"]
                 tag_requests.add(m["name"])
         for gt_slot, slot_data in data["equipment"].items():
-            if not slot_data or gt_slot not in GT_SLOT_TO_SPEC:
+            if not slot_data:
                 continue
+            if gt_slot not in GT_SLOT_TO_SPEC:
+                info["unresolved"].append({
+                    "field": f"data.equipment.{gt_slot}",
+                    "source_id": slot_data,
+                    "reason": "populated equipment slot has no BuildSpec destination",
+                })
+                continue
+            supported_layers = {
+                "item", "prefix", "suffix", "component", "augment",
+                "relicBonus", "ascendedAffix",
+            }
+            for layer, value in slot_data.items():
+                if value and layer not in supported_layers:
+                    info["unresolved"].append({
+                        "field": f"data.equipment.{gt_slot}.{layer}",
+                        "source_id": value,
+                        "reason": "populated equipment layer has no BuildSpec destination",
+                    })
             for kind in ("item", "prefix", "suffix", "component", "augment"):
                 gt_id = slot_data.get(kind)
                 if not gt_id:
@@ -632,22 +657,36 @@ def main():
                         info["affix_tags"][(gt_slot, kind)] = tag
                         tag_requests.add(tag)
                     elif entry is None:
-                        missing_gt_ids.append(gt_id)
+                        info["unresolved"].append({
+                            "field": f"data.equipment.{gt_slot}.{kind}",
+                            "source_id": gt_id,
+                            "reason": f"ID is absent from the pinned {kind} lookup",
+                        })
                     else:
                         info["affix_tags"][(gt_slot, kind)] = None
                 else:
                     entry = all_items.get(gt_id)
                     tag = (entry.get("a") or entry.get("d")) if entry else None
                     if not tag:
-                        missing_gt_ids.append(gt_id)
+                        info["unresolved"].append({
+                            "field": f"data.equipment.{gt_slot}.{kind}",
+                            "source_id": gt_id,
+                            "reason": ("ID is absent from the pinned item lookup" if entry is None
+                                       else "pinned item lookup has no local name tag"),
+                        })
                         continue
                     info["item_tags"][(gt_slot, kind)] = tag
                     tag_requests.add(tag)
             relic_bonus = slot_data.get("relicBonus")
             if relic_bonus:
                 if relic_bonus not in bta:
-                    missing_gt_ids.append(relic_bonus)
-                info["relic_bonus"] = relic_bonus
+                    info["unresolved"].append({
+                        "field": f"data.equipment.{gt_slot}.relicBonus",
+                        "source_id": relic_bonus,
+                        "reason": "ID is absent from the pinned relic-bonus lookup",
+                    })
+                else:
+                    info["relic_bonus"] = relic_bonus
         per_build[name] = info
 
     # Resolve the pinned GT devotion graph through exact local UI records.
@@ -774,9 +813,9 @@ def main():
                 base = buff_base_path(c["path"])
                 if base:
                     tag_requests.add(base)
-        for class_id in builds[name]["masteries"]:
-            tag_requests.add(f"records/skills/playerclass{int(class_id):02d}/"
-                             f"_classtree_class{int(class_id):02d}.dbr")
+        for class_id in source_mastery_ids(builds[name]):
+            tag_requests.add(f"records/skills/playerclass{class_id:02d}/"
+                             f"_classtree_class{class_id:02d}.dbr")
     queries = []
     tagless_queries = {}
     for name, info in per_build.items():
@@ -813,34 +852,95 @@ def main():
         if len(cands) > 1:
             print(f"multi-candidate tag {tag}: {len(cands)}")
 
-    os.makedirs(args.out_dir, exist_ok=True)
+    converted = {}
     for name in names:
-        spec, report, unresolved = build_spec(
+        converted[name] = build_spec(
             name, builds[name], per_build[name], maps, candidate_map,
             tagless_queries, source_hash=source_hashes[name],
             asset_hashes=asset_hashes,
             devotion_paths=devotion_paths.get(name, {}))
+
+    try:
+        publish_specs(converted, args.out_dir, args.gdmm)
+    except UnsupportedConversionError as error:
+        status_out = args.status_out or os.path.join(
+            os.path.dirname(args.out_dir) or ".", "conversion-rejected.json"
+        )
+        write_output_rejection(status_out, converted, error)
+        sys.exit(str(error))
+
+    for name, (spec, report, _) in converted.items():
         out_path = os.path.join(args.out_dir, f"{name}.json")
-        with open(out_path, "w", encoding="utf-8") as f:
-            json.dump(spec, f, indent=1)
-            f.write("\n")
         print(f"== {name} -> {out_path}")
-        validate_emitted_spec(args.gdmm, out_path, report)
         for line in report:
             print("  " + line)
         print()
 
 
-def validate_emitted_spec(gdmm, out_path, report):
-    """Check the emitted spec without changing or dropping source fields."""
+def validate_emitted_spec(gdmm, out_path):
+    """Reject a staged spec unless the canonical CLI accepts it."""
     run = subprocess.run([gdmm, "build", str(out_path)],
                          capture_output=True, text=True)
     if run.returncode == 0:
         return
-    report.append("gdmm build rejected the emitted spec; source fields were kept:")
-    for line in run.stderr.splitlines():
-        if line.startswith("Error") or line.startswith("  [Error]"):
-            report.append("  " + line.strip())
+    details = [line.strip() for line in run.stderr.splitlines()
+               if line.startswith("Error") or line.startswith("  [Error]")]
+    raise UnsupportedConversionError(
+        f"canonical build validation rejected {os.path.basename(out_path)}: "
+        + ("; ".join(details) if details else run.stderr.strip() or "unknown error")
+    )
+
+
+def publish_specs(converted, out_dir, gdmm):
+    """Validate every complete spec in staging before replacing any output."""
+    unresolved = {
+        name: rows
+        for name, (_, _, rows) in converted.items()
+        if rows
+    }
+    if unresolved:
+        details = "; ".join(
+            f"{name}: " + ", ".join(
+                f"{entry['field']}={entry['source_id']} ({entry['reason']})"
+                for entry in rows
+            )
+            for name, rows in sorted(unresolved.items())
+        )
+        raise UnsupportedConversionError(
+            "ordinary source fields have missing or ambiguous local mappings: " + details
+        )
+
+    os.makedirs(out_dir, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".gt-builds-stage-", dir=out_dir) as staging:
+        staged = {}
+        for name, (spec, _, _) in converted.items():
+            path = os.path.join(staging, f"{name}.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(spec, f, indent=1)
+                f.write("\n")
+            validate_emitted_spec(gdmm, path)
+            staged[name] = path
+        for name, path in staged.items():
+            os.replace(path, os.path.join(out_dir, f"{name}.json"))
+
+
+def write_output_rejection(path, converted, error):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    report = {
+        "status": "rejected",
+        "reason": str(error),
+        "builds": {
+            name: {
+                "unresolved": unresolved,
+                "source": spec.get("source", {}),
+            }
+            for name, (spec, _, unresolved) in sorted(converted.items())
+            if unresolved
+        },
+    }
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2, sort_keys=True)
+        f.write("\n")
 
 
 def build_spec(name, build, info, maps, candidate_map, tagless_queries=None,
@@ -850,7 +950,11 @@ def build_spec(name, build, info, maps, candidate_map, tagless_queries=None,
     devotion_paths = devotion_paths or {}
     bio = data["bio"]
     report = []
-    unresolved = []
+    unresolved = list(info.get("unresolved", []))
+    for entry in unresolved:
+        report.append(
+            f"{entry['field']} {entry['source_id']}: unresolved ({entry['reason']})"
+        )
 
     attributes = [
         (bio["physique"] - 50) // 8,
@@ -862,13 +966,32 @@ def build_spec(name, build, info, maps, candidate_map, tagless_queries=None,
                              ("spirit", attributes[2], bio["spirit"])):
         if raw != 50 + 8 * attr:
             report.append(f"attribute {label}: raw {raw} not 50 + 8*{attr}")
+            unresolved.append({
+                "field": f"data.bio.{label}",
+                "source_id": raw,
+                "reason": "raw attribute value is not exactly representable in BuildSpec",
+            })
 
-    classes = [int(m) for m in build["masteries"]]
-    mastery_skills = {class_of_tag(tag): level for level, tag in info["mastery_skills"].values()}
+    classes = source_mastery_ids(build)
+    mastery_skills = {}
+    for gt_id, (level, tag) in info["mastery_skills"].items():
+        class_id = class_of_tag(tag)
+        if class_id in mastery_skills:
+            unresolved.append({
+                "field": "data.skills",
+                "source_id": gt_id,
+                "reason": f"multiple source mastery rows map to class {class_id}",
+            })
+        mastery_skills[class_id] = level
     missing_mastery = [c for c in classes if c not in mastery_skills]
     mastery = [mastery_skills.get(c, 50) for c in classes]
     if missing_mastery:
         report.append(f"mastery levels missing for classes {missing_mastery}: {mastery_skills}")
+        unresolved.extend({
+            "field": "data.skills",
+            "source_id": None,
+            "reason": f"mastery level missing for class {class_id}",
+        } for class_id in missing_mastery)
 
     skills = {}
     tree_skills = collect_tree_skills(candidate_map, classes)
@@ -877,13 +1000,22 @@ def build_spec(name, build, info, maps, candidate_map, tagless_queries=None,
         path = pick_skill(candidate_map.get(tag, []), report, f"skill {sk_id}",
                           candidate_map, tree_skills)
         if path and level is not None:
-            skills[path] = level
+            if path in skills:
+                unresolved.append({
+                    "field": "data.skills",
+                    "source_id": sk_id,
+                    "reason": f"multiple source skill rows map to local path {path}",
+                })
+            else:
+                skills[path] = level
         elif level is not None:
             report.append(f"skill {sk_id} ({tag}): not a class-tree skill "
                           "(pet sub-skill), excluded from the spec")
-            unresolved.append(("skill", sk_id))
+            unresolved.append({"field": "data.skills", "source_id": sk_id,
+                               "reason": "skill tag did not resolve to an allocated class-tree skill"})
         else:
-            unresolved.append(("skill", sk_id))
+            unresolved.append({"field": "data.skills", "source_id": sk_id,
+                               "reason": "skill rank row has no source level"})
 
     gear = {}
     all_items = maps["allItems"]
@@ -892,7 +1024,9 @@ def build_spec(name, build, info, maps, candidate_map, tagless_queries=None,
         gt_id = data["equipment"][gt_slot][kind]
         cand, note = pick_candidate(candidate_map.get(tag, []), all_items.get(gt_id, {}))
         if not cand:
-            unresolved.append((f"{spec_slot}/{kind}", gt_id))
+            unresolved.append({"field": f"data.equipment.{gt_slot}.{kind}",
+                               "source_id": gt_id,
+                               "reason": f"local candidates unresolved ({note})"})
             report.append(f"{spec_slot} {kind} {gt_id} ({tag}): unresolved ({note})")
             continue
         gear.setdefault(spec_slot, {})[kind] = cand["path"]
@@ -910,11 +1044,15 @@ def build_spec(name, build, info, maps, candidate_map, tagless_queries=None,
                 entry, report)
         cand, note = pick_candidate(candidates, entry)
         if not cand:
-            unresolved.append((f"{spec_slot}/{kind}", gt_id))
+            unresolved.append({"field": f"data.equipment.{gt_slot}.{kind}",
+                               "source_id": gt_id,
+                               "reason": f"local candidates unresolved ({note})"})
             report.append(f"{spec_slot} {kind} {gt_id} ({tag}): unresolved ({note})")
             continue
         if "/prefixunique/" in cand["path"] or "/suffixunique/" in cand["path"]:
-            unresolved.append((f"{spec_slot}/{kind}", gt_id))
+            unresolved.append({"field": f"data.equipment.{gt_slot}.{kind}",
+                               "source_id": gt_id,
+                               "reason": "unique affix is outside the model's legal affix pools"})
             report.append(f"{spec_slot} {kind} {gt_id}: unique affix {cand['path']} "
                           "is not in gdmm's affix pools (model gap)")
             continue
@@ -959,12 +1097,24 @@ def build_spec(name, build, info, maps, candidate_map, tagless_queries=None,
             members = [next((c for cands in candidate_map.values() for c in cands
                              if c["path"] == path), None) for path in local_order]
             members = [m for m in members if m]
+            local_members_missing = len(members) != len(local_order)
             gt_order = list(bonus_tables_of(maps, relic_bonus_id))
             if relic_bonus_id not in gt_order:
+                unresolved.append({"field": "data.equipment.relic.relicBonus",
+                                   "source_id": relic_bonus_id,
+                                   "reason": "source relic bonus is not in the mapped local bonus table"})
                 report.append(f"relic_bonus {relic_bonus_id}: not in its GT bonus table")
             elif len(gt_order) != len(local_order):
+                unresolved.append({"field": "data.equipment.relic.relicBonus",
+                                   "source_id": relic_bonus_id,
+                                   "reason": "local and source relic bonus tables differ in size"})
                 report.append(f"relic table size mismatch: GT {len(gt_order)} "
                               f"vs local {len(local_order)}")
+            elif local_members_missing:
+                unresolved.append({"field": "data.equipment.relic.relicBonus",
+                                   "source_id": relic_bonus_id,
+                                   "reason": "one or more local relic table members are unresolved"})
+                report.append("relic table has local member paths absent from the mapping results")
             else:
                 bta_entry = maps["bonusTableAffixes"][relic_bonus_id]
                 path_to_tag = {
@@ -1000,16 +1150,22 @@ def build_spec(name, build, info, maps, candidate_map, tagless_queries=None,
                 if len(matches) == 1:
                     gear.setdefault("Relic", {})["relic_bonus"] = matches[0]["path"]
                 elif not matches:
-                    unresolved.append(("Relic/relic_bonus", relic_bonus_id))
+                    unresolved.append({"field": "data.equipment.relic.relicBonus",
+                                       "source_id": relic_bonus_id,
+                                       "reason": "no relic table member matches source stats"})
                     report.append(f"relic_bonus {relic_bonus_id}: no table member "
                                   "matches its stats")
                 else:
-                    unresolved.append(("Relic/relic_bonus", relic_bonus_id))
+                    unresolved.append({"field": "data.equipment.relic.relicBonus",
+                                       "source_id": relic_bonus_id,
+                                       "reason": "multiple relic table members match source stats"})
                     report.append(f"relic_bonus {relic_bonus_id}: {len(matches)} "
                                   "table members match; exact source member is "
                                   "ambiguous and was not selected")
         else:
-            unresolved.append(("Relic/relic_bonus", relic_bonus_id))
+            unresolved.append({"field": "data.equipment.relic.relicBonus",
+                               "source_id": relic_bonus_id,
+                               "reason": "source relic bonus has no mapped relic table"})
             report.append("relic bonus skipped: relic item unresolved")
 
     main_skill = None
@@ -1058,8 +1214,10 @@ def build_spec(name, build, info, maps, candidate_map, tagless_queries=None,
     report.append(f"gear: {len(gear)}/{slots} slots mapped")
     if unresolved:
         report.append(f"UNRESOLVED ({len(unresolved)}):")
-        for kind, gt_id in unresolved:
-            report.append(f"  {kind} {gt_id}")
+        for entry in unresolved:
+            report.append(
+                f"  {entry['field']} {entry['source_id']}: {entry['reason']}"
+            )
     return spec, report, unresolved
 
 
@@ -1068,6 +1226,27 @@ def level_of(data, sk_id):
         if s["name"] == sk_id:
             return s["level"]
     return None
+
+
+def source_mastery_ids(build):
+    """Return source mastery IDs in their indexed class-slot order."""
+    masteries = build["masteries"]
+    try:
+        if isinstance(masteries, dict):
+            if sorted(int(key) for key in masteries) != [0, 1]:
+                raise UnsupportedConversionError(
+                    "source mastery object must have exactly slots 0 and 1"
+                )
+            ids = [int(masteries[key]) for key in sorted(masteries, key=int)]
+        else:
+            ids = [int(master_id) for master_id in masteries]
+    except (TypeError, ValueError):
+        raise UnsupportedConversionError("source mastery IDs must be integers") from None
+    if len(ids) != 2 or len(set(ids)) != 2:
+        raise UnsupportedConversionError(
+            f"source must contain exactly two distinct mastery IDs, got {ids}"
+        )
+    return ids
 
 
 def class_of_tag(tag):
@@ -1214,13 +1393,6 @@ def tagless_candidates(candidate_map, tagless_queries, info, name, gt_slot,
                 if len(slugged) == 1:
                     return slugged
     return full if len(full) == 1 else []
-
-
-def pick_default_attack(candidates):
-    for c in candidates:
-        if c["class"] == "Skill_WeaponPool_Default":
-            return c
-    return None
 
 
 if __name__ == "__main__":
