@@ -354,7 +354,8 @@ M49 follow-on remediation is ACTIVE (authorized 2026-10-03) in
 dependencies, independent oracles, write ownership, stop conditions, and current
 CLI/GUI acceptance. Package 0 contracts and A/C1 implementation are integrated;
 B1 is integrated, G has bounded source research release, and F GUI corrections
-are in implementation. E waits for the next serialized shared-model window.
+are in implementation. E is integrated with evaluator identity v14 and explicit
+pet bio-level/count confidence limits.
 
 The owner also authorized a test-strategy pivot toward real E2E and integration
 tests without mocks. The first reviewed M50 batches are integrated from
@@ -364,7 +365,12 @@ checks, and one real binary argument check. Focused constraints 7/7, search
 passed; evaluator all-target compilation, Clippy and formatting passed. These
 are focused proofs, not the final workspace gate or damage calibration.
 The invalid synthetic generic imported-owned negative tests were removed;
-that public negative path needs copied-save E2E. Further pruning and the final
+copied-save CLI no-pool and incomplete-pool failures now cover that public path.
+The subsequent core batch (`fd9e07a`) removes six more low-signal tests and
+simplifies cache checks while retaining independently expected layer sums,
+nominal/imported roll values, and snapshot identity. Its production prefixes
+are unchanged; formatting passed, with compilation/tests pending the serialized
+gate window. Further pruning and the final
 post-trim gate remain pending. See `evidence/m50/test-trim-batch-1.md`;
 M49 shared files stay serialized.
 First reconcile contracts
