@@ -352,8 +352,9 @@ that row and its 3/3 start gates pass.
 M49 follow-on remediation is ACTIVE (authorized 2026-10-03) in
 `tasks/M49-PRODUCT-CORRECTNESS-PLAN.md`. It defines Luna High worker packages,
 dependencies, independent oracles, write ownership, stop conditions, and current
-CLI/GUI acceptance. Package 0 verification and A/C1/G preflights are underway;
-production edits require their package release. First reconcile contracts
+CLI/GUI acceptance. Package 0 contracts and A/C1 implementation are integrated;
+B1 and G have package release, while E waits for the shared model writer.
+First reconcile contracts
 and source evidence, then repair input/action/ownership/pet semantics before
 judging search quality. GUI layout work can proceed independently; trusted
 alternative inspection depends on genuine supported retained results.
@@ -376,12 +377,21 @@ the four story records resolve under the existing model predicate, which is
 not independent evidence of a general loot rule. Integrated A/C1 worktrees
 are removed; active worker trees and the older M39 work are preserved.
 
+Static engine evidence in `evidence/m49/B2-engine.md` confirms charge-dependent
+weapon and skill-local damage paths, but does not yet map the private attribute
+tables to DBR field names or prove callback eligibility. `D-rule-ledger.md`
+confirms a narrow same-owner spawn-limit clamp; pet level, broader summon
+coverage and effective alive count remain unknown. Neither trace changes
+production formulas or releases a numerical implementation.
+
 M48 evidence-only GUI/CLI/diverse-build audit is complete at
 `tasks/M48-PRODUCT-EXPLORATION-AUDIT.md`; root interpretation and reproducible
 observations are indexed in `evidence/m48-product-audit/REPORT.md`.
-Current blockers include imported level defaulting to 100, GUI omission of
+The M48 checkpoint found imported level defaulting to 100, GUI omission of
 charged attack replacers, zero practical main rates on those cases, missing
 pet multiplicity/passive contribution routes, and owned-pool intake rejection.
+The A/C1 integration above supersedes the level and known non-gear intake
+findings; the remaining mechanics and workflow acceptance are still open.
 Three bounded nominal searches retained no alternatives; current GUI acceptance
 is partial (baseline-only Results), with equipment/chart overlaps confirmed.
 These are observations, not calibrated game accuracy or global-optimum claims.
