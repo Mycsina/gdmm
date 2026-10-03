@@ -354,6 +354,11 @@ M49 follow-on remediation is ACTIVE (authorized 2026-10-03) in
 dependencies, independent oracles, write ownership, stop conditions, and current
 CLI/GUI acceptance. Package 0 contracts and A/C1 implementation are integrated;
 B1 and G have package release, while E waits for the shared model writer.
+
+The owner also authorized a test-strategy pivot toward real E2E and integration
+tests without mocks. `tasks/M50-E2E-INTEGRATION-TEST-PIVOT.md` is in PREFLIGHT
+with a dedicated Luna High inventory worker. Its exact pruning/replacement
+batches are reviewed before editing; M49 shared files remain serialized.
 First reconcile contracts
 and source evidence, then repair input/action/ownership/pet semantics before
 judging search quality. GUI layout work can proceed independently; trusted
