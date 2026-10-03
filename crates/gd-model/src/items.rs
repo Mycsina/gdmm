@@ -589,6 +589,26 @@ pub enum Classification {
     Other,
 }
 
+/// Installed record families proved to be inventory rows rather than
+/// equipable base gear. This is intentionally a closed list: unrecognized
+/// Store types remain unknown to ownership-pool classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KnownNonGearKind {
+    Component,
+    Augment,
+    Affix,
+    RelicBonus,
+    OneShotScroll,
+    QuestItem,
+    FactionBooster,
+    UsableSkill,
+    DifficultyUnlock,
+    Note,
+    DevotionReset,
+    AttributeReset,
+    FactionWarrant,
+}
+
 #[derive(Debug, Clone)]
 pub struct ItemSkillModifier {
     /// Skill record whose behavior this modifier changes.
@@ -1567,6 +1587,9 @@ pub struct ItemDb {
     /// `by_slot` (the search candidate pools). Synthetic test fixtures leave
     /// the set empty, so every fixture item stays eligible.
     pub not_player_usable: std::collections::HashSet<String>,
+    /// Source-proved non-gear record paths. Unknown Store classes are not
+    /// added here and therefore remain unresolved in ownership pools.
+    pub known_non_gear_by_path: std::collections::HashMap<String, KnownNonGearKind>,
 }
 
 impl ItemDb {
@@ -1576,6 +1599,13 @@ impl ItemDb {
     /// call this predicate before admitting an item.
     pub fn is_player_usable(&self, path: &str) -> bool {
         !self.not_player_usable.contains(path)
+    }
+
+    /// Classify a base record for physical-pool admission. Gear paths retain
+    /// the player-usability distinction; only explicitly indexed source
+    /// families are benign non-candidates.
+    pub fn known_non_gear_kind(&self, path: &str) -> Option<KnownNonGearKind> {
+        self.known_non_gear_by_path.get(path).copied()
     }
 }
 
@@ -1677,7 +1707,30 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
         affix_by_path: std::collections::HashMap::new(),
         grants: crate::procs::GrantDb::default(),
         not_player_usable: not_player_usable_paths(store),
+        known_non_gear_by_path: std::collections::HashMap::new(),
     };
+
+    for rec in store.records.values() {
+        let kind = match rec.type_name.as_str() {
+            "ItemEnchantment" => Some(KnownNonGearKind::Augment),
+            "ItemRelic" if float_last(rec, "craftingMaterial") == 1.0 => {
+                Some(KnownNonGearKind::Component)
+            }
+            "OneShot_Scroll" => Some(KnownNonGearKind::OneShotScroll),
+            "QuestItem" => Some(KnownNonGearKind::QuestItem),
+            "ItemFactionBooster" => Some(KnownNonGearKind::FactionBooster),
+            "ItemUsableSkill" => Some(KnownNonGearKind::UsableSkill),
+            "ItemDifficultyUnlock" => Some(KnownNonGearKind::DifficultyUnlock),
+            "ItemNote" => Some(KnownNonGearKind::Note),
+            "ItemDevotionReset" => Some(KnownNonGearKind::DevotionReset),
+            "ItemAttributeReset" => Some(KnownNonGearKind::AttributeReset),
+            "ItemFactionWarrant" => Some(KnownNonGearKind::FactionWarrant),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            db.known_non_gear_by_path.insert(rec.path.clone(), kind);
+        }
+    }
 
     for rec in store.records.values() {
         let t = rec.type_name.as_str();

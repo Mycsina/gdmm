@@ -7,7 +7,7 @@ use gd_model::build_spec::Build;
 use gd_model::inventory::{InventorySource, OwnedItemInstance};
 use gd_model::items::{ItemDb, SLOTS, Slot};
 use gd_session::{EvaluationRuntime, EvaluationSession, SessionContext};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use super::LoadedModel;
@@ -475,20 +475,48 @@ pub(crate) fn run_swap_with_repair_beam(
         }
         let gd_search::item_pool::PhysicalPoolResolution {
             items: pool_items,
+            excluded_rows,
             entries,
             resolved,
             unresolved,
             source_fingerprints: _,
         } = pool;
+        if !unresolved.is_empty() {
+            let details = unresolved
+                .iter()
+                .map(|row| {
+                    if row.base_record.is_empty() {
+                        row.reason.clone()
+                    } else {
+                        format!("{}: {}", row.base_record, row.reason)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
+            bail!(
+                "owned pool contains {} unresolved row(s); refusing partial recommendations: {details}",
+                unresolved.len()
+            );
+        }
         let mut source_counts = source_count_map();
         let mut excluded_by_policy = source_count_map();
+        let mut counted_sources = HashSet::new();
         for row in &pool_items {
             *source_counts
                 .entry(source_kind(&row.source).to_string())
                 .or_default() += 1;
+            counted_sources.insert(row.source.clone());
+        }
+        for row in &excluded_rows {
+            *source_counts
+                .entry(source_kind(&row.item.source).to_string())
+                .or_default() += 1;
+            counted_sources.insert(row.item.source.clone());
         }
         for row in &unresolved {
-            if let Some(source) = &row.source {
+            if let Some(source) = &row.source
+                && counted_sources.insert(source.clone())
+            {
                 *source_counts
                     .entry(source_kind(source).to_string())
                     .or_default() += 1;
@@ -3095,7 +3123,6 @@ mod tests {
         let stash = write_stash(&[
             "records/items/gearhead/tiny_head_better.dbr",
             "records/items/gearchest/tiny_chest_better.dbr",
-            "records/items/missing/not-in-db.dbr",
         ]);
         let report = run_swap(&raw, model, &swap_options(&stash, false)).unwrap();
         let head = head_slot(&report);
@@ -3103,11 +3130,7 @@ mod tests {
         assert_eq!(head.alternatives[0].name, "Tiny Better Head");
         assert!(head.alternatives[0].dps_delta > 0.0);
         assert!(!head.alternatives[0].roll_uncertain);
-        // The unknown stash path is accounted for, never searched.
-        assert_eq!(
-            report.stash.skipped,
-            vec!["records/items/missing/not-in-db.dbr".to_string()]
-        );
+        assert!(report.stash.skipped.is_empty());
         // The chest upgrade is not a Head candidate; the equipped board and
         // the better chest never enter the Head sweep.
         assert_eq!(head.candidates_evaluated, 1);
@@ -4041,6 +4064,28 @@ mod tests {
             Err(error) => error,
         };
         assert!(error.to_string().contains("rejects legacy"));
+        let _ = std::fs::remove_file(stash);
+    }
+
+    #[test]
+    fn owned_mode_rejects_valid_plus_stale_pool_before_recommendations() {
+        let raw = spec_with_gear(
+            serde_json::json!({
+                "Head": {"item": "records/items/gearhead/tiny_head.dbr"}
+            }),
+            None,
+        );
+        let stash = write_stash(&[
+            "records/items/gearhead/tiny_head_better.dbr",
+            "records/items/missing/not-in-db.dbr",
+        ]);
+        let error = match run_swap(&raw, tiny_model(), &swap_options(&stash, false)) {
+            Ok(_) => panic!("owned recommendations must fail closed on a stale row"),
+            Err(error) => error,
+        };
+        let message = error.to_string();
+        assert!(message.contains("refusing partial recommendations"));
+        assert!(message.contains("records/items/missing/not-in-db.dbr"));
         let _ = std::fs::remove_file(stash);
     }
 

@@ -2500,6 +2500,7 @@ mod tests {
             affix_by_path: HashMap::new(),
             grants: gd_model::procs::GrantDb::default(),
             not_player_usable: std::collections::HashSet::new(),
+            known_non_gear_by_path: std::collections::HashMap::new(),
         };
         items.by_slot[gd_model::items::slot_index(Slot::Head)].push(0);
         if with_proc {

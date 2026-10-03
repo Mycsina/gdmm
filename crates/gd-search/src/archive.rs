@@ -3873,6 +3873,7 @@ mod tests {
             affix_by_path: HashMap::new(),
             grants: gd_model::procs::GrantDb::default(),
             not_player_usable: std::collections::HashSet::new(),
+            known_non_gear_by_path: std::collections::HashMap::new(),
         };
         // The ascended affix's table tier: a fake ascending table whose leaf
         // list reaches the affix, registered in both the leaf table and the

@@ -2525,6 +2525,7 @@ mod tests {
             affix_by_path: std::collections::HashMap::new(),
             grants: gd_model::procs::GrantDb::default(),
             not_player_usable: std::collections::HashSet::new(),
+            known_non_gear_by_path: std::collections::HashMap::new(),
         };
         let mut helm = item("helm", Slot::Head);
         helm.classification = Classification::Magical;
@@ -2570,6 +2571,7 @@ mod tests {
             affix_by_path: HashMap::new(),
             grants: gd_model::procs::GrantDb::default(),
             not_player_usable: std::collections::HashSet::new(),
+            known_non_gear_by_path: std::collections::HashMap::new(),
         };
         let mut build = Build::default();
         build.skills.points.insert(path.to_string(), 1);
@@ -2675,6 +2677,7 @@ mod tests {
             affix_by_path: HashMap::new(),
             grants: gd_model::procs::GrantDb::default(),
             not_player_usable: std::collections::HashSet::new(),
+            known_non_gear_by_path: std::collections::HashMap::new(),
         };
         // A -250% global duration modifier: beyond the -100% floor.
         let mut helm = item("helm", Slot::Head);
@@ -2897,6 +2900,7 @@ mod tests {
             affix_by_path: std::collections::HashMap::new(),
             grants: gd_model::procs::GrantDb::default(),
             not_player_usable: std::collections::HashSet::new(),
+            known_non_gear_by_path: std::collections::HashMap::new(),
         };
         let ev = evaluator(&trees, &vocab, &items);
         let mut build = Build {

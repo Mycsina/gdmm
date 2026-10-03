@@ -1218,6 +1218,7 @@ mod tests {
             affix_by_path: HashMap::new(),
             grants: crate::procs::GrantDb::default(),
             not_player_usable: std::collections::HashSet::new(),
+            known_non_gear_by_path: std::collections::HashMap::new(),
         };
         for (i, it) in db.items.iter_mut().enumerate() {
             it.id = i as u32;
