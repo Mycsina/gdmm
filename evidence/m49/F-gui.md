@@ -62,3 +62,11 @@ checks are not proven.
   calls titled “Capture packaged GUI initial state” and “Capture GUI after
   isolated settings restart”; screenshot files were not fabricated or saved
   through an alternate capture path.
+
+## M50 test scope correction
+
+The fake `MemoryStorage` unit test `settings_round_trip_and_corruption_falls_back`
+and its exclusive helper were removed after the native isolated-file save and
+restart was observed. No production settings code changed. The native restart
+proves path persistence for that run; malformed-file fallback remains
+unverified and is not claimed by the native check.
