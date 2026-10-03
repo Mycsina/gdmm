@@ -2705,7 +2705,7 @@ impl Gui {
             .filter(|level| *level != u64::from(draft.build.level))
         {
             ui.small(format!(
-                "Imported save level {source_level}; current level {} is an edited hypothetical build.",
+                "Imported save level {source_level}; current build level is {}.",
                 draft.build.level
             ));
         }

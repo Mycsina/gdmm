@@ -160,6 +160,53 @@ pub(crate) fn search_config_for_skeleton(
     }
 }
 
+/// A seeded search keeps the seed build's level; an unseeded source-neutral
+/// search uses the documented level-100 assumption.
+fn search_config_level(initial_build: Option<&gd_evaluator::build::Build>) -> u32 {
+    initial_build.map_or(100, |build| build.level)
+}
+
+#[cfg(test)]
+mod search_level_tests {
+    use super::search_config_level;
+    use gd_evaluator::build::Build;
+    use gd_search::search::SearchConfig;
+
+    #[test]
+    fn search_config_preserves_seed_level_and_uses_that_level_for_budgets() {
+        let seed = Build {
+            level: 33,
+            ..Default::default()
+        };
+        let config = SearchConfig {
+            level: search_config_level(Some(&seed)),
+            initial_build: Some(seed),
+            ..Default::default()
+        };
+
+        assert_eq!(config.level, 33);
+        assert_eq!(gd_model::charsheet::skill_points_total(config.level), 109);
+        assert_eq!(
+            gd_model::charsheet::attribute_points_total(config.level),
+            42
+        );
+
+        let source_neutral = SearchConfig {
+            level: search_config_level(None),
+            ..Default::default()
+        };
+        assert_eq!(source_neutral.level, 100);
+        assert_eq!(
+            gd_model::charsheet::skill_points_total(source_neutral.level),
+            250
+        );
+        assert_eq!(
+            gd_model::charsheet::attribute_points_total(source_neutral.level),
+            109
+        );
+    }
+}
+
 #[cfg(test)]
 mod fuzz;
 mod mutate;
@@ -1776,7 +1823,7 @@ fn render_session_result_assumptions(
     );
     let mut out = render_session_assumptions(assumptions);
     out.push_str(&format!(
-        "build level: {} (specs without top-level level default to 100)\n",
+        "build level: {} (source-neutral specs default to 100)\n",
         build.level
     ));
     out.push_str("confidence and approximation:\n");
@@ -4556,7 +4603,7 @@ fn optimize(
         objective,
         baseline: gd_search::search::Baseline::default(),
         constraints,
-        level: 100,
+        level: search_config_level(Some(&build)),
         enemy_resist: target.resists,
         enemy_da: target.da,
         enemy_armor: target.armor,
@@ -7229,7 +7276,7 @@ fn search(
         objective: objective_enum.clone(),
         baseline,
         constraints,
-        level: 100,
+        level: search_config_level(initial_build.as_ref()),
         enemy_resist: target.resists,
         enemy_da: target.da,
         enemy_armor: target.armor,

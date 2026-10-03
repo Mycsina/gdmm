@@ -14,6 +14,12 @@ the editable level differs from retained imported metadata.
 
 `parse_attributes(spec)` keeps its public signature and calls the same private
 canonical resolver as `parse_build_spec`; there is no second level rule.
+The caller audit also found and corrected two propagation gaps: optimize's
+`SearchConfig.level` changed from hardcoded 100 to the parsed Build's level;
+generic search changed from hardcoded 100 to `--init-build.level` when supplied
+and remains 100 when unseeded. The shared `search_config_level` seam supplies
+these two fields. The discovery-skeleton helper, static study-runner configs,
+and `SearchConfig::default()` also use 100; each is unseeded and source-neutral.
 
 ## Field path and callers
 
@@ -22,11 +28,12 @@ canonical resolver as `parse_build_spec`; there is no second level rule.
 `CharConfig.level`. Attribute budget validation uses `Build`'s canonical
 level. Central validation and item-level requirements consume `Build.level`;
 `EvaluationSession` reconstructs its `CharConfig` using the build's level.
-CLI build passes the parser's returned `CharConfig` to its engine. CLI
-optimize/improve session configuration takes its level from the parsed build.
-The product search configuration in `gd-app` takes the build level. Canonical
-serialization in `gd-search::archive::build_spec_json` already writes the
-build's level. The GUI imported-level view reads the parsed `Build.level` and
+CLI build passes the parser's returned `CharConfig` to its engine. CLI optimize
+configuration takes its level from the parsed build. Generic CLI search takes
+the level from `--init-build` when present and otherwise keeps its
+source-neutral level-100 default. The product search configuration in
+`gd-app` takes the build level. Canonical serialization in
+`gd-search::archive::build_spec_json` already writes the build's level. The GUI imported-level view reads the parsed `Build.level` and
 compares it with retained source metadata. No caller-specific budget override
 was required.
 
@@ -96,7 +103,8 @@ saves without quest-completion evidence.
 ## Semantic disposition and limits
 
 The change affects model representation, legality budgets, evaluation context,
-and interaction/output (MODEL, LEGALITY, EVALUATION, INTERACTION). Builds at
+interaction/output, and search coverage when candidate level budgets differ
+(MODEL, LEGALITY, EVALUATION, INTERACTION, SEARCH_COVERAGE). Builds at
 levels below 100 can now receive different level-sensitive requirements,
 character stats, and point-budget checks than the old hardcoded level-100
 interpretation; that is the intended correction. Ranking and reachable search
@@ -119,6 +127,7 @@ open as evidence claims.
 
 - `cargo test -p gd-app level`: 3 passed, 28 filtered.
 - `cargo test -p gd-cli parse_attributes_validates_shape_and_budget`: 1 passed, 0 failed (other binaries reported 0 filtered matches).
+- `cargo test -p gd-cli search_config_preserves_seed_level_and_uses_that_level_for_budgets`: 1 passed (other binaries reported 0 filtered matches). The direct `SearchConfig` oracle checks level 33 gives 109 skill points / 42 attribute points; the source-neutral config stays at level 100 with 250 / 109.
 - `cargo check -p gd-gui --tests`: passed; existing dead-code warnings only.
-- `cargo fmt --all -- --check`: pending final handoff run.
-- `git diff --check`: passed before evidence write; rerun before commit.
+- `cargo fmt --all -- --check`: passed after follow-up edits.
+- `git diff --check`: passed after follow-up edits.
