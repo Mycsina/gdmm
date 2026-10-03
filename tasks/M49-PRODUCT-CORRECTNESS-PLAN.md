@@ -1,6 +1,8 @@
 # M49 — repair product correctness and prove the player workflow
 
-Status: PLANNED. Planning authorized; implementation has not started.
+Status: ACTIVE (2026-10-03). Implementation authorized. Package 0 contract
+verification and A/C1/G preflights are underway; production edits are released
+by the root after their applicable preflight and dependency gates.
 
 ## Purpose and release claim
 

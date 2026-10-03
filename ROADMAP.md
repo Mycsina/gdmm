@@ -11,8 +11,8 @@ credible alternatives.
 
 ## Next iteration: correctness before wider product claims
 
-M49 is PLANNED at `tasks/M49-PRODUCT-CORRECTNESS-PLAN.md`; no implementation
-has started. Its worker-ready packages address imported character fidelity,
+M49 is ACTIVE at `tasks/M49-PRODUCT-CORRECTNESS-PLAN.md`, authorized 2026-10-03.
+Contract verification and implementation preflights are underway. Its packages address imported character fidelity,
 selected-action/charged streams, classified exact-owned inventory, pet progression
 and bonus scope, GUI coherence/recovery, faithful public-build intake, and current
 end-to-end acceptance. Search changes follow a proved reachability/admission

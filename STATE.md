@@ -349,10 +349,11 @@ that row and its 3/3 start gates pass.
 
 ## Evidence limits and next work
 
-M49 follow-on remediation is PLANNED in
+M49 follow-on remediation is ACTIVE (authorized 2026-10-03) in
 `tasks/M49-PRODUCT-CORRECTNESS-PLAN.md`. It defines Luna High worker packages,
 dependencies, independent oracles, write ownership, stop conditions, and current
-CLI/GUI acceptance. Implementation has not started. First reconcile contracts
+CLI/GUI acceptance. Package 0 verification and A/C1/G preflights are underway;
+production edits require their package release. First reconcile contracts
 and source evidence, then repair input/action/ownership/pet semantics before
 judging search quality. GUI layout work can proceed independently; trusted
 alternative inspection depends on genuine supported retained results.
