@@ -422,7 +422,12 @@ responsibilities. The quota interruption is no longer the active blocker.
   All 220 source devotion-star rows have structural joins; these do not prove
   their proc bindings. Full intake remains blocked by binding/potion and
   Ascended/item-grant identity gaps. Phase 1 retains exact tag candidates and
-  nine formula roots; Phase 2 is preparation only in the existing intake tree.
+  nine formula roots. Phases 2 and 3 now retain 125 table roots, all 752 exact
+  child records, and 898 conserved parent edges. Fourteen mastery IDs have one
+  bounded target/modifier/pool candidate each; exact source template alias and
+  equipped-base identity/legality remain unverified. Three stat-only identities
+  remain unresolved. These are evidence-only joins, not accepted canonical
+  inputs; see `G-ascended-phase2-phase3-result-summary.json` in `evidence/m49`.
 - C2 commit `33b0c3d` replaces CLI first-match baseline selection with the
   shared strict resolver. Root reviewed and integrated it at `4d1961e`;
   all Rust production/test source exactly matches its three-check passing

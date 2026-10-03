@@ -55,3 +55,14 @@ The focused Python suite passes 13 tests. New checks exercise missing and tied e
 ## Ascended identity research addendum
 
 The pinned-source join and current model limits are detailed in [G-ascended-identity.md](G-ascended-identity.md). Phase 1 retains exact candidates for the 30 requested tags and the nine formula rows/table roots. It confirms source payload/category identity for 17 IDs across 28 layers, but proves no unique GT-to-local Ascended paths or per-slot legality. This addendum does not change the blocked conversion status.
+
+The subsequent bounded batches are recorded in
+[G-ascended-phase2-phase3-result-summary.json](G-ascended-phase2-phase3-result-summary.json).
+They conserve 898 parent edges over 125 roots and return all 752 distinct child
+paths. Exact returned buff-to-parent links resolve the previously missing skill
+targets. Each of the 14 mastery IDs has one target/modifier/pool candidate whose
+source numeric fields and ordered trigger arrays match. These remain bounded
+candidates: the source template alias and exact equipped-base identity and
+legality are not verified. The three stat-only identities also remain unresolved.
+The earlier no-candidate statement is superseded by this evidence; full canonical
+conversion is still blocked, including the binding, item-grant, and potion gaps.
