@@ -19,7 +19,7 @@ use gd_model::inventory::{
     INVENTORY_SCHEMA, InventoryEnvelope, InventoryMergeError, InventoryMergeReport,
     InventorySnapshot, InventorySource, OwnedItemInstance, UnresolvedItem,
 };
-use gd_model::items::ItemDb;
+use gd_model::items::{ItemDb, KnownNonGearKind};
 use std::collections::{BTreeMap, HashSet};
 
 /// The resolved restriction: the owned base-record paths (resolved against
@@ -39,6 +39,9 @@ pub struct PoolResolution {
 /// path-only result, duplicate bases and exact roll inputs remain distinct.
 pub struct PhysicalPoolResolution {
     pub items: Vec<OwnedItemInstance>,
+    /// Complete physical rows excluded from candidate gear, retained so
+    /// snapshot conversion conserves every input row and roll field.
+    pub excluded_rows: Vec<ExcludedPhysicalRow>,
     pub entries: usize,
     pub resolved: usize,
     pub unresolved: Vec<UnresolvedItem>,
@@ -47,13 +50,30 @@ pub struct PhysicalPoolResolution {
     pub source_fingerprints: BTreeMap<String, String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExcludedPhysicalDisposition {
+    KnownNonCandidate(KnownNonGearKind),
+    BlockedPlayerGear,
+    UnknownOrMissingRecord,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExcludedPhysicalRow {
+    pub item: OwnedItemInstance,
+    pub disposition: ExcludedPhysicalDisposition,
+}
+
 impl PhysicalPoolResolution {
     /// Convert the resolution without deduplicating physical rows. GDIA rows
     /// with the same base record remain separate items in the snapshot.
     pub fn into_inventory_snapshot(self) -> InventorySnapshot {
         InventorySnapshot {
             source_fingerprints: self.source_fingerprints,
-            items: self.items,
+            items: self
+                .items
+                .into_iter()
+                .chain(self.excluded_rows.into_iter().map(|row| row.item))
+                .collect(),
             unresolved: self.unresolved,
         }
     }
@@ -105,24 +125,59 @@ fn resolve_inventory_envelope(
     let snapshot = InventorySnapshot::from_envelope(envelope)?;
     let entries = snapshot.items.len();
     let mut resolved = Vec::new();
+    let mut excluded_rows = Vec::new();
     let mut unresolved = snapshot.unresolved;
     for item in snapshot.items {
         item.validate_identity()
             .map_err(|error| format!("invalid {INVENTORY_SCHEMA} item: {error}"))?;
         if item.base_record.is_empty() {
-            unresolved.push(UnresolvedItem {
-                source: Some(item.source),
-                base_record: String::new(),
-                reason: "item has no base_record".into(),
+            push_unresolved(
+                &mut unresolved,
+                UnresolvedItem {
+                    source: Some(item.source.clone()),
+                    base_record: String::new(),
+                    reason: "item has no base_record".into(),
+                },
+            );
+            excluded_rows.push(ExcludedPhysicalRow {
+                item,
+                disposition: ExcludedPhysicalDisposition::UnknownOrMissingRecord,
             });
-        } else if !items.by_path.contains_key(&item.base_record) {
-            unresolved.push(UnresolvedItem {
-                source: Some(item.source),
-                base_record: item.base_record,
-                reason: "base record is absent from item database".into(),
+        } else if items.by_path.contains_key(&item.base_record) {
+            if items.is_player_usable(&item.base_record) {
+                resolved.push(item);
+            } else {
+                push_unresolved(
+                    &mut unresolved,
+                    UnresolvedItem {
+                        source: Some(item.source.clone()),
+                        base_record: item.base_record.clone(),
+                        reason: "base gear is not player-usable".into(),
+                    },
+                );
+                excluded_rows.push(ExcludedPhysicalRow {
+                    item,
+                    disposition: ExcludedPhysicalDisposition::BlockedPlayerGear,
+                });
+            }
+        } else if let Some(kind) = known_non_candidate_kind(items, &item.base_record) {
+            excluded_rows.push(ExcludedPhysicalRow {
+                item,
+                disposition: ExcludedPhysicalDisposition::KnownNonCandidate(kind),
             });
         } else {
-            resolved.push(item);
+            push_unresolved(
+                &mut unresolved,
+                UnresolvedItem {
+                    source: Some(item.source.clone()),
+                    base_record: item.base_record.clone(),
+                    reason: "base record is absent from item database".into(),
+                },
+            );
+            excluded_rows.push(ExcludedPhysicalRow {
+                item,
+                disposition: ExcludedPhysicalDisposition::UnknownOrMissingRecord,
+            });
         }
     }
     if entries == 0 && unresolved.is_empty() {
@@ -131,6 +186,7 @@ fn resolve_inventory_envelope(
     let resolved_count = resolved.len();
     Ok(PhysicalPoolResolution {
         items: resolved,
+        excluded_rows,
         entries,
         resolved: resolved_count,
         unresolved,
@@ -187,6 +243,7 @@ fn resolve_gdia_pool(
         }
     }
     let mut resolved = Vec::new();
+    let mut excluded_rows = Vec::new();
     let mut unresolved = Vec::new();
     for (index, entry) in entries.into_iter().enumerate() {
         if !entry.is_object() {
@@ -216,27 +273,11 @@ fn resolve_gdia_pool(
                 gdia_id: id,
             },
         );
-        if base.is_empty() {
-            unresolved.push(UnresolvedItem {
-                source: Some(source),
-                base_record: String::new(),
-                reason: "entry has no base_record".into(),
-            });
-            continue;
-        }
-        if !items.by_path.contains_key(&base) {
-            unresolved.push(UnresolvedItem {
-                source: Some(source),
-                base_record: base.clone(),
-                reason: "base record is absent from item database".into(),
-            });
-            continue;
-        }
-        resolved.push(OwnedItemInstance {
+        let physical = OwnedItemInstance {
             instance_id: source.instance_id(),
             source,
             position: None,
-            base_record: base,
+            base_record: base.clone(),
             prefix_record: optional_text(entry, index, "prefix_record")?,
             suffix_record: optional_text(entry, index, "suffix_record")?,
             modifier_record: optional_text(entry, index, "modifier_record")?,
@@ -256,7 +297,56 @@ fn resolve_gdia_pool(
             seed_rerolls: optional_u32(entry, index, &["seed_rerolls"])?,
             affix_rerolls: optional_u32(entry, index, &["affix_rerolls"])?,
             stack_count: optional_u32(entry, index, &["stack_count"])?,
-        });
+        };
+        if base.is_empty() {
+            push_unresolved(
+                &mut unresolved,
+                UnresolvedItem {
+                    source: Some(physical.source.clone()),
+                    base_record: String::new(),
+                    reason: "entry has no base_record".into(),
+                },
+            );
+            excluded_rows.push(ExcludedPhysicalRow {
+                item: physical,
+                disposition: ExcludedPhysicalDisposition::UnknownOrMissingRecord,
+            });
+        } else if items.by_path.contains_key(&base) {
+            if items.is_player_usable(&base) {
+                resolved.push(physical);
+            } else {
+                push_unresolved(
+                    &mut unresolved,
+                    UnresolvedItem {
+                        source: Some(physical.source.clone()),
+                        base_record: base,
+                        reason: "base gear is not player-usable".into(),
+                    },
+                );
+                excluded_rows.push(ExcludedPhysicalRow {
+                    item: physical,
+                    disposition: ExcludedPhysicalDisposition::BlockedPlayerGear,
+                });
+            }
+        } else if let Some(kind) = known_non_candidate_kind(items, &base) {
+            excluded_rows.push(ExcludedPhysicalRow {
+                item: physical,
+                disposition: ExcludedPhysicalDisposition::KnownNonCandidate(kind),
+            });
+        } else {
+            push_unresolved(
+                &mut unresolved,
+                UnresolvedItem {
+                    source: Some(physical.source.clone()),
+                    base_record: base,
+                    reason: "base record is absent from item database".into(),
+                },
+            );
+            excluded_rows.push(ExcludedPhysicalRow {
+                item: physical,
+                disposition: ExcludedPhysicalDisposition::UnknownOrMissingRecord,
+            });
+        }
     }
     if let Some(raw_rows) = value.get("unresolved") {
         let rows = raw_rows
@@ -298,6 +388,7 @@ fn resolve_gdia_pool(
     }
     Ok(PhysicalPoolResolution {
         items: resolved,
+        excluded_rows,
         entries: total,
         resolved: resolved_count,
         unresolved,
@@ -331,6 +422,42 @@ fn optional_u32(entry: &serde_json::Value, row: usize, fields: &[&str]) -> Resul
         }
     }
     Ok(selected.unwrap_or(0))
+}
+
+fn known_non_candidate_kind(items: &ItemDb, path: &str) -> Option<KnownNonGearKind> {
+    items
+        .known_non_gear_kind(path)
+        .or_else(|| {
+            items
+                .augment_by_path
+                .contains_key(path)
+                .then_some(KnownNonGearKind::Augment)
+        })
+        .or_else(|| {
+            items
+                .component_by_path
+                .contains_key(path)
+                .then_some(KnownNonGearKind::Component)
+        })
+        .or_else(|| {
+            items
+                .affix_by_path
+                .contains_key(path)
+                .then_some(KnownNonGearKind::Affix)
+        })
+        .or_else(|| {
+            items
+                .relic_bonuses
+                .iter()
+                .any(|item| item.path == path)
+                .then_some(KnownNonGearKind::RelicBonus)
+        })
+}
+
+fn push_unresolved(unresolved: &mut Vec<UnresolvedItem>, item: UnresolvedItem) {
+    if !unresolved.contains(&item) {
+        unresolved.push(item);
+    }
 }
 
 /// Parse a loot-pool JSON (either `{"items": [...]}` or a bare entry array)
@@ -625,6 +752,119 @@ mod tests {
         assert_eq!(snapshot.items.len(), 2);
         assert_ne!(snapshot.items[0].instance_id, snapshot.items[1].instance_id);
         assert_eq!(snapshot.items[0].base_record, snapshot.items[1].base_record);
+    }
+
+    #[test]
+    fn physical_pool_classifies_and_round_trips_every_physical_row() {
+        let mut items = db();
+        items.known_non_gear_by_path.insert(
+            "records/items/quest.dbr".into(),
+            KnownNonGearKind::QuestItem,
+        );
+        items.not_player_usable.insert("records/items/b.dbr".into());
+        let mut eligible = owned(
+            InventorySource::SaveStash {
+                save_sha256: "save".into(),
+                tab: 0,
+                index: 0,
+            },
+            "records/items/a.dbr",
+            101,
+        );
+        eligible.prefix_record = "records/prefix.dbr".into();
+        eligible.item_seed = 101;
+        let non_candidate = owned(
+            InventorySource::SaveStash {
+                save_sha256: "save".into(),
+                tab: 0,
+                index: 1,
+            },
+            "records/items/quest.dbr",
+            202,
+        );
+        let blocked = owned(
+            InventorySource::SaveStash {
+                save_sha256: "save".into(),
+                tab: 0,
+                index: 2,
+            },
+            "records/items/b.dbr",
+            303,
+        );
+        let missing = owned(
+            InventorySource::SaveStash {
+                save_sha256: "save".into(),
+                tab: 0,
+                index: 3,
+            },
+            "records/items/stale.dbr",
+            404,
+        );
+        let original = InventorySnapshot {
+            source_fingerprints: [("player.gdc".into(), "save".into())].into_iter().collect(),
+            items: vec![eligible, non_candidate, blocked, missing],
+            unresolved: vec![UnresolvedItem {
+                source: Some(InventorySource::Gdia {
+                    db_sha256: "gdia".into(),
+                    gdia_id: 77,
+                }),
+                base_record: "records/items/raw-unresolved.dbr".into(),
+                reason: "source exporter had no physical row".into(),
+            }],
+        };
+
+        let pool = resolve_physical_pool(&original.to_json().unwrap(), &items).unwrap();
+        assert_eq!(pool.entries, 4);
+        assert_eq!(pool.items.len(), 1);
+        assert_eq!(pool.excluded_rows.len(), 3);
+        assert_eq!(pool.unresolved.len(), 3); // external row + blocked + missing
+        assert!(pool.excluded_rows.iter().any(|row| {
+            row.item.base_record == "records/items/quest.dbr"
+                && row.disposition
+                    == ExcludedPhysicalDisposition::KnownNonCandidate(KnownNonGearKind::QuestItem)
+        }));
+        assert!(pool.excluded_rows.iter().any(|row| {
+            row.item.base_record == "records/items/b.dbr"
+                && row.disposition == ExcludedPhysicalDisposition::BlockedPlayerGear
+        }));
+        assert!(pool.excluded_rows.iter().any(|row| {
+            row.item.base_record == "records/items/stale.dbr"
+                && row.disposition == ExcludedPhysicalDisposition::UnknownOrMissingRecord
+        }));
+
+        let restored = pool.into_inventory_snapshot();
+        assert_eq!(restored.source_fingerprints, original.source_fingerprints);
+        assert_eq!(restored.items, original.items);
+        assert_eq!(restored.unresolved.len(), 3);
+        let resolved_again = resolve_physical_pool(&restored.to_json().unwrap(), &items).unwrap();
+        assert_eq!(resolved_again.items.len(), 1);
+        assert_eq!(resolved_again.excluded_rows.len(), 3);
+        assert_eq!(resolved_again.unresolved.len(), 3); // no duplicate diagnostics
+    }
+
+    #[test]
+    fn gdia_missing_row_retains_all_roll_fields_and_stays_blocking() {
+        let pool = resolve_physical_pool(
+            r#"{"source_db_sha256":"db","items":[{"gdia_id":7,"base_record":"records/items/missing.dbr","prefix_record":"records/prefix.dbr","component_record":"records/component.dbr","item_seed":77,"component_seed":88,"augment_seed":99,"seed_rerolls":2,"affix_rerolls":3,"stack_count":4}]}"#,
+            &db(),
+        )
+        .unwrap();
+        assert_eq!(pool.items.len(), 0);
+        assert_eq!(pool.excluded_rows.len(), 1);
+        assert_eq!(pool.unresolved.len(), 1);
+        let row = pool.excluded_rows[0].item.clone();
+        assert_eq!(row.instance_id, "gdia:db:7");
+        assert_eq!(row.prefix_record, "records/prefix.dbr");
+        assert_eq!(row.component_record, "records/component.dbr");
+        assert_eq!(
+            (row.item_seed, row.component_seed, row.augment_seed),
+            (77, 88, 99)
+        );
+        assert_eq!(
+            (row.seed_rerolls, row.affix_rerolls, row.stack_count),
+            (2, 3, 4)
+        );
+        assert_eq!(pool.into_inventory_snapshot().items, vec![row]);
     }
 
     #[test]

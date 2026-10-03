@@ -9585,6 +9585,7 @@ fn run_ledger_experiments(
         affix_by_path: items.affix_by_path.clone(),
         grants: gd_model::procs::GrantDb::default(),
         not_player_usable: std::collections::HashSet::new(),
+        known_non_gear_by_path: std::collections::HashMap::new(),
     };
     let mut add = |name: &str, mut it: Item| -> String {
         it.path = name.to_string();
