@@ -387,7 +387,9 @@ production formulas or releases a numerical implementation.
 M49 execution checkpoint (2026-10-03): all three active Luna High workers hit
 the usage limit; the tool reports availability again at 4:39 PM. No cargo,
 converter, or search process was running at the checkpoint. The task remains
-ACTIVE, with worker execution externally blocked; no final acceptance is claimed.
+ACTIVE; no final acceptance is claimed. The owner subsequently confirmed quota
+was restored, and the same three Luna High workers resumed their existing
+responsibilities. The quota interruption is no longer the active blocker.
 
 - B1 remains uncommitted in `gdmm-worktrees/m49-actions`. Earlier focused gates
   passed, but subsequent review found missing native-default registration and
