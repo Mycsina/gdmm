@@ -398,12 +398,14 @@ responsibilities. The quota interruption is no longer the active blocker.
   `ItemDb.native_default_attack`, separate from mastery/grant origin. Review the
   final corrected tree before merging. The grant-rank numerical correction
   reserves evaluator v13; main still uses v12.
-- G commit `20798f3` in `gdmm-worktrees/m49-intake` resolves all 220 source
-  devotion-star rows. Independent review blocks integration because unresolved
-  ordinary mappings and failed canonical validation can still publish partial
-  fixtures. The correction has uncommitted edits in the same tree; its final
-  gates and independent review are pending. Full intake remains blocked by
-  binding/potion and Ascended/item-grant identity gaps.
+- G safety corrections through `5744743` are reviewed and integrated at
+  `89c29a7`. The converter rejects unresolved ordinary mappings, validates all
+  staged specs before publication, and preserves source mastery IDs without
+  coercing floats or booleans. The focused converter suite passed 13 checks.
+  All 220 source devotion-star rows have structural joins; these do not prove
+  their proc bindings. Full intake remains blocked by binding/potion and
+  Ascended/item-grant identity gaps. Phase 1 retains exact tag candidates and
+  nine formula roots; Phase 2 is preparation only in the existing intake tree.
 - C2 commit `33b0c3d` replaces CLI first-match baseline selection with the
   shared strict resolver. Root reviewed and integrated it at `4d1961e`;
   all Rust production/test source exactly matches its three-check passing
