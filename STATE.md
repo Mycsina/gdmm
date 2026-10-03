@@ -407,10 +407,14 @@ responsibilities. The quota interruption is no longer the active blocker.
   retain valid learned/granted/native actions. Remaining fixture/oracle failures
   still require verification. The focused R8 known-optimum check passed after
   the allocator correction. During subsequent test cleanup, a worker splice
-  accidentally removed roughly 6,465 lines of tests and helpers. Edits and
-  compute are stopped for recovery from exact prior changes; the current diff
-  is preserved at `/tmp/m49-b1-before-recovery.patch`. B1 is not accepted or
-  merged, and no final package pass is claimed.
+  accidentally removed roughly 6,465 lines of tests and helpers. The file was
+  recovered offline from exact successful edit records and formatting steps;
+  independent review verified the original function inventory and unchanged
+  production prefix and surviving suffix. The reviewed restoration was applied
+  with hash `4b3536cb4fe4684b7e44a2cd957e75f3d874970059b2a4270fba244ee3433820`.
+  The damaged state remains preserved at `/tmp/m49-b1-before-recovery.patch`
+  and `/tmp/m49-b1-recovery/search-live-damaged.rs`. Focused and package gates
+  are resuming; B1 is not accepted or merged, and no final pass is claimed.
 - G safety corrections through `5744743` are reviewed and integrated at
   `89c29a7`. The converter rejects unresolved ordinary mappings, validates all
   staged specs before publication, and preserves source mastery IDs without
