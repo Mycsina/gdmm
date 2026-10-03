@@ -404,10 +404,11 @@ responsibilities. The quota interruption is no longer the active blocker.
   fixtures. The correction has uncommitted edits in the same tree; its final
   gates and independent review are pending. Full intake remains blocked by
   binding/potion and Ascended/item-grant identity gaps.
-- C2 commit `33b0c3d` in `gdmm-worktrees/m49-owned-identity` replaces CLI
-  first-match baseline selection with the shared strict resolver. The clean
-  tree passed three focused identity/replay checks and formatting. Independent
-  review and real source/replay acceptance remain pending.
+- C2 commit `33b0c3d` replaces CLI first-match baseline selection with the
+  shared strict resolver. Root reviewed and integrated it at `4d1961e`;
+  all Rust production/test source exactly matches its three-check passing
+  snapshot. Real source/replay acceptance remains pending. The merged, clean
+  implementation worktree and branch were removed after ancestry verification.
 - E and F preflights are accepted in `evidence/m49/E-preflight.md` and
   `F-preflight.md`; production implementations await the shared B1 writer.
   C2's preflight is `C2-preflight.md`; the initial B1 review remains preserved
