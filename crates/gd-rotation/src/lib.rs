@@ -1334,7 +1334,7 @@ pub fn evaluate_rotation_targets(
     // model and the mix rows from `default_attack_mix`.
     let filler_plan: Option<FillerPlan> = if rot.use_filler {
         let main_is_wps = main_skill
-            .and_then(|p| ev.find_skill(p))
+            .and_then(|p| ev.find_action_skill(p))
             .map(|s| {
                 s.type_name.starts_with("Skill_WeaponPool")
                     || s.type_name.starts_with("Skill_WPAttack")
@@ -2909,6 +2909,7 @@ mod tests {
             grants: gd_model::procs::GrantDb::default(),
             not_player_usable: std::collections::HashSet::new(),
             known_non_gear_by_path: std::collections::HashMap::new(),
+            native_default_attack: None,
         }
     }
 
@@ -3027,6 +3028,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         }
     }

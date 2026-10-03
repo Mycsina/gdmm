@@ -264,6 +264,14 @@ impl<'a> SkillAllocator<'a> {
             deadline,
         );
         self.fill_to_budget(&mut build, evals, deadline);
+        // The beam ranks exact evaluator scores, but this specialized path
+        // must obey the same selected-main admission rule as whole-build
+        // evaluation. If every searched allocation is rejected, keep the
+        // incoming build so the caller's ordinary complete-build gate can
+        // decide whether it is usable.
+        if !self.main_action_admitted(&build) {
+            build = start.clone();
+        }
         if gd_evaluator::build::dbg_enabled() {
             eprintln!(
                 "[allocator] skills took {:.2}s, {} evals, beam {}",
@@ -273,6 +281,15 @@ impl<'a> SkillAllocator<'a> {
             );
         }
         build
+    }
+
+    fn main_action_admitted(&self, build: &Build) -> bool {
+        let Some(path) = build.main_skill.as_deref().or(self.main_skill) else {
+            return true;
+        };
+        self.ev
+            .main_action_role(Some(build), build.classes, path, true)
+            .is_ok()
     }
 
     /// Final redistribution polish on the best state: when the budget is
@@ -963,6 +980,9 @@ impl<'a> SkillAllocator<'a> {
         scratch: &mut EvalScratch,
         evals: &mut u64,
     ) -> RankKey {
+        if !self.main_action_admitted(cand) {
+            return (0, -1_000_000.0, -1.0, f32::NEG_INFINITY);
+        }
         if self.eval_limit.is_some_and(|limit| *evals >= limit) {
             self.record_rejection("skill_eval_budget");
             return (0, f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
@@ -2005,6 +2025,7 @@ mod tests {
             grants: gd_model::procs::GrantDb::default(),
             not_player_usable: std::collections::HashSet::new(),
             known_non_gear_by_path: std::collections::HashMap::new(),
+            native_default_attack: None,
         }
     }
 
@@ -2077,6 +2098,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         }
     }
@@ -2379,7 +2401,7 @@ mod tests {
         main: &str,
         classes: [u8; 2],
         budget: u32,
-    ) -> RankKey {
+    ) -> (RankKey, Build) {
         let mut skills: Vec<&Skill> = ev.trees.iter().flat_map(|t| t.skills.iter()).collect();
         skills.sort_by(|a, b| a.path.cmp(&b.path));
         let mut best: Option<RankKey> = None;
@@ -2396,9 +2418,17 @@ mod tests {
             remaining: i32,
             points: &mut Vec<(String, u8)>,
             best: &mut Option<RankKey>,
+            best_build: &mut Option<Build>,
         ) {
             if idx == skills.len() {
                 if remaining != 0 {
+                    return;
+                }
+                if points
+                    .iter()
+                    .find(|(path, _)| path == main)
+                    .is_none_or(|(_, rank)| *rank == 0)
+                {
                     return;
                 }
                 let build = Build {
@@ -2434,6 +2464,7 @@ mod tests {
                 let r = eval_build(ev, &build, constraints, main);
                 if best.as_ref().is_none_or(|br| r > *br) {
                     *best = Some(r);
+                    *best_build = Some(build);
                 }
                 return;
             }
@@ -2457,6 +2488,7 @@ mod tests {
                     remaining - pts as i32,
                     points,
                     best,
+                    best_build,
                 );
                 points.pop();
             }
@@ -2470,6 +2502,7 @@ mod tests {
                 .unwrap_or(10)
         };
         let (cap0, cap1) = (m_cap(0), m_cap(1));
+        let mut best_build = None;
         for m0 in 0..=cap0 {
             for m1 in 0..=cap1 {
                 let spent = u32::from(m0) + u32::from(m1);
@@ -2488,10 +2521,14 @@ mod tests {
                     (budget - spent) as i32,
                     &mut Vec::new(),
                     &mut best,
+                    &mut best_build,
                 );
             }
         }
-        best.expect("brute force must find at least the empty allocation")
+        (
+            best.expect("brute force must find at least the empty allocation"),
+            best_build.expect("brute force must retain its winning build"),
+        )
     }
 
     #[test]
@@ -2544,11 +2581,11 @@ mod tests {
         assert_eq!(spent, budget, "allocator must spend the full budget");
 
         let ar = eval_build(&ev, &out, &constraints, "grenado");
-        let br = brute_force_best(&ev, &constraints, "grenado", [2, 5], budget);
+        let (br, brute_build) = brute_force_best(&ev, &constraints, "grenado", [2, 5], budget);
         assert_eq!(
             ar, br,
-            "allocator rank {ar:?} must equal the exhaustive optimum {br:?}\nallocator points: {:?}",
-            out.skills.points
+            "allocator rank {ar:?} must equal the exhaustive optimum {br:?}\nallocator points: {:?}; brute mastery {:?}, points {:?}",
+            out.skills.points, brute_build.mastery, brute_build.skills.points
         );
     }
 
@@ -2603,7 +2640,7 @@ mod tests {
         assert_eq!(spent, budget, "allocator must spend the full budget");
 
         let ar = eval_build(&ev, &out, &constraints, "panetti");
-        let br = brute_force_best(&ev, &constraints, "panetti", [1, 2], budget);
+        let (br, _) = brute_force_best(&ev, &constraints, "panetti", [1, 2], budget);
         assert_eq!(
             ar, br,
             "allocator rank {ar:?} must equal the exhaustive optimum {br:?}\nallocator points: {:?}",
@@ -2739,7 +2776,7 @@ mod tests {
         assert_eq!(spent, budget, "allocator must spend the full budget");
 
         let ar = eval_build(&ev, &out, &constraints, "main");
-        let br = brute_force_best(&ev, &constraints, "main", [1, 2], budget);
+        let (br, _) = brute_force_best(&ev, &constraints, "main", [1, 2], budget);
         assert_eq!(
             ar, br,
             "allocator rank {ar:?} must equal the exhaustive optimum {br:?}\nallocator points: {:?}",

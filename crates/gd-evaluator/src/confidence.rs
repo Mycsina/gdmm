@@ -342,7 +342,7 @@ fn main_skill<'a>(
     ev: &'a crate::build::Evaluator<'a>,
     main_skill: Option<&str>,
 ) -> Option<&'a gd_model::skills::Skill> {
-    main_skill.and_then(|p| ev.find_skill(p))
+    main_skill.and_then(|p| ev.find_action_skill(p))
 }
 
 /// Every authored chance-gated modifier source this build's
@@ -745,6 +745,40 @@ fn build_confidence_components_prepared(
 
     // Main-skill damage pool terms (sheet and combat share the pools).
     if let Some(skill) = main_skill(ev, main_skill_path) {
+        let role = ev.main_action_role(Some(build), build.classes, &skill.path, true);
+        let support = gd_model::audit::skill_template_support(&skill.type_name);
+        let unmodeled_main = match support {
+            gd_model::audit::SkillSupport::Unsupported
+            | gd_model::audit::SkillSupport::ParsedEvalUnsupported => Some(format!(
+                "selected main action template {} is {} in the typed evaluator",
+                skill.type_name,
+                support.label()
+            )),
+            gd_model::audit::SkillSupport::Partial
+                if role == Ok(gd_model::skills::MainActionRole::DefaultWeaponStream)
+                    && skill.type_name.starts_with("Skill_WeaponPool_Charged") =>
+            {
+                Some(format!(
+                    "selected charged weapon-pool action {} has a partial practical attack stream",
+                    skill.type_name
+                ))
+            }
+            // TargetedSpawnPet is a mixed family. Fully parsed Pet-class
+            // summons already have their own pet components; unmodeled
+            // player-scaling summons are reported by that same path.
+            gd_model::audit::SkillSupport::Partial | gd_model::audit::SkillSupport::Supported => {
+                None
+            }
+        };
+        if let Some(reason) = unmodeled_main {
+            components.push(ComponentConfidence::new(
+                skill.path.clone(),
+                "selected main action mechanics",
+                Relevance::Headline,
+                Confidence::Unsupported,
+                reason,
+            ));
+        }
         let pinned = charge_breakpoint_pinned_prepared(prepared, ev, &skill.path);
         let (level, reason) = if pinned {
             (
@@ -1646,6 +1680,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let active_path = "records/synthetic/active.dbr";

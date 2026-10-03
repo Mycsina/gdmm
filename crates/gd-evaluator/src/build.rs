@@ -871,6 +871,179 @@ impl<'a> Evaluator<'a> {
         &skill.level_stats[lvl]
     }
 
+    /// Resolve the same effective level used by the main-skill evaluator for
+    /// a tree skill, item grant, or shapeshift-provided attack.
+    pub fn effective_skill_level(&self, build: &Build, skill_path: &str) -> Option<u8> {
+        let skill = self.find_action_skill(skill_path)?;
+        let prepared = self.prepare_gear_bonuses(build);
+        Some(self.effective_skill_level_prepared(&prepared, skill))
+    }
+
+    /// Resolve a selected main action from its mastery or the canonical
+    /// item-grant registry or loaded native default action. Other linked-
+    /// skill lookups remain tree-only.
+    pub fn find_action_skill(&self, path: &str) -> Option<&'a Skill> {
+        if path == gd_model::items::NATIVE_DEFAULT_ATTACK_PATH {
+            return self
+                .items
+                .native_default_attack
+                .as_ref()
+                .filter(|skill| skill.path == path);
+        }
+        self.find_skill(path)
+            .or_else(|| self.items.grants.skill(path))
+    }
+
+    /// Admit one configured main action using the same typed role, level, and
+    /// equipped-grant resolution used by evaluation. With no build, this is
+    /// a structural check for constructors that start from an empty seed;
+    /// candidate evaluation passes a build to require its actual equipment.
+    pub fn main_action_role(
+        &self,
+        build: Option<&Build>,
+        classes: [u8; 2],
+        path: &str,
+        require_equipment: bool,
+    ) -> Result<gd_model::skills::MainActionRole, String> {
+        use gd_model::skills::MainActionRole;
+        let native_default = self.items.native_default_attack.as_ref().filter(|skill| {
+            skill.path == path
+                && skill.path == gd_model::items::NATIVE_DEFAULT_ATTACK_PATH
+                && skill.type_name == gd_model::items::NATIVE_DEFAULT_ATTACK_TYPE
+        });
+        if path == gd_model::items::NATIVE_DEFAULT_ATTACK_PATH && native_default.is_none() {
+            return Err(format!(
+                "native default weapon action {path:?} is unavailable: loaded Store record must match the canonical path and template"
+            ));
+        }
+        let tree_skill = self
+            .trees
+            .iter()
+            .filter(|tree| classes.contains(&tree.id))
+            .flat_map(|tree| &tree.skills)
+            .find(|skill| skill.path == path);
+        let grant_skill = self.items.grants.skill(path);
+        let Some(skill) = native_default.or(tree_skill).or(grant_skill) else {
+            return Err(format!(
+                "main action {path:?} is not in either selected mastery, an item grant, or the native default action"
+            ));
+        };
+        let role = if let Some(build) = build {
+            let rank = self.effective_skill_level(build, path).unwrap_or(0);
+            gd_model::skills::main_action_role(skill, self.vocab, rank)
+        } else {
+            let max_rank = skill.ultimate.max(skill.max_level).max(1);
+            (1..=max_rank)
+                .map(|rank| gd_model::skills::main_action_role(skill, self.vocab, rank))
+                .find(|role| !matches!(role, MainActionRole::NonAnchor(_)))
+                .unwrap_or_else(|| gd_model::skills::main_action_role(skill, self.vocab, max_rank))
+        };
+        if let (Some(build), Some(_)) = (build, tree_skill)
+            && build.skills.points.get(path).copied().unwrap_or(0) == 0
+            && native_default.is_none()
+        {
+            let item_grant = self.resolved_grants(build).iter().any(|grant| {
+                grant.skill == path && grant.class == gd_model::procs::GrantClass::Pressable
+            });
+            let form_grant = self
+                .trees
+                .iter()
+                .filter(|tree| build.classes.contains(&tree.id))
+                .flat_map(|tree| &tree.skills)
+                .any(|form| {
+                    form.granted_attack.as_deref() == Some(path)
+                        && build.skills.points.get(&form.path).copied().unwrap_or(0) > 0
+                });
+            if !item_grant && !form_grant {
+                return Err(format!(
+                    "main action {path:?} has no effective rank: invest in it or provide an equipped grant or allocated form"
+                ));
+            }
+        }
+        if tree_skill.is_none() && native_default.is_none() {
+            if gd_model::procs::grant_class(skill) != gd_model::procs::GrantClass::Pressable {
+                return Err(format!(
+                    "main action {path:?} is not a player-castable active grant"
+                ));
+            }
+            if require_equipment
+                && !build.is_some_and(|build| {
+                    self.resolved_grants(build).iter().any(|grant| {
+                        grant.skill == path && grant.class == gd_model::procs::GrantClass::Pressable
+                    })
+                })
+            {
+                return Err(format!(
+                    "main action {path:?} is not an active skill granted by equipped gear"
+                ));
+            }
+        }
+        if let MainActionRole::NonAnchor(reason) = role {
+            return Err(format!("{}: {path}", reason.message()));
+        }
+        if role == MainActionRole::DefaultWeaponStream && require_equipment {
+            let equipped_weapon = build
+                .and_then(|build| build.gear.items.get(&Slot::MainHand))
+                .and_then(|path| self.items.by_path.get(path))
+                .and_then(|&id| self.items.items.get(id as usize))
+                .is_some_and(|item| {
+                    gd_model::items::item_fills_slot(item, Slot::MainHand)
+                        && (gd_model::items::one_hand_weapon_kind(item).is_some() || item.two_hand)
+                });
+            if !equipped_weapon {
+                return Err(format!(
+                    "main action {path:?} requires an equipped compatible main-hand weapon"
+                ));
+            }
+        }
+        Ok(role)
+    }
+
+    fn effective_skill_level_prepared(
+        &self,
+        prepared: &crate::gearbonus::PreparedGearBonuses<'_, 'a>,
+        skill: &Skill,
+    ) -> u8 {
+        let build = prepared.build();
+        let level = (build.skills.points.get(&skill.path).copied().unwrap_or(0)
+            + prepared.skill_bonus(&skill.path))
+        .min(skill.ultimate)
+        .max(1);
+        let level = if build.skills.points.get(&skill.path).copied().unwrap_or(0) == 0
+            && !self.skill_index.contains_key(&skill.path)
+        {
+            self.resolved_grants(build)
+                .iter()
+                .find(|grant| grant.skill == skill.path)
+                .map(|grant| {
+                    (grant.level + prepared.skill_bonus(&skill.path))
+                        .min(skill.ultimate.max(skill.max_level).max(1))
+                        .max(1)
+                })
+                .unwrap_or(level)
+        } else {
+            level
+        };
+        if build.skills.points.get(&skill.path).copied().unwrap_or(0) == 0 {
+            self.trees
+                .iter()
+                .flat_map(|tree| &tree.skills)
+                .find(|shape| {
+                    shape.granted_attack.as_deref() == Some(skill.path.as_str())
+                        && build.skills.points.get(&shape.path).copied().unwrap_or(0) > 0
+                })
+                .map(|shape| {
+                    (build.skills.points.get(&shape.path).copied().unwrap_or(0)
+                        + prepared.skill_bonus(&shape.path))
+                    .min(shape.ultimate)
+                    .max(1)
+                })
+                .unwrap_or(level)
+        } else {
+            level
+        }
+    }
+
     /// Resolve the authored combo-charge cap for one skill and its allocated
     /// tree modifiers at an effective level.
     pub fn combo_generator_cap(&self, build: &Build, skill: &Skill, level: u8) -> u32 {
@@ -2748,7 +2921,7 @@ impl<'a> Evaluator<'a> {
         let main_is_wps = build
             .main_skill
             .as_deref()
-            .and_then(|p| self.find_skill(p))
+            .and_then(|p| self.find_action_skill(p))
             .map(|s| {
                 s.type_name.starts_with("Skill_WeaponPool")
                     || s.type_name.starts_with("Skill_WPAttack")
@@ -3514,7 +3687,7 @@ impl<'a> Evaluator<'a> {
                 .iter()
                 .max_by_key(|(_, v)| *v)
                 .map(|(k, _)| k.as_str())
-        }) && let Some(skill) = self.find_skill(skill_path)
+        }) && let Some(skill) = self.find_action_skill(skill_path)
         {
             let context = DpsContext {
                 target,
@@ -3817,7 +3990,7 @@ impl<'a> Evaluator<'a> {
         let mut sheet = sheet;
         self.apply_attack_speed_display(&mut sheet, build);
 
-        let skill = main_skill.and_then(|p| self.find_skill(p));
+        let skill = main_skill.and_then(|p| self.find_action_skill(p));
         drop(_fold_timing);
         let _score_timing = self
             .cache
@@ -5626,6 +5799,7 @@ impl<'a> Evaluator<'a> {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         }
     }
@@ -6422,51 +6596,7 @@ impl<'a> Evaluator<'a> {
         scratch: &mut Vec<f32>,
     ) -> SkillInputs<'b> {
         let build = prepared.build();
-        let level = (build.skills.points.get(&skill.path).copied().unwrap_or(0)
-            + prepared.skill_bonus(&skill.path))
-        .min(skill.ultimate)
-        .max(1);
-        // item-granted skills have no allocatable points; their
-        // level is the grant's resolved level (`itemSkillLevelEq`, incl.
-        // the item-level formulas) plus any gear +skill bonus, capped at
-        // the skill's max level. Tree skills skip the resolution (cheap
-        // index check only).
-        let level = if build.skills.points.get(&skill.path).copied().unwrap_or(0) == 0
-            && !self.skill_index.contains_key(&skill.path)
-        {
-            self.resolved_grants(build)
-                .iter()
-                .find(|g| g.skill == skill.path)
-                .map(|g| {
-                    let cap = skill.ultimate.max(skill.max_level).max(1);
-                    (g.level + prepared.skill_bonus(&skill.path))
-                        .min(cap)
-                        .max(1)
-                })
-                .unwrap_or(level)
-        } else {
-            level
-        };
-        // A granted attack of a shapeshift form (e.g. the werewolf claw)
-        // levels with the form itself, not with its own (zero) hard points.
-        let level = if build.skills.points.get(&skill.path).copied().unwrap_or(0) == 0 {
-            self.trees
-                .iter()
-                .flat_map(|t| &t.skills)
-                .find(|s| {
-                    s.granted_attack.as_deref() == Some(skill.path.as_str())
-                        && build.skills.points.get(&s.path).copied().unwrap_or(0) > 0
-                })
-                .map(|shape| {
-                    (build.skills.points.get(&shape.path).copied().unwrap_or(0)
-                        + prepared.skill_bonus(&shape.path))
-                    .min(shape.ultimate)
-                    .max(1)
-                })
-                .unwrap_or(level)
-        } else {
-            level
-        };
+        let level = self.effective_skill_level_prepared(prepared, skill);
         // The main skill's stats plus its tree modifiers at their point
         // levels (e.g. Grenado's transmuter/modifiers, Cadence's Fighting
         // Form): their flat/%-fields apply to this skill's damage only.
@@ -7645,6 +7775,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         }
     }
@@ -7668,6 +7799,7 @@ mod tests {
             grants: gd_model::procs::GrantDb::default(),
             not_player_usable: std::collections::HashSet::new(),
             known_non_gear_by_path: std::collections::HashMap::new(),
+            native_default_attack: None,
         }
     }
 
@@ -8456,6 +8588,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let mut mastery = empty_skill();
@@ -8564,6 +8697,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let mut conditional = skill(conditional_path, "Skill_PassiveOnLifeBuffSelf", 100.0);
@@ -8642,6 +8776,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let toggle_path = "skills/on_hit_regen.dbr";
@@ -8720,6 +8855,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let mut trees = [
@@ -8815,6 +8951,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let trees = [ClassTree {
@@ -8889,6 +9026,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let modifier = Skill {
@@ -8923,6 +9061,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let trees = [ClassTree {
@@ -9019,6 +9158,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let modifier = Skill {
@@ -9050,6 +9190,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let trees = [ClassTree {
@@ -9133,6 +9274,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let trees = [ClassTree {
@@ -9216,6 +9358,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let trees = [ClassTree {
@@ -9292,6 +9435,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let trees = [ClassTree {
@@ -9372,6 +9516,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let trees = [ClassTree {
@@ -9497,6 +9642,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let passive = Skill {
@@ -9531,6 +9677,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let trees = [
@@ -9651,6 +9798,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let toggle = skill(
@@ -9800,6 +9948,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let passive = Skill {
@@ -9831,6 +9980,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let trees = [
@@ -9928,6 +10078,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let trees = [
@@ -10035,6 +10186,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let passive = Skill {
@@ -10066,6 +10218,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let trees = [
@@ -10154,6 +10307,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: true,
         };
         let trees = [
@@ -10240,6 +10394,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let trees = [
@@ -10801,6 +10956,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let trees = [
@@ -10889,6 +11045,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let mut main = skill(
@@ -10996,6 +11153,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         };
         let mut demo_mastery_skill = mk(&demo_mastery);

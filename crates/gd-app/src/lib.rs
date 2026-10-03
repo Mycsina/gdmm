@@ -33,6 +33,80 @@ impl LoadedModel {
     pub fn data_fingerprint(&self) -> u64 {
         gd_evaluator::hashes::hash_str(0, &self.store.provenance.fingerprint())
     }
+
+    pub fn evaluator(&self) -> gd_evaluator::build::Evaluator<'_> {
+        evaluator_from_parts(
+            &self.trees,
+            &self.items,
+            &self.vocab,
+            &self.devotions,
+            self.data_fingerprint(),
+        )
+    }
+
+    /// Validate the selected action against the parsed role and the exact
+    /// equipped item-grant view. Class-tree membership is restricted to the
+    /// build's two selected masteries.
+    pub fn validate_main_action(
+        &self,
+        build: &gd_model::build_spec::Build,
+        path: &str,
+    ) -> anyhow::Result<gd_model::skills::MainActionRole> {
+        validate_main_action(
+            &self.trees,
+            &self.items,
+            &self.vocab,
+            &self.devotions,
+            build,
+            path,
+        )
+    }
+}
+
+pub fn validate_main_action(
+    trees: &[gd_model::skills::ClassTree],
+    items: &gd_model::items::ItemDb,
+    vocab: &gd_model::vocab::StatVocab,
+    devotions: &gd_model::devotions::DevotionDb,
+    build: &gd_model::build_spec::Build,
+    path: &str,
+) -> anyhow::Result<gd_model::skills::MainActionRole> {
+    let evaluator = evaluator_from_parts(trees, items, vocab, devotions, 0);
+    evaluator
+        .main_action_role(Some(build), build.classes, path, true)
+        .map_err(anyhow::Error::msg)
+}
+
+fn evaluator_from_parts<'a>(
+    trees: &'a [gd_model::skills::ClassTree],
+    items: &'a gd_model::items::ItemDb,
+    vocab: &'a gd_model::vocab::StatVocab,
+    devotions: &'a gd_model::devotions::DevotionDb,
+    data_fingerprint: u64,
+) -> gd_evaluator::build::Evaluator<'a> {
+    let mut evaluator = gd_evaluator::build::Evaluator {
+        trees,
+        items,
+        vocab,
+        constellations: &devotions.constellations,
+        star_stats: &devotions.star_stats,
+        affinity: &devotions.affinity,
+        devotion_names: &devotions.names,
+        procs: &devotions.procs,
+        sets: &items.sets,
+        skill_index: Default::default(),
+        item_sets: Default::default(),
+        refs: Default::default(),
+        sheet_refs: gd_model::charsheet::sheet_refs(vocab),
+        roll_mode: gd_model::rolls::RollMode::Nominal,
+        imported_slot_rolls: Default::default(),
+        data_fingerprint,
+        hash_values: std::collections::HashMap::new(),
+        cache: Default::default(),
+        bonus_cache: Default::default(),
+    };
+    evaluator.build_index();
+    evaluator
 }
 
 /// Load the typed model without writing to stdout. Presentation layers decide

@@ -418,7 +418,7 @@ impl<'a> BuildDelta<'a> {
             .all(|&t| sheet.resists[t as usize] >= 80.0);
         let energy_reserved = self.ev.toggle_reserved(&self.build, &base);
         self.ev.apply_attack_speed_display(&mut sheet, &self.build);
-        let skill = main_skill.and_then(|p| self.ev.find_skill(p));
+        let skill = main_skill.and_then(|p| self.ev.find_action_skill(p));
         targets
             .iter()
             .map(|target| {
@@ -802,6 +802,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         }
     }
@@ -927,6 +928,7 @@ mod tests {
             grants: gd_model::procs::GrantDb::default(),
             not_player_usable: std::collections::HashSet::new(),
             known_non_gear_by_path: std::collections::HashMap::new(),
+            native_default_attack: None,
         };
         for (i, p) in ["items/boots-a.dbr", "items/boots-b.dbr"]
             .iter()
@@ -1514,6 +1516,7 @@ mod tests {
             grants: gd_model::procs::GrantDb::default(),
             not_player_usable: std::collections::HashSet::new(),
             known_non_gear_by_path: std::collections::HashMap::new(),
+            native_default_attack: None,
         };
         let mut gear = item("items/flat_gear.dbr", Slot::Head);
         gear.stats = vec![(l_min, 100.0), (l_max, 200.0)];

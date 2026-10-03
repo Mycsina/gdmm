@@ -55,6 +55,7 @@ fn dummy_skill(path: String, type_name: String) -> Skill {
         targeting_mode_point: false,
         has_debuff_fields: false,
         has_defensive_fields: false,
+        damage_payload_levels: vec![],
         is_charge_skill: false,
     }
 }
@@ -1232,6 +1233,7 @@ mod buff_fold_tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         }
     }
@@ -1255,6 +1257,7 @@ mod buff_fold_tests {
             grants: gd_model::procs::GrantDb::default(),
             not_player_usable: std::collections::HashSet::new(),
             known_non_gear_by_path: std::collections::HashMap::new(),
+            native_default_attack: None,
         }
     }
 

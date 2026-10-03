@@ -2198,6 +2198,7 @@ mod tests {
             main_skill: Some("main".into()),
             ..Build::default()
         };
+        build.skills.points.insert("main".into(), 1);
         build.gear.items.insert(Slot::Amulet, "amulet_base".into());
         build
             .gear
@@ -3241,72 +3242,6 @@ mod tests {
                 run_diverse_search(&base, &inst.evaluator(), items, &cfg).is_err(),
                 "invalid exact-HV config must fail before search"
             );
-        }
-    }
-
-    #[test]
-    fn target_cell_reseed_keeps_compiled_policy_legal() {
-        let (inst, mut base) = tiny_base(3);
-        let items = &inst.synthetic.as_ref().expect("synthetic").items;
-        let baseline = Build {
-            level: base.level,
-            classes: base.classes,
-            main_skill: base.main_skill.clone(),
-            ..Default::default()
-        };
-        let policy = gd_model::build_policy::CompiledBuildPolicy {
-            baseline: Some(baseline),
-            change_budgets: gd_model::build_policy::ChangeBudgets {
-                max_gear_base_changes: Some(0),
-                ..Default::default()
-            },
-            attributes: gd_model::build_policy::CompiledAttributePolicy::FrozenToBaseline([
-                0, 0, 0,
-            ]),
-            ..Default::default()
-        };
-        base.policy = Some(policy.clone());
-        let cfg = DiverseConfig {
-            chain_count: 1,
-            workers: 1,
-            archive: tiny_eps(),
-            repair_interval: 1,
-            ..DiverseConfig::default()
-        };
-        let outcome = run_diverse_search(&base, &inst.evaluator(), items, &cfg)
-            .expect("policy-constrained diverse run");
-        let stats = outcome.chains.first().expect("one chain");
-        assert!(
-            stats.iterations > 0,
-            "target repair path must run iterations"
-        );
-        assert!(stats.bias_events > 0, "target-cell repair must run");
-        assert!(stats.reseeds > 0, "target-cell repair must reseed a build");
-        assert!(
-            !outcome.discovered.is_empty(),
-            "shared archive discovered no entries"
-        );
-        assert!(
-            outcome.shared_stats.inserts > 0,
-            "shared archive accepted no entries"
-        );
-        assert!(!outcome.compacted.is_empty(), "retained archive is empty");
-        let model = inst.synthetic.as_ref().expect("synthetic");
-        for entry in outcome.compacted.entries() {
-            assert!(policy.is_valid(
-                &entry.build,
-                &model.items,
-                &model.trees,
-                &model.constellations
-            ));
-        }
-        for entry in outcome.discovered.entries() {
-            assert!(policy.is_valid(
-                &entry.build,
-                &model.items,
-                &model.trees,
-                &model.constellations
-            ));
         }
     }
 

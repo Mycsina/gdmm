@@ -1580,6 +1580,10 @@ pub struct ItemDb {
     /// reachable through an item/set grant and every auto-cast controller
     /// the grants reference. Built once by `build_item_db`.
     pub grants: crate::procs::GrantDb,
+    /// The game's canonical uninvested default weapon action. This is loaded
+    /// from its exact native record, separately from mastery membership and
+    /// item grants.
+    pub native_default_attack: Option<crate::skills::Skill>,
     /// Paths of gear records the player can never legitimately obtain
     /// (actor equipment with no loot-bearing reference, per
     /// [`not_player_usable_paths`]). These stay in `by_path` so imported
@@ -1706,6 +1710,13 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
         component_by_path: std::collections::HashMap::new(),
         affix_by_path: std::collections::HashMap::new(),
         grants: crate::procs::GrantDb::default(),
+        native_default_attack: store
+            .get(NATIVE_DEFAULT_ATTACK_PATH)
+            .filter(|record| {
+                record.type_name == NATIVE_DEFAULT_ATTACK_TYPE
+                    && str_first(record, "templateName") == Some(NATIVE_DEFAULT_ATTACK_TEMPLATE)
+            })
+            .map(|record| crate::skills::parse_skill(record, store, vocab)),
         not_player_usable: not_player_usable_paths(store),
         known_non_gear_by_path: std::collections::HashMap::new(),
     };
@@ -2150,6 +2161,12 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
     db.grants = build_grant_db(store, vocab, &db);
     db
 }
+
+/// Exact native record identity for the game's uninvested basic weapon
+/// stream. It is not a mastery node or an item grant.
+pub const NATIVE_DEFAULT_ATTACK_PATH: &str = "records/skills/default/defaultweaponattack.dbr";
+pub const NATIVE_DEFAULT_ATTACK_TYPE: &str = "Skill_WeaponPool_Default";
+const NATIVE_DEFAULT_ATTACK_TEMPLATE: &str = "database/templates/skill_weaponpool_default.tpl";
 
 /// Parse every skill record reachable through an item/set grant (plus the
 /// linked buff records of granted attack-buffs) and every auto-cast
@@ -2634,6 +2651,82 @@ mod tests {
             parse_errors: 0,
             provenance: Default::default(),
         }
+    }
+
+    #[test]
+    fn native_default_attack_requires_its_canonical_record_identity() {
+        let path = NATIVE_DEFAULT_ATTACK_PATH;
+        let rec = record(
+            path,
+            NATIVE_DEFAULT_ATTACK_TYPE,
+            vec![
+                string_field("templateName", NATIVE_DEFAULT_ATTACK_TEMPLATE),
+                field("skillMaxLevel", &[1.0]),
+                field("weaponDamagePct", &[100.0]),
+            ],
+        );
+        let store = store_with(vec![rec]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let db = build_item_db(&store, &mut vocab);
+        let native = db.native_default_attack.as_ref().unwrap();
+        assert_eq!(native.path, path);
+        assert_eq!(native.type_name, NATIVE_DEFAULT_ATTACK_TYPE);
+        assert!(db.grants.skill(path).is_none());
+
+        let unexpected = record(
+            path,
+            NATIVE_DEFAULT_ATTACK_TYPE,
+            vec![string_field("templateName", "database/templates/other.tpl")],
+        );
+        let store = store_with(vec![unexpected]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let db = build_item_db(&store, &mut vocab);
+        assert!(db.native_default_attack.is_none());
+    }
+
+    #[test]
+    fn current_installed_store_registers_native_default_outside_trees_and_grants() {
+        let game_dir = std::env::var_os("GDMM_GAME_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME set")).join(
+                    "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
+                )
+            });
+        if !game_dir.join("database/database.arz").is_file() {
+            let full_profile = std::env::var_os("GDMM_REAL_TEST").is_some()
+                || std::env::var_os("NEXTEST_PROFILE").as_deref()
+                    == Some(std::ffi::OsStr::new("full"));
+            if full_profile {
+                panic!("full-profile native action proof requires the installed database.arz");
+            }
+            eprintln!("SKIP: Grim Dawn not found at {}", game_dir.display());
+            return;
+        }
+        let store = crate::store::load_model_store(&game_dir).expect("installed Store loads");
+        let record = store
+            .get(NATIVE_DEFAULT_ATTACK_PATH)
+            .expect("canonical default attack exists in the current Store");
+        assert_eq!(record.type_name, NATIVE_DEFAULT_ATTACK_TYPE);
+        assert_eq!(
+            str_first(record, "templateName"),
+            Some(NATIVE_DEFAULT_ATTACK_TEMPLATE)
+        );
+        let mut vocab = crate::vocab::StatVocab::new();
+        let db = build_item_db(&store, &mut vocab);
+        let native = db
+            .native_default_attack
+            .as_ref()
+            .expect("canonical default action is registered as native");
+        assert_eq!(native.path, NATIVE_DEFAULT_ATTACK_PATH);
+        assert_eq!(native.type_name, NATIVE_DEFAULT_ATTACK_TYPE);
+        assert!(db.grants.skill(NATIVE_DEFAULT_ATTACK_PATH).is_none());
+        let trees = crate::skills::class_trees(&store, &mut vocab);
+        assert!(trees.iter().all(|tree| {
+            tree.skills
+                .iter()
+                .all(|skill| skill.path != NATIVE_DEFAULT_ATTACK_PATH)
+        }));
     }
 
     #[test]

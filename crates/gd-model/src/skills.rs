@@ -46,6 +46,10 @@ pub struct Skill {
     pub conversions: Vec<(u8, u8, f32)>,
     /// [level-1] sparse stat vector for each level 1..=ultimate.
     pub level_stats: Vec<Vec<SparseStat>>,
+    /// Rank-indexed evidence from the parsed buff/implementation chain for
+    /// authored damage fields, including `skillDamagePercentage` metadata
+    /// excluded from the character-stat vectors.
+    pub damage_payload_levels: Vec<bool>,
     /// For pet-spawn skills (Skill_TargetedSpawnPet): the debuff stats of the
     /// pet's attack (e.g. Thermite Mines' defensiveElementalResistance),
     /// as [level-1] sparse vectors mirroring `level_stats`.
@@ -151,6 +155,137 @@ pub enum ButtonClass {
     Proc,
     /// Never a button: passives, modifier/transmuter nodes, mastery bars.
     NotButton,
+}
+
+/// How one typed skill may serve as a configured main action. This describes
+/// the action's evaluated path, not mechanic coverage or result confidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MainActionRole {
+    /// A player-activated skill with a parsed damage payload.
+    DirectDamage,
+    /// The default attack/replacer path whose damage comes from the weapon.
+    DefaultWeaponStream,
+    /// A modeled summon. Its contribution remains the separate pet stream.
+    Summon,
+    /// This record cannot serve as a configured direct-action anchor.
+    NonAnchor(MainActionRejection),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MainActionRejection {
+    PassiveOrModifier,
+    AutomaticProc,
+    CommandOnly,
+    NoDamagePayload,
+    UnmodeledSummon,
+    UninvestedSummon,
+}
+
+impl MainActionRejection {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::PassiveOrModifier => {
+                "passives, modifiers, toggles, and forms cannot be selected as main actions"
+            }
+            Self::AutomaticProc => "automatic procs cannot be selected as main actions",
+            Self::CommandOnly => "this command has no modeled player damage action",
+            Self::NoDamagePayload => "the loaded skill data has no damage payload for this action",
+            Self::UnmodeledSummon => "this summon has no modeled pet contribution",
+            Self::UninvestedSummon => "a summon must have at least one effective skill rank",
+        }
+    }
+}
+
+fn is_damage_payload_field(name: &str) -> bool {
+    if matches!(name, "weaponDamagePct" | "skillDamagePercentage") {
+        return true;
+    }
+    if matches!(
+        name,
+        "offensiveElemental" | "offensiveElementalMin" | "offensiveElementalMax"
+    ) {
+        return true;
+    }
+    let damage_type = |field: &str| {
+        (0..crate::damage::N_TYPES).any(|index| {
+            let kind = crate::damage::field_name(index as u8);
+            field == kind
+                || field.strip_suffix("Min") == Some(kind)
+                || field.strip_suffix("Max") == Some(kind)
+        })
+    };
+    name.strip_prefix("offensive").is_some_and(damage_type)
+        || name.strip_prefix("offensiveSlow").is_some_and(|field| {
+            field
+                .strip_suffix("Min")
+                .or_else(|| field.strip_suffix("Max"))
+                .is_some_and(|kind| {
+                    (0..crate::damage::N_TYPES)
+                        .any(|index| kind == crate::damage::field_name(index as u8))
+                })
+        })
+}
+
+/// Classify a parsed skill for main-action selection. Keep this independent
+/// from [`button_class`] alone: some movement-button skills deal damage, and
+/// weapon streams have no flat skill damage to inspect.
+pub fn main_action_role(skill: &Skill, vocab: &StatVocab, rank: u8) -> MainActionRole {
+    let t = skill.type_name.as_str();
+    if t == "Skill_TargetedSpawnPet" || t == "Skill_SpawnPet" {
+        return if skill.pet_spawn.is_some() && rank > 0 {
+            MainActionRole::Summon
+        } else if skill.pet_spawn.is_some() {
+            MainActionRole::NonAnchor(MainActionRejection::UninvestedSummon)
+        } else {
+            MainActionRole::NonAnchor(MainActionRejection::UnmodeledSummon)
+        };
+    }
+    if matches!(
+        t,
+        "Skill_WeaponPool_BasicAttack"
+            | "Skill_WeaponPool_Default"
+            | "Skill_WeaponPool_ChargedFinale"
+            | "Skill_WeaponPool_ChargedScaling"
+    ) {
+        return MainActionRole::DefaultWeaponStream;
+    }
+    if t == "Skill_Move" || t == "Skill_Evade" || t == "Skill_PetAttack" {
+        return MainActionRole::NonAnchor(MainActionRejection::CommandOnly);
+    }
+    match button_class(skill) {
+        ButtonClass::NotButton => {
+            return MainActionRole::NonAnchor(MainActionRejection::PassiveOrModifier);
+        }
+        ButtonClass::Toggle | ButtonClass::Transformation => {
+            return MainActionRole::NonAnchor(MainActionRejection::PassiveOrModifier);
+        }
+        ButtonClass::Proc | ButtonClass::Potion => {
+            return MainActionRole::NonAnchor(MainActionRejection::AutomaticProc);
+        }
+        _ => {}
+    }
+    let has_damage = rank > 0
+        && (skill
+            .damage_payload_levels
+            .get(usize::from(rank - 1).min(skill.damage_payload_levels.len().saturating_sub(1)))
+            .copied()
+            .unwrap_or(false)
+            || skill
+                .level_stats
+                .get(usize::from(rank - 1).min(skill.level_stats.len().saturating_sub(1)))
+                .into_iter()
+                .flatten()
+                .any(|&(id, value)| {
+                    if value == 0.0 {
+                        return false;
+                    }
+                    is_damage_payload_field(vocab.name(id))
+                }));
+    if has_damage {
+        MainActionRole::DirectDamage
+    } else {
+        MainActionRole::NonAnchor(MainActionRejection::NoDamagePayload)
+    }
 }
 
 /// Classes the deprecated `--actives` limiter counts. These include toggles,
@@ -1085,6 +1220,56 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
             v
         })
         .collect();
+    let mut damage_payload_levels = vec![
+        false;
+        buckets.max(
+            chain
+                .iter()
+                .flat_map(|record| &record.fields)
+                .filter(|field| { is_damage_payload_field(&field.name) })
+                .map(|field| {
+                    field
+                        .values
+                        .iter()
+                        .filter(|value| !matches!(value, FieldValue::Str(_)))
+                        .count()
+                })
+                .max()
+                .unwrap_or(0),
+        )
+    ];
+    for record in &chain {
+        for field in &record.fields {
+            let name = field.name.as_str();
+            if !is_damage_payload_field(name) {
+                continue;
+            }
+            let values: Vec<f32> = field
+                .values
+                .iter()
+                .filter_map(|value| match value {
+                    FieldValue::Float(value) => Some(*value),
+                    FieldValue::UInt(value) => Some(*value as f32),
+                    FieldValue::Str(_) => None,
+                })
+                .collect();
+            if values.len() == 1 {
+                if values[0] != 0.0 {
+                    damage_payload_levels.fill(true);
+                }
+            } else {
+                for (rank, value) in values
+                    .into_iter()
+                    .enumerate()
+                    .take(damage_payload_levels.len())
+                {
+                    if value != 0.0 {
+                        damage_payload_levels[rank] = true;
+                    }
+                }
+            }
+        }
+    }
     let btn = button_metadata(&chain);
 
     Skill {
@@ -1099,6 +1284,7 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
         modifiers: vec![],
         conversions,
         level_stats,
+        damage_payload_levels,
         pet_debuff: pet_debuff_stats(rec, store, vocab),
         exclusive: metadata("exclusiveSkill") != 0.0,
         rr_freezebound: string_values(implementation, "Class")
@@ -1651,6 +1837,7 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
                 targeting_mode_point: false,
                 has_debuff_fields: false,
                 has_defensive_fields: false,
+                damage_payload_levels: vec![],
                 is_charge_skill: false,
             });
         trees.push(ClassTree {
@@ -2599,6 +2786,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            damage_payload_levels: vec![],
             is_charge_skill: false,
         }
     }
@@ -2611,6 +2799,141 @@ mod tests {
 
         let modifier = skill_of("Skill_Modifier");
         assert!(!button_class(&modifier).is_button());
+    }
+
+    #[test]
+    fn main_action_roles_use_typed_payload_and_keep_weapon_streams_distinct() {
+        let mut vocab = StatVocab::new();
+        let min = vocab.intern("offensivePhysicalMin");
+        let damage_pct = vocab.intern("skillDamagePercentage");
+        let life = vocab.intern("offensiveLife");
+        let life_dot = vocab.intern("offensiveSlowLifeMin");
+
+        let mut movement = skill_of("Skill_AttackRadiusLeap");
+        movement.level_stats = vec![vec![(min, 1.0)]];
+        assert_eq!(
+            main_action_role(&movement, &vocab, 1),
+            MainActionRole::DirectDamage
+        );
+        assert_eq!(
+            crate::audit::skill_template_support(&movement.type_name),
+            crate::audit::SkillSupport::Supported
+        );
+
+        let mut wrapper_payload = skill_of("Skill_AttackWeapon");
+        wrapper_payload.damage_payload_levels = vec![true];
+        assert_eq!(
+            main_action_role(&wrapper_payload, &vocab, 1),
+            MainActionRole::DirectDamage
+        );
+        let mut unsupported_attack = skill_of("Skill_AttackPathCharge");
+        unsupported_attack.damage_payload_levels = vec![true];
+        assert_eq!(
+            main_action_role(&unsupported_attack, &vocab, 1),
+            MainActionRole::DirectDamage
+        );
+        assert_eq!(
+            crate::audit::skill_template_support(&unsupported_attack.type_name),
+            crate::audit::SkillSupport::ParsedEvalUnsupported
+        );
+
+        let move_command = skill_of("Skill_Move");
+        assert_eq!(
+            main_action_role(&move_command, &vocab, 1),
+            MainActionRole::NonAnchor(MainActionRejection::CommandOnly)
+        );
+        let mut pet_command = skill_of("Skill_PetAttack");
+        pet_command.damage_payload_levels = vec![true];
+        assert_eq!(
+            main_action_role(&pet_command, &vocab, 1),
+            MainActionRole::NonAnchor(MainActionRejection::CommandOnly)
+        );
+        let passive = skill_of("Skill_Passive");
+        assert_eq!(
+            main_action_role(&passive, &vocab, 1),
+            MainActionRole::NonAnchor(MainActionRejection::PassiveOrModifier)
+        );
+        let mut defensive_attack = skill_of("Skill_AttackWeapon");
+        defensive_attack.cooldown_seconds = 15.0;
+        defensive_attack.has_defensive_fields = true;
+        defensive_attack.level_stats = vec![vec![(min, 1.0)]];
+        assert_eq!(button_class(&defensive_attack), ButtonClass::Reactive);
+        assert_eq!(
+            main_action_role(&defensive_attack, &vocab, 1),
+            MainActionRole::DirectDamage
+        );
+        assert_eq!(
+            main_action_role(&skill_of("Skill_WeaponPool_ChargedScaling"), &vocab, 1),
+            MainActionRole::DefaultWeaponStream
+        );
+
+        for (field, value) in [(life, 1.0), (life_dot, 1.0)] {
+            let mut life_attack = skill_of("Skill_AttackWeapon");
+            life_attack.level_stats = vec![vec![(field, value)]];
+            assert_eq!(
+                main_action_role(&life_attack, &vocab, 1),
+                MainActionRole::DirectDamage,
+                "authored Life damage field {} is damage payload",
+                vocab.name(field)
+            );
+        }
+        for field in [
+            "offensiveFearMin",
+            "offensiveConfusionMin",
+            "offensiveSlowRunSpeedMin",
+        ] {
+            let id = vocab.intern(field);
+            let mut control_only = skill_of("Skill_AttackWeapon");
+            control_only.level_stats = vec![vec![(id, 1.0)]];
+            assert_eq!(
+                main_action_role(&control_only, &vocab, 1),
+                MainActionRole::NonAnchor(MainActionRejection::NoDamagePayload),
+                "non-damage field {field} cannot prove a damaging action"
+            );
+        }
+        assert_eq!(vocab.name(damage_pct), "skillDamagePercentage");
+    }
+
+    #[test]
+    fn main_action_damage_metadata_is_rank_specific() {
+        let rec = record(
+            "records/skills/test/ranked_weapon_attack.dbr",
+            "Skill_AttackWeapon",
+            vec![
+                field("skillMaxLevel", vec![FieldValue::Float(3.0)]),
+                field("skillUltimateLevel", vec![FieldValue::Float(3.0)]),
+                field(
+                    "skillDamagePercentage",
+                    vec![
+                        FieldValue::Float(0.0),
+                        FieldValue::Float(75.0),
+                        FieldValue::Float(0.0),
+                    ],
+                ),
+            ],
+        );
+        let store = Store {
+            records: HashMap::from([(rec.path.clone(), rec.clone())]),
+            tags: HashMap::new(),
+            anim_durations: HashMap::new(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let mut vocab = StatVocab::new();
+        let parsed = parse_skill(&rec, &store, &mut vocab);
+        assert_eq!(
+            main_action_role(&parsed, &vocab, 1),
+            MainActionRole::NonAnchor(MainActionRejection::NoDamagePayload)
+        );
+        assert_eq!(
+            main_action_role(&parsed, &vocab, 2),
+            MainActionRole::DirectDamage
+        );
+        assert_eq!(
+            main_action_role(&parsed, &vocab, 3),
+            MainActionRole::NonAnchor(MainActionRejection::NoDamagePayload)
+        );
     }
 
     /// Every type family the deprecated `is_active_skill` classifier counts

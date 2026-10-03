@@ -315,6 +315,7 @@ struct MainSkillChoice {
     name: String,
     mastery: String,
     hard_rank: u8,
+    effective_rank: u8,
     hard_max: u8,
     bitmap: Option<String>,
     unavailable_reason: Option<String>,
@@ -2415,7 +2416,7 @@ impl Gui {
             return;
         }
         ui.separator();
-        ui.label("Choose an active damaging attack used by this character");
+        ui.label("Choose a main action for evaluation");
         ui.small(format!(
             "{} · level {}",
             inspection.character_name, inspection.build.level
@@ -2454,8 +2455,10 @@ impl Gui {
                         self.draw_skill_icon(ui, choice.bitmap.as_deref());
                         let selected =
                             self.selected_main_skill.as_deref() == Some(choice.path.as_str());
-                        let label =
-                            format!("{} · {}/{}", choice.name, choice.hard_rank, choice.hard_max);
+                        let label = format!(
+                            "{} · hard {} · effective {}/{}",
+                            choice.name, choice.hard_rank, choice.effective_rank, choice.hard_max
+                        );
                         if ui.selectable_label(selected, label).clicked() {
                             self.selected_main_skill = Some(choice.path.clone());
                         }
@@ -2464,7 +2467,7 @@ impl Gui {
             });
         }
         if !unavailable.is_empty() {
-            ui.collapsing("Active attacks unavailable", |ui| {
+            ui.collapsing("Unavailable actions", |ui| {
                 for choice in unavailable {
                     ui.horizontal(|ui| {
                         ui.label(format!("{} · {}", choice.name, choice.mastery));
@@ -2491,7 +2494,9 @@ impl Gui {
             {
                 self.import_character();
             }
-            ui.small("Only invested, unlocked skills with verified attack damage can be selected.");
+            ui.small(
+                "Mastery skills must be invested and unlocked; item actions must be actively granted by equipped gear.",
+            );
         });
     }
 
@@ -2813,7 +2818,7 @@ impl Gui {
                     });
             }
         }
-        let choices = allocated_main_skills(&draft.build, &model.trees, &model.store);
+        let choices = allocated_main_skills(&draft.build, &model.trees, &model);
         let chosen_name = draft
             .build
             .main_skill
@@ -2919,7 +2924,7 @@ impl Gui {
             });
 
             });
-        let choices = allocated_main_skills(&draft.build, &model.trees, &model.store);
+        let choices = allocated_main_skills(&draft.build, &model.trees, &model);
         self.draw_item_picker(ui.ctx(), &mut draft, &model);
 
         let errors = self
@@ -4878,7 +4883,7 @@ fn inspect_character_with_model(
         &model.devotions,
     )
     .context("parsing imported save as a usable build")?;
-    let main_skills = allocated_main_skills(&build, &model.trees, &model.store);
+    let main_skills = allocated_main_skills(&build, &model.trees, model);
     let mut decoded_icons = BTreeMap::new();
     for bitmap in main_skills
         .iter()
@@ -4908,46 +4913,85 @@ fn inspect_character_with_model(
 fn allocated_main_skills(
     build: &Build,
     trees: &[gd_model::skills::ClassTree],
-    store: &gd_model::store::Store,
+    model: &gd_app::LoadedModel,
 ) -> Vec<MainSkillChoice> {
+    let evaluator = model.evaluator();
     let mut choices = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for (class_slot, class_id) in build.classes.iter().enumerate() {
         let Some(tree) = trees.iter().find(|tree| tree.id == *class_id) else {
             continue;
         };
         for skill in &tree.skills {
             let hard_rank = build.skills.points.get(&skill.path).copied().unwrap_or(0);
-            if hard_rank == 0 || skill.mastery_req > build.mastery[class_slot] as u8 {
+            if skill.mastery_req > build.mastery[class_slot] as u8 {
                 continue;
             }
-            let type_is_attack = skill.type_name.starts_with("Skill_Attack")
-                || skill.type_name == "Skill_WeaponPool_BasicAttack";
-            let active_button = matches!(
-                gd_model::skills::button_class(skill),
-                gd_model::skills::ButtonClass::HeldMain
-                    | gd_model::skills::ButtonClass::Rotation
-                    | gd_model::skills::ButtonClass::Movement
-                    | gd_model::skills::ButtonClass::Debuff
-                    | gd_model::skills::ButtonClass::Reactive
-                    | gd_model::skills::ButtonClass::Transformation
-            );
-            if !type_is_attack || !active_button {
+            let admission =
+                evaluator.main_action_role(Some(build), build.classes, &skill.path, true);
+            if hard_rank == 0 && admission.is_err() {
                 continue;
             }
-            let has_damage = skill_record_chain_has_damage(store, &skill.path);
-            let bitmap = skill_up_bitmap_name(store, &skill.path);
+            let unavailable_reason = admission.err();
+            let effective_rank = evaluator
+                .effective_skill_level(build, &skill.path)
+                .unwrap_or(hard_rank);
+            let bitmap = skill_up_bitmap_name(&model.store, &skill.path);
             choices.push(MainSkillChoice {
                 path: skill.path.clone(),
                 name: skill.name.clone(),
                 mastery: tree.name.clone(),
                 hard_rank,
+                effective_rank,
                 hard_max: skill.max_level,
                 bitmap,
-                unavailable_reason: (!has_damage).then(|| {
-                    "Attack damage could not be verified from the loaded game data.".into()
-                }),
+                unavailable_reason,
             });
+            seen.insert(skill.path.clone());
         }
+    }
+    for grant in evaluator.resolved_grants(build) {
+        if grant.class != gd_model::procs::GrantClass::Pressable || seen.contains(&grant.skill) {
+            continue;
+        }
+        let Some(skill) = model.items.grants.skill(&grant.skill) else {
+            continue;
+        };
+        let admission = evaluator.main_action_role(Some(build), build.classes, &grant.skill, true);
+        let effective_rank = evaluator
+            .effective_skill_level(build, &grant.skill)
+            .unwrap_or(grant.level);
+        choices.push(MainSkillChoice {
+            path: grant.skill.clone(),
+            name: skill.name.clone(),
+            mastery: "Equipped item grants".into(),
+            hard_rank: 0,
+            effective_rank,
+            hard_max: skill.max_level,
+            bitmap: skill_up_bitmap_name(&model.store, &skill.path),
+            unavailable_reason: admission.err(),
+        });
+        seen.insert(grant.skill);
+    }
+    if let Some(skill) = model.items.native_default_attack.as_ref()
+        && !seen.contains(&skill.path)
+        && evaluator
+            .main_action_role(Some(build), build.classes, &skill.path, true)
+            .is_ok()
+    {
+        choices.push(MainSkillChoice {
+            path: skill.path.clone(),
+            name: skill.name.clone(),
+            mastery: "Native default stream".into(),
+            hard_rank: 0,
+            effective_rank: evaluator
+                .effective_skill_level(build, &skill.path)
+                .unwrap_or(1),
+            hard_max: skill.max_level,
+            bitmap: skill_up_bitmap_name(&model.store, &skill.path),
+            unavailable_reason: None,
+        });
+        seen.insert(skill.path.clone());
     }
     choices.sort_by(|a, b| {
         a.mastery
@@ -4961,35 +5005,6 @@ fn allocated_main_skills(
     });
     choices.dedup_by(|a, b| a.path == b.path);
     choices
-}
-
-fn skill_record_chain_has_damage(store: &gd_model::store::Store, skill_path: &str) -> bool {
-    let mut pending = Some(skill_path);
-    let mut seen = std::collections::HashSet::new();
-    while let Some(path) = pending {
-        if !seen.insert(path) {
-            break;
-        }
-        let Some(record) = store.get(path) else {
-            break;
-        };
-        let damage = gd_model::procs::has_damage_payload(record)
-            || record.fields.iter().any(|field| {
-                field.name == "skillDamagePercentage"
-                    && field.values.iter().any(|value| match value {
-                        gd_data::record::FieldValue::Float(value) => *value != 0.0,
-                        gd_data::record::FieldValue::UInt(value) => *value != 0,
-                        gd_data::record::FieldValue::Str(_) => false,
-                    })
-            });
-        if damage {
-            return true;
-        }
-        pending = gd_model::skills::string_values(record, "buffSkillName")
-            .into_iter()
-            .find(|target| store.get(target).is_some());
-    }
-    false
 }
 
 fn skill_up_bitmap_name(store: &gd_model::store::Store, skill_path: &str) -> Option<String> {
@@ -6799,6 +6814,7 @@ mod tests {
                     name: "Grenado".into(),
                     mastery: "Demolitionist".into(),
                     hard_rank: 3,
+                    effective_rank: 3,
                     hard_max: 16,
                     bitmap: None,
                     unavailable_reason: None,
@@ -8002,18 +8018,19 @@ mod tests {
         let mut build = gui.build.clone().unwrap();
         build.skills.points.insert(path.clone(), 3);
         build.mastery[0] = 5;
-        assert!(allocated_main_skills(&build, &trees, &model.store).is_empty());
+        assert!(allocated_main_skills(&build, &trees, model).is_empty());
 
         build.mastery[0] = 6;
-        let choices = allocated_main_skills(&build, &trees, &model.store);
+        let choices = allocated_main_skills(&build, &trees, model);
         assert_eq!(choices.len(), 1);
         assert_eq!(choices[0].path, path);
         assert_eq!(choices[0].mastery, "Fixture class");
         assert_eq!((choices[0].hard_rank, choices[0].hard_max), (3, 16));
+        assert_eq!(choices[0].effective_rank, 3);
     }
 
     #[test]
-    fn main_skill_picker_excludes_non_attacks_and_marks_unverified_attack_damage() {
+    fn main_skill_picker_uses_typed_main_action_roles() {
         let gui = fixture_gui();
         let model = gui.app.as_ref().unwrap().model();
         let mut trees = model.trees.clone();
@@ -8029,6 +8046,8 @@ mod tests {
         tree.skills.push(toggle.clone());
         let mut unknown = base.clone();
         unknown.path = "records/skills/test/unclassified_attack.dbr".into();
+        unknown.level_stats = vec![vec![]];
+        unknown.damage_payload_levels.clear();
         tree.skills.push(unknown.clone());
 
         let mut build = Build::default();
@@ -8038,30 +8057,27 @@ mod tests {
             build.skills.points.insert(skill.path.clone(), 1);
         }
 
-        let choices = allocated_main_skills(&build, &trees, &model.store);
-        assert_eq!(choices.len(), 2);
-        assert_eq!(choices[0].path, base.path);
-        assert_eq!(choices[0].unavailable_reason, None);
-        assert_eq!(choices[1].path, unknown.path);
-        assert!(choices[1].unavailable_reason.is_some());
-
-        let mut basic_trees = trees.clone();
-        basic_trees
-            .iter_mut()
-            .find(|tree| tree.id == 2)
-            .unwrap()
-            .skills[0]
-            .type_name = "Skill_WeaponPool_BasicAttack".into();
-        let basic_choices = allocated_main_skills(&build, &basic_trees, &model.store);
+        let choices = allocated_main_skills(&build, &trees, model);
+        assert!(choices.iter().any(|choice| choice.path == base.path));
         assert!(
-            basic_choices
-                .iter()
-                .any(|choice| choice.path == base.path && choice.unavailable_reason.is_none())
+            choices.iter().any(|choice| {
+                choice.path == passive.path && choice.unavailable_reason.is_some()
+            })
+        );
+        assert!(
+            choices.iter().any(|choice| {
+                choice.path == toggle.path && choice.unavailable_reason.is_some()
+            })
+        );
+        assert!(
+            choices.iter().any(|choice| {
+                choice.path == unknown.path && choice.unavailable_reason.is_some()
+            })
         );
     }
 
     #[test]
-    fn main_skill_damage_check_follows_the_typed_buff_record_chain() {
+    fn main_skill_payload_role_follows_the_parsed_buff_record_chain() {
         use gd_data::record::{Field, FieldValue, Record};
         use gd_model::store::Store;
 
@@ -8098,7 +8114,13 @@ mod tests {
             parse_errors: 0,
             provenance: Default::default(),
         };
-        assert!(skill_record_chain_has_damage(&store, attack_path));
+        let mut vocab = gd_model::vocab::StatVocab::new();
+        let skill =
+            gd_model::skills::parse_skill(store.get(attack_path).unwrap(), &store, &mut vocab);
+        assert_eq!(
+            gd_model::skills::main_action_role(&skill, &vocab, 1),
+            gd_model::skills::MainActionRole::DirectDamage
+        );
     }
 
     #[test]
