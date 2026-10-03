@@ -161,3 +161,22 @@ current Store census. They do not establish every supported damaging movement
 variant, every current pet template, live game selection behavior, charged
 attack cadence, or trustworthiness of unsupported mechanic results. Those
 remain separate evidence gates.
+
+## Root integration and semantic identity
+
+Commit `287ff672` was reviewed and integrated at `11d7c69`. Root bumps evaluator
+identity to `gd-evaluator-semantics-2026-09-20-v13`: the fixed-level item-grant
+correction can change numbers for the same imported inputs, and the shared
+confidence report changes. This is an `EVALUATION` impact as well as the
+reported model, policy, interaction, confidence, and search-coverage impacts.
+
+The game-legal universe and valid-candidate ranking formulas are unchanged.
+Unavailable selected actions are excluded from permitted scored outputs and
+exact allocation; valid learned, granted, and native actions remain eligible.
+The benchmark oracle excludes unlearned selected mains independently. There
+is no score repin or persistence-schema change. Evaluator-dependent cache and
+benchmark fingerprints change through the existing semantic-version salt.
+
+The final worker search gate passed 324/324 after exact test-only telemetry
+trims. Post-integration real-source acceptance and the final project gate are
+still pending; this source gate does not prove game-side combat calibration.

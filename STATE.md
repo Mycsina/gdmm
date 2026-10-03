@@ -396,30 +396,21 @@ ACTIVE; no final acceptance is claimed. The owner subsequently confirmed quota
 was restored, and the same three Luna High workers resumed their existing
 responsibilities. The quota interruption is no longer the active blocker.
 
-- B1 remains uncommitted in `gdmm-worktrees/m49-actions`. Earlier focused gates
-  passed, but subsequent review found missing native-default registration and
-  damage-payload field errors (crowd-control ranges admitted; authored
-  `offensiveLife` omitted). The approved next seam is one typed
-  `ItemDb.native_default_attack`, separate from mastery/grant origin. Review the
-  final corrected tree before merging. The grant-rank numerical correction
-  reserves evaluator v13; main still uses v12. The fresh search-package gate
-  reported 318 passing and seven failing checks. Serial reruns passed both
-  addon checks and the mixed-policy case, exposing contention-sensitive test
-  expectations. The exhaustive-optimum discrepancy exposed a zero-point selected
-  attack returned by the exact skill stage: its allocator scores through the
-  evaluator without the shared action-admission check. The approved correction
-  applies that check in exact allocation and ordinary output admission; it must
-  retain valid learned/granted/native actions. Remaining fixture/oracle failures
-  still require verification. The focused R8 known-optimum check passed after
-  the allocator correction. During subsequent test cleanup, a worker splice
-  accidentally removed roughly 6,465 lines of tests and helpers. The file was
-  recovered offline from exact successful edit records and formatting steps;
-  independent review verified the original function inventory and unchanged
-  production prefix and surviving suffix. The reviewed restoration was applied
-  with hash `4b3536cb4fe4684b7e44a2cd957e75f3d874970059b2a4270fba244ee3433820`.
-  The damaged state remains preserved at `/tmp/m49-b1-before-recovery.patch`
-  and `/tmp/m49-b1-recovery/search-live-damaged.rs`. Focused and package gates
-  are resuming; B1 is not accepted or merged, and no final pass is claimed.
+- B1 commit `287ff672` is reviewed and integrated at `11d7c69`. Typed roles,
+  rank-specific damage payloads, actual grants, and the separate native default
+  attack share admission across sessions, exact allocation, and all ordinary
+  search outputs. Unavailable attacks cannot become scored recommendations.
+  The final worker search gate passed 324/324, with formatting, diff checks,
+  and focused Clippy passing; prior failures and the independently recovered
+  test-edit incident remain in `B1-search-failure-inventory.md`.
+  The fixed-level item-grant numerical correction and confidence changes bump
+  evaluator identity to v13. No persistence schema changes. Post-integration
+  gates and real-source E2E still need their coordinated compute window.
+  The observed unseeded Coordinate movement case found no feasible build in
+  ten seconds despite a known legal three-point witness; this is a named
+  search-coverage limit. Raw CLI unsupported-confidence exposure and charge
+  mechanics/calibration remain open. The clean implementation worktree awaits
+  checkpoint ancestry verification and cleanup.
 - G safety corrections through `5744743` are reviewed and integrated at
   `89c29a7`. The converter rejects unresolved ordinary mappings, validates all
   staged specs before publication, and preserves source mastery IDs without
