@@ -1,0 +1,624 @@
+{
+  "queries": [
+    {
+      "fields": {
+        "Class": [
+          "LootRandomizer"
+        ],
+        "lootRandomizerJitter": [
+          0
+        ],
+        "modifiedSkillName1": [
+          "records/sandbox/jakub/lightningnetbufftest.dbr",
+          "records/skills/itemskillsgdx1/legendary/illomen1_buff.dbr",
+          "records/skills/nonplayerskills/bossskills/nemesis/zantarin_curse1_buff.dbr",
+          "records/skills/nonplayerskills/bossskills/salazar_curse1_buff.dbr",
+          "records/skills/nonplayerskills/buff/outlaw_bloodofdreeg_buff_01.dbr",
+          "records/skills/nonplayerskills/buffoffensive/skeletonwarlock_curse1_buff.dbr",
+          "records/skills/nonplayerskills/questskills/reddan_bloodofdreeg1_buff.dbr",
+          "records/skills/nonplayerskillsgdx2/bossskills/pvp/natureblessing1_buff.dbr",
+          "records/skills/nonplayerskillsgdx2/factionskills/solael_curse_buff.dbr",
+          "records/skills/playerclass03/bloodofdreeg1_buff.dbr",
+          "records/skills/playerclass03/curse1_buff.dbr",
+          "records/skills/playerclass06/natureblessing1_buff.dbr",
+          "records/skills/playerclass08/illomen1_buff.dbr",
+          "records/skills/playerclass08/spectralarmor1.dbr",
+          "records/skills/playerclass08/weaponpool01.dbr"
+        ]
+      }
+    },
+    {
+      "fields": {
+        "Class": [
+          "LootRandomizer"
+        ],
+        "lootRandomizerJitter": [
+          0
+        ],
+        "modifiedSkillName2": [
+          "records/sandbox/jakub/lightningnetbufftest.dbr",
+          "records/skills/itemskillsgdx1/legendary/illomen1_buff.dbr",
+          "records/skills/nonplayerskills/bossskills/nemesis/zantarin_curse1_buff.dbr",
+          "records/skills/nonplayerskills/bossskills/salazar_curse1_buff.dbr",
+          "records/skills/nonplayerskills/buff/outlaw_bloodofdreeg_buff_01.dbr",
+          "records/skills/nonplayerskills/buffoffensive/skeletonwarlock_curse1_buff.dbr",
+          "records/skills/nonplayerskills/questskills/reddan_bloodofdreeg1_buff.dbr",
+          "records/skills/nonplayerskillsgdx2/bossskills/pvp/natureblessing1_buff.dbr",
+          "records/skills/nonplayerskillsgdx2/factionskills/solael_curse_buff.dbr",
+          "records/skills/playerclass03/bloodofdreeg1_buff.dbr",
+          "records/skills/playerclass03/curse1_buff.dbr",
+          "records/skills/playerclass06/natureblessing1_buff.dbr",
+          "records/skills/playerclass08/illomen1_buff.dbr",
+          "records/skills/playerclass08/spectralarmor1.dbr",
+          "records/skills/playerclass08/weaponpool01.dbr"
+        ]
+      }
+    },
+    {
+      "fields": {
+        "Class": [
+          "LootRandomizer"
+        ],
+        "lootRandomizerJitter": [
+          0
+        ],
+        "modifiedSkillName3": [
+          "records/sandbox/jakub/lightningnetbufftest.dbr",
+          "records/skills/itemskillsgdx1/legendary/illomen1_buff.dbr",
+          "records/skills/nonplayerskills/bossskills/nemesis/zantarin_curse1_buff.dbr",
+          "records/skills/nonplayerskills/bossskills/salazar_curse1_buff.dbr",
+          "records/skills/nonplayerskills/buff/outlaw_bloodofdreeg_buff_01.dbr",
+          "records/skills/nonplayerskills/buffoffensive/skeletonwarlock_curse1_buff.dbr",
+          "records/skills/nonplayerskills/questskills/reddan_bloodofdreeg1_buff.dbr",
+          "records/skills/nonplayerskillsgdx2/bossskills/pvp/natureblessing1_buff.dbr",
+          "records/skills/nonplayerskillsgdx2/factionskills/solael_curse_buff.dbr",
+          "records/skills/playerclass03/bloodofdreeg1_buff.dbr",
+          "records/skills/playerclass03/curse1_buff.dbr",
+          "records/skills/playerclass06/natureblessing1_buff.dbr",
+          "records/skills/playerclass08/illomen1_buff.dbr",
+          "records/skills/playerclass08/spectralarmor1.dbr",
+          "records/skills/playerclass08/weaponpool01.dbr"
+        ]
+      }
+    },
+    {
+      "fields": {
+        "Class": [
+          "LootRandomizer"
+        ],
+        "lootRandomizerJitter": [
+          0
+        ],
+        "modifiedSkillName4": [
+          "records/sandbox/jakub/lightningnetbufftest.dbr",
+          "records/skills/itemskillsgdx1/legendary/illomen1_buff.dbr",
+          "records/skills/nonplayerskills/bossskills/nemesis/zantarin_curse1_buff.dbr",
+          "records/skills/nonplayerskills/bossskills/salazar_curse1_buff.dbr",
+          "records/skills/nonplayerskills/buff/outlaw_bloodofdreeg_buff_01.dbr",
+          "records/skills/nonplayerskills/buffoffensive/skeletonwarlock_curse1_buff.dbr",
+          "records/skills/nonplayerskills/questskills/reddan_bloodofdreeg1_buff.dbr",
+          "records/skills/nonplayerskillsgdx2/bossskills/pvp/natureblessing1_buff.dbr",
+          "records/skills/nonplayerskillsgdx2/factionskills/solael_curse_buff.dbr",
+          "records/skills/playerclass03/bloodofdreeg1_buff.dbr",
+          "records/skills/playerclass03/curse1_buff.dbr",
+          "records/skills/playerclass06/natureblessing1_buff.dbr",
+          "records/skills/playerclass08/illomen1_buff.dbr",
+          "records/skills/playerclass08/spectralarmor1.dbr",
+          "records/skills/playerclass08/weaponpool01.dbr"
+        ]
+      }
+    },
+    {
+      "fields": {
+        "Class": [
+          "LootRandomizer"
+        ],
+        "lootRandomizerJitter": [
+          0
+        ],
+        "modifiedSkillName5": [
+          "records/sandbox/jakub/lightningnetbufftest.dbr",
+          "records/skills/itemskillsgdx1/legendary/illomen1_buff.dbr",
+          "records/skills/nonplayerskills/bossskills/nemesis/zantarin_curse1_buff.dbr",
+          "records/skills/nonplayerskills/bossskills/salazar_curse1_buff.dbr",
+          "records/skills/nonplayerskills/buff/outlaw_bloodofdreeg_buff_01.dbr",
+          "records/skills/nonplayerskills/buffoffensive/skeletonwarlock_curse1_buff.dbr",
+          "records/skills/nonplayerskills/questskills/reddan_bloodofdreeg1_buff.dbr",
+          "records/skills/nonplayerskillsgdx2/bossskills/pvp/natureblessing1_buff.dbr",
+          "records/skills/nonplayerskillsgdx2/factionskills/solael_curse_buff.dbr",
+          "records/skills/playerclass03/bloodofdreeg1_buff.dbr",
+          "records/skills/playerclass03/curse1_buff.dbr",
+          "records/skills/playerclass06/natureblessing1_buff.dbr",
+          "records/skills/playerclass08/illomen1_buff.dbr",
+          "records/skills/playerclass08/spectralarmor1.dbr",
+          "records/skills/playerclass08/weaponpool01.dbr"
+        ]
+      }
+    },
+    {
+      "fields": {
+        "Class": [
+          "LootRandomizer"
+        ],
+        "lootRandomizerJitter": [
+          0
+        ],
+        "modifiedSkillName6": [
+          "records/sandbox/jakub/lightningnetbufftest.dbr",
+          "records/skills/itemskillsgdx1/legendary/illomen1_buff.dbr",
+          "records/skills/nonplayerskills/bossskills/nemesis/zantarin_curse1_buff.dbr",
+          "records/skills/nonplayerskills/bossskills/salazar_curse1_buff.dbr",
+          "records/skills/nonplayerskills/buff/outlaw_bloodofdreeg_buff_01.dbr",
+          "records/skills/nonplayerskills/buffoffensive/skeletonwarlock_curse1_buff.dbr",
+          "records/skills/nonplayerskills/questskills/reddan_bloodofdreeg1_buff.dbr",
+          "records/skills/nonplayerskillsgdx2/bossskills/pvp/natureblessing1_buff.dbr",
+          "records/skills/nonplayerskillsgdx2/factionskills/solael_curse_buff.dbr",
+          "records/skills/playerclass03/bloodofdreeg1_buff.dbr",
+          "records/skills/playerclass03/curse1_buff.dbr",
+          "records/skills/playerclass06/natureblessing1_buff.dbr",
+          "records/skills/playerclass08/illomen1_buff.dbr",
+          "records/skills/playerclass08/spectralarmor1.dbr",
+          "records/skills/playerclass08/weaponpool01.dbr"
+        ]
+      }
+    },
+    {
+      "fields": {
+        "Class": [
+          "LootRandomizer"
+        ],
+        "lootRandomizerJitter": [
+          0
+        ],
+        "modifiedSkillName7": [
+          "records/sandbox/jakub/lightningnetbufftest.dbr",
+          "records/skills/itemskillsgdx1/legendary/illomen1_buff.dbr",
+          "records/skills/nonplayerskills/bossskills/nemesis/zantarin_curse1_buff.dbr",
+          "records/skills/nonplayerskills/bossskills/salazar_curse1_buff.dbr",
+          "records/skills/nonplayerskills/buff/outlaw_bloodofdreeg_buff_01.dbr",
+          "records/skills/nonplayerskills/buffoffensive/skeletonwarlock_curse1_buff.dbr",
+          "records/skills/nonplayerskills/questskills/reddan_bloodofdreeg1_buff.dbr",
+          "records/skills/nonplayerskillsgdx2/bossskills/pvp/natureblessing1_buff.dbr",
+          "records/skills/nonplayerskillsgdx2/factionskills/solael_curse_buff.dbr",
+          "records/skills/playerclass03/bloodofdreeg1_buff.dbr",
+          "records/skills/playerclass03/curse1_buff.dbr",
+          "records/skills/playerclass06/natureblessing1_buff.dbr",
+          "records/skills/playerclass08/illomen1_buff.dbr",
+          "records/skills/playerclass08/spectralarmor1.dbr",
+          "records/skills/playerclass08/weaponpool01.dbr"
+        ]
+      }
+    },
+    {
+      "fields": {
+        "Class": [
+          "LootRandomizer"
+        ],
+        "lootRandomizerJitter": [
+          0
+        ],
+        "modifiedSkillName8": [
+          "records/sandbox/jakub/lightningnetbufftest.dbr",
+          "records/skills/itemskillsgdx1/legendary/illomen1_buff.dbr",
+          "records/skills/nonplayerskills/bossskills/nemesis/zantarin_curse1_buff.dbr",
+          "records/skills/nonplayerskills/bossskills/salazar_curse1_buff.dbr",
+          "records/skills/nonplayerskills/buff/outlaw_bloodofdreeg_buff_01.dbr",
+          "records/skills/nonplayerskills/buffoffensive/skeletonwarlock_curse1_buff.dbr",
+          "records/skills/nonplayerskills/questskills/reddan_bloodofdreeg1_buff.dbr",
+          "records/skills/nonplayerskillsgdx2/bossskills/pvp/natureblessing1_buff.dbr",
+          "records/skills/nonplayerskillsgdx2/factionskills/solael_curse_buff.dbr",
+          "records/skills/playerclass03/bloodofdreeg1_buff.dbr",
+          "records/skills/playerclass03/curse1_buff.dbr",
+          "records/skills/playerclass06/natureblessing1_buff.dbr",
+          "records/skills/playerclass08/illomen1_buff.dbr",
+          "records/skills/playerclass08/spectralarmor1.dbr",
+          "records/skills/playerclass08/weaponpool01.dbr"
+        ]
+      }
+    },
+    {
+      "fields": {
+        "Class": [
+          "LootRandomizer"
+        ],
+        "lootRandomizerJitter": [
+          0
+        ],
+        "modifiedSkillName9": [
+          "records/sandbox/jakub/lightningnetbufftest.dbr",
+          "records/skills/itemskillsgdx1/legendary/illomen1_buff.dbr",
+          "records/skills/nonplayerskills/bossskills/nemesis/zantarin_curse1_buff.dbr",
+          "records/skills/nonplayerskills/bossskills/salazar_curse1_buff.dbr",
+          "records/skills/nonplayerskills/buff/outlaw_bloodofdreeg_buff_01.dbr",
+          "records/skills/nonplayerskills/buffoffensive/skeletonwarlock_curse1_buff.dbr",
+          "records/skills/nonplayerskills/questskills/reddan_bloodofdreeg1_buff.dbr",
+          "records/skills/nonplayerskillsgdx2/bossskills/pvp/natureblessing1_buff.dbr",
+          "records/skills/nonplayerskillsgdx2/factionskills/solael_curse_buff.dbr",
+          "records/skills/playerclass03/bloodofdreeg1_buff.dbr",
+          "records/skills/playerclass03/curse1_buff.dbr",
+          "records/skills/playerclass06/natureblessing1_buff.dbr",
+          "records/skills/playerclass08/illomen1_buff.dbr",
+          "records/skills/playerclass08/spectralarmor1.dbr",
+          "records/skills/playerclass08/weaponpool01.dbr"
+        ]
+      }
+    },
+    {
+      "fields": {
+        "Class": [
+          "LootRandomizer"
+        ],
+        "lootRandomizerJitter": [
+          0
+        ],
+        "modifiedSkillName10": [
+          "records/sandbox/jakub/lightningnetbufftest.dbr",
+          "records/skills/itemskillsgdx1/legendary/illomen1_buff.dbr",
+          "records/skills/nonplayerskills/bossskills/nemesis/zantarin_curse1_buff.dbr",
+          "records/skills/nonplayerskills/bossskills/salazar_curse1_buff.dbr",
+          "records/skills/nonplayerskills/buff/outlaw_bloodofdreeg_buff_01.dbr",
+          "records/skills/nonplayerskills/buffoffensive/skeletonwarlock_curse1_buff.dbr",
+          "records/skills/nonplayerskills/questskills/reddan_bloodofdreeg1_buff.dbr",
+          "records/skills/nonplayerskillsgdx2/bossskills/pvp/natureblessing1_buff.dbr",
+          "records/skills/nonplayerskillsgdx2/factionskills/solael_curse_buff.dbr",
+          "records/skills/playerclass03/bloodofdreeg1_buff.dbr",
+          "records/skills/playerclass03/curse1_buff.dbr",
+          "records/skills/playerclass06/natureblessing1_buff.dbr",
+          "records/skills/playerclass08/illomen1_buff.dbr",
+          "records/skills/playerclass08/spectralarmor1.dbr",
+          "records/skills/playerclass08/weaponpool01.dbr"
+        ]
+      }
+    },
+    {
+      "fields": {
+        "Class": [
+          "Skill_Modifier"
+        ],
+        "offensiveCritDamageModifier": [
+          3.0
+        ],
+        "skillMaxLevel": [
+          6.0
+        ]
+      }
+    },
+    {
+      "fields": {
+        "Class": [
+          "Skill_Modifier"
+        ],
+        "offensiveCritDamageModifier": [
+          5.0
+        ],
+        "skillMaxLevel": [
+          4.0
+        ]
+      }
+    },
+    {
+      "fields": {
+        "Class": [
+          "Skill_Modifier"
+        ],
+        "defensiveAllResistance": [
+          -1.0
+        ],
+        "skillMaxLevel": [
+          6.0
+        ]
+      }
+    },
+    {
+      "fields": {
+        "Class": [
+          "Skill_Modifier"
+        ],
+        "defensiveAllResistance": [
+          -4.0
+        ],
+        "skillMaxLevel": [
+          2.0
+        ]
+      }
+    },
+    {
+      "fields": {
+        "Class": [
+          "Skill_Modifier"
+        ],
+        "characterDefensiveAbility": [
+          -50.0
+        ],
+        "skillMaxLevel": [
+          6.0
+        ]
+      }
+    },
+    {
+      "fields": {
+        "Class": [
+          "Skill_Modifier"
+        ],
+        "offensiveCritDamageModifier": [
+          5.0
+        ],
+        "skillMaxLevel": [
+          2.0
+        ]
+      }
+    },
+    {
+      "fields": {
+        "Class": [
+          "Skill_Modifier"
+        ],
+        "characterDefensiveAbilityModifier": [
+          2.0
+        ],
+        "skillMaxLevel": [
+          6.0
+        ]
+      }
+    },
+    {
+      "fields": {
+        "Class": [
+          "Skill_Modifier"
+        ],
+        "characterLife": [
+          100.0
+        ],
+        "skillLifeBonusBuffDuration": [
+          200.0
+        ],
+        "skillMaxLevel": [
+          4.0
+        ]
+      }
+    },
+    {
+      "fields": {
+        "Class": [
+          "Skill_Modifier"
+        ],
+        "defensiveAllResistance": [
+          -3.0
+        ],
+        "skillMaxLevel": [
+          4.0
+        ]
+      }
+    },
+    {
+      "fields": {
+        "Class": [
+          "Skill_Modifier"
+        ],
+        "skillChanceWeight": [
+          5.0
+        ],
+        "skillMaxLevel": [
+          6.0
+        ]
+      }
+    },
+    {
+      "fields": {
+        "Class": [
+          "LootRandomizer"
+        ],
+        "augmentSkillLevel1": [
+          6.0
+        ],
+        "augmentSkillLevel2": [
+          6.0
+        ],
+        "characterHealIncreasePercent": [
+          8.0
+        ],
+        "lootRandomizerJitter": [
+          0
+        ]
+      }
+    },
+    {
+      "fields": {
+        "Class": [
+          "LootRandomizer"
+        ],
+        "augmentSkillLevel1": [
+          3.0
+        ],
+        "augmentSkillLevel2": [
+          3.0
+        ],
+        "defensivePoison": [
+          30.0
+        ],
+        "defensivePoisonMaxResist": [
+          2.0
+        ],
+        "lootRandomizerJitter": [
+          0
+        ]
+      }
+    },
+    {
+      "fields": {
+        "Class": [
+          "LootRandomizer"
+        ],
+        "augmentSkillLevel1": [
+          6.0
+        ],
+        "augmentSkillLevel2": [
+          6.0
+        ],
+        "characterLife": [
+          400.0
+        ],
+        "lootRandomizerJitter": [
+          0
+        ]
+      }
+    }
+  ],
+  "tags": [
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_accessory_defense.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_accessory_mastery01a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_accessory_mastery01b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_accessory_mastery02a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_accessory_mastery02b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_accessory_mastery03a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_accessory_mastery03b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_accessory_mastery04a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_accessory_mastery04b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_accessory_mastery05a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_accessory_mastery05b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_accessory_mastery06a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_accessory_mastery06b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_accessory_mastery07a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_accessory_mastery07b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_accessory_mastery08a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_accessory_mastery08b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_accessory_mastery09a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_accessory_mastery09b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_accessory_mastery10a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_accessory_mastery10b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_accessory_offense.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_defense.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery01a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery01b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery02a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery02b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery03a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery03b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery04a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery04b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery05a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery05b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery06a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery06b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery07a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery07b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery08a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery08b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery09a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery09b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery10a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery10b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_offense.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weapon1h_offense.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponfocus1h_mastery01a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponfocus1h_mastery01b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponfocus1h_mastery02a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponfocus1h_mastery02b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponfocus1h_mastery03a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponfocus1h_mastery03b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponfocus1h_mastery04a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponfocus1h_mastery04b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponfocus1h_mastery05a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponfocus1h_mastery05b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponfocus1h_mastery06a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponfocus1h_mastery06b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponfocus1h_mastery07a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponfocus1h_mastery07b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponfocus1h_mastery08a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponfocus1h_mastery08b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponfocus1h_mastery09a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponfocus1h_mastery09b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponfocus1h_mastery10a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponfocus1h_mastery10b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponmelee1h_mastery01a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponmelee1h_mastery01b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponmelee1h_mastery02a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponmelee1h_mastery02b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponmelee1h_mastery03a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponmelee1h_mastery03b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponmelee1h_mastery04a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponmelee1h_mastery04b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponmelee1h_mastery05a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponmelee1h_mastery05b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponmelee1h_mastery06a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponmelee1h_mastery06b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponmelee1h_mastery07a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponmelee1h_mastery07b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponmelee1h_mastery08a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponmelee1h_mastery08b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponmelee1h_mastery09a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponmelee1h_mastery09b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponmelee1h_mastery10a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponmelee1h_mastery10b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponrange1h_mastery01a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponrange1h_mastery01b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponrange1h_mastery02a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponrange1h_mastery02b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponrange1h_mastery03a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponrange1h_mastery03b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponrange1h_mastery04a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponrange1h_mastery04b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponrange1h_mastery05a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponrange1h_mastery05b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponrange1h_mastery06a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponrange1h_mastery06b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponrange1h_mastery07a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponrange1h_mastery07b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponrange1h_mastery08a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponrange1h_mastery08b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponrange1h_mastery09a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponrange1h_mastery09b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponrange1h_mastery10a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponrange1h_mastery10b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponshield1h_mastery01a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponshield1h_mastery01b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponshield1h_mastery02a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponshield1h_mastery02b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponshield1h_mastery03a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponshield1h_mastery03b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponshield1h_mastery04a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponshield1h_mastery04b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponshield1h_mastery05a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponshield1h_mastery05b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponshield1h_mastery06a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponshield1h_mastery06b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponshield1h_mastery07a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponshield1h_mastery07b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponshield1h_mastery08a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponshield1h_mastery08b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponshield1h_mastery09a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponshield1h_mastery09b.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponshield1h_mastery10a.dbr",
+    "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_weaponshield1h_mastery10b.dbr",
+    "tagClass03SkillName04A",
+    "tagClass03SkillName06A",
+    "tagClass06SkillName05A",
+    "tagFocusC008",
+    "tagGDX1Class08SkillName06A",
+    "tagGDX1Class08SkillName08A",
+    "tagGDX1Class08SkillName12A",
+    "tagGDX1FeetC101",
+    "tagGDX1FocusB107",
+    "tagGDX1HandsD102",
+    "tagGDX1RingC103",
+    "tagGDX1RingD103",
+    "tagGDX1WaistC103",
+    "tagGDX1WeaponCaster1hD102",
+    "tagGDX2HandsD204",
+    "tagGDX2MedalD208",
+    "tagGDX2ShoulderD214",
+    "tagGDX2TorsoD213",
+    "tagGDX2WaistD205",
+    "tagGDX2WeaponBluntB201",
+    "tagGDX3HeadD319",
+    "tagHandsD004",
+    "tagHeadD008",
+    "tagLegsB003",
+    "tagMedalD012",
+    "tagNecklaceC021",
+    "tagNecklaceD004",
+    "tagRingB005",
+    "tagShoulderD010",
+    "tagTorsoD010"
+  ]
+}
