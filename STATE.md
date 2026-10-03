@@ -427,8 +427,11 @@ responsibilities. The quota interruption is no longer the active blocker.
   distinct ring seeds. This proves baseline correspondence, not useful
   alternative or candidate replay acceptance. The three-second run instead
   ended at its deadline; the CLI incorrectly saved it as `no_improvement` and
-  errored exporting the absent front. This interaction defect remains open;
-  see the correction in `evidence/m49/C-owned.md`.
+  errored exporting the absent front. This interaction defect is fixed by
+  integrated `93ca0e3`: real canceled runs preserve existing output files and
+  leave absent files absent. Actual no-pool and incomplete-pool runs fail
+  closed; a completed empty portfolio still exports normally. See the latest
+  acceptance in `evidence/m49/C-owned.md`.
   The observed unseeded Coordinate movement case found no feasible build in
   ten seconds despite a known legal three-point witness; this is a named
   search-coverage limit. Raw CLI unsupported-confidence exposure and charge
@@ -453,10 +456,24 @@ responsibilities. The quota interruption is no longer the active blocker.
   snapshot. Real-source baseline conservation is recorded above; useful
   candidate/replay acceptance remains pending. The merged, clean
   implementation worktree and branch were removed after ancestry verification.
-- E and F preflights are accepted in `evidence/m49/E-preflight.md` and
-  `F-preflight.md`. F is implementing interaction-only corrections from v13;
-  E awaits the shared model writer. Heavy GUI loading and gates wait for the
-  current CLI acceptance run to finish.
+- E `376b7ad` is reviewed and integrated. Direct class `petBonusName` payloads
+  retain rank-indexed stats, apply to the separate pet pool under existing
+  permanent/exclusive assumptions, and record source/link/rank applications.
+  Pet OA modifiers now use the shared percentage lane. Parser, independent
+  OA/damage pool arithmetic, isolation, and final confidence checks passed
+  one each; targeted compilation passed. Pet bio-level and expected active
+  count uncertainty is newly registered as Unsupported, which blocks product
+  recommendations with affected Pet rows while preserving diagnostic numbers.
+  Pure-player builds do not receive unused pet-aura flags. Numerical and
+  confidence changes bump evaluator identity to v14; Build and raw Store
+  schemas are unchanged. No aggregate pet DPS calibration is claimed. Details
+  and the preflight correction are in `evidence/m49/E-preflight.md`.
+- F is implementing interaction-only corrections from v13. The macOS bundle
+  is discoverable; root reviewed live Configuration and imported Build views.
+  Actual isolated settings save/restart is proved. Exact small-view resizing,
+  recovery, lock/picker and Results acceptance are still in progress or
+  unverified; `evidence/m49/F-gui.md` records the current limits. The final
+  post-integration gate and current-v14 runtime checks remain pending.
   C2's preflight is `C2-preflight.md`; the initial B1 review remains preserved
   in `B1-review-initial.md`. Resume these existing responsibilities and trees,
   rather than creating duplicate workers or evidence indexes.
