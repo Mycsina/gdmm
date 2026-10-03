@@ -56,11 +56,33 @@ main skills to exercise an evaluation path:
 | CCarlos | `37c1286a69f3de196afdaea07a63896db0dfa158d88981f920194fd1a0859d6e` | 42 / 42 | 42 |
 | Messi | `41bb93793f8d61d9e0f98eb6bf318eacca023f610ce408501775a15d8019b70a` | 24 / 24 | 24 |
 
-The CLI output line is `build level: N (specs without top-level level default to 100)`.
-An actual source-neutral `{}` build printed level 100 with this assumption.
+The historical CLI output from commit `1acc23d` was `build level: N (specs
+without top-level level default to 100)`. The follow-up code in
+`501d65f` narrows that label to `build level: N (source-neutral specs default
+to 100)`. The previous CLI capture is retained as historical evidence; it was
+not rewritten or rerun to claim the newer wording. The source-neutral `{}` run
+printed level 100 under the historical wording.
 The DPS values from the three save runs are reproductions only, not expected
 correctness values. Source-file hashes matched M48's `save-copies.tsv` before
 and after the read-only runs.
+
+## Independent raw-save level cross-check
+
+The raw-save level claim is now independently cross-validated. The committed
+[`A2-independent-decoder.md`](A2-independent-decoder.md) records the primary
+current-format reader source and schema, exact input hashes, and structural
+decode method; its [results](a2_decode_results.json) and
+[manifest](a2_run_manifest.py) cover all nine indexed original Steam Cloud
+copies. The independent reader decoded GDCX header v2 and archive v8, and the
+header level equaled Block2 `BioLevel` for all nine files. In particular,
+Eric=33, CCarlos=42, and Messi=24 match the values emitted by the gdmm importer
+and the canonical levels in the M49 CLI reproductions. All nine originals
+matched their indexed hashes before and after decoding.
+
+This closes only the independent structural save-level claim. It does not
+establish visible in-game level calibration, full allocation/gear conservation,
+physical UID or seed parity, quest-owned point totals, or player usability of
+the story-sign gear. Those claims remain open below.
 
 ## Seven-save M48 census (parser-produced artifacts)
 
@@ -85,9 +107,9 @@ live reruns selected skills only for Eric, CCarlos, and Messi.
 
 *The M48 source levels above are gdmm's own decoder output. Eric, CCarlos, and
 Messi now also have canonical top-level values in the M49 import reproduction.
-The independently decoded save-level proof is kept separate and remains open
-pending the current-version independent reader investigation by the contracts
-agent. Do not use this table as an independent decoder oracle.
+The independent structural level cross-check is recorded separately above;
+this table itself remains a gdmm-produced census and is not an independent
+decoder oracle.
 
 The M48 import outcome file separately records two classInfo failures (`__asd`
 and `_ggg`); these are rejected imports, not members of this seven-save
@@ -117,11 +139,11 @@ this is an intentional input-schema addition. Existing M48 specs containing
 only `source.level` now require reimport or manual explicit level; no migration
 is performed.
 
-Still unproved here: independent current-version decoded save levels; physical
-UID/seed parity; whether M48's full allocations and gear correspond to copied
-save bytes; the CCarlos story sign's correct slot/type; and actual quest-owned
-point budgets. These do not change the canonical mapping result, but must stay
-open as evidence claims.
+Still unproved here: visible in-game level calibration; physical UID/seed
+parity; whether M48's full allocations and gear correspond to copied save
+bytes; player usability/game legality of the CCarlos story signs; and actual
+quest-owned point budgets. These do not change the canonical mapping result,
+but must stay open as evidence claims.
 
 ## Focused checks
 
