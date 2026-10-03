@@ -384,6 +384,37 @@ confirms a narrow same-owner spawn-limit clamp; pet level, broader summon
 coverage and effective alive count remain unknown. Neither trace changes
 production formulas or releases a numerical implementation.
 
+M49 execution checkpoint (2026-10-03): all three active Luna High workers hit
+the usage limit; the tool reports availability again at 4:39 PM. No cargo,
+converter, or search process was running at the checkpoint. The task remains
+ACTIVE, with worker execution externally blocked; no final acceptance is claimed.
+
+- B1 remains uncommitted in `gdmm-worktrees/m49-actions`. Earlier focused gates
+  passed, but subsequent review found missing native-default registration and
+  damage-payload field errors (crowd-control ranges admitted; authored
+  `offensiveLife` omitted). The approved next seam is one typed
+  `ItemDb.native_default_attack`, separate from mastery/grant origin. Review the
+  final corrected tree before merging. The grant-rank numerical correction
+  reserves evaluator v13; main still uses v12.
+- G commit `20798f3` in `gdmm-worktrees/m49-intake` resolves all 220 source
+  devotion-star rows. Independent review blocks integration because unresolved
+  ordinary mappings and failed canonical validation can still publish partial
+  fixtures. The correction has uncommitted edits in the same tree; its final
+  gates and independent review are pending. Full intake remains blocked by
+  binding/potion and Ascended/item-grant identity gaps.
+- C2 commit `33b0c3d` in `gdmm-worktrees/m49-owned-identity` replaces CLI
+  first-match baseline selection with the shared strict resolver. The clean
+  tree passed three focused identity/replay checks and formatting. Independent
+  review and real source/replay acceptance remain pending.
+- E and F preflights are accepted in `evidence/m49/E-preflight.md` and
+  `F-preflight.md`; production implementations await the shared B1 writer.
+  C2's preflight is `C2-preflight.md`; the initial B1 review remains preserved
+  in `B1-review-initial.md`. Resume these existing responsibilities and trees,
+  rather than creating duplicate workers or evidence indexes.
+
+Unreviewed implementations are not on main. Preserve their active worktrees
+until integration, then verify ancestry and clean state before removing them.
+
 M48 evidence-only GUI/CLI/diverse-build audit is complete at
 `tasks/M48-PRODUCT-EXPLORATION-AUDIT.md`; root interpretation and reproducible
 observations are indexed in `evidence/m48-product-audit/REPORT.md`.
