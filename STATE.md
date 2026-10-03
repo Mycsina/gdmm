@@ -405,7 +405,12 @@ responsibilities. The quota interruption is no longer the active blocker.
   evaluator without the shared action-admission check. The approved correction
   applies that check in exact allocation and ordinary output admission; it must
   retain valid learned/granted/native actions. Remaining fixture/oracle failures
-  still require verification. B1 is not accepted or merged.
+  still require verification. The focused R8 known-optimum check passed after
+  the allocator correction. During subsequent test cleanup, a worker splice
+  accidentally removed roughly 6,465 lines of tests and helpers. Edits and
+  compute are stopped for recovery from exact prior changes; the current diff
+  is preserved at `/tmp/m49-b1-before-recovery.patch`. B1 is not accepted or
+  merged, and no final package pass is claimed.
 - G safety corrections through `5744743` are reviewed and integrated at
   `89c29a7`. The converter rejects unresolved ordinary mappings, validates all
   staged specs before publication, and preserves source mastery IDs without
