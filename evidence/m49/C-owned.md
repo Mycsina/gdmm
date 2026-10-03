@@ -177,3 +177,103 @@ the empty selection and therefore labels the unchanged baseline
 and that saved baseline is not evidence of a completed search. The 30-second
 run is the completed owned-search result above; its explicit front status is
 `no_improvement`, with five chain records and zero accepted candidates.
+
+### CLI deadline handling preflight — not yet validated
+
+The public CLI must propagate a canceled product result as a nonzero error
+before it computes a no-improvement label or writes `--save`/`--front`. The
+implementation places this status check immediately after
+`Application::improve_product`; completed empty fronts retain their existing
+`no_improvement` behavior. The status does not distinguish deadline from an
+explicit cancellation, so the CLI error describes both and states that output
+files remain unchanged. This is an `INTERACTION` correction only; it does not
+change search, evaluation, archive schema, or persistence identity.
+
+Acceptance remains pending a coordinated real-data window. Use copied
+current Steam Cloud save-derived spec and owned inventory, preserve their
+source hashes before/after, and exercise a short deadline with pre-existing
+sentinel outputs plus absent output paths. A canceled run must exit nonzero,
+leave existing bytes untouched, and create no absent output. A completed
+30-second empty-front run is the positive no-improvement control. The earlier
+3-second run is historical evidence of cancellation, not a deterministic
+timing assertion for future runs. No new test harness or mocked backend is
+proposed.
+
+### CLI deadline and owned-source acceptance (2026-10-04)
+
+This result supersedes the preceding pending-acceptance note.
+
+The accepted CLI guard was exercised from commit `0da44ba` plus the local
+`gd-cli` guard change. `cargo build --release -p gd-cli --bin gd-cli` passed;
+the release binary SHA-256 is
+`b680cb8910b8d81b02529ba14a04c8b29900f3cfc9e2fb5aa69b9f445fd22b48`.
+Game data was Steam build `24825149`, fingerprint
+`689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a`, with
+`database.arz` SHA-256
+`68761caed0f5c6b1fc14e7eb990d41c9b67e681830e4e2e29a8cf0a8266459a6`.
+
+The source inputs came from the current CrossOver Steam Cloud
+`userdata/182501360/219990/remote/save` tree and were copied to
+`/tmp/m49-cli-cancel.DfiGyF`. The original source files and copies had matching
+hashes before and after the acceptance commands: `player.gdc`
+`37c1286a69f3de196afdaea07a63896db0dfa158d88981f920194fd1a0859d6e`, and
+`transfer.gst`
+`94c9ad3e24376833c49a68333947b52e886ac6641313333f7a11926277e5d985`. The
+release CLI imported Flame Strike from the copied save (spec SHA-256
+`e6f93c4592f36332898098c8778b0b690edf62aa43099f2b2cb97c4912f22c11`) and
+built a 95-row inventory from the copied player save and transfer. All rows
+resolved, and the envelope's two fingerprints match those source hashes
+(envelope SHA-256
+`9e1bdb6099cf703519ba66d727e85c798fdf0b47538689946df7ea28f421bf56`). No
+game or save file was written.
+
+The public input preparation commands were:
+
+```text
+target/release/gd-cli --game-dir "$GD_ROOT" import-save "$TMP/player.gdc" --main-skill records/skills/playerclass02/flamestrike1.dbr --output "$TMP/flamestrike.json"
+target/release/gd-cli inventory-build --player "$TMP/player.gdc" --transfer "$TMP/transfer.gst" --output "$TMP/inventory.json"
+```
+
+Two public improve runs used `--seconds 1`, `--top 1`, `--only base`, and that
+full exact-owned envelope. Both returned exit 1 through the canceled status
+before any completion report: one left pre-existing `--save` and `--front`
+sentinels byte-for-byte unchanged (SHA-256 values
+`886fd7c88cdc20b5f72257fc52cc5a9b0ec94ff62e6a0484ddc8290b313cbd79` and
+`d8528c2ee1fc75dd5ea22dfa378a2b9b4fc9679c73c157d343b03211f96fa1c9`), and
+one left both absent output paths absent. The observed error reported an
+incomplete search and no output writes. These one-second observations verify
+this run's boundary; they do not establish a deterministic wall-clock rule.
+
+The cancellation command was:
+
+```text
+target/release/gd-cli --game-dir "$GD_ROOT" improve "$TMP/flamestrike.json" --seconds 1 --top 1 --only base --item-pool "$TMP/inventory.json" --save "$TMP/sentinel-save.json" --front "$TMP/sentinel-front.json"
+```
+
+The second cancellation used the same arguments with `absent-save.json` and
+`absent-front.json` output paths. The completed control used the same real
+inputs with `--seconds 30 --portfolio-candidate-evals 100`, saving to
+`selected-30s.json` and `front-30s.json`.
+
+Two additional real-input negatives both returned nonzero without creating
+their requested outputs. With the imported build and no `--item-pool`, the
+spec's imported rolls selected `RollMode::Imported`; the product operation
+rejected missing exact-owned provenance before search. This is the actual
+generic imported-roll failure path, not a Rust typed-error enum. With a pool
+built from the actual `transfer.gst` alone (51 rows, 14 owned bases resolved),
+the full CCarlos baseline failed exact identity at its missing Medal row. It
+did not fall back to nominal rolls or write `--save`/`--front`.
+
+As the completed empty-front control, the same imported build and full 95-row
+owned pool ran with `--seconds 30 --portfolio-candidate-evals 100`. It exited
+0 in 9 seconds, performed 107 candidate evaluations against the soft target of
+100 and 325 full evaluator requests, and accepted zero candidates across the
+five chains. The front had zero improvements and product status
+`no_improvement` (SHA-256
+`bc1fa999c8b9362789e9d5d3b849b803cab7bde6e4985f1dadffc129d3c78cf2`); the
+saved build's gameplay fields exactly match the imported baseline. This
+control shows completed emptiness remains distinct from cancellation. It does
+not prove a better build is impossible or validate combat numbers.
+
+No GUI workflow, full workspace gate, or mechanics oracle was run in this
+acceptance.
