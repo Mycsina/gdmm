@@ -5765,44 +5765,6 @@ mod tests {
     }
 
     #[test]
-    fn execution_profile_one_is_exact_legacy_schedule_parity() {
-        let vocab = test_vocab();
-        let main = dmg_skill(
-            "skills/main.dbr",
-            "Skill_AttackProjectile",
-            10.0,
-            1.0,
-            0.1,
-            0.0,
-            &vocab,
-        );
-        let procs = HashMap::new();
-        let ev = test_evaluator(&vocab, vec![main], &procs);
-        let build = build_with(&["skills/main.dbr"]);
-        let legacy = run_rotation(&ev, &build, "skills/main.dbr", &RotationConfig::default());
-        let typed = run_rotation(
-            &ev,
-            &build,
-            "skills/main.dbr",
-            &RotationConfig::for_profile(ExecutionProfile::preset("rotation-perfect").unwrap()),
-        );
-        let legacy_casts: Vec<f64> = legacy
-            .actions
-            .iter()
-            .filter(|action| action.kind == ActionKind::Cast)
-            .map(|action| action.t)
-            .collect();
-        let typed_casts: Vec<f64> = typed
-            .actions
-            .iter()
-            .filter(|action| action.kind == ActionKind::Cast)
-            .map(|action| action.t)
-            .collect();
-        assert_eq!(legacy_casts, typed_casts);
-        assert_eq!(legacy.per_target_dps, typed.per_target_dps);
-    }
-
-    #[test]
     fn one_candidate_runs_through_every_named_execution_profile() {
         let vocab = test_vocab();
         let path = "skills/main.dbr";

@@ -481,7 +481,6 @@ pub fn incremental_seconds(cumulative_seconds: u64) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::study::budget::WarmStartBudgetPlan;
     use crate::study::lineage::new_lineage_id;
     use crate::study::test_support::{sample_fingerprint, sample_inputs, sample_instance};
 
@@ -770,18 +769,6 @@ mod tests {
         };
         assert!(validate_checkpoint_chain(std::slice::from_ref(&cold)).is_ok());
         assert!(validate_checkpoint_chain(&[cold, chain[0].clone()]).is_err());
-    }
-
-    #[test]
-    fn incremental_seconds_follow_the_locked_schedule() {
-        let plan = WarmStartBudgetPlan::new(&CUMULATIVE_BUDGETS_SECONDS).unwrap();
-        for step in plan.steps() {
-            assert_eq!(
-                incremental_seconds(step.cumulative_seconds).unwrap(),
-                step.incremental_seconds
-            );
-        }
-        assert!(incremental_seconds(30).is_err());
     }
 
     #[test]

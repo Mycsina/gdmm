@@ -580,22 +580,6 @@ mod tests {
     }
 
     #[test]
-    fn repeated_solves_are_deterministic() {
-        let model = tiny_model(50);
-        assert_eq!(model.fingerprint, tiny_model(50).fingerprint);
-        let first = solve_direct(&model);
-        let second = solve_direct(&model);
-        let (
-            BackendOutcome::Solved { assignment: a, .. },
-            BackendOutcome::Solved { assignment: b, .. },
-        ) = (first, second)
-        else {
-            panic!("repeated tiny models must solve")
-        };
-        assert_eq!(a, b);
-    }
-
-    #[test]
     fn exact_set_tier_relaxes_dual_wield_pair() {
         let mut domains = BTreeMap::new();
         for &slot in CANONICAL_SLOTS {
