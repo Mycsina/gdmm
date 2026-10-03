@@ -46,6 +46,10 @@ pub struct Skill {
     pub conversions: Vec<(u8, u8, f32)>,
     /// [level-1] sparse stat vector for each level 1..=ultimate.
     pub level_stats: Vec<Vec<SparseStat>>,
+    /// Rank-indexed pet-pool stats from direct `petBonusName` record(s).
+    /// Unsupported or unresolved links remain visible in `links` without an
+    /// entry here, so callers can report the missing route explicitly.
+    pub pet_bonuses: Vec<PetBonus>,
     /// Rank-indexed evidence from the parsed buff/implementation chain for
     /// authored damage fields, including `skillDamagePercentage` metadata
     /// excluded from the character-stat vectors.
@@ -126,6 +130,14 @@ pub struct Skill {
     /// base cost / base cooldown at profile load (the 40 = 100 / 2.5
     /// identity of the reference Grenado tooltip).
     pub is_charge_skill: bool,
+}
+
+/// A supported direct `petBonusName` payload, indexed by source-skill rank.
+/// Its stats remain separate from the source skill's player-side stats.
+#[derive(Debug, Clone)]
+pub struct PetBonus {
+    pub path: String,
+    pub level_stats: Vec<Vec<SparseStat>>,
 }
 
 /// The button-burden class of a skill: how the player interacts with it.
@@ -1028,6 +1040,68 @@ fn numeric_arrays(rec: &Record) -> Vec<(&str, Vec<f32>)> {
         .collect()
 }
 
+fn pet_bonus_payloads(
+    chain: &[&Record],
+    ultimate: u8,
+    store: &Store,
+    vocab: &mut StatVocab,
+) -> Vec<PetBonus> {
+    const PET_BONUS_TEMPLATE: &str = "database/templates/petbonus.tpl";
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for path in chain
+        .iter()
+        .flat_map(|record| string_values(record, "petBonusName"))
+    {
+        if !seen.insert(path) {
+            continue;
+        }
+        let Some(record) = store.get(path) else {
+            continue;
+        };
+        if !string_values(record, "templateName").contains(&PET_BONUS_TEMPLATE) {
+            continue;
+        }
+        let arrays = numeric_arrays(record);
+        let buckets = arrays
+            .iter()
+            .map(|(_, values)| values.len())
+            .max()
+            .unwrap_or(0)
+            .max(usize::from(ultimate))
+            .max(1);
+        let mut by_level: Vec<HashMap<u16, f32>> = vec![HashMap::new(); buckets];
+        for (name, values) in arrays {
+            let index = vocab.intern(name);
+            if values.len() == 1 {
+                if values[0] != 0.0 {
+                    for level in &mut by_level {
+                        *level.entry(index).or_default() += values[0];
+                    }
+                }
+            } else {
+                for (rank, value) in values.into_iter().enumerate() {
+                    if value != 0.0 {
+                        *by_level[rank].entry(index).or_default() += value;
+                    }
+                }
+            }
+        }
+        out.push(PetBonus {
+            path: path.to_string(),
+            level_stats: by_level
+                .into_iter()
+                .map(|level| {
+                    let mut stats: Vec<SparseStat> = level.into_iter().collect();
+                    stats.sort_unstable_by_key(|&(index, _)| index);
+                    stats
+                })
+                .collect(),
+        });
+    }
+    out
+}
+
 /// Parse one skill record into a level-indexed stat vector table.
 pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill {
     let type_name = rec.type_name.clone();
@@ -1220,6 +1294,7 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
             v
         })
         .collect();
+    let pet_bonuses = pet_bonus_payloads(&chain, ultimate, store, vocab);
     let mut damage_payload_levels = vec![
         false;
         buckets.max(
@@ -1284,6 +1359,7 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
         modifiers: vec![],
         conversions,
         level_stats,
+        pet_bonuses,
         damage_payload_levels,
         pet_debuff: pet_debuff_stats(rec, store, vocab),
         exclusive: metadata("exclusiveSkill") != 0.0,
@@ -1837,6 +1913,7 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
                 targeting_mode_point: false,
                 has_debuff_fields: false,
                 has_defensive_fields: false,
+                pet_bonuses: vec![],
                 damage_payload_levels: vec![],
                 is_charge_skill: false,
             });
@@ -2718,6 +2795,120 @@ mod tests {
     }
 
     #[test]
+    fn pet_bonus_name_parses_only_direct_petbonus_template_rank_stats() {
+        let source_path = "records/skills/playerclass08/masterofdeath1.dbr";
+        let bonus_path = "records/skills/playerclass08/masterofdeath1_petbonus.dbr";
+        let unresolved_path = "records/skills/playerclass08/missing_petbonus.dbr";
+        let unsupported_path = "records/skills/playerclass08/wrapped_petbonus.dbr";
+        let source = record(
+            source_path,
+            "Skill_BuffSelfToggled",
+            vec![
+                field("skillUltimateLevel", vec![FieldValue::UInt(12)]),
+                field(
+                    "buffSkillName",
+                    vec![FieldValue::Str(
+                        "records/skills/playerclass08/masterofdeath1_buff.dbr".into(),
+                    )],
+                ),
+                field("petBonusName", vec![FieldValue::Str(bonus_path.into())]),
+                field(
+                    "petBonusName",
+                    vec![FieldValue::Str(unresolved_path.into())],
+                ),
+                field(
+                    "petBonusName",
+                    vec![FieldValue::Str(unsupported_path.into())],
+                ),
+            ],
+        );
+        let bonus = record(
+            bonus_path,
+            "TemplateRecord",
+            vec![
+                field(
+                    "templateName",
+                    vec![FieldValue::Str("database/templates/petbonus.tpl".into())],
+                ),
+                field(
+                    "offensiveTotalDamageModifier",
+                    [
+                        8.0, 15.0, 22.0, 29.0, 36.0, 43.0, 50.0, 57.0, 64.0, 71.0, 78.0, 85.0,
+                    ]
+                    .into_iter()
+                    .map(FieldValue::Float)
+                    .collect(),
+                ),
+                field(
+                    "characterOffensiveAbilityModifier",
+                    (1..=12)
+                        .map(|rank| FieldValue::Float(rank as f32))
+                        .collect(),
+                ),
+                field("characterAttackSpeedModifier", vec![FieldValue::Float(5.0)]),
+            ],
+        );
+        let unsupported = record(
+            unsupported_path,
+            "TemplateRecord",
+            vec![field(
+                "templateName",
+                vec![FieldValue::Str("database/templates/other.tpl".into())],
+            )],
+        );
+        let buff = record(
+            "records/skills/playerclass08/masterofdeath1_buff.dbr",
+            "SkillBuff_BuffSelfToggled",
+            vec![field(
+                "petBonusName",
+                vec![FieldValue::Str(bonus_path.into())],
+            )],
+        );
+        let store = Store {
+            records: HashMap::from([
+                (source_path.into(), source.clone()),
+                (bonus_path.into(), bonus),
+                (unsupported.path.clone(), unsupported),
+                (buff.path.clone(), buff),
+            ]),
+            tags: HashMap::new(),
+            anim_durations: HashMap::new(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let mut vocab = StatVocab::new();
+        let skill = parse_skill(&source, &store, &mut vocab);
+
+        assert_eq!(skill.pet_bonuses.len(), 1);
+        let parsed = &skill.pet_bonuses[0];
+        assert_eq!(parsed.path, bonus_path);
+        let total = vocab.get("offensiveTotalDamageModifier").unwrap();
+        let oa_pct = vocab.get("characterOffensiveAbilityModifier").unwrap();
+        let attack_speed = vocab.get("characterAttackSpeedModifier").unwrap();
+        assert_eq!(
+            parsed.level_stats[0],
+            vec![(total, 8.0), (oa_pct, 1.0), (attack_speed, 5.0)]
+        );
+        assert_eq!(
+            parsed.level_stats[11],
+            vec![(total, 85.0), (oa_pct, 12.0), (attack_speed, 5.0)]
+        );
+        assert!(
+            skill
+                .links
+                .iter()
+                .any(|(field, path)| { field == "petBonusName" && path == unresolved_path })
+        );
+        assert!(
+            skill
+                .links
+                .iter()
+                .any(|(field, path)| { field == "petBonusName" && path == unsupported_path })
+        );
+    }
+
+    #[test]
     fn block_recovery_reduction_remains_a_level_indexed_character_stat() {
         let path = "records/skills/playerclass01/passiveshield.dbr";
         let rec = record(
@@ -2786,6 +2977,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         }

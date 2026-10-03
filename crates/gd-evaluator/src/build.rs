@@ -5799,6 +5799,7 @@ impl<'a> Evaluator<'a> {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         }
@@ -6173,6 +6174,18 @@ impl<'a> Evaluator<'a> {
         cadence: Option<&HashMap<String, f64>>,
     ) -> Vec<PetDps> {
         let build = prepared.build();
+        let class_pet_bonus_applications: Vec<PetBonusApplication> = self
+            .active_pet_bonus_sources(prepared)
+            .into_iter()
+            .filter_map(|source| {
+                source.stats.map(|stats| PetBonusApplication {
+                    skill_path: source.skill_path,
+                    bonus_path: source.bonus_path,
+                    rank: source.rank,
+                    stats,
+                })
+            })
+            .collect();
         let mut out = Vec::new();
         for tree in self.trees {
             for summon in &tree.skills {
@@ -6239,6 +6252,12 @@ impl<'a> Evaluator<'a> {
                     let idx = (lvl.saturating_sub(1)).min(node.level_stats.len() - 1);
                     for &(i, v) in &node.level_stats[idx] {
                         pet_base[i as usize] += v;
+                    }
+                }
+                let class_bonus_applications = class_pet_bonus_applications.clone();
+                for application in &class_bonus_applications {
+                    for &(i, value) in &application.stats {
+                        pet_base[i as usize] += value;
                     }
                 }
                 for slot in gd_model::items::SLOTS {
@@ -6328,6 +6347,9 @@ impl<'a> Evaluator<'a> {
                         .unwrap_or("CharacterAttackSpeedAverage"),
                 );
                 let rate = base_rate * attack_speed_pct / 100.0;
+                // Pet OA percentage modifiers add as percentage points,
+                // then scale the bio-derived base once, matching the player
+                // sheet lane; they are not flat OA.
                 // Pet crit: pet monster records carry `criticalHitSound` and
                 // 83 pet-bonus records carry `offensiveCritDamageModifier`,
                 // so pets roll the engine's shared OA-vs-DA crit table.
@@ -6338,7 +6360,8 @@ impl<'a> Evaluator<'a> {
                 // pet, so this term is Modeled confidence.
                 // Assumption: DoTs crit like direct hits here, mirroring the
                 // player DPS pipeline's convention.
-                let oa = pet.base_oa.map_or(0.0, |(a, b)| a * level as f32 + b) + at(oa_mod);
+                let oa_base = pet.base_oa.map_or(0.0, |(a, b)| a * level as f32 + b);
+                let oa = oa_base * (1.0 + at(oa_mod) / 100.0);
                 // No derivable OA at all -> no crit roll either: fail closed
                 // to a neutral multiplier instead of inventing the low-PTH
                 // reduced-damage band for an unknown value.
@@ -6464,7 +6487,63 @@ impl<'a> Evaluator<'a> {
                     uptime,
                     uptime_source,
                     pet_bonus_sources: bonus_sources,
+                    class_bonus_applications,
                 });
+            }
+        }
+        out
+    }
+
+    /// Resolve the currently active class pet-bonus links once for both the
+    /// evaluator fold and confidence reporting. `None` stats means the source
+    /// path is retained but its target or template is unsupported/unresolved;
+    /// `Some(empty)` is a successfully resolved zero payload.
+    pub(crate) fn active_pet_bonus_sources(
+        &self,
+        prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
+    ) -> Vec<ActivePetBonusSource> {
+        let build = prepared.build();
+        let active_exclusive = self.active_exclusive_path(build);
+        let mut seen_sources = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for class in &build.classes {
+            for source in &self.tree(*class).skills {
+                let Some(&points) = build.skills.points.get(&source.path) else {
+                    continue;
+                };
+                if points == 0
+                    || !seen_sources.insert(source.path.as_str())
+                    || !Self::is_permanent_sheet_skill(source)
+                    || Self::is_timed_record(source)
+                    || (source.exclusive && active_exclusive != Some(source.path.as_str()))
+                {
+                    continue;
+                }
+                let rank = (points + prepared.skill_bonus(&source.path)).min(source.ultimate);
+                if rank == 0 {
+                    continue;
+                }
+                for (_, bonus_path) in source
+                    .links
+                    .iter()
+                    .filter(|(field, _)| field == "petBonusName")
+                {
+                    let stats = source
+                        .pet_bonuses
+                        .iter()
+                        .find(|bonus| bonus.path == *bonus_path)
+                        .map(|bonus| {
+                            let index = usize::from(rank.saturating_sub(1))
+                                .min(bonus.level_stats.len().saturating_sub(1));
+                            bonus.level_stats.get(index).cloned().unwrap_or_default()
+                        });
+                    out.push(ActivePetBonusSource {
+                        skill_path: source.path.clone(),
+                        bonus_path: bonus_path.clone(),
+                        rank,
+                        stats,
+                    });
+                }
             }
         }
         out
@@ -7158,6 +7237,26 @@ pub struct PetDps {
     pub uptime_source: gd_model::skills::UptimeSource,
     /// Number of equipped pet-bonus records folded into the pet base.
     pub pet_bonus_sources: usize,
+    /// Active permanent class `petBonusName` sources folded into this pet.
+    pub class_bonus_applications: Vec<PetBonusApplication>,
+}
+
+/// One typed class-skill pet-bonus source applied at its effective skill rank.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PetBonusApplication {
+    pub skill_path: String,
+    pub bonus_path: String,
+    pub rank: u8,
+    pub stats: Vec<SparseStat>,
+}
+
+/// Active allocated class-source link shared by pet evaluation and
+/// confidence. An absent stat vector retains unresolved/unsupported evidence.
+pub(crate) struct ActivePetBonusSource {
+    pub skill_path: String,
+    pub bonus_path: String,
+    pub rank: u8,
+    pub stats: Option<Vec<SparseStat>>,
 }
 
 /// Fold a full build into a dense base, mirroring `Evaluator::evaluate_target`'s
@@ -7775,6 +7874,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         }
@@ -8588,6 +8688,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -8697,6 +8798,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -8776,6 +8878,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -8855,6 +8958,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -8951,6 +9055,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9026,6 +9131,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9061,6 +9167,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9158,6 +9265,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9190,6 +9298,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9274,6 +9383,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9358,6 +9468,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9435,6 +9546,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9516,6 +9628,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9642,6 +9755,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9677,6 +9791,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9798,6 +9913,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9948,6 +10064,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -9980,6 +10097,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -10078,6 +10196,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -10186,6 +10305,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -10218,6 +10338,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -10307,6 +10428,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: true,
         };
@@ -10394,6 +10516,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -10956,6 +11079,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -11045,6 +11169,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -11153,6 +11278,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            pet_bonuses: vec![],
             damage_payload_levels: vec![],
             is_charge_skill: false,
         };
@@ -12354,6 +12480,100 @@ mod tests {
         );
         assert!((pet.dps - 1317.42).abs() < 1e-2, "pet dps {}", pet.dps);
         assert_eq!(pet.pet_bonus_sources, 1);
+    }
+
+    #[test]
+    fn class_pet_bonus_rank_and_oa_percent_share_the_pet_pool_only() {
+        let mut vocab = StatVocab::new();
+        let fire_min = vocab.intern("offensiveFireMin");
+        let total_damage = vocab.intern("offensiveTotalDamageModifier");
+        let oa_pct = vocab.intern("characterOffensiveAbilityModifier");
+        let source_path = "skills/master_of_death.dbr";
+        let bonus_path = "skills/master_of_death_petbonus.dbr";
+        let summon_path = "skills/summon.dbr";
+
+        let mut attack = skill_with(
+            "skills/pet_attack.dbr",
+            "Skill_AttackProjectile",
+            vec![(fire_min, 100.0)],
+        );
+        attack.max_level = 1;
+        attack.ultimate = 1;
+        let mut summon = skill_with(summon_path, "Skill_SpawnPet", vec![]);
+        summon.max_level = 1;
+        summon.ultimate = 1;
+        summon.pet_spawn = Some(gd_model::skills::PetSpawn {
+            modifier_nodes: Vec::new(),
+            attack: Box::new(attack),
+            innate: None,
+            attack_speed_tag: None,
+            pet_type: "Pet".to_string(),
+            ttl_seconds: None,
+            base_oa: Some((0.0, 1_000.0)),
+        });
+        let mut source = skill_with(source_path, "Skill_BuffSelfToggled", vec![]);
+        source.max_level = 12;
+        source.ultimate = 12;
+        // The toggled source's own +12% player OA remains in the normal
+        // player fold; its linked +12% pet OA is represented separately.
+        source.level_stats = vec![vec![(oa_pct, 12.0)]; 12];
+        source
+            .links
+            .push(("petBonusName".into(), bonus_path.into()));
+        let mut levels = vec![vec![]; 12];
+        levels[11] = vec![(oa_pct, 12.0), (total_damage, 85.0)];
+        source.pet_bonuses.push(gd_model::skills::PetBonus {
+            path: bonus_path.to_string(),
+            level_stats: levels,
+        });
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![summon, source],
+        }];
+
+        let mut ring = item("gear/ring.dbr", Slot::Ring1, vec![]);
+        ring.pet_bonus = vec![(oa_pct, 5.0)];
+        let mut items = empty_items();
+        items.items.push(ring);
+        items.by_path.insert("gear/ring.dbr".to_string(), 0);
+        let sets = HashMap::new();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build.skills.points.insert(summon_path.into(), 1);
+        build.skills.points.insert(source_path.into(), 12);
+        build.gear.items.insert(Slot::Ring1, "gear/ring.dbr".into());
+        let cfg = CharConfig::from_allocations(100, [0; 3], [0, 0]);
+        let target = TargetProfile::from_resists(&[0.0; N_TYPES]);
+
+        let combined = ev.evaluate_target(&build, Some(summon_path), &target, &cfg);
+        let pet = &combined.pets[0];
+        assert_eq!(pet.oa, 1_170.0); // 1000 * (1 + (5 + 12) / 100)
+        assert_eq!(pet.class_bonus_applications.len(), 1);
+        let application = &pet.class_bonus_applications[0];
+        assert_eq!(application.skill_path, source_path);
+        assert_eq!(application.bonus_path, bonus_path);
+        assert_eq!(application.rank, 12);
+        assert_eq!(
+            application.stats,
+            vec![(oa_pct, 12.0), (total_damage, 85.0)]
+        );
+        assert!((pet.hit[damage::FIRE as usize] - 185.0 * pet.crit).abs() < 1e-3);
+
+        // The gear-only percentage pool gives 1050 OA; class rank 12 adds
+        // twelve percentage points to that same pool, not twelve flat OA.
+        let mut gear_only = build.clone();
+        gear_only.skills.points.insert(source_path.into(), 0);
+        let gear_result = ev.evaluate_target(&gear_only, Some(summon_path), &target, &cfg);
+        assert_eq!(gear_result.pets[0].oa, 1_050.0);
+        assert!(gear_result.pets[0].class_bonus_applications.is_empty());
+
+        // The linked +85% damage and +12% pet OA remain out of the player's
+        // pool; the source skill's own +12% player OA is still folded there.
+        let (player_base, _, _) = fold_build_base(&ev, &build, &cfg);
+        assert_eq!(player_base[total_damage as usize], 0.0);
+        assert_eq!(player_base[oa_pct as usize], 12.0);
     }
 
     #[test]
