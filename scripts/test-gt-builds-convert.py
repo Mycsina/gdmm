@@ -195,10 +195,19 @@ class ConverterTest(unittest.TestCase):
 
     def test_mastery_ids_reject_invalid_or_non_two_class_sources(self):
         for masteries in (["03"], ["03", "03"], ["03", "08", "06"],
-                          ["invalid", "08"], {"1": "06", "2": "08"}):
+                          ["invalid", "08"], {"1": "06", "2": "08"},
+                          [6.9, 8], [True, 8], ["٦", "08"],
+                          {"0": True, "1": "08"}):
             with self.subTest(masteries=masteries):
                 with self.assertRaises(convert.UnsupportedConversionError):
                     convert.source_mastery_ids({"masteries": masteries})
+
+        self.assertEqual(convert.source_mastery_ids(
+            {"masteries": [3, 8]}), [3, 8])
+        self.assertEqual(convert.source_mastery_ids(
+            {"masteries": ["03", "08"]}), [3, 8])
+        self.assertEqual(convert.source_mastery_ids(
+            {"masteries": {"1": "08", "0": "03"}}), [3, 8])
 
     def test_devotion_path_map_conserves_raw_rows_through_local_graph(self):
         raw = Path("evidence/m48-product-audit/corpus/raw-gt")

@@ -1231,15 +1231,27 @@ def level_of(data, sk_id):
 def source_mastery_ids(build):
     """Return source mastery IDs in their indexed class-slot order."""
     masteries = build["masteries"]
+
+    def source_integer(value):
+        if isinstance(value, bool):
+            raise ValueError
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str) and value.isascii() and value.isdigit():
+            return int(value)
+        raise ValueError
+
     try:
         if isinstance(masteries, dict):
-            if sorted(int(key) for key in masteries) != [0, 1]:
+            slot_ids = [source_integer(key) for key in masteries]
+            if sorted(slot_ids) != [0, 1]:
                 raise UnsupportedConversionError(
                     "source mastery object must have exactly slots 0 and 1"
                 )
-            ids = [int(masteries[key]) for key in sorted(masteries, key=int)]
+            ids = [source_integer(masteries[key])
+                   for key in sorted(masteries, key=source_integer)]
         else:
-            ids = [int(master_id) for master_id in masteries]
+            ids = [source_integer(master_id) for master_id in masteries]
     except (TypeError, ValueError):
         raise UnsupportedConversionError("source mastery IDs must be integers") from None
     if len(ids) != 2 or len(set(ids)) != 2:
