@@ -1,7 +1,8 @@
 # M50 — real E2E and integration test pivot
 
-Status: approved test edits complete; focused gates recorded in the manifest;
-the post-trim full project gate remains pending an owner window.
+Status: ACTIVE. The first reviewed batches are integrated; focused gates are
+recorded in the manifest. Further pruning, real workflow acceptance, and the
+post-trim full project gate remain pending coordinated compute windows.
 
 The owner authorized reducing implementation-mirroring tests and prioritizing
 real public-workflow E2E and integration checks without mocks. Test counts are
