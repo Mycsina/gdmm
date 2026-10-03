@@ -397,7 +397,11 @@ responsibilities. The quota interruption is no longer the active blocker.
   `offensiveLife` omitted). The approved next seam is one typed
   `ItemDb.native_default_attack`, separate from mastery/grant origin. Review the
   final corrected tree before merging. The grant-rank numerical correction
-  reserves evaluator v13; main still uses v12.
+  reserves evaluator v13; main still uses v12. The fresh search-package gate
+  reported 318 passing and seven failing checks. Serial reruns passed both
+  addon checks and the mixed-policy case, exposing contention-sensitive test
+  expectations. An exhaustive-optimum/search winner discrepancy and remaining
+  fixture/oracle failures still require diagnosis. B1 is not accepted or merged.
 - G safety corrections through `5744743` are reviewed and integrated at
   `89c29a7`. The converter rejects unresolved ordinary mappings, validates all
   staged specs before publication, and preserves source mastery IDs without
