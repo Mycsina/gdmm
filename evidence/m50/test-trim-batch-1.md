@@ -802,6 +802,18 @@ no-result status and sentinel preservation otherwise. It does not require a
 particular result under the short search budget and does not change search
 behavior.
 
-At this evidence checkpoint, the source/test change has passed formatting and
-diff checks only. Its focused live-data gate and final commit are pending; this
-entry does not claim those checks passed.
+Focused verification on the changed source passed:
+
+- `cargo nextest run --release -p gd-cli --test warmstart --profile full` —
+  1 passed, 0 skipped. The passing test validates either a saved centrally
+  valid build or the explicit no-result/sentinel-preservation branch. Nextest
+  suppressed stdout from this passing run, so the selected branch is not
+  recorded separately.
+- `cargo fmt --all -- --check` and `git diff --check` — passed.
+- `cargo clippy --release -p gd-cli --all-targets` — exit 0 with warnings,
+  including 9 warnings on the CLI binary target; this is not a strict or
+  warning-free Clippy pass.
+
+The full post-trim workspace gate is still a separate pending checkpoint; it
+was not rerun for this focused INTERACTION change. This evidence does not claim
+that the previous full-workspace failures are resolved.
