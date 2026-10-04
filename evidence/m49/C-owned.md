@@ -305,7 +305,7 @@ and `database.arz` SHA-256
 `68761caed0f5c6b1fc14e7eb990d41c9b67e681830e4e2e29a8cf0a8266459a6`.
 No game or save bytes were changed.
 
-The copied-save import used the learned rank-12 Flame Strike:
+The copied-save import used the learned rank-12 Fire Strike:
 
 ```text
 target/release/gd-cli --game-dir "$GD_ROOT" import-save "$TMP/player.gdc" --main-skill records/skills/playerclass02/flamestrike1.dbr --output "$TMP/flamestrike.json"
@@ -314,7 +314,7 @@ target/release/gd-cli inventory-build --player "$TMP/player.gdc" --transfer "$TM
 ```
 
 All three exited 0. The build reported level 42 and absolute/relative
-confidence `approximate`; its selected action was Flame Strike. The canonical
+confidence `approximate`; its selected action was Fire Strike. The canonical
 spec SHA-256 is
 `216cedfeb02120c470f0614ad2a7d82fc0bcb25af273ac79fba77071b499feb0`. The
 inventory contains 95 distinct physical rows, zero unresolved rows, and two
