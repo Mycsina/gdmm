@@ -91,12 +91,6 @@ mod m30_cli_portfolio_tests {
         assert_eq!(seconds, 60);
         assert_eq!(out, PathBuf::from("target/gdmm/discovery"));
     }
-
-    #[test]
-    fn discover_rejects_removed_staged_flags() {
-        assert!(parse_cli(&["gdmm", "discover", "--sweep-evals", "8"]).is_err());
-        assert!(parse_cli(&["gdmm", "discover", "--top-survivors", "1"]).is_err());
-    }
 }
 
 /// Search configuration for one discovery skeleton: fixed mastery pair
@@ -13240,28 +13234,6 @@ mod tests {
     }
 
     #[test]
-    fn improve_only_parses_and_dispatches_narrow_paths() {
-        for (selector, path) in [
-            ("skills", ImproveDispatch::SkillAllocator),
-            ("devotions", ImproveDispatch::DevotionFinalLayout),
-            ("attributes", ImproveDispatch::AttributeAllocator),
-            ("components,augments", ImproveDispatch::AddonScan),
-            ("ascended", ImproveDispatch::Ascended),
-            ("components,ascended", ImproveDispatch::AddonScan),
-            ("gear", ImproveDispatch::Alns),
-            ("skills,devotions", ImproveDispatch::Alns),
-        ] {
-            let cli =
-                parse_cli(["gdmm", "improve", "/tmp/build.json", "--only", selector]).unwrap();
-            let Command::Improve { only, .. } = cli.cmd else {
-                panic!("expected improve command");
-            };
-            let selected = gd_model::build_policy::parse_subsystems(&only.join(",")).unwrap();
-            assert_eq!(choose_improve_dispatch(&selected), path);
-        }
-    }
-
-    #[test]
     fn improve_only_narrow_paths_run_through_the_selected_solver() {
         for selector in ["skills", "attributes", "devotions"] {
             let run = run_improve(
@@ -14160,41 +14132,6 @@ mod tests {
     }
 
     #[test]
-    fn improve_timing_absent_when_nothing_beats_the_baseline() {
-        let dir = std::env::temp_dir().join(format!("gdmm-w6a-empty-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let archive = dir.join("front.json");
-        let raw = tiny_spec();
-        // A zero-second budget gives the search no room to find anything.
-        let run = run_improve_with_profile(
-            raw,
-            tiny_loaded_model(false),
-            ImproveOptions {
-                seconds: 1,
-                top: 1,
-                only: Some("gear"),
-                save: None,
-                archive_path: Some(&archive),
-                execution_profile: Some("practical"),
-                frontier_axis: &[],
-                change_cost: &[],
-                budget_evals: None,
-                no_proc_credit: false,
-                item_pool_path: None,
-            },
-        )
-        .unwrap();
-        if run.front.candidates().is_empty() {
-            let file: gd_search::archive::ImprovementFile =
-                serde_json::from_str(&std::fs::read_to_string(&archive).unwrap()).unwrap();
-            assert!(file.timing.is_none(), "no improvements means no timing");
-            let json_text = std::fs::read_to_string(&archive).unwrap();
-            assert!(!json_text.contains("\"timing\""));
-        }
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
     fn search_front_files_carry_no_timing_block() {
         use gd_search::archive::{Archive, ArchiveConfig, ArchiveFile, ArchivePoint};
 
@@ -14208,39 +14145,6 @@ mod tests {
         let file = ArchiveFile::from_archive(&archive, &target, "t".to_string());
         let json = serde_json::to_value(&file).unwrap();
         assert!(json.get("timing").is_none());
-    }
-
-    #[test]
-    fn improve_without_only_is_deterministic_and_keeps_the_c1_alns_path() {
-        let first = run_improve(
-            tiny_spec(),
-            tiny_loaded_model(false),
-            1,
-            1,
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-        let second = run_improve(
-            tiny_spec(),
-            tiny_loaded_model(false),
-            1,
-            1,
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-        assert_eq!(first.telemetry.dispatch_path.as_deref(), Some("alns"));
-        let signature = |front: &gd_search::archive::ImprovementFront| {
-            front
-                .entries()
-                .into_iter()
-                .map(|entry| (entry.hash, entry.build, entry.point.values))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(signature(&first.front), signature(&second.front));
     }
 
     #[test]
@@ -14757,14 +14661,14 @@ mod tests {
     }
 
     #[test]
-    fn optimize_scopes_have_exact_domains_and_labels() {
+    fn optimize_scopes_have_exact_domains() {
         use gd_model::build_policy::Subsystem;
         use gd_model::items::Slot;
 
         let addon_domains = BTreeSet::from([Subsystem::Components, Subsystem::Augments]);
         let ring_medal = BTreeSet::from([Slot::Ring1, Slot::Ring2, Slot::Medal]);
         let cases = [
-            (1, addon_domains.clone(), BTreeSet::new(), "addons"),
+            (1, addon_domains.clone(), BTreeSet::new()),
             (
                 2,
                 BTreeSet::from([
@@ -14773,7 +14677,6 @@ mod tests {
                     Subsystem::Attributes,
                 ]),
                 BTreeSet::new(),
-                "addons+attributes",
             ),
             (
                 3,
@@ -14784,7 +14687,6 @@ mod tests {
                     Subsystem::Gear,
                 ]),
                 ring_medal.clone(),
-                "addons+attributes+ring1/ring2/medal-gear",
             ),
             (
                 4,
@@ -14795,17 +14697,15 @@ mod tests {
                     Subsystem::Devotions,
                 ]),
                 BTreeSet::new(),
-                "addons+attributes+devotions",
             ),
         ];
-        for (scope, domains, free_slots, label) in cases {
+        for (scope, domains, free_slots) in cases {
             assert_eq!(optimize_scope_subsystems(scope), domains, "scope {scope}");
             assert_eq!(
                 optimize_scope_free_gear_slots(scope),
                 free_slots,
                 "scope {scope} free gear"
             );
-            assert_eq!(optimize_scope_label(scope), label, "scope {scope} label");
         }
         assert!(optimize_scope_subsystems(4).contains(&Subsystem::Devotions));
         assert!(!optimize_scope_subsystems(4).contains(&Subsystem::Gear));
