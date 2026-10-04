@@ -370,7 +370,11 @@ The subsequent core batch (`fd9e07a`) removes six more low-signal tests and
 simplifies cache checks while retaining independently expected layer sums,
 nominal/imported roll values, and snapshot identity. Its production prefixes
 are unchanged; formatting passed, with compilation/tests pending the serialized
-gate window. Further pruning and the final
+gate window. The next reviewed batch (`39e34de`) removes nine more parity,
+presentation, and telemetry-counter tests, retains independently calculated
+sheet/ledger values, and checks canonical variable ordering explicitly.
+Production prefixes are unchanged; compilation/tests remain pending.
+Further pruning and the final
 post-trim gate remain pending. See `evidence/m50/test-trim-batch-1.md`;
 M49 shared files stay serialized.
 First reconcile contracts
