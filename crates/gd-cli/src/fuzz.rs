@@ -709,7 +709,7 @@ pub fn check_spec_round_trip(
     target: &TargetProfile,
 ) -> Option<CheckFail> {
     let spec = gd_search::archive::build_spec_json(build, target);
-    let mut vocab = gd_model::vocab::StatVocab::new();
+    let mut vocab = ctx.model.vocab.clone();
     let mut trees = ctx.model.trees.clone();
     let (parsed, main_skill, parsed_target, cfg) = super::parse_build_spec(
         &spec,
@@ -903,11 +903,8 @@ pub fn check_equip_order(
     None
 }
 
-/// Whether the build allocates points in any skill that is a modifier of an
-/// allocated sheet skill (the class of build that exhibited the original
-/// `ledger::fold_sources` modifier-level provenance defect, pinned by
-/// `fuzz_pinned_ledger_provenance_modifier_level` and fixed by mirroring the
-/// full-build modifier allocations of permanent sheet skills).
+/// Whether the build allocates a modifier of an allocated permanent sheet
+/// skill, as required by the ledger-conservation fixture.
 pub fn has_allocated_modifier(ctx: &FuzzCtx, build: &Build) -> bool {
     for tree in &ctx.model.trees {
         for skill in &tree.skills {
@@ -1984,30 +1981,19 @@ mod tests {
         assert!(failures.is_empty(), "{failures:?}");
     }
 
-    /// Regression test for `gd_evaluator::ledger::fold_sources`.
-    /// used to fold each skill in isolation, so an allocated modifier (e.g.
-    /// blastshield2 of the blastshield1 toggle) folded at level 0 inside its
-    /// parent's source instead of its full-build level. The documented
-    /// provenance contract ("the per-source values sum exactly to the
-    /// full-build fold") was therefore violated on builds with allocated
-    /// modifiers — the provenance sum did not reconcile with the full
-    /// fold, and the removal-delta of such a source was not its isolated
-    /// fold. Seed 20260811 (spec below) produces this case: characterDefensiveAbility folded to
-    /// 1651 but the per-source sum was 1551 (deficit 100 = blastshield2's DA
-    /// at its full-build level 6 (120) minus its level-0 fold (20) inside
-    /// the parent's source). The current implementation mirrors full-build
-    /// modifier allocations for permanent sheet skills; this test checks it.
+    /// The per-source ledger must conserve the full-build defensive-ability
+    /// fold for a build with an allocated passive modifier.
     #[test]
-    fn fuzz_pinned_ledger_provenance_modifier_level() {
+    fn ledger_provenance_conserves_full_build_da_with_allocated_modifier() {
         let Some(model) = model() else {
             return;
         };
         let ctx = fuzz_ctx(model);
         let spec: serde_json::Value = serde_json::from_str(
-            r#"{"attributes":[94,11,4],"classes":[2,8],"devotion_points_spent":0,"devotion_stars":[],"devotions":["records/ui/skills/devotion/constellations/constellation03.dbr","records/ui/skills/devotion/constellations/constellation05.dbr","records/ui/skills/devotion/constellations/constellation103.dbr","records/ui/skills/devotion/constellations/constellation105.dbr","records/ui/skills/devotion/constellations/constellation107.dbr","records/ui/skills/devotion/constellations/constellation11.dbr","records/ui/skills/devotion/constellations/constellation13.dbr","records/ui/skills/devotion/constellations/constellation15.dbr","records/ui/skills/devotion/constellations/constellation22.dbr","records/ui/skills/devotion/constellations/constellation23.dbr","records/ui/skills/devotion/constellations/constellation24.dbr","records/ui/skills/devotion/constellations/constellation26.dbr","records/ui/skills/devotion/constellations/constellation33.dbr","records/ui/skills/devotion/constellations/constellation81.dbr","records/ui/skills/devotion/constellations/constellation85.dbr"],"enemy_absorption":0.0,"enemy_armor":0.0,"enemy_da":0.0,"enemy_resists":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],"gear":{"Amulet":{"item":"records/items/gearaccessories/necklaces/d308_necklace.dbr"},"Chest":{"augment":"records/items/enchants/c12a_enchant.dbr","component":"records/items/materia/compa_sanctifiedbone.dbr","item":"records/items/faction/torso/f305a_torso.dbr"},"Feet":{"item":"records/items/upgraded/gearfeet/d002_feet.dbr"},"Hands":{"component":"records/items/materia/compa_moltenskin.dbr","item":"records/items/gearhands/c004_hands.dbr"},"Head":{"augment":"records/items/enchants/c104a_enchant.dbr","component":"records/items/materia/compb_sacredplating.dbr","item":"records/items/gearhead/b011c_head.dbr"},"Legs":{"component":"records/items/materia/compa_enchantedearth.dbr","item":"records/items/enemygear/gear_humankorvaak_legs01b.dbr"},"Main Hand":{"component":"records/items/materia/compa_purifiedsalt.dbr","item":"records/items/gearweapons/blunt1h/d202_blunt.dbr"},"Medal":{"augment":"records/items/enchants/runes/c215_rune.dbr","item":"records/items/gearaccessories/medals/b204a_medal.dbr"},"Relic":{"item":"records/items/gearrelic/d110_relic.dbr"},"Ring 1":{"component":"records/items/materia/compa_vengefulwraith.dbr","item":"records/items/faction/accessories/rings/f004a_ring.dbr"},"Ring 2":{"augment":"records/items/enchants/b18a_enchant.dbr","item":"records/items/gearaccessories/rings/c013_ring.dbr"},"Shoulders":{"item":"records/creatures/npcs/npcgear/npc_shoulder_necromancer02.dbr"},"Waist":{"augment":"records/items/enchants/c17a_enchant.dbr","component":"records/items/materia/compa_densefur.dbr","item":"records/items/faction/accessories/waist/f003b_waist.dbr"}},"main_skill":"records/skills/playerclass02/blastshield1.dbr","mastery":[34,1],"skills":{"records/skills/playerclass02/blackwater1.dbr":3,"records/skills/playerclass02/blackwater1b.dbr":1,"records/skills/playerclass02/blackwater2.dbr":2,"records/skills/playerclass02/blackwater3.dbr":7,"records/skills/playerclass02/blastshield1.dbr":10,"records/skills/playerclass02/blastshield2.dbr":6,"records/skills/playerclass02/canisterbomb1.dbr":3,"records/skills/playerclass02/canisterbomb1b.dbr":3,"records/skills/playerclass02/canisterbomb2.dbr":4,"records/skills/playerclass02/flamestrike1.dbr":3,"records/skills/playerclass02/flamestrike2.dbr":3,"records/skills/playerclass02/flamestrike2b.dbr":3,"records/skills/playerclass02/flamestrike2c.dbr":1,"records/skills/playerclass02/flamestrike3.dbr":2,"records/skills/playerclass02/flamestrike4.dbr":2,"records/skills/playerclass02/flashbang1.dbr":3,"records/skills/playerclass02/flashbang2.dbr":5,"records/skills/playerclass02/grenado1.dbr":3,"records/skills/playerclass02/grenado1b.dbr":1,"records/skills/playerclass02/grenado2.dbr":5,"records/skills/playerclass02/grenado3.dbr":6,"records/skills/playerclass02/mortartrap1.dbr":6,"records/skills/playerclass02/passive1.dbr":4,"records/skills/playerclass02/passive2.dbr":4,"records/skills/playerclass02/stunjacks1.dbr":1,"records/skills/playerclass02/stunjacks1b.dbr":3,"records/skills/playerclass02/stunjacks2.dbr":4,"records/skills/playerclass02/thermitemines1.dbr":4,"records/skills/playerclass02/vindictiveflame1.dbr":5,"records/skills/playerclass02/vindictiveflame2.dbr":6,"records/skills/playerclass08/callofthegrave.dbr":7,"records/skills/playerclass08/illomen1.dbr":4,"records/skills/playerclass08/lifetap1.dbr":4,"records/skills/playerclass08/lifetap1b.dbr":1,"records/skills/playerclass08/lifetap2.dbr":10,"records/skills/playerclass08/lifetap3.dbr":5,"records/skills/playerclass08/ravenousearth1.dbr":4,"records/skills/playerclass08/ravenousearth2.dbr":7,"records/skills/playerclass08/ravenousearth3.dbr":4,"records/skills/playerclass08/reaper1.dbr":7,"records/skills/playerclass08/reapspirit1.dbr":4,"records/skills/playerclass08/soulscythe1.dbr":9,"records/skills/playerclass08/soulscythe1b.dbr":1,"records/skills/playerclass08/soulscythe2.dbr":4,"records/skills/playerclass08/soulsiphon1.dbr":9,"records/skills/playerclass08/soulsiphon1b.dbr":1,"records/skills/playerclass08/soulsiphon2.dbr":2,"records/skills/playerclass08/soultransfer.dbr":1,"records/skills/playerclass08/spectralarmor1.dbr":3,"records/skills/playerclass08/spectralarmor2.dbr":3,"records/skills/playerclass08/summon_blightbeast1.dbr":3,"records/skills/playerclass08/summon_blightbeast1b.dbr":1,"records/skills/playerclass08/summon_skeleton1.dbr":1,"records/skills/playerclass08/summon_skeleton2.dbr":2,"records/skills/playerclass08/weaponpool01.dbr":3,"records/skills/playerclass08/weaponpool02.dbr":2},"weapon_swap":"single"}"#,
+            r#"{"attributes":[94,11,4],"classes":[2,8],"devotion_points_spent":0,"devotion_stars":[],"devotions":["records/ui/skills/devotion/constellations/constellation03.dbr","records/ui/skills/devotion/constellations/constellation05.dbr","records/ui/skills/devotion/constellations/constellation103.dbr","records/ui/skills/devotion/constellations/constellation105.dbr","records/ui/skills/devotion/constellations/constellation107.dbr","records/ui/skills/devotion/constellations/constellation11.dbr","records/ui/skills/devotion/constellations/constellation13.dbr","records/ui/skills/devotion/constellations/constellation15.dbr","records/ui/skills/devotion/constellations/constellation22.dbr","records/ui/skills/devotion/constellations/constellation23.dbr","records/ui/skills/devotion/constellations/constellation24.dbr","records/ui/skills/devotion/constellations/constellation26.dbr","records/ui/skills/devotion/constellations/constellation33.dbr","records/ui/skills/devotion/constellations/constellation81.dbr","records/ui/skills/devotion/constellations/constellation85.dbr"],"enemy_absorption":0.0,"enemy_armor":0.0,"enemy_da":0.0,"enemy_resists":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],"gear":{"Amulet":{"item":"records/items/gearaccessories/necklaces/d308_necklace.dbr"},"Chest":{"augment":"records/items/enchants/c12a_enchant.dbr","component":"records/items/materia/compa_sanctifiedbone.dbr","item":"records/items/faction/torso/f305a_torso.dbr"},"Feet":{"item":"records/items/upgraded/gearfeet/d002_feet.dbr"},"Hands":{"component":"records/items/materia/compa_moltenskin.dbr","item":"records/items/gearhands/c004_hands.dbr"},"Head":{"augment":"records/items/enchants/c104a_enchant.dbr","component":"records/items/materia/compb_sacredplating.dbr","item":"records/items/gearhead/b011c_head.dbr"},"Legs":{"component":"records/items/materia/compa_enchantedearth.dbr","item":"records/items/enemygear/gear_humankorvaak_legs01b.dbr"},"Main Hand":{"component":"records/items/materia/compa_purifiedsalt.dbr","item":"records/items/gearweapons/blunt1h/d202_blunt.dbr"},"Medal":{"augment":"records/items/enchants/runes/c215_rune.dbr","item":"records/items/gearaccessories/medals/b204a_medal.dbr"},"Relic":{"item":"records/items/gearrelic/d110_relic.dbr"},"Ring 1":{"component":"records/items/materia/compa_vengefulwraith.dbr","item":"records/items/faction/accessories/rings/f004a_ring.dbr"},"Ring 2":{"augment":"records/items/enchants/b18a_enchant.dbr","item":"records/items/gearaccessories/rings/c013_ring.dbr"},"Shoulders":{"item":"records/creatures/npcs/npcgear/npc_shoulder_necromancer02.dbr"},"Waist":{"augment":"records/items/enchants/c17a_enchant.dbr","component":"records/items/materia/compa_densefur.dbr","item":"records/items/faction/accessories/waist/f003b_waist.dbr"}},"main_skill":"records/skills/playerclass02/canisterbomb1.dbr","mastery":[34,1],"skills":{"records/skills/playerclass02/blackwater1.dbr":3,"records/skills/playerclass02/blackwater1b.dbr":1,"records/skills/playerclass02/blackwater2.dbr":2,"records/skills/playerclass02/blackwater3.dbr":7,"records/skills/playerclass02/blastshield1.dbr":10,"records/skills/playerclass02/blastshield2.dbr":6,"records/skills/playerclass02/canisterbomb1.dbr":3,"records/skills/playerclass02/canisterbomb1b.dbr":3,"records/skills/playerclass02/canisterbomb2.dbr":4,"records/skills/playerclass02/flamestrike1.dbr":3,"records/skills/playerclass02/flamestrike2.dbr":3,"records/skills/playerclass02/flamestrike2b.dbr":3,"records/skills/playerclass02/flamestrike2c.dbr":1,"records/skills/playerclass02/flamestrike3.dbr":2,"records/skills/playerclass02/flamestrike4.dbr":2,"records/skills/playerclass02/flashbang1.dbr":3,"records/skills/playerclass02/flashbang2.dbr":5,"records/skills/playerclass02/grenado1.dbr":3,"records/skills/playerclass02/grenado1b.dbr":1,"records/skills/playerclass02/grenado2.dbr":5,"records/skills/playerclass02/grenado3.dbr":6,"records/skills/playerclass02/mortartrap1.dbr":6,"records/skills/playerclass02/passive1.dbr":4,"records/skills/playerclass02/passive2.dbr":4,"records/skills/playerclass02/stunjacks1.dbr":1,"records/skills/playerclass02/stunjacks1b.dbr":3,"records/skills/playerclass02/stunjacks2.dbr":4,"records/skills/playerclass02/thermitemines1.dbr":4,"records/skills/playerclass02/vindictiveflame1.dbr":5,"records/skills/playerclass02/vindictiveflame2.dbr":6,"records/skills/playerclass08/callofthegrave.dbr":7,"records/skills/playerclass08/illomen1.dbr":4,"records/skills/playerclass08/lifetap1.dbr":4,"records/skills/playerclass08/lifetap1b.dbr":1,"records/skills/playerclass08/lifetap2.dbr":10,"records/skills/playerclass08/lifetap3.dbr":5,"records/skills/playerclass08/ravenousearth1.dbr":4,"records/skills/playerclass08/ravenousearth2.dbr":7,"records/skills/playerclass08/ravenousearth3.dbr":4,"records/skills/playerclass08/reaper1.dbr":7,"records/skills/playerclass08/reapspirit1.dbr":4,"records/skills/playerclass08/soulscythe1.dbr":9,"records/skills/playerclass08/soulscythe1b.dbr":1,"records/skills/playerclass08/soulscythe2.dbr":4,"records/skills/playerclass08/soulsiphon1.dbr":9,"records/skills/playerclass08/soulsiphon1b.dbr":1,"records/skills/playerclass08/soulsiphon2.dbr":2,"records/skills/playerclass08/soultransfer.dbr":1,"records/skills/playerclass08/spectralarmor1.dbr":3,"records/skills/playerclass08/spectralarmor2.dbr":3,"records/skills/playerclass08/summon_blightbeast1.dbr":3,"records/skills/playerclass08/summon_blightbeast1b.dbr":1,"records/skills/playerclass08/summon_skeleton1.dbr":1,"records/skills/playerclass08/summon_skeleton2.dbr":2,"records/skills/playerclass08/weaponpool01.dbr":3,"records/skills/playerclass08/weaponpool02.dbr":2},"weapon_swap":"single"}"#,
         )
         .unwrap();
-        let mut vocab = gd_model::vocab::StatVocab::new();
+        let mut vocab = ctx.model.vocab.clone();
         let mut trees = ctx.model.trees.clone();
         let (build, _main, _target, cfg) = crate::parse_build_spec(
             &spec,
@@ -2020,7 +2006,7 @@ mod tests {
         .unwrap();
         assert!(
             has_allocated_modifier(&ctx, &build),
-            "the pinned spec must carry an allocated modifier"
+            "the fixture must retain an allocated passive modifier"
         );
         let full = gd_evaluator::build::fold_build_base(&ctx.ev, &build, &cfg).0;
         let sources = gd_evaluator::ledger::fold_sources(&ctx.ev, &build, &cfg);
@@ -2034,7 +2020,7 @@ mod tests {
         let full_da = full[da as usize];
         assert!(
             (full_da - sum).abs() <= 1.0,
-            "pinned defect regressed (DA full {full_da} vs per-source sum {sum}); the per-source folds must reconcile"
+            "per-source DA {sum} must reconcile with full-build DA {full_da}"
         );
     }
 

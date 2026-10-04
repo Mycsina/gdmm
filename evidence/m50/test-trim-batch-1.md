@@ -760,3 +760,39 @@ path; converted percentage routing for linked modifiers remains an open
 implementation gap; and combo-charge consumer damage/static scoring remain
 unsupported. Do not regenerate or commit until root approves a specific
 scope.
+
+## Focused live-data fuzz backtrace and test-fixture correction (verification pending)
+
+On clean source `b73c09e`, the single-test command
+`GDMM_REAL_TEST=1 RUST_BACKTRACE=1 cargo nextest run --release --profile full -p gd-cli --bin gd-cli fuzz_invariants_game_data_live_data --no-capture`
+selected exactly one test (135 filtered/skipped) and failed in 8.50 seconds.
+The raw trace is `/tmp/gdmm-m50-fuzz-invariants-backtrace.log`. The panic was
+`index out of bounds: the len is 0 but the index is 3` at
+`crates/gd-model/src/vocab.rs:31`, with this caller chain:
+
+```text
+gd_model::skills::main_action_role
+gd_evaluator::build::Evaluator::main_action_role
+gd_app::validate_main_action
+gd_app::parser::parse_build_spec
+gd_cli::fuzz::tests::fuzz_invariants_game_data_live_data
+```
+
+Source inspection traced this path through `check_spec_round_trip`: it passed a
+fresh empty vocabulary with cloned class trees whose stat indices were built
+from the live model vocabulary. Main-action validation dereferences those
+indices. The test emitted no seed or generated spec; this is a test-fixture
+vocabulary mismatch, not evidence of a game-data numeric mismatch. No
+`StatVocab` fallback or production behavior was changed.
+
+A source-only correction is now staged in this worktree, pending the focused
+rerun: `check_spec_round_trip` clones `ctx.model.vocab` to keep the vocabulary
+and cloned trees in the same index domain. The historical DA test was renamed
+to `ledger_provenance_conserves_full_build_da_with_allocated_modifier`; its
+fixture selects the already-invested `canisterbomb1.dbr` (rank 3) as main action and
+retains its Blast Shield passive/modifier allocations. It now uses a model
+vocabulary clone and the assertion message describes the current conservation
+contract. Historical regression narrative and old numeric totals were removed;
+no current exact DA value was pinned. The per-source sum-versus-full-build
+integrity assertion remains. This fixture has not yet been executed after the
+correction; do not report it as passing.
