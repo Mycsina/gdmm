@@ -160,3 +160,27 @@ invent a transaction model or broaden the product claim.
 4. Treat M48 confidence rows as named leads. Each record family remains blocked
    until its own rate/activation/uptime contract and confidence registration are
    proved.
+
+### Conversion source-scope audit — 2026-10-04
+
+The current conversion confidence reason overstated its evidence by claiming
+owner-build verification. No owner conversion capture or ledger was found;
+`docs/capture-protocol.md` still marks both `+conv-local` and `+conv-global`
+states pending. The indexed mechanics matrix is narrowed to its actual fixture
+scope, and the confidence reason now cites the official rule source while
+leaving linked-modifier percentage routing and owner capture explicitly open.
+
+The official [Crate Combat Guide, Conversion section](https://www.grimdawn.com/guide/gameplay/combat/)
+defines local skill conversion before global gear/buff conversion and later
+equipment/aura/passive percentage bonuses. It also says a percentage on a skill
+modifier changes to the converted damage type. The existing evaluator fixtures
+instead place percentages on the main skill record itself; neither
+`skill_pool_terms_do_not_follow_conversions` nor
+`converted_damage_gets_only_the_new_types_percentage_bonuses` constructs an
+allocated `Skill.modifiers` node or an equipped `ItemSkillModifier`. Thus those
+fixtures do not arbitrate the linked-modifier case. Community-posted tooltip
+comparisons support additive ordinary percent bonuses, but they are not treated
+as authoritative numeric game evidence here. This note does not accept a 500
+or 800 damage oracle, change evaluator behavior, or establish a current owner
+capture. Any numerical fix or confidence-level change needs a separate scoped
+disposition and evaluator-identity review.
