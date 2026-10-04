@@ -1,9 +1,11 @@
 # M49 F native GUI evidence
 
-Status: partial native acceptance. The packaged application is discoverable and
-the isolated settings path survives a real close/relaunch. The initial
-Configuration view was captured. The remaining workflow and four viewport
-checks are not proven.
+Status: partial native acceptance. The packaged application is discoverable,
+isolated settings survive a real close/relaunch, and the real copied character
+was loaded and exercised in the debug GUI. The picker stays responsive while
+preparing and reuses a completed list for the same context. Release-profile
+runtime, several user workflows, and three target viewport sizes remain
+unverified.
 
 ## Build and app identity
 
@@ -97,8 +99,34 @@ unverified and is not claimed by the native check.
   and whitespace checks only. Compilation, native responsiveness, context
   invalidation, and post-change list equivalence are still pending; no claim of
   instant first results is made.
-- The picker patch is on branch `fix/m49-gui` after merge commit `332107c`.
-  Its source SHA-256 before commit is
-  `fc1b68ea57f3fd6d8235c3b65edca237e51d03a8c7a9732b0e33d63f1ddc8a92`.
-  `rustfmt --check --edition 2024` and `git diff --check` passed. Cargo and
-  post-change UI checks are waiting for the serialized compute window.
+- The picker patch is on branch `fix/m49-gui`; it keeps exact candidate
+  predicates and only caches immutable pool/index locators. A context change
+  discards stale results, and only one enumeration task can run at a time.
+  Worker disconnection now leaves a context-keyed failure state with an
+  explicit retry action instead of starting another scan on every repaint.
+- On 2026-10-04, in the same debug app and Ring 2 suffix context, the picker
+  first showed its preparation state while AX remained responsive. The list
+  later showed 100 candidates. Reopening the unchanged picker returned the
+  same 100-row list immediately from cache; equipping a temporary suffix in
+  the draft caused the next picker to prepare a new list, demonstrating
+  full-build invalidation. Lock All / Unlock All were also observed toggling
+  the slot controls. These are debug-runtime observations, not a release
+  latency benchmark.
+- The prior 94-second first-list observation and the later roughly 33-second
+  first-list observation occurred in different runs and are not a controlled
+  before/after comparison. Do not claim a measured 94-to-33-second speedup.
+- A real Search-page run on the copied CCarlos build entered Running and
+  remained AX-queryable while reporting zero candidate evaluations. It later
+  stopped with “Search canceled. Only the verified baseline is shown”; the
+  Results tab remained disabled. The run was not manually canceled, so no
+  cancellation latency was measured, and it produced no alternative result.
+  The UI effort setting remained at its default 500; a 15-second timeout was
+  visible. No search-quality or search-performance claim follows from this
+  incomplete run.
+- Debug `cargo test -p gd-gui` passed 59/59, and `cargo build -p gd-gui`
+  passed for the picker failure-state source. The executable and bundled
+  executable SHA-256 was
+  `2c304bc7f83ad44a4e3996feb0cd4c204a2e7330ef8dccd5f70786d35c224ceb`.
+  `plutil -lint` passed for the app plist. A release build and release GUI
+  runtime check are still required before treating the normal product path as
+  verified.

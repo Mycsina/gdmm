@@ -330,7 +330,7 @@ struct ItemPickerTask {
     build: Build,
     slot: Slot,
     layer: ItemLayer,
-    receiver: Receiver<Vec<ItemPickerLocator>>,
+    receiver: Receiver<Result<Vec<ItemPickerLocator>, ()>>,
 }
 
 struct ItemPickerCache {
@@ -339,6 +339,13 @@ struct ItemPickerCache {
     slot: Slot,
     layer: ItemLayer,
     choices: Vec<ItemPickerLocator>,
+}
+
+struct ItemPickerFailure {
+    model: Arc<gd_app::LoadedModel>,
+    build: Build,
+    slot: Slot,
+    layer: ItemLayer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -551,6 +558,7 @@ struct Gui {
     draft: Option<BuildDraft>,
     item_picker_task: Option<ItemPickerTask>,
     item_picker_cache: Option<ItemPickerCache>,
+    item_picker_failure: Option<ItemPickerFailure>,
     selected_equipment_slot: Option<Slot>,
     manual_build: bool,
     imported_save_fingerprint: String,
@@ -658,6 +666,7 @@ impl Gui {
             draft: None,
             item_picker_task: None,
             item_picker_cache: None,
+            item_picker_failure: None,
             selected_equipment_slot: None,
             manual_build: false,
             imported_save_fingerprint: String::new(),
@@ -3463,6 +3472,18 @@ impl Gui {
             return;
         };
         let choices = self.ensure_item_picker_candidates(model, &draft.build, slot, layer);
+        let failed = self.item_picker_failure.as_ref().is_some_and(|failure| {
+            picker_context_matches(
+                &failure.model,
+                &failure.build,
+                failure.slot,
+                failure.layer,
+                model,
+                &draft.build,
+                slot,
+                layer,
+            )
+        });
         let waiting_for_previous_scan = self.item_picker_task.as_ref().is_some_and(|task| {
             !picker_context_matches(
                 &task.model,
@@ -3476,6 +3497,8 @@ impl Gui {
             )
         });
         let mut open = true;
+        let mut close_picker = false;
+        let mut retry_picker = false;
         let mut selected: Option<Option<String>> = None;
         egui::Window::new(format!("Choose {} · {}", layer.label(), pretty_slot(slot.name())))
             .id(egui::Id::new(("manual_item_picker", slot.name(), layer.label())))
@@ -3491,13 +3514,20 @@ impl Gui {
                     layer.label()
                 ));
                 let Some(choices) = choices.as_ref() else {
-                    ui.label(if waiting_for_previous_scan {
+                    if failed {
+                        ui.label("The compatible item list could not be prepared.");
+                        if ui.button("Retry list preparation").clicked() {
+                            retry_picker = true;
+                        }
+                    } else {
+                        ui.label(if waiting_for_previous_scan {
                         "Updating the build context. The previous item scan will be discarded before this list is prepared."
                     } else {
                         "Finding compatible items… The picker remains open while the list is prepared."
                     });
+                    }
                     if ui.button("Close picker").clicked() {
-                        open = false;
+                        close_picker = true;
                     }
                     return;
                 };
@@ -3587,8 +3617,11 @@ impl Gui {
                     ui.small("Select a result to inspect its item stats.");
                 }
             });
-        if !open {
+        if !open || close_picker {
             draft.picker = None;
+        }
+        if retry_picker {
+            self.item_picker_failure = None;
         }
         if let Some(value) = selected {
             set_build_layer(&mut draft.build, slot, layer, value.as_deref());
@@ -3603,6 +3636,34 @@ impl Gui {
         slot: Slot,
         layer: ItemLayer,
     ) -> Option<Vec<ItemPickerLocator>> {
+        if self.item_picker_failure.as_ref().is_some_and(|failure| {
+            !picker_context_matches(
+                &failure.model,
+                &failure.build,
+                failure.slot,
+                failure.layer,
+                model,
+                build,
+                slot,
+                layer,
+            )
+        }) {
+            self.item_picker_failure = None;
+        }
+        if self.item_picker_failure.as_ref().is_some_and(|failure| {
+            picker_context_matches(
+                &failure.model,
+                &failure.build,
+                failure.slot,
+                failure.layer,
+                model,
+                build,
+                slot,
+                layer,
+            )
+        }) {
+            return None;
+        }
         if let Some(cache) = &self.item_picker_cache
             && picker_context_matches(
                 &cache.model,
@@ -3625,7 +3686,7 @@ impl Gui {
             let (sender, receiver) = mpsc::channel();
             std::thread::spawn(move || {
                 let choices = item_picker_candidates(&worker_model, &worker_build, slot, layer);
-                let _ = sender.send(choices);
+                let _ = sender.send(Ok(choices));
             });
             self.item_picker_task = Some(ItemPickerTask {
                 model,
@@ -3643,14 +3704,11 @@ impl Gui {
             return;
         };
         let received = match task.receiver.try_recv() {
-            Ok(choices) => Some(Ok(choices)),
+            Ok(choices) => Some(choices),
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Some(Err(())),
+            Err(TryRecvError::Disconnected) => None,
         };
         let Some(task) = self.item_picker_task.take() else {
-            return;
-        };
-        let Some(Ok(choices)) = received else {
             return;
         };
         let current_model = self.app.as_ref().map(Application::model_handle);
@@ -3659,7 +3717,7 @@ impl Gui {
             let model = current_model.as_ref()?;
             Some((model, &draft.build, slot, layer))
         });
-        if current_context.is_some_and(|(model, build, slot, layer)| {
+        let context_is_current = current_context.is_some_and(|(model, build, slot, layer)| {
             picker_context_matches(
                 &task.model,
                 &task.build,
@@ -3670,14 +3728,25 @@ impl Gui {
                 slot,
                 layer,
             )
-        }) {
-            self.item_picker_cache = Some(ItemPickerCache {
-                model: task.model,
-                build: task.build,
-                slot: task.slot,
-                layer: task.layer,
-                choices,
-            });
+        });
+        if context_is_current {
+            if let Some(Ok(choices)) = received {
+                self.item_picker_failure = None;
+                self.item_picker_cache = Some(ItemPickerCache {
+                    model: task.model,
+                    build: task.build,
+                    slot: task.slot,
+                    layer: task.layer,
+                    choices,
+                });
+            } else {
+                self.item_picker_failure = Some(ItemPickerFailure {
+                    model: task.model,
+                    build: task.build,
+                    slot: task.slot,
+                    layer: task.layer,
+                });
+            }
         }
     }
 
