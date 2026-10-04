@@ -11784,16 +11784,16 @@ const MECHANICS: &[MechanicRow] = &[
         tags: &[],
     },
     MechanicRow {
-        mechanic: "skill (local) conversions",
-        description: "transmuter/skill-record conversion percentages",
+        mechanic: "skill-local conversions",
+        description: "direct main-skill-record tuples; attached tree/item modifiers and transmuters are distinct local sources; the conversion fixture covers the main-skill record only; see [Crate Combat Guide: Conversion](https://www.grimdawn.com/guide/gameplay/combat/)",
         fields: &["conversionPercentage"],
         tests: &["converted_damage_gets_only_the_new_types_percentage_bonuses"],
         capture_state: Some("+conv-local"),
         tags: &[],
     },
     MechanicRow {
-        mechanic: "gear conversions",
-        description: "global + item-local conversion percentages from gear",
+        mechanic: "global gear conversions",
+        description: "untargeted item/component/augment/set conversions are global; targeted ItemSkillModifier conversions use the local path; gear tests cover tuple collection only; see [Crate Combat Guide: Conversion](https://www.grimdawn.com/guide/gameplay/combat/)",
         fields: &["conversionPercentage"],
         tests: &[
             "gear_conversions_include_components_and_augments",
@@ -11812,18 +11812,18 @@ const MECHANICS: &[MechanicRow] = &[
     },
     MechanicRow {
         mechanic: "conversion order",
-        description: "skill conversions, then gear conversions, then armor piercing",
+        description: "local skill conversion, then global gear conversion, then armor piercing; the conversion test covers direct main-skill-record local conversion only, not linked modifiers; see [Crate Combat Guide: Conversion](https://www.grimdawn.com/guide/gameplay/combat/)",
         fields: &[],
         tests: &["converted_damage_gets_only_the_new_types_percentage_bonuses"],
         capture_state: Some("+conv-global"),
         tags: &[],
     },
     MechanicRow {
-        mechanic: "% bonuses apply post-conversion to the new type only",
-        description: "a % bonus does not follow damage into its converted type",
+        mechanic: "converted percentage routing",
+        description: "the 100→400 fixture covers direct main-skill-record terms only; the guide says attached skill-modifier source-type % routes to the destination type; linked tree/item-modifier routing is untested and remains an implementation gap; see [Crate Combat Guide: Conversion](https://www.grimdawn.com/guide/gameplay/combat/)",
         fields: &["offensiveFireModifier"],
         tests: &["converted_damage_gets_only_the_new_types_percentage_bonuses"],
-        capture_state: Some("+conv-global"),
+        capture_state: Some("+conv-local"),
         tags: &[],
     },
     MechanicRow {
@@ -12063,6 +12063,14 @@ const MECHANICS: &[MechanicRow] = &[
         tests: &["two_skill_rotation_matches_hand_computed_schedule"],
         capture_state: None,
         tags: &["multi-skill-rate"],
+    },
+    MechanicRow {
+        mechanic: "combo-charge pool",
+        description: "the modeled generator pool handles its authored gate, equal-cap handling, and expiry; consumer damage and static scoring remain unsupported; skillComboChargeMultipliers is an engine data reference, not a DBR field",
+        fields: &["skillComboChargeLevel", "skillComboChargeDuration"],
+        tests: &["combo_pool_generates_with_gate_caps_and_expiry"],
+        capture_state: None,
+        tags: &[],
     },
 ];
 
