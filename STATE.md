@@ -376,8 +376,11 @@ that wrote owner settings; no restore was attempted. See
 [`F-gui.md`](evidence/m49/F-gui.md) and [`test-trim-batch-1.md`](evidence/m50/test-trim-batch-1.md).
 
 The M50 pivot has integrated 83 test removals. Eleven focused backend checks
-passed on source `24270a1`; these do not replace the full post-trim workspace
-gate, which is running with results pending. See
+passed on source `24270a1`. The final post-trim workspace gate ran against code
+source `18e0117` (unchanged through current `55e745d`) and failed: 121 passed,
+six failed, two ignored tests skipped, and 1,145 tests not run after fail-fast.
+The checkpoint is not green. Raw failures, logs, and remaining evidence limits
+are recorded in the M50 batch manifest. See
 [`tasks/M50-E2E-INTEGRATION-TEST-PIVOT.md`](tasks/M50-E2E-INTEGRATION-TEST-PIVOT.md)
 and [`test-trim-batch-1.md`](evidence/m50/test-trim-batch-1.md).
 
@@ -386,7 +389,7 @@ on linked-modifier conversion numbers or their confidence claim. Complete G
 attribution, B2 charge mechanics, and D pet progression/counts remain
 unresolved. No globally supported pet claim is made. GUI viewports and error
 paths, useful diverse-build alternatives, and owner-capture evidence remain
-open. The final workspace gate is running; results are pending.
+open. The final workspace gate failed; six failures remain under diagnosis.
 First reconcile contracts
 and source evidence, then repair input/action/ownership/pet semantics before
 judging search quality. GUI layout work can proceed independently; trusted

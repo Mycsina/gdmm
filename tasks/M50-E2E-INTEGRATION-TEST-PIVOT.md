@@ -3,9 +3,12 @@
 Status: ACTIVE (2026-10-04). Eighty-three test removals are integrated. Eleven
 focused backend checks passed on source `24270a1`. M49 F passed 59 GUI tests
 before ten GUI test removals; the post-cut GUI suite passed 49/49. The release
-package and copied-save baseline inspection passed. These focused gates do not
-replace the final post-trim workspace gate, which is running with results
-pending.
+package and copied-save baseline inspection passed. The final post-trim
+workspace gate ran against code source `18e0117` (code unchanged through current
+`55e745d`) and failed: 121 tests passed, six failed, two ignored tests were
+skipped, and 1,145 tests were not run after fail-fast. Do not report the
+checkpoint as green. Failure details, commands, logs, and unresolved optional
+skip branches are in the [batch manifest](../evidence/m50/test-trim-batch-1.md).
 
 The copied-save owned CLI run completed with no alternatives under evaluator
 identity v14. Linked-modifier conversion numbers and confidence changes await

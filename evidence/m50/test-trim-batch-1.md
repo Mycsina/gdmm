@@ -651,3 +651,112 @@ normalization tests were removed, plus `layer_selector_part` and existing
 complexity/argument/test-fixture style warnings. Those functions were left in
 place because production cleanup is outside this batch. The `gd-search` dead
 code warnings from the prior focused check also remain outside this change.
+
+
+## Final post-trim workspace gate — failed/incomplete
+
+The final gate ran from the main checkout against Rust source `18e0117`; the
+current integrated documentation head is `55e745d`, with no intervening Rust
+source changes. This distinction matters: the result is for the same 83-cut
+source now integrated, but is not a clean final-green checkpoint.
+
+Required live-data preflight found the CrossOver installation database and it
+was unchanged by the run. `database.arz` SHA-256 before and after:
+`68761caed0f5c6b1fc14e7eb990d41c9b67e681830e4e2e29a8cf0a8266459a6`; size
+58,546,766 bytes; mtime `2026-09-02 17:54:11 WEST`. Test provenance reported
+build `steam-build-24825149`, executable SHA-256
+`5385c7a8b597df6d8cad64660c4aa4f41c27f1224585ff8603203cb78152e40e`, and data
+fingerprint `689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a`.
+
+Gate results:
+
+- `cargo fmt --all -- --check` — passed, exit 0.
+- `git diff --check` — passed, exit 0.
+- `cargo clippy --workspace --all-targets` — exit 0 with warnings; not a
+  warning-free or strict-Clippy pass. Raw log: `/tmp/gdmm-m50-final-clippy.log`.
+  Warnings included evaluator 20 library/20 test-target, search 22/33, CLI
+  9/11, session 3/4, app 2/4, GUI 6/12, plus model 1 and constraints 1.
+- `cargo test --doc --workspace` — exit 0 across ten doc-test binaries, but
+  zero doctests executed (`0 passed; 0 failed; 0 ignored` in each binary).
+  Raw log: `/tmp/gdmm-m50-final-doctest.log`.
+- `cargo nextest run --release --profile full --workspace --all-targets` —
+  failed. Nextest discovered 1,272 tests across 27 binaries; summary was 121
+  passed, six failed, two skipped, with 1,145 not run after fail-fast. Raw log:
+  `/tmp/gdmm-m50-final-nextest.log`. This is not a full passing suite.
+
+The six failures and their current source-level disposition are:
+
+1. `gd-cli::explain_honesty::explain_round_trip_honesty_on_the_devotion_layout_fixtures_live_data`
+   (`crates/gd-cli/tests/explain_honesty.rs:99`) failed on the first fixture,
+   `fixtures/devotion-layout-A.json`, with `round-trip honesty failed`. Fixture
+   B was not reached; the retained CLI output clipped the underlying detail.
+2. `gd-cli::gear_swap::gear_swap_sweeps_the_owner_sorcerer_against_imported_inventory_live_data`
+   (`crates/gd-cli/tests/gear_swap.rs:69`) failed after `inventory-build`
+   succeeded; the `swap` command returned failure, but nextest's captured
+   output clipped the underlying message. Inputs were
+   `fixtures/acceptance/sorcerer_ZP4m7YGZ.json` and
+   `fixtures/import/owner_60420b38.gdc`. The checked-in save is frozen fixture
+   evidence, not a current owner-source claim.
+3. `gd-cli::warmstart::init_build_seeds_alns_restart_zero_and_saves_a_valid_spec_live_data`
+   (`crates/gd-cli/tests/warmstart.rs:91`) passed its status, warm-start, and
+   seeded-restart assertions, then failed to read the expected `--save` file
+   (`No such file or directory`). Production only writes that file when the
+   result has a first build; the exact failing condition remains for a
+   standalone reproduction.
+4. `gd-cli::bin::gd_cli::fuzz::tests::fuzz_invariants_game_data_live_data`
+   (`crates/gd-cli/src/fuzz.rs`, around line 2045) panicked at
+   `crates/gd-model/src/vocab.rs:31:20`: index 3 into an empty vocabulary.
+   The randomized live-data corpus covers multiple invariants and self-parity
+   paths; no seed or caller input was captured, so the precise triggering stat
+   remains unresolved. `StatVocab::name` is unchecked. No production fix or
+   fixture change is included here.
+5. `gd-cli::bin::gd_cli::fuzz::tests::fuzz_pinned_ledger_provenance_modifier_level`
+   (`crates/gd-cli/src/fuzz.rs`, around line 2020) unwraps an invalid test
+   fixture whose main skill is passive `records/skills/playerclass02/blastshield1.dbr`
+   at rank 10. Current typed role validation rejects passives as main actions
+   before the intended ledger source-sum assertion. Preserve the integrity
+   proof goal, but do not weaken the validator or repin the expected output to
+   make this fixture pass.
+6. `gd-cli::explain_honesty::explain_round_trip_honesty_on_every_archetype_fixture_live_data`
+   (`crates/gd-cli/tests/explain_honesty.rs:83`) failed on
+   `fixtures/archetypes/retaliation.json`; later archetypes were not reached.
+   The helper retains stdout but discards stderr, so the underlying failure
+   detail is absent from the nextest log. These round-trip tests check report
+   and incremental-vs-full behavior, not independent numerical game truth.
+
+The source scan found two `#[ignore]` tests, consistent with nextest's two
+skips: `gd-cli::funnel::funnel_full_matrix_live_data` (long-running full-matrix
+coverage) and `gd-evaluator::devotion_signature` (manual release
+microbenchmark). The profile does not run ignored tests. Optional owner-save
+and transfer test paths that can print `SKIP` then return cannot be classified
+as executed or skipped from this captured nextest output: output is captured on
+pass. Those paths remain unproven; do not count them as passing live-data
+coverage.
+
+Raw logs are retained at the paths above. This record summarizes observed
+results; no failure was repaired, suppressed, or repinned in this checkpoint.
+
+## Mechanics-matrix generator scope inspection
+
+`crates/gd-cli/src/main.rs::mechanics_matrix` builds rows from `MECHANICS`, the
+current field-coverage audit, repository test names, fixture tags, and capture
+states. It has no row-level source/caveat metadata for conversion provenance
+or engine-only references, and no mechanism that preserves the authored
+`combo-charge pool` row. Regenerating the document therefore broadens several
+accepted caveats and loses the charge row. The root rejected that generated
+matrix; the accepted `docs/mechanics-matrix.md` remains unchanged.
+
+Proposed docs-only alignment for review, with no generator edit yet: either
+(a) keep generation limited to mechanically sourced columns and append the
+four accepted conversion explanations plus the combo-charge row as a clearly
+marked authored supplement after generation, or (b) add explicit typed row
+metadata for curated source references/caveats and the engine-data reference,
+then render those fields verbatim. Option (a) is smaller and avoids pretending
+that inferred audit/test/tag columns establish conversion mechanics. In either
+case preserve the accepted distinctions: direct main-skill-record conversion
+is the only tested local path; linked tree/item modifiers and transmuters are
+separate, untested sources; targeted item-skill modifiers follow the local
+path; converted percentage routing for linked modifiers remains an open
+implementation gap; and combo-charge consumer damage/static scoring remain
+unsupported. Do not regenerate or commit until root approves a specific
+scope.
