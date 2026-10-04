@@ -507,3 +507,23 @@ Root approved four additional simplifications in the same source batch:
 the former has no independent schedule oracle identified yet; the latter has
 more than wrapper parity because filler enablement also tests its effect on
 the schedule. No blanket characterization is made for either case.
+
+### Final approved rotation parity cuts
+
+Root approved and this source batch removes those two tests:
+
+- `gd-rotation/src/lib.rs::energy_per_cast_mode_is_identical_when_energy_never_binds`
+  compared PerCast and AverageRate action vectors at 5, 30, and 61 seconds,
+  and asserted no dry-out. Lost cross-mode parity over those durations; no
+  independent cast-time/count oracle was asserted. The neighboring
+  hand-derived cooldown and energy tests remain.
+- `gd-rotation/src/lib.rs::filler_disabled_reproduces_the_pre_change_schedule_bytes`
+  used a fixed cooldown-reset RNG seed and asserted disabled mode emits no
+  filler, enabled mode emits some filler, and both runs retain identical cast
+  timestamps. Lost the specific fixed-seed stream-parity check, which did not
+  pin independent cast/filler timestamps. The adjacent filler-window test
+  remains and keeps its independently derived nine-swing timestamp math.
+
+No replacement parity unit tests were added. No production line changed.
+Rustfmt and `git diff --check` passed; focused tests remain pending the owner
+gate window.

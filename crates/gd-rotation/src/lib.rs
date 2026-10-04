@@ -4309,49 +4309,6 @@ mod tests {
         );
     }
 
-    /// When energy never binds (cost/sec under regeneration), per-cast
-    /// mode reproduces the average-rate schedule byte-for-byte: the new
-    /// default is a pure refinement, not a divergence.
-    #[test]
-    fn energy_per_cast_mode_is_identical_when_energy_never_binds() {
-        let vocab = test_vocab();
-        let main = dmg_skill(
-            "skills/main.dbr",
-            "Skill_AttackProjectile",
-            100.0,
-            2.0,
-            0.1,
-            1.0,
-            &vocab,
-        );
-        let procs = HashMap::new();
-        let ev = test_evaluator(&vocab, vec![main], &procs);
-        let mut build = build_with(&["skills/main.dbr"]);
-        build.main_skill = Some("skills/main.dbr".to_string());
-        for seconds in [5.0, 30.0, 61.0] {
-            let cheap = |model| {
-                run_rotation(
-                    &ev,
-                    &build,
-                    "skills/main.dbr",
-                    &RotationConfig {
-                        duration_seconds: seconds,
-                        energy_model: model,
-                        ..RotationConfig::default()
-                    },
-                )
-            };
-            let per_cast = cheap(EnergyModel::PerCast);
-            let average = cheap(EnergyModel::AverageRate);
-            // The schedule is identical; the trace pools are two valid
-            // views (live level vs integral line) and may differ.
-            let acts = |r: &RotationReport| r.actions.clone();
-            assert_eq!(acts(&per_cast), acts(&average));
-            assert_eq!(per_cast.dry_out, average.dry_out);
-            assert!(per_cast.dry_out.is_none());
-        }
-    }
-
     /// Proc binding: the expected trigger rate `p·λ/(1 + p·λ·c)` is
     /// maximized over the stream's skills, and the §8.1 uptime formulas
     /// (cooldown and refreshable) evaluate on the stream values.
@@ -4621,64 +4578,6 @@ mod tests {
                 next.t
             );
         }
-    }
-
-    /// `--no-filler` reproduces the pre-change schedule byte-for-byte on a
-    /// fixed seed: the action log of the disabled run equals the exact
-    /// pre-filler sequence (toggles + casts only).
-    #[test]
-    fn filler_disabled_reproduces_the_pre_change_schedule_bytes() {
-        let vocab = test_vocab();
-        let mut main = dmg_skill(
-            "skills/main.dbr",
-            "Skill_AttackProjectile",
-            10.0,
-            2.0,
-            0.25,
-            40.0,
-            &vocab,
-        );
-        // Reset exercise: a seeded reset roll per cast — the same
-        // seed must reproduce the same bytes with and without the filler
-        // plan present in the config.
-        let chance = vocab.get("skillCooldownReductionChance").unwrap();
-        let reduction = vocab.get("skillCooldownReduction").unwrap();
-        main.level_stats[0].extend([(chance, 30.0), (reduction, 100.0)]);
-        let procs = HashMap::new();
-        let ev = test_evaluator(&vocab, vec![main.clone()], &procs);
-        let mut build = build_with(&["skills/main.dbr"]);
-        build.devotions.stars = Vec::new();
-        let rot = |seed, use_filler| RotationConfig {
-            duration_seconds: 12.0,
-            rng_seed: seed,
-            use_filler,
-            ..RotationConfig::default()
-        };
-        let enabled = run_rotation(&ev, &build, "skills/main.dbr", &rot(0xBAD_5EED, true));
-        let disabled = run_rotation(&ev, &build, "skills/main.dbr", &rot(0xBAD_5EED, false));
-        // The pre-filler contract: toggles and casts only.
-        assert!(
-            disabled
-                .actions
-                .iter()
-                .all(|a| a.kind != ActionKind::FillerAttack)
-        );
-        // Same seed: the cast/reset rolls are byte-identical; the filler
-        // only inserts additional actions between them.
-        let casts = |r: &RotationReport| {
-            r.actions
-                .iter()
-                .filter(|a| a.kind == ActionKind::Cast)
-                .map(|a| a.t)
-                .collect::<Vec<f64>>()
-        };
-        assert_eq!(casts(&enabled), casts(&disabled));
-        assert!(
-            enabled
-                .actions
-                .iter()
-                .any(|a| a.kind == ActionKind::FillerAttack)
-        );
     }
 
     /// An OnAttack proc binds to the filler swing stream when that
