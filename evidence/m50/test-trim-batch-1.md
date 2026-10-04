@@ -760,3 +760,60 @@ path; converted percentage routing for linked modifiers remains an open
 implementation gap; and combo-charge consumer damage/static scoring remain
 unsupported. Do not regenerate or commit until root approves a specific
 scope.
+
+## Standalone CLI failure reproduction and save-boundary repair
+
+The four CLI failures were reproduced with the fullgate release binary
+`target/release/gd-cli` (SHA-256
+`2bf6c59e30d61b09ddc5fd301b2757ba03fc9b0d19a374bdf4e644e51bcd3254`) against
+Steam build `24825149` and data fingerprint
+`689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a`. Complete
+stdout and stderr are retained under
+`/tmp/gdmm-m50-cli-triage.20BZnT`.
+
+`explain devotion-layout-A.json` exits 1 because its Grenado main action has no
+effective rank; the fixture specifies that main action but has no skill
+allocation. The retaliation archetype exits 1 because Cadence has no equipped
+compatible main-hand weapon; it allocates Cadence and Counterstrike but has no
+Main Hand gear. Both failures occur at main-action validation before the
+incremental/full ablation comparison. Their checked-in fixtures remain
+unchanged here.
+
+`inventory-build` for the copied owner save exits 0. `swap` exits 1 because
+save bag 1, index 11 contains unresolved base record
+`records/items/crafting/blueprints/relic/craft_relic_d021.dbr`, reported absent
+from the item database. The original and copied save both retained SHA-256
+`60420b38b6c73cdea34efc3a6eb434ba826bc10795f0198ce5700f48ae2a6952`. This
+reproduction establishes the resolver refusal; it does not establish whether
+that source row should resolve as an item.
+
+The warm-start command exits 0 after its 3-second budget, 24,763 evaluator
+requests, two ALNS iterations, and zero accepted moves. It reports one seeded
+restart, returns no build heading, and leaves the requested output absent. The
+scalar CLI prints its saved-build hint before checking for a result, then only
+writes under `outcome.builds.first()`. Thus an empty outcome currently reports
+success without a requested artifact. The INTERACTION repair handles an empty
+result before any write: with `--save`, it returns an error and preserves an
+existing file; without `--save`, it reports that this bounded run returned no
+build and exits normally. The warm-start integration check no longer treats
+restart counters as correctness; it checks a saved spec through the inverse
+parser and public build validator when a result exists, or checks nonzero
+no-result status and sentinel preservation otherwise. It does not require a
+particular result under the short search budget and does not change search
+behavior.
+
+Focused verification on the changed source passed:
+
+- `cargo nextest run --release -p gd-cli --test warmstart --profile full` —
+  1 passed, 0 skipped. The passing test validates either a saved centrally
+  valid build or the explicit no-result/sentinel-preservation branch. Nextest
+  suppressed stdout from this passing run, so the selected branch is not
+  recorded separately.
+- `cargo fmt --all -- --check` and `git diff --check` — passed.
+- `cargo clippy --release -p gd-cli --all-targets` — exit 0 with warnings,
+  including 9 warnings on the CLI binary target; this is not a strict or
+  warning-free Clippy pass.
+
+The full post-trim workspace gate is still a separate pending checkpoint; it
+was not rerun for this focused INTERACTION change. This evidence does not claim
+that the previous full-workspace failures are resolved.
