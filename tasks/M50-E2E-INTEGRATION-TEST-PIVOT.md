@@ -1,15 +1,16 @@
 # M50 — real E2E and integration test pivot
 
-Status: ACTIVE (2026-10-04). Seventy-three test removals are integrated; ten
-more are planned, which would bring the total to 83. Eleven focused backend
-checks passed on source `24270a1`. M49 F also passed 59 GUI tests and release
-packaging, and recorded a copied-save baseline inspection. These focused gates
-do not replace the final post-trim workspace gate, which remains pending.
+Status: ACTIVE (2026-10-04). Eighty-three test removals are integrated. Eleven
+focused backend checks passed on source `24270a1`. M49 F passed 59 GUI tests
+before ten GUI test removals; the post-cut GUI suite passed 49/49. The release
+package and copied-save baseline inspection passed. These focused gates do not
+replace the final post-trim workspace gate, which is running with results
+pending.
 
 The copied-save owned CLI run completed with no alternatives under evaluator
-identity v13. E v14 has not received a copied-save rerun. Linked-modifier
-conversion numbers and confidence changes remain on hold pending the owner's
-decision. M49 still has open GUI viewport and error-recovery checks,
+identity v14. Linked-modifier conversion numbers and confidence changes await
+game-behavior investigation and measurement, per the owner's preference. M49
+still has open GUI viewport and error-recovery checks,
 diverse-build alternatives, and owner-capture evidence. See the linked M49
 evidence and this file's batch manifest for exact results and proof limits.
 
@@ -58,8 +59,10 @@ invariants, not successful exit status alone:
 
 The copied-save CLI acceptance used public import, build, inventory-build, and
 improve commands. The owned run completed without an alternative under
-evaluator identity v13. A v14 copied-save rerun remains pending; see
-`evidence/m49/C-owned.md`. For future commands, verify syntax with current
+evaluator identity v14. The release binary hash begins `d524e17f`; the run
+made 107 candidate evaluations and 325 full evaluator requests, then retained
+the baseline with no alternative. See `evidence/m49/C-owned.md`. For future
+commands, verify syntax with current
 `gd-cli --help` and use temporary copies. Exit status and JSON output prove
 transport or serialization only; combat numbers need independent game
 evidence.

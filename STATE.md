@@ -359,32 +359,34 @@ bio-level and expected active-count uncertainty as unsupported. F is integrated
 with partial release-runtime acceptance. B2 charged streams, D pet progression
 and counts, and G faithful public-build intake remain open.
 
-The copied CCarlos owned-improve run completed under evaluator identity v13.
-It made 107 candidate evaluations against a soft target of 100, recorded 325
-full evaluator requests, and found no alternatives. This proves a bounded
-workflow result, not candidate replay, raw UID/seed decoding, or calibrated
-damage. No copied-save CLI acceptance has rerun under v14. See
-[`C-owned.md`](evidence/m49/C-owned.md).
+The copied CCarlos owned-improve run completed under evaluator identity v14.
+Its release binary SHA-256 begins `d524e17f`. The run made 107 candidate
+evaluations against a soft target of 100, recorded 325 full evaluator requests,
+and found no alternatives. The front retained only the baseline, so this run
+proves neither candidate replay nor raw UID/seed decoding or calibrated damage.
+See [`C-owned.md`](evidence/m49/C-owned.md) for the full binary, source, output,
+and copied-input hashes.
 
-F passed 59 GUI tests, release build, and packaging. The release GUI loaded the
+F passed 59 GUI tests before M50 removed ten GUI tests; the post-cut GUI suite
+passed 49/49. The release build and package passed. The release GUI loaded the
 copied CCarlos save and inspected its baseline, but found no alternatives.
 Alternative inspection, three target viewport sizes, and missing/corrupt-save
 recovery remain unverified. The evidence records an earlier default-app launch
 that wrote owner settings; no restore was attempted. See
-[`F-gui.md`](evidence/m49/F-gui.md).
+[`F-gui.md`](evidence/m49/F-gui.md) and [`test-trim-batch-1.md`](evidence/m50/test-trim-batch-1.md).
 
-The M50 pivot has integrated 73 test removals. Ten further removals are
-planned, which would bring the total to 83. Eleven focused backend checks passed
-on source `24270a1`; these do not replace the full post-trim workspace gate,
-which remains pending. See
+The M50 pivot has integrated 83 test removals. Eleven focused backend checks
+passed on source `24270a1`; these do not replace the full post-trim workspace
+gate, which is running with results pending. See
 [`tasks/M50-E2E-INTEGRATION-TEST-PIVOT.md`](tasks/M50-E2E-INTEGRATION-TEST-PIVOT.md)
 and [`test-trim-batch-1.md`](evidence/m50/test-trim-batch-1.md).
 
-Linked-modifier conversion numbers and the related confidence claim are on hold
-pending the owner's decision. Complete G attribution, B2 charge mechanics, and
-D pet progression/counts remain unresolved. No globally supported pet claim
-is made. GUI viewports and error paths, useful diverse-build alternatives, and
-owner-capture evidence remain open. The final workspace gate has not run.
+The owner prefers game-behavior investigation and measurement before a decision
+on linked-modifier conversion numbers or their confidence claim. Complete G
+attribution, B2 charge mechanics, and D pet progression/counts remain
+unresolved. No globally supported pet claim is made. GUI viewports and error
+paths, useful diverse-build alternatives, and owner-capture evidence remain
+open. The final workspace gate is running; results are pending.
 First reconcile contracts
 and source evidence, then repair input/action/ownership/pet semantics before
 judging search quality. GUI layout work can proceed independently; trusted
@@ -397,7 +399,8 @@ source rows. Independent current-format decoding cross-checks all nine saved
 levels without changing the originals. Evidence is indexed in
 `evidence/m49/A-import.md`, `A2-independent-decoder.md`, `C-owned.md`, and
 `integration-A-C1.md`. Focused checks, workspace compilation, formatting and
-Clippy passed; the final M49 default/full checkpoint gate has not run.
+Clippy passed; the final M49 default/full checkpoint gate had not run at that
+integration checkpoint.
 Evaluator identity remains v12; no formula changed in these repairs.
 
 B1 and E are integrated. G has bounded source joins, but full source attribution
@@ -439,11 +442,12 @@ responsibilities. The quota interruption is no longer the active blocker.
   Flame Strike without altering the save. Its 95-row inventory has two source
   fingerprints and matches the corresponding retained C1 physical rows
   exactly; this is correspondence evidence, not independent raw seed decoding.
-  A completed owned base-only search found no alternative: five chains,
+  The initial v13 owned base-only search found no alternative: five chains,
   107 candidate evaluations against a soft target of 100, and 325 evaluator
-  requests. Twelve baseline physical rows match the fresh envelope, including
-  distinct ring seeds. This proves baseline correspondence, not useful
-  alternative or candidate replay acceptance. The three-second run instead
+  requests. The later v14 rerun is the current result summarized above.
+  Twelve baseline physical rows match the fresh envelope, including distinct
+  ring seeds. This proves baseline correspondence, not useful alternative or
+  candidate replay acceptance. The three-second run instead
   ended at its deadline; the CLI incorrectly saved it as `no_improvement` and
   errored exporting the absent front. This interaction defect is fixed by
   integrated `93ca0e3`: real canceled runs preserve existing output files and
@@ -491,7 +495,7 @@ responsibilities. The quota interruption is no longer the active blocker.
   No alternative appeared. The exact smaller viewports, missing/corrupt-save
   recovery, useful alternative inspection, and post-trim workspace gate remain
   unverified. `evidence/m49/F-gui.md` records the settings-file incident and
-  current limits. A v14 copied-save CLI rerun also remains pending.
+  current limits.
   C2's preflight is `C2-preflight.md`; the initial B1 review remains preserved
   in `B1-review-initial.md`. Resume these existing responsibilities and trees,
   rather than creating duplicate workers or evidence indexes.
