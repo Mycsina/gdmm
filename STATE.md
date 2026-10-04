@@ -49,10 +49,14 @@ is a specialized imported-build operation with four explicit scopes: addons;
 addons plus attributes; addons plus attributes plus Ring1/Ring2/Medal gear; or
 addons plus attributes plus devotions with all gear fixed. Scope 1 is the
 default. `explain` remains a diagnostic.
-Imported static evaluation and named comparisons are supported. Imported-roll
-improve remains a typed unsupported/deferred operation until candidate-local
-roll identity crosses the search boundary; it must not fall back to nominal
-rolls.
+Imported static evaluation and named comparisons are supported. Exact-owned
+Imported improve is supported when a complete physical source resolves and
+candidate-local provenance and roll identity remain intact through search,
+evaluation, and archive. Without exact-owned provenance, Imported improve
+fails closed before search with an ordinary error. Neither route falls back to
+nominal rolls. The latest copied-save run completed with no improvement. See
+[C-owned acceptance](evidence/m49/C-owned.md). This status supersedes the M36
+statement below. That entry remains historical.
 
 ## Current confidence and persistence contract
 
