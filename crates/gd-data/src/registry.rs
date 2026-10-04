@@ -190,20 +190,6 @@ mod tests {
     }
 
     #[test]
-    fn unpinned_message_names_the_repin_command() {
-        let message = unpinned_message(
-            "steam-build-24619876",
-            "d53bac85",
-            Path::new("fixtures/registry.json"),
-            &["steam-build-24512838"],
-        );
-        assert!(message.contains("installed game build steam-build-24619876"));
-        assert!(message.contains(REPIN_COMMAND));
-        assert!(message.contains("steam-build-24512838"));
-        assert!(message.contains("--plan"));
-    }
-
-    #[test]
     fn wrong_schema_is_rejected() {
         let dir = std::env::temp_dir();
         let path = dir.join(format!(

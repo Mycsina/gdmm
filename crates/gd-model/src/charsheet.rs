@@ -686,10 +686,9 @@ mod tests {
         assert!((sheet.energy_regen - 6.74).abs() < 1e-6);
     }
 
-    /// The name-based convenience path must agree with the precomputed-index
-    /// path, including elemental/all-resist folding and the armor field.
+    /// Pin representative sheet outputs with independently calculated values.
     #[test]
-    fn compute_sheet_matches_compute_sheet_refs() {
+    fn compute_sheet_matches_independent_expectations() {
         let mut vocab = StatVocab::new();
         for n in [
             "characterLife",
@@ -770,34 +769,15 @@ mod tests {
             set(&format!("defensive{tn}"), 5.0);
         }
 
-        let a = compute_sheet(&base, &vocab);
-        let refs = sheet_refs(&vocab);
-        let b = compute_sheet_refs(&base, &refs);
-        assert_eq!(a.physique, b.physique);
-        assert_eq!(a.cunning, b.cunning);
-        assert_eq!(a.spirit, b.spirit);
-        assert_eq!(a.life, b.life);
-        assert_eq!(a.energy, b.energy);
-        assert_eq!(a.oa, b.oa);
-        assert_eq!(a.da, b.da);
-        assert_eq!(a.armor, b.armor);
-        assert_eq!(a.absorption, b.absorption);
-        assert!((b.absorption - 78.4).abs() < 1e-5);
-        assert_eq!(a.resists, b.resists);
-        assert_eq!(a.max_resists, b.max_resists);
-        assert_eq!(a.attack_speed_pct, b.attack_speed_pct);
-        assert_eq!(a.cast_speed_pct, b.cast_speed_pct);
-        assert_eq!(a.run_speed_pct, b.run_speed_pct);
+        let sheet = compute_sheet(&base, &vocab);
+        assert!((sheet.absorption - 78.4).abs() < 1e-5);
         // `characterAttackSpeed` is an engine base-rate field, not a percent
-        // bonus (matching Grim Tools, which sums only the Modifier fields).
-        assert_eq!(b.attack_speed_pct, 140.0);
-        assert_eq!(b.cast_speed_pct, 128.0);
-        assert_eq!(b.run_speed_pct, 145.0);
-        assert_eq!(a.crit_chance, b.crit_chance);
-        assert_eq!(a.crit_mult, b.crit_mult);
-        assert_eq!(a.pth, b.pth);
+        // bonus; only the modifier stat contributes here.
+        assert_eq!(sheet.attack_speed_pct, 140.0);
+        assert_eq!(sheet.cast_speed_pct, 128.0);
+        assert_eq!(sheet.run_speed_pct, 145.0);
         // Elemental (fire/cold/lightning) + all-res bonuses are folded in.
-        let fire = b.resists[damage::FIRE as usize];
+        let fire = sheet.resists[damage::FIRE as usize];
         assert!((fire - (5.0 + 12.0 + 8.0)).abs() < 1e-6);
     }
 

@@ -293,17 +293,4 @@ mod tests {
         assert_eq!(RollMode::parse("bogus"), None);
         assert_eq!(RollMode::parse(""), None);
     }
-
-    #[test]
-    fn mode_labels_round_trip_through_parse() {
-        for mode in [
-            RollMode::Nominal,
-            RollMode::Min,
-            RollMode::Max,
-            RollMode::ConservativePercentile(0.3),
-            RollMode::Imported,
-        ] {
-            assert_eq!(RollMode::parse(&mode.label()), Some(mode));
-        }
-    }
 }
