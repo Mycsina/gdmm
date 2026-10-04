@@ -7461,11 +7461,16 @@ fn search(
     if let Some(alns) = &outcome.alns_stats {
         print!("{}", alns.render());
     }
-    if let Some(path) = save {
+    if outcome.builds.is_empty() {
+        if save.is_some() {
+            bail!(
+                "no build was found within this search budget ({seconds} seconds); no build was saved. Try a longer budget or review your constraints"
+            );
+        }
         println!(
-            "per-slot ablation report for the saved build: gdmm explain {}",
-            path.display()
+            "no build was found within this search budget ({seconds} seconds). Try a longer budget or review your constraints"
         );
+        return Ok(());
     }
     for (rank, ((((f, build, result), ensemble), survival), slot_ups)) in outcome
         .builds
