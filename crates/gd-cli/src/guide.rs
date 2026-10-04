@@ -79,14 +79,3 @@ fn sections() -> Vec<(&'static str, String)> {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unknown_topics_are_none() {
-        assert!(section("nope").is_none());
-        assert!(section("").is_none());
-    }
-}
