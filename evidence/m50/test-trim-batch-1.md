@@ -761,7 +761,7 @@ implementation gap; and combo-charge consumer damage/static scoring remain
 unsupported. Do not regenerate or commit until root approves a specific
 scope.
 
-## Focused live-data fuzz backtrace and test-fixture correction (verification pending)
+## Focused live-data fuzz backtrace and test-fixture correction (verified)
 
 On clean source `b73c09e`, the single-test command
 `GDMM_REAL_TEST=1 RUST_BACKTRACE=1 cargo nextest run --release --profile full -p gd-cli --bin gd-cli fuzz_invariants_game_data_live_data --no-capture`
@@ -785,17 +785,28 @@ indices. The test emitted no seed or generated spec; this is a test-fixture
 vocabulary mismatch, not evidence of a game-data numeric mismatch. No
 `StatVocab` fallback or production behavior was changed.
 
-A source-only correction is now staged in this worktree, pending the focused
-rerun: `check_spec_round_trip` clones `ctx.model.vocab` to keep the vocabulary
-and cloned trees in the same index domain. The historical DA test was renamed
-to `ledger_provenance_conserves_full_build_da_with_allocated_modifier`; its
-fixture selects the already-invested `canisterbomb1.dbr` (rank 3) as main action and
-retains its Blast Shield passive/modifier allocations. It now uses a model
-vocabulary clone and the assertion message describes the current conservation
+The source-only correction is in `a3dca96`: `check_spec_round_trip` clones
+`ctx.model.vocab` to keep the vocabulary and cloned trees in the same index
+domain. The historical DA test was renamed to
+`ledger_provenance_conserves_full_build_da_with_allocated_modifier`; its fixture
+selects the already-invested `canisterbomb1.dbr` (rank 3) as main action and
+retains its Blast Shield passive/modifier allocations. It uses a model
+vocabulary clone and the assertion describes the current conservation
 contract. Historical regression narrative and old numeric totals were removed;
 no current exact DA value was pinned. The per-source sum-versus-full-build
-integrity assertion remains. This fixture has not yet been executed after the
-correction; do not report it as passing.
+integrity assertion remains.
+
+On the synced trim branch `28a0c2e` (fuzz correction `a3dca96`; CLI guard
+`8531dc9`), both approved full-release focused filters passed with installed
+game data:
+
+- `GDMM_REAL_TEST=1 RUST_BACKTRACE=1 cargo nextest run --release --profile full -p gd-cli --bin gd-cli fuzz_invariants_game_data_live_data --no-capture` — 1 selected, 1 passed, 0 failed, 135 filtered out; 40.083 s. The corpus reported incremental/roundtrip/hash/equip/source=31, mutation-sequence-parity=25, static-vs-rotation=25, explain-ablations=1, search-output-validates=1. Log: `/tmp/gdmm-m50-fuzz-invariants-after-vocabfix.log`.
+- `GDMM_REAL_TEST=1 RUST_BACKTRACE=1 cargo nextest run --release --profile full -p gd-cli --bin gd-cli ledger_provenance_conserves_full_build_da_with_allocated_modifier --no-capture` — 1 selected, 1 passed, 0 failed, 135 filtered out; 7.915 s. Log: `/tmp/gdmm-m50-ledger-da-conservation-after-fixture-fix.log`.
+
+These focused results verify the vocabulary alignment and current fixture's DA
+sum-conservation assertion. They do not establish an independently correct
+absolute DA number or turn the test into an independent combat oracle. No new
+fuzz failure or invalid generated main action was observed in this corpus run.
 
 ## Standalone CLI failure reproduction and save-boundary repair
 
