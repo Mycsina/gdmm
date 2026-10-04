@@ -309,6 +309,45 @@ struct BuildDraft {
     confirm_nominal_rolls: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItemPickerPool {
+    Base,
+    Prefix,
+    Suffix,
+    Component,
+    Augment,
+    RelicBonus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ItemPickerLocator {
+    pool: ItemPickerPool,
+    index: u32,
+}
+
+struct ItemPickerTask {
+    model: Arc<gd_app::LoadedModel>,
+    build: Build,
+    slot: Slot,
+    layer: ItemLayer,
+    receiver: Receiver<Result<Vec<ItemPickerLocator>, ()>>,
+}
+
+struct ItemPickerCache {
+    model: Arc<gd_app::LoadedModel>,
+    build: Build,
+    slot: Slot,
+    layer: ItemLayer,
+    choices: Vec<ItemPickerLocator>,
+}
+
+struct ItemPickerFailure {
+    model: Arc<gd_app::LoadedModel>,
+    build: Build,
+    slot: Slot,
+    layer: ItemLayer,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MainSkillChoice {
     path: String,
@@ -517,6 +556,9 @@ struct Gui {
     character_name: String,
     build: Option<Build>,
     draft: Option<BuildDraft>,
+    item_picker_task: Option<ItemPickerTask>,
+    item_picker_cache: Option<ItemPickerCache>,
+    item_picker_failure: Option<ItemPickerFailure>,
     selected_equipment_slot: Option<Slot>,
     manual_build: bool,
     imported_save_fingerprint: String,
@@ -566,6 +608,8 @@ struct Gui {
     state: RunState,
     error: Option<String>,
     technical_error: Option<String>,
+    error_revision: u64,
+    allow_navigation_dismissal: bool,
     status: String,
     settings_dirty: bool,
 }
@@ -576,7 +620,9 @@ enum SourceFreshness {
     Unchecked,
     Checking,
     Current,
-    Stale(String),
+    InputsChanged,
+    OwnedFilesChanged,
+    VerificationFailed(String),
 }
 
 impl Default for Gui {
@@ -620,6 +666,9 @@ impl Gui {
             character_name: String::new(),
             build: None,
             draft: None,
+            item_picker_task: None,
+            item_picker_cache: None,
+            item_picker_failure: None,
             selected_equipment_slot: None,
             manual_build: false,
             imported_save_fingerprint: String::new(),
@@ -669,6 +718,8 @@ impl Gui {
             state: RunState::Empty,
             error: None,
             technical_error: None,
+            error_revision: 0,
+            allow_navigation_dismissal: true,
             status: String::new(),
             settings_dirty: false,
         }
@@ -888,6 +939,7 @@ impl Gui {
         self.invalidate_context();
         self.import_stale_reason = Some(reason.clone());
         self.error = Some(reason.clone());
+        self.error_revision = self.error_revision.wrapping_add(1);
         self.status = reason;
         self.state = RunState::Error;
         self.page = Page::Configuration;
@@ -1064,7 +1116,9 @@ impl Gui {
             Err(TryRecvError::Empty) => self.source_check = Some(task),
             Err(TryRecvError::Disconnected) => {
                 self.fail_freshness_check(
-                    "Freshness check stopped before returning a result.".into(),
+                    SourceFreshness::VerificationFailed(
+                        "Freshness check stopped before returning a result.".into(),
+                    ),
                     task.actions,
                 );
             }
@@ -1102,7 +1156,7 @@ impl Gui {
             return;
         }
         if let Some(error) = result.source_error {
-            self.fail_freshness_check(error, actions);
+            self.fail_freshness_check(SourceFreshness::VerificationFailed(error), actions);
             return;
         }
         if key.import.is_some() && result.player_save_fingerprint.is_none() {
@@ -1115,7 +1169,12 @@ impl Gui {
             .iter()
             .any(|action| key.checks_owned_sources(*action));
         if requires_inventory_identity && result.inventory_identity.is_none() {
-            self.fail_freshness_check("Could not verify owned inventory sources.".into(), actions);
+            self.fail_freshness_check(
+                SourceFreshness::VerificationFailed(
+                    "Could not verify owned inventory sources.".into(),
+                ),
+                actions,
+            );
             return;
         }
 
@@ -1146,10 +1205,7 @@ impl Gui {
 
     fn accept_result_freshness(&mut self, identity: Option<&InventorySourceIdentity>) -> bool {
         if !self.result_configuration_matches() {
-            self.fail_freshness_check(
-                "Search inputs changed. Run the search again before saving.".into(),
-                Vec::new(),
-            );
+            self.fail_freshness_check(SourceFreshness::InputsChanged, Vec::new());
             return false;
         }
         let owned_sources_match = !self.owned_sources
@@ -1163,11 +1219,10 @@ impl Gui {
             }));
         if !owned_sources_match {
             self.result_stale = true;
-            self.source_freshness = SourceFreshness::Stale(
-                "Owned inventory files changed since this search. Run it again.".into(),
-            );
+            self.source_freshness = SourceFreshness::OwnedFilesChanged;
             self.verified_save = None;
             self.error = Some("Owned inventory changed; result marked stale.".into());
+            self.error_revision = self.error_revision.wrapping_add(1);
             self.status = "Owned inventory changed; result marked stale.".into();
             return false;
         }
@@ -1184,12 +1239,35 @@ impl Gui {
         }
     }
 
-    fn fail_freshness_check(&mut self, error: String, actions: Vec<FreshnessAction>) {
+    fn fail_freshness_check(&mut self, failure: SourceFreshness, actions: Vec<FreshnessAction>) {
         if self.result.is_some() {
             self.result_stale = true;
         }
-        self.source_freshness = SourceFreshness::Stale(error.clone());
+        if matches!(&failure, SourceFreshness::InputsChanged) {
+            self.source_freshness = failure;
+            self.error = None;
+            self.status.clear();
+            self.verified_save = None;
+            if actions.contains(&FreshnessAction::StartSearch) {
+                self.state = RunState::Error;
+            }
+            return;
+        }
+        let error = match &failure {
+            SourceFreshness::InputsChanged => {
+                "Search inputs changed. Run the search again before saving.".to_string()
+            }
+            SourceFreshness::OwnedFilesChanged => {
+                "Owned inventory files changed since this search. Run it again.".to_string()
+            }
+            SourceFreshness::VerificationFailed(error) => error.clone(),
+            SourceFreshness::Unchecked | SourceFreshness::Checking | SourceFreshness::Current => {
+                "Could not verify current sources.".to_string()
+            }
+        };
+        self.source_freshness = failure;
         self.error = Some(error.clone());
+        self.error_revision = self.error_revision.wrapping_add(1);
         self.status = if self.result.is_some() {
             "Could not verify current sources; result marked stale.".into()
         } else {
@@ -1243,10 +1321,18 @@ impl Gui {
                 "Confirming the selected owned inventory is current. Wait for this check to finish."
                     .into(),
             ),
-            OwnedCatalogStatus::Stale(key, reason) if key == &current => {
-                Some(format!("Selected owned inventory is unavailable: {reason}"))
+            OwnedCatalogStatus::Stale(key, _) if key == &current => {
+        Some("The selected inventory could not be confirmed. Check its files, then refresh the owned inventory.".into())
             }
             _ => Some("Selected owned inventory changed and is being checked.".into()),
+        }
+    }
+
+    fn owned_catalog_technical_error(&self) -> Option<&str> {
+        let current = self.current_owned_catalog_key();
+        match &self.owned_catalog_status {
+            OwnedCatalogStatus::Stale(key, reason) if key == &current => Some(reason),
+            _ => None,
         }
     }
 
@@ -1718,6 +1804,7 @@ impl Gui {
                 "Fix the build errors before applying: {}",
                 errors.join("; ")
             ));
+            self.error_revision = self.error_revision.wrapping_add(1);
             return;
         }
         let gear_changed = self
@@ -1730,6 +1817,7 @@ impl Gui {
             self.error = Some(
                 "Confirm the roll change before applying edited equipment. Edited equipment cannot keep exact imported rolls.".into(),
             );
+            self.error_revision = self.error_revision.wrapping_add(1);
             return;
         }
         if gear_changed {
@@ -1778,7 +1866,10 @@ impl Gui {
                     self.status = "Game data loaded. Import a player save.".into();
                 }
                 Ok(Err(error)) => {
-                    self.set_error(format!("Could not load game data: {error:#}"));
+                    self.set_error_with_details(
+                        "Game data could not be loaded. Check the Configuration paths and try again.",
+                        format!("{error:#}"),
+                    );
                 }
                 Err(TryRecvError::Empty) => {
                     self.background = Some(BackgroundTask::Loading(receiver));
@@ -1805,7 +1896,10 @@ impl Gui {
                         self.status = "Save read. Choose a skill shown in the character's build, then import.".into();
                     }
                     Ok(Err(error)) => {
-                        self.set_error(format!("Could not read the player save: {error:#}"));
+                        self.set_error_with_details(
+                            player_save_recovery_message(&error),
+                            format!("{error:#}"),
+                        );
                     }
                     Err(TryRecvError::Empty) => {
                         self.background = Some(BackgroundTask::Inspecting(receiver));
@@ -1973,7 +2067,10 @@ impl Gui {
         let snapshot = match self.snapshot_for_request(&request) {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                self.set_error(format!("Could not fingerprint search inputs: {error:#}"));
+                self.set_error_with_details(
+                    "Search inputs could not be verified. Check the selected source files and try again.",
+                    format!("{error:#}"),
+                );
                 return;
             }
         };
@@ -2023,7 +2120,10 @@ impl Gui {
             }
             Err(error) => {
                 self.selected = self.selected_before_run.take().or(self.selected);
-                self.set_error(format!("Could not start search: {error:#}"));
+                self.set_error_with_details(
+                    "Search could not start. Review the build, search scope, and source settings.",
+                    format!("{error:#}"),
+                );
             }
         }
     }
@@ -2077,13 +2177,12 @@ impl Gui {
                             }
                             Err(SourceBindingError::OwnedSourcesChanged) => {
                                 self.result_stale = true;
-                                self.source_freshness = SourceFreshness::Stale(
-                                    "Owned inventory changed during search. Run it again.".into(),
-                                );
+                                self.source_freshness = SourceFreshness::OwnedFilesChanged;
                                 self.selected = self.selected_before_run.take().or(self.selected);
                                 self.error = Some(
                                     "Owned inventory changed during search; the new result was withheld.".into(),
                                 );
+                                self.error_revision = self.error_revision.wrapping_add(1);
                                 self.status =
                                     "Owned inventory changed during search; run it again.".into();
                                 self.state = RunState::Error;
@@ -2167,6 +2266,7 @@ impl Gui {
 
     fn set_error(&mut self, error: String) {
         self.error = Some(error);
+        self.error_revision = self.error_revision.wrapping_add(1);
         self.technical_error = None;
         self.state = RunState::Error;
         self.status = if self.result.is_some() {
@@ -2176,7 +2276,35 @@ impl Gui {
         };
     }
 
+    fn set_error_with_details(&mut self, message: &str, details: String) {
+        self.set_error(message.to_string());
+        self.technical_error = Some(details);
+    }
+
+    fn draw_error(&mut self, ui: &mut egui::Ui) {
+        let Some(message) = self.error.as_deref() else {
+            return;
+        };
+        let mut dismiss = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(egui::Color32::LIGHT_RED, message);
+            dismiss = ui.small_button("Dismiss").clicked();
+        });
+        if let Some(details) = &self.technical_error {
+            egui::CollapsingHeader::new("Technical details")
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.monospace(details);
+                });
+        }
+        if dismiss {
+            self.error = None;
+            self.technical_error = None;
+        }
+    }
+
     fn set_search_error(&mut self, error: anyhow::Error) {
+        self.error_revision = self.error_revision.wrapping_add(1);
         if let Some(gd_app::ProductError::BaselineUsesUnsupportedEffects { effects }) =
             error.downcast_ref::<gd_app::ProductError>()
         {
@@ -2224,8 +2352,10 @@ impl Gui {
                     .join("\n"),
             );
         } else {
-            self.error = Some(format!("Search could not finish: {error:#}"));
-            self.technical_error = None;
+            self.error = Some(
+                "Search could not finish. Check the build and selected sources, then try again. No new recommendations were made.".into(),
+            );
+            self.technical_error = Some(format!("{error:#}"));
         }
         self.state = RunState::Error;
         self.status = if self.result.is_some() {
@@ -2320,6 +2450,7 @@ impl Gui {
     }
 
     fn draw_navigation(&mut self, ui: &mut egui::Ui) {
+        let previous_page = self.page;
         let search_reason = self.search_disabled_reason();
         ui.horizontal(|ui| {
             ui.heading("gdmm");
@@ -2333,7 +2464,7 @@ impl Gui {
                 egui::SelectableLabel::new(self.page == Page::Search, "Search"),
             );
             if search.clicked() {
-                self.page = Page::Search;
+                self.navigate_to(Page::Search);
             }
             if let Some(reason) = &search_reason {
                 search.on_disabled_hover_text(reason);
@@ -2343,7 +2474,7 @@ impl Gui {
                 egui::SelectableLabel::new(self.page == Page::Results, "Results"),
             );
             if results.clicked() {
-                self.page = Page::Results;
+                self.navigate_to(Page::Results);
             }
             if self.result.is_none() {
                 results.on_disabled_hover_text("Run an improvement search first.");
@@ -2366,6 +2497,9 @@ impl Gui {
         }
         if self.result.is_none() {
             ui.small("Results unavailable: run an improvement search first.");
+        }
+        if previous_page != self.page && self.allow_navigation_dismissal {
+            self.clear_error();
         }
     }
 
@@ -2629,8 +2763,8 @@ impl Gui {
         if !idle {
             ui.small("Configuration is locked until the current background operation finishes.");
         }
-        if let Some(error) = &self.error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        if self.error.is_some() {
+            self.draw_error(ui);
         } else if !self.status.is_empty() {
             ui.label(&self.status);
         }
@@ -2688,7 +2822,10 @@ impl Gui {
             return;
         }
 
-        self.draw_manual_equipment(ui, &mut draft, &model, wide);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            self.draw_manual_equipment(ui, &mut draft, &model, wide);
+        });
+        ui.add_space(12.0);
         self.draw_scope(ui);
         egui::CollapsingHeader::new("Skills, masteries, attributes and devotions")
             .default_open(false)
@@ -2961,14 +3098,17 @@ impl Gui {
         let mut apply = false;
         let mut discard = false;
         let mut open_search = false;
-        ui.horizontal(|ui| {
-            apply = ui
-                .add_enabled(can_apply, egui::Button::new("Apply as search baseline"))
-                .clicked();
-            discard = ui.button("Discard draft").clicked();
-            if self.build.is_some() {
-                open_search = ui.button("Open Search").clicked();
-            }
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.heading("Draft actions");
+            ui.horizontal_wrapped(|ui| {
+                apply = ui
+                    .add_enabled(can_apply, egui::Button::new("Apply as search baseline"))
+                    .clicked();
+                discard = ui.button("Discard draft").clicked();
+                if self.build.is_some() {
+                    open_search = ui.button("Open Search").clicked();
+                }
+            });
         });
         if apply {
             self.draft = Some(draft);
@@ -2987,11 +3127,11 @@ impl Gui {
         } else {
             self.draft = Some(draft);
             if open_search {
-                self.page = Page::Search;
+                self.navigate_to(Page::Search);
             }
         }
-        if let Some(error) = &self.error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        if self.error.is_some() {
+            self.draw_error(ui);
         } else if !self.status.is_empty() {
             ui.small(&self.status);
         }
@@ -3288,12 +3428,14 @@ impl Gui {
                 let applicable = layer_picker_available(model, &draft.build, slot, layer);
                 ui.push_id(layer.label(), |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        if layer != ItemLayer::Base {
-                            if let Some(base) = slot_base_item(model, &draft.build, slot) {
-                                self.draw_item_icon(ui, model, base, 24.0);
-                            } else {
-                                self.draw_slot_placeholder(ui, slot, 24.0);
-                            }
+                        if let Some(item) =
+                            value.as_deref().and_then(|path| item_for_path(model, path))
+                        {
+                            self.draw_item_icon(ui, model, item, 24.0);
+                        } else if layer == ItemLayer::Base {
+                            self.draw_slot_placeholder(ui, slot, 24.0);
+                        } else {
+                            ui.weak("◇");
                         }
                         ui.label(layer.label());
                         let name = value
@@ -3332,17 +3474,55 @@ impl Gui {
         });
     }
 
+    fn clear_error(&mut self) {
+        self.error = None;
+        self.technical_error = None;
+    }
+
+    fn navigate_to(&mut self, page: Page) {
+        self.page = page;
+        if self.allow_navigation_dismissal {
+            self.clear_error();
+        }
+    }
+
     fn draw_item_picker(
         &mut self,
         ctx: &egui::Context,
         draft: &mut BuildDraft,
-        model: &gd_app::LoadedModel,
+        model: &Arc<gd_app::LoadedModel>,
     ) {
         let Some((slot, layer)) = draft.picker else {
             return;
         };
-        let choices = item_picker_choices(model, &draft.build, slot, layer);
+        let choices = self.ensure_item_picker_candidates(model, &draft.build, slot, layer);
+        let failed = self.item_picker_failure.as_ref().is_some_and(|failure| {
+            picker_context_matches(
+                &failure.model,
+                &failure.build,
+                failure.slot,
+                failure.layer,
+                model,
+                &draft.build,
+                slot,
+                layer,
+            )
+        });
+        let waiting_for_previous_scan = self.item_picker_task.as_ref().is_some_and(|task| {
+            !picker_context_matches(
+                &task.model,
+                &task.build,
+                task.slot,
+                task.layer,
+                model,
+                &draft.build,
+                slot,
+                layer,
+            )
+        });
         let mut open = true;
+        let mut close_picker = false;
+        let mut retry_picker = false;
         let mut selected: Option<Option<String>> = None;
         egui::Window::new(format!("Choose {} · {}", layer.label(), pretty_slot(slot.name())))
             .id(egui::Id::new(("manual_item_picker", slot.name(), layer.label())))
@@ -3352,9 +3532,36 @@ impl Gui {
             .default_size(egui::vec2(680.0, 520.0))
             .show(ctx, |ui| {
                 ui.label("Search by item name, stat, or record path");
+                ui.small(format!(
+                    "Target: {} · {}. Candidates are checked against this slot and its equipped base item.",
+                    pretty_slot(slot.name()),
+                    layer.label()
+                ));
+                let Some(choices) = choices.as_ref() else {
+                    if failed {
+                        ui.label("The compatible item list could not be prepared.");
+                        if ui.button("Retry list preparation").clicked() {
+                            retry_picker = true;
+                        }
+                    } else {
+                        ui.label(if waiting_for_previous_scan {
+                        "Updating the build context. The previous item scan will be discarded before this list is prepared."
+                    } else {
+                        "Finding compatible items… The picker remains open while the list is prepared."
+                    });
+                    }
+                    if ui.button("Close picker").clicked() {
+                        close_picker = true;
+                    }
+                    return;
+                };
+                let items = choices
+                    .iter()
+                    .filter_map(|choice| item_picker_item(model, *choice))
+                    .collect::<Vec<_>>();
                 ui.text_edit_singleline(&mut draft.item_filter);
                 let query = draft.item_filter.trim().to_ascii_lowercase();
-                let filtered = choices
+                let filtered = items
                     .iter()
                     .copied()
                     .filter(|item| {
@@ -3397,7 +3604,16 @@ impl Gui {
                                 } else {
                                     "no level requirement".into()
                                 };
-                                let level_response = ui.small(format!("{} · {level} · {:?}", pretty_slot(item.slot.name()), item.classification));
+                                let candidate_details = if layer == ItemLayer::Base {
+                                    format!(
+                                        "For {} · {level} · {:?}",
+                                        pretty_slot(slot.name()),
+                                        item.classification
+                                    )
+                                } else {
+                                    format!("For {} · {level}", pretty_slot(slot.name()))
+                                };
+                                let level_response = ui.small(candidate_details);
                                 if !available_at_level {
                                     level_response.on_hover_text(format!(
                                         "This item requires level {required_level}; the current build is level {}.",
@@ -3414,7 +3630,7 @@ impl Gui {
                 ui.separator();
                 ui.small("Item stats are record values; final build values can vary with level, attachments, and rolls.");
                 if let Some(item) = draft.preview_item.as_deref()
-                    .and_then(|path| choices.iter().copied().find(|item| item.path == path))
+                    .and_then(|path| items.iter().copied().find(|item| item.path == path))
                     .filter(|item| item_available_at_build_level(item, &draft.build))
                 {
                     draw_item_stats(ui, model, item);
@@ -3425,12 +3641,136 @@ impl Gui {
                     ui.small("Select a result to inspect its item stats.");
                 }
             });
-        if !open {
+        if !open || close_picker {
             draft.picker = None;
+        }
+        if retry_picker {
+            self.item_picker_failure = None;
         }
         if let Some(value) = selected {
             set_build_layer(&mut draft.build, slot, layer, value.as_deref());
             draft.picker = None;
+        }
+    }
+
+    fn ensure_item_picker_candidates(
+        &mut self,
+        model: &Arc<gd_app::LoadedModel>,
+        build: &Build,
+        slot: Slot,
+        layer: ItemLayer,
+    ) -> Option<Vec<ItemPickerLocator>> {
+        if self.item_picker_failure.as_ref().is_some_and(|failure| {
+            !picker_context_matches(
+                &failure.model,
+                &failure.build,
+                failure.slot,
+                failure.layer,
+                model,
+                build,
+                slot,
+                layer,
+            )
+        }) {
+            self.item_picker_failure = None;
+        }
+        if self.item_picker_failure.as_ref().is_some_and(|failure| {
+            picker_context_matches(
+                &failure.model,
+                &failure.build,
+                failure.slot,
+                failure.layer,
+                model,
+                build,
+                slot,
+                layer,
+            )
+        }) {
+            return None;
+        }
+        if let Some(cache) = &self.item_picker_cache
+            && picker_context_matches(
+                &cache.model,
+                &cache.build,
+                cache.slot,
+                cache.layer,
+                model,
+                build,
+                slot,
+                layer,
+            )
+        {
+            return Some(cache.choices.clone());
+        }
+        if self.item_picker_task.is_none() {
+            let model = Arc::clone(model);
+            let build = build.clone();
+            let worker_model = Arc::clone(&model);
+            let worker_build = build.clone();
+            let (sender, receiver) = mpsc::channel();
+            std::thread::spawn(move || {
+                let choices = item_picker_candidates(&worker_model, &worker_build, slot, layer);
+                let _ = sender.send(Ok(choices));
+            });
+            self.item_picker_task = Some(ItemPickerTask {
+                model,
+                build,
+                slot,
+                layer,
+                receiver,
+            });
+        }
+        None
+    }
+
+    fn poll_item_picker_candidates(&mut self) {
+        let Some(task) = self.item_picker_task.as_ref() else {
+            return;
+        };
+        let received = match task.receiver.try_recv() {
+            Ok(choices) => Some(choices),
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => None,
+        };
+        let Some(task) = self.item_picker_task.take() else {
+            return;
+        };
+        let current_model = self.app.as_ref().map(Application::model_handle);
+        let current_context = self.draft.as_ref().and_then(|draft| {
+            let (slot, layer) = draft.picker?;
+            let model = current_model.as_ref()?;
+            Some((model, &draft.build, slot, layer))
+        });
+        let context_is_current = current_context.is_some_and(|(model, build, slot, layer)| {
+            picker_context_matches(
+                &task.model,
+                &task.build,
+                task.slot,
+                task.layer,
+                model,
+                build,
+                slot,
+                layer,
+            )
+        });
+        if context_is_current {
+            if let Some(Ok(choices)) = received {
+                self.item_picker_failure = None;
+                self.item_picker_cache = Some(ItemPickerCache {
+                    model: task.model,
+                    build: task.build,
+                    slot: task.slot,
+                    layer: task.layer,
+                    choices,
+                });
+            } else {
+                self.item_picker_failure = Some(ItemPickerFailure {
+                    model: task.model,
+                    build: task.build,
+                    slot: task.slot,
+                    layer: task.layer,
+                });
+            }
         }
     }
 
@@ -3979,6 +4319,11 @@ impl Gui {
                     egui::Color32::LIGHT_RED,
                     format!("Owned inventory needs attention: {error}"),
                 );
+                if let Some(details) = self.owned_catalog_technical_error() {
+                    egui::CollapsingHeader::new("Inventory check details").show(ui, |ui| {
+                        ui.monospace(details);
+                    });
+                }
             }
             ui.add_space(8.0);
             if self.operation.is_some() {
@@ -4024,13 +4369,8 @@ impl Gui {
                 };
                 ui.label(label);
             }
-            if let Some(error) = &self.error {
-                ui.colored_label(egui::Color32::LIGHT_RED, error);
-            }
-            if let Some(details) = &self.technical_error {
-                egui::CollapsingHeader::new("Technical details").show(ui, |ui| {
-                    ui.monospace(details);
-                });
+            if self.error.is_some() {
+                self.draw_error(ui);
             }
             if !self.status.is_empty() {
                 ui.label(&self.status);
@@ -4043,11 +4383,11 @@ impl Gui {
             ui.heading("Search");
             ui.label(reason);
             if self.app.is_some() && ui.button("Open Build").clicked() {
-                self.page = Page::Build;
+                self.navigate_to(Page::Build);
                 return;
             }
             if ui.button("Open Configuration").clicked() {
-                self.page = Page::Configuration;
+                self.navigate_to(Page::Configuration);
             }
             return;
         }
@@ -4063,10 +4403,10 @@ impl Gui {
                 }
             ));
             if ui.button("Configuration…").clicked() {
-                self.page = Page::Configuration;
+                self.navigate_to(Page::Configuration);
             }
             if ui.button("Edit build and locks").clicked() {
-                self.page = Page::Build;
+                self.navigate_to(Page::Build);
             }
         });
         ui.add_space(8.0);
@@ -4121,24 +4461,29 @@ impl Gui {
             })
             .collect::<Vec<_>>();
         ui.horizontal_wrapped(|ui| {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.strong("Baseline");
-                ui.label(format!("{:.0} DPS", baseline.practical_dps));
-                ui.label(format!(
-                    "{:.1}s survival",
-                    baseline.selected_encounter_survival
-                ));
-            });
+            if ui
+                .selectable_label(
+                    selected_identity.is_none(),
+                    format!(
+                        "Baseline\n{:.0} DPS\n{} survival",
+                        baseline.practical_dps,
+                        format_survival_seconds(baseline.selected_encounter_survival)
+                    ),
+                )
+                .clicked()
+            {
+                self.selected = None;
+            }
             for (name, identity, metrics) in cards {
                 let selected = selected_identity == Some(identity);
                 if ui
                     .selectable_label(
                         selected,
                         format!(
-                            "{}\n{:.0} DPS\n{:.1}s survival",
+                            "{}\n{:.0} DPS\n{} survival",
                             pretty_recommendation(&name),
                             metrics.practical_dps,
-                            metrics.selected_encounter_survival
+                            format_survival_seconds(metrics.selected_encounter_survival)
                         ),
                     )
                     .clicked()
@@ -4151,6 +4496,15 @@ impl Gui {
 
     fn draw_plot_and_choices(&mut self, ui: &mut egui::Ui) {
         let Some(result) = &self.result else { return };
+        ui.heading(format!(
+            "{} encounter",
+            pretty_scenario(&result.product_assumptions.encounter)
+        ));
+        ui.small(format!(
+            "Survival is capped at {:.0} seconds; ≥ {:.0} s means the cap was reached.",
+            gd_survival::HORIZON_SECONDS,
+            gd_survival::HORIZON_SECONDS
+        ));
         let baseline_point = [
             result.baseline.metrics.practical_dps as f64,
             result.baseline.metrics.selected_encounter_survival as f64,
@@ -4179,10 +4533,7 @@ impl Gui {
         let plot_response = Plot::new("damage_survival")
             .legend(Legend::default())
             .x_axis_label("Practical DPS")
-            .y_axis_label(format!(
-                "{} survival (seconds)",
-                pretty_scenario(&result.product_assumptions.encounter)
-            ))
+            .y_axis_label("Survival (s)")
             .height(360.0)
             .show(ui, |plot_ui| {
                 plot_ui.points(
@@ -4237,9 +4588,8 @@ impl Gui {
                         "{:.0}",
                         alternative.inspection.metrics.practical_dps
                     ));
-                    ui.label(format!(
-                        "{:.1}s",
-                        alternative.inspection.metrics.selected_encounter_survival
+                    ui.label(format_survival_seconds(
+                        alternative.inspection.metrics.selected_encounter_survival,
                     ));
                     ui.end_row();
                 }
@@ -4248,89 +4598,98 @@ impl Gui {
 
     fn draw_inspection(&self, ui: &mut egui::Ui) {
         let Some(result) = &self.result else { return };
-        let Some(index) = self.selected else {
-            ui.heading("Inspect a build");
-            ui.label(inspection_prompt(!result.alternatives.is_empty()));
-            return;
-        };
-        let Some(alternative) = result.alternatives.get(index) else {
-            return;
-        };
-        ui.heading(format!("Alternative {}", index + 1));
+        let alternative = self
+            .selected
+            .and_then(|index| result.alternatives.get(index));
+        let inspection = alternative
+            .map(|alternative| &alternative.inspection)
+            .unwrap_or(&result.baseline);
+        ui.heading(
+            alternative
+                .map(|_| format!("Alternative {}", self.selected.unwrap_or_default() + 1))
+                .unwrap_or_else(|| "Baseline".into()),
+        );
         ui.horizontal_wrapped(|ui| {
             metric_card(
                 ui,
                 "Practical DPS",
-                alternative.inspection.metrics.practical_dps,
-                alternative.inspection.metrics.practical_dps
-                    - result.baseline.metrics.practical_dps,
+                inspection.metrics.practical_dps,
+                alternative.map(|alternative| {
+                    alternative.inspection.metrics.practical_dps
+                        - result.baseline.metrics.practical_dps
+                }),
                 "",
             );
-            metric_card(
+            metric_survival_card(
                 ui,
-                "Survival",
-                alternative.inspection.metrics.selected_encounter_survival,
-                alternative.inspection.metrics.selected_encounter_survival
-                    - result.baseline.metrics.selected_encounter_survival,
-                "s",
+                inspection.metrics.selected_encounter_survival,
+                alternative.map(|alternative| {
+                    alternative.inspection.metrics.selected_encounter_survival
+                        - result.baseline.metrics.selected_encounter_survival
+                }),
             );
         });
-        ui.separator();
-        ui.heading("Required changes");
-        let structural = &alternative.delta.structural;
-        let model = self.app.as_ref().map(Application::model);
-        if let Some(model) = model {
-            item_change_group(
-                ui,
-                "Gear",
-                &structural.gear_base,
-                ItemChangeGroup::BaseGear,
-                model,
-                &result.baseline.build,
-                &alternative.inspection.build,
-            );
-            item_change_group(
-                ui,
-                "Affixes and Ascended bonuses",
-                &structural.gear_affixes,
-                ItemChangeGroup::Affixes,
-                model,
-                &result.baseline.build,
-                &alternative.inspection.build,
-            );
-            item_change_group(
-                ui,
-                "Components",
-                &structural.components,
-                ItemChangeGroup::Components,
-                model,
-                &result.baseline.build,
-                &alternative.inspection.build,
-            );
-            item_change_group(
-                ui,
-                "Augments",
-                &structural.augments,
-                ItemChangeGroup::Augments,
-                model,
-                &result.baseline.build,
-                &alternative.inspection.build,
-            );
-        } else {
-            structural_change_group(ui, "Gear", &structural.gear_base);
-            structural_change_group(ui, "Affixes and Ascended bonuses", &structural.gear_affixes);
-            structural_change_group(ui, "Components", &structural.components);
-            structural_change_group(ui, "Augments", &structural.augments);
-        }
-        structural_change_group(ui, "Skills", &structural.skills);
-        structural_change_group(ui, "Devotions", &structural.devotions);
-        structural_change_group(ui, "Attributes", &structural.attributes);
-        if structural.rotation.changed {
-            ui.label("• Rotation configuration changes");
+        if let Some(alternative) = alternative {
+            ui.separator();
+            ui.heading("Required changes");
+            let structural = &alternative.delta.structural;
+            let model = self.app.as_ref().map(Application::model);
+            if let Some(model) = model {
+                item_change_group(
+                    ui,
+                    "Gear",
+                    &structural.gear_base,
+                    ItemChangeGroup::BaseGear,
+                    model,
+                    &result.baseline.build,
+                    &alternative.inspection.build,
+                );
+                item_change_group(
+                    ui,
+                    "Affixes and Ascended bonuses",
+                    &structural.gear_affixes,
+                    ItemChangeGroup::Affixes,
+                    model,
+                    &result.baseline.build,
+                    &alternative.inspection.build,
+                );
+                item_change_group(
+                    ui,
+                    "Components",
+                    &structural.components,
+                    ItemChangeGroup::Components,
+                    model,
+                    &result.baseline.build,
+                    &alternative.inspection.build,
+                );
+                item_change_group(
+                    ui,
+                    "Augments",
+                    &structural.augments,
+                    ItemChangeGroup::Augments,
+                    model,
+                    &result.baseline.build,
+                    &alternative.inspection.build,
+                );
+            } else {
+                structural_change_group(ui, "Gear", &structural.gear_base);
+                structural_change_group(
+                    ui,
+                    "Affixes and Ascended bonuses",
+                    &structural.gear_affixes,
+                );
+                structural_change_group(ui, "Components", &structural.components);
+                structural_change_group(ui, "Augments", &structural.augments);
+            }
+            structural_change_group(ui, "Skills", &structural.skills);
+            structural_change_group(ui, "Devotions", &structural.devotions);
+            structural_change_group(ui, "Attributes", &structural.attributes);
+            if structural.rotation.changed {
+                ui.label("• Rotation configuration changes");
+            }
         }
         ui.heading("Burst tolerance and recovery");
-        if let Some(primary) = alternative
-            .inspection
+        if let Some(primary) = inspection
             .survival
             .outcomes
             .iter()
@@ -4338,10 +4697,12 @@ impl Gui {
         {
             egui::Grid::new("primary_survival").show(ui, |ui| {
                 ui.label("No-sustain tolerance");
-                ui.strong(format!("{:.1}s", primary.time_to_death_seconds));
+                ui.strong(format_survival_seconds(primary.time_to_death_seconds));
                 ui.end_row();
                 ui.label("With-sustain tolerance");
-                ui.strong(format!("{:.1}s", primary.time_to_death_sustain_seconds));
+                ui.strong(format_survival_seconds(
+                    primary.time_to_death_sustain_seconds,
+                ));
                 ui.end_row();
                 ui.label("Sustain per second");
                 ui.strong(format!("{:.1}", primary.sustain_per_sec));
@@ -4351,7 +4712,7 @@ impl Gui {
                 ui.end_row();
             });
         }
-        let energy = &alternative.inspection.constraint.energy;
+        let energy = &inspection.constraint.energy;
         let (sustain_status, energy_cost, recovery_time) = energy_player_copy(
             energy.sustained_feasible,
             energy.sustained_cost_per_sec,
@@ -4361,7 +4722,7 @@ impl Gui {
         ui.label(energy_cost);
         ui.label(recovery_time);
         ui.heading("Confidence");
-        let confidence = &alternative.inspection.confidence;
+        let confidence = &inspection.confidence;
         let (reliability, reason) = self.confidence_player_summary(confidence);
         let reliability_color = match confidence.absolute() {
             gd_evaluator::confidence::Confidence::Unsupported => egui::Color32::LIGHT_RED,
@@ -4379,10 +4740,12 @@ impl Gui {
                     ui.strong("With sustain");
                     ui.strong("Burst");
                     ui.end_row();
-                    for outcome in &alternative.inspection.survival.outcomes {
+                    for outcome in &inspection.survival.outcomes {
                         ui.label(pretty_scenario(&outcome.scenario));
-                        ui.label(format!("{:.1}s", outcome.time_to_death_seconds));
-                        ui.label(format!("{:.1}s", outcome.time_to_death_sustain_seconds));
+                        ui.label(format_survival_seconds(outcome.time_to_death_seconds));
+                        ui.label(format_survival_seconds(
+                            outcome.time_to_death_sustain_seconds,
+                        ));
                         ui.label(if outcome.burst_survived {
                             "Survives"
                         } else {
@@ -4393,20 +4756,24 @@ impl Gui {
                 });
         });
         egui::CollapsingHeader::new("Technical details").show(ui, |ui| {
-            ui.label(format!(
-                "Identity {:016x}; build {:016x}",
-                alternative.identity_hash, alternative.inspection.canonical_build_hash
-            ));
+            if let Some(alternative) = alternative {
+                ui.label(format!(
+                    "Identity {:016x}; build {:016x}",
+                    alternative.identity_hash, inspection.canonical_build_hash
+                ));
+            } else {
+                ui.label(format!(
+                    "Baseline build {:016x}",
+                    inspection.canonical_build_hash
+                ));
+            }
             ui.label(format!(
                 "Confidence: absolute {} / baseline-relative {}",
                 confidence.absolute().label(),
                 confidence.relative().label()
             ));
             ui.monospace(confidence.render());
-            ui.monospace(
-                serde_json::to_string_pretty(&alternative.inspection.provenance)
-                    .unwrap_or_default(),
-            );
+            ui.monospace(serde_json::to_string_pretty(&inspection.provenance).unwrap_or_default());
             ui.label(format!(
                 "Roll mode: {:?}",
                 result.product_assumptions.roll_mode
@@ -4423,7 +4790,7 @@ impl Gui {
             ui.heading("Results");
             ui.label("Run an improvement search to compare alternatives.");
             if ui.button("Open Search").clicked() {
-                self.page = Page::Search;
+                self.navigate_to(Page::Search);
             }
             return;
         }
@@ -4467,15 +4834,15 @@ impl Gui {
         });
         ui.small("These recommendations come from a bounded search across five damage and survival preferences. They are useful options, not a guarantee of the strongest possible build.");
         if !result_configuration_matches
-            && !matches!(self.source_freshness, SourceFreshness::Stale(_))
+            && !matches!(self.source_freshness, SourceFreshness::InputsChanged)
         {
             ui.colored_label(
                 egui::Color32::YELLOW,
                 "Search inputs changed. Run Search again to refresh these results.",
             );
         }
-        if let Some(error) = &self.error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        if self.error.is_some() {
+            self.draw_error(ui);
         } else if !self.status.is_empty() {
             ui.label(&self.status);
         }
@@ -4483,8 +4850,26 @@ impl Gui {
             SourceFreshness::Checking => {
                 ui.label("Checking owned inventory sources in the background…");
             }
-            SourceFreshness::Stale(reason) => {
-                ui.colored_label(egui::Color32::YELLOW, reason);
+            SourceFreshness::InputsChanged => {
+                ui.colored_label(
+                    egui::Color32::YELLOW,
+                    "Search settings or build changed. Run Search again to refresh these results.",
+                );
+            }
+            SourceFreshness::OwnedFilesChanged => {
+                ui.colored_label(
+                    egui::Color32::YELLOW,
+                    "Owned inventory files changed since this search. Refresh the inventory and run Search again.",
+                );
+            }
+            SourceFreshness::VerificationFailed(reason) => {
+                ui.colored_label(
+                    egui::Color32::YELLOW,
+                    "Current sources could not be verified. Check the source paths and run Search again before saving.",
+                );
+                egui::CollapsingHeader::new("Source check details").show(ui, |ui| {
+                    ui.monospace(reason);
+                });
             }
             SourceFreshness::Unchecked if self.owned_sources && result_configuration_matches => {
                 ui.label("Owned inventory sources have not been rechecked yet.");
@@ -4581,7 +4966,10 @@ impl Gui {
             .and_then(|json| std::fs::write(&path, json).map_err(serde_json::Error::io))
         {
             Ok(()) => self.status = format!("Saved front to {}", path.display()),
-            Err(error) => self.set_error(format!("Could not save front: {error}")),
+            Err(error) => self.set_error_with_details(
+                "The recommendation front could not be saved. Choose a writable destination and try again.",
+                error.to_string(),
+            ),
         }
     }
 
@@ -4622,7 +5010,10 @@ impl Gui {
             .and_then(|json| std::fs::write(&path, json).map_err(serde_json::Error::io))
         {
             Ok(()) => self.status = format!("Saved selected build to {}", path.display()),
-            Err(error) => self.set_error(format!("Could not save build: {error}")),
+            Err(error) => self.set_error_with_details(
+                "The selected build could not be saved. Choose a writable destination and try again.",
+                error.to_string(),
+            ),
         }
     }
 }
@@ -4775,12 +5166,15 @@ impl eframe::App for Gui {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let page_before_update = self.page;
         let operation_was_running = self.operation.is_some();
+        let error_revision_before_update = self.error_revision;
         self.poll_background();
         self.poll_operation();
         self.poll_source_check();
         self.poll_owned_catalog();
         self.poll_owned_catalog_check();
+        self.poll_item_picker_candidates();
         self.refresh_import_staleness();
+        self.allow_navigation_dismissal = self.error_revision == error_revision_before_update;
         egui::TopBottomPanel::top("navigation").show(ctx, |ui| {
             ui.add_space(6.0);
             self.draw_navigation(ui);
@@ -4827,6 +5221,7 @@ impl eframe::App for Gui {
             || self.source_check.is_some()
             || self.owned_catalog_task.is_some()
             || self.owned_catalog_check_task.is_some()
+            || self.item_picker_task.is_some()
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
@@ -5828,20 +6223,42 @@ fn pretty_recommendation(value: &str) -> String {
     pretty_scenario(&value.replace('_', "-"))
 }
 
-fn inspection_prompt(has_alternatives: bool) -> &'static str {
-    if has_alternatives {
-        "Select a recommendation or an alternative in the plot or table."
-    } else {
-        "No alternative builds were retained. The baseline is shown for reference."
-    }
-}
-
-fn metric_card(ui: &mut egui::Ui, label: &str, value: f32, delta: f32, unit: &str) {
+fn metric_card(ui: &mut egui::Ui, label: &str, value: f32, delta: Option<f32>, unit: &str) {
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.label(label);
         ui.strong(format!("{value:.1}{unit}"));
-        ui.label(format!("{delta:+.1}{unit} vs baseline"));
+        if let Some(delta) = delta {
+            ui.label(format!("{delta:+.1}{unit} vs baseline"));
+        } else {
+            ui.label("Baseline value");
+        }
     });
+}
+
+fn metric_survival_card(ui: &mut egui::Ui, value: f32, delta: Option<f32>) {
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.label("Survival");
+        ui.strong(format_survival_seconds(value));
+        if let Some(delta) = delta {
+            ui.label(format!("{delta:+.1}s score change vs baseline"));
+        } else {
+            ui.label("Baseline value");
+        }
+        if value >= gd_survival::HORIZON_SECONDS {
+            ui.small(format!(
+                "At the {:.0} s scoring cap",
+                gd_survival::HORIZON_SECONDS
+            ));
+        }
+    });
+}
+
+fn format_survival_seconds(value: f32) -> String {
+    if value >= gd_survival::HORIZON_SECONDS {
+        format!("≥ {:.0} s", gd_survival::HORIZON_SECONDS)
+    } else {
+        format!("{value:.1} s")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5994,34 +6411,61 @@ fn classification_color(classification: gd_model::items::Classification) -> egui
     use gd_model::items::Classification;
     match classification {
         Classification::Common => egui::Color32::LIGHT_GRAY,
-        Classification::Magical => egui::Color32::from_rgb(90, 165, 255),
-        Classification::Rare => egui::Color32::from_rgb(255, 218, 90),
-        Classification::Epic => egui::Color32::from_rgb(180, 115, 255),
-        Classification::Legendary => egui::Color32::from_rgb(255, 150, 70),
-        Classification::Set => egui::Color32::from_rgb(115, 220, 125),
+        Classification::Magical => egui::Color32::from_rgb(255, 218, 90),
+        Classification::Rare => egui::Color32::from_rgb(115, 220, 125),
+        Classification::Epic => egui::Color32::from_rgb(90, 165, 255),
+        Classification::Legendary => egui::Color32::from_rgb(180, 115, 255),
+        Classification::Set => egui::Color32::LIGHT_GRAY,
         Classification::Other => egui::Color32::DARK_GRAY,
     }
 }
 
-fn item_picker_choices<'a>(
-    model: &'a gd_app::LoadedModel,
+fn item_picker_candidates(
+    model: &gd_app::LoadedModel,
     build: &Build,
-    slot: gd_model::items::Slot,
+    slot: Slot,
     layer: ItemLayer,
-) -> Vec<&'a Item> {
+) -> Vec<ItemPickerLocator> {
     let mut choices = Vec::new();
-    visit_item_picker_candidates(model, build, slot, layer, |item| {
-        choices.push(item);
+    visit_item_picker_candidates(model, build, slot, layer, |locator, item| {
+        choices.push((
+            item_display_name(item, &item.path).0,
+            item.path.clone(),
+            locator,
+        ));
         true
     });
-    choices.sort_by(|left, right| {
-        item_display_name(left, &left.path)
-            .0
-            .cmp(&item_display_name(right, &right.path).0)
-            .then(left.path.cmp(&right.path))
-    });
-    choices.dedup_by(|left, right| left.path == right.path);
-    choices
+    choices.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
+    choices.dedup_by(|left, right| left.1 == right.1);
+    choices.into_iter().map(|(_, _, locator)| locator).collect()
+}
+
+fn item_picker_item(model: &gd_app::LoadedModel, locator: ItemPickerLocator) -> Option<&Item> {
+    let index = locator.index as usize;
+    match locator.pool {
+        ItemPickerPool::Base => model.items.items.get(index),
+        ItemPickerPool::Prefix => model.items.prefixes.get(index),
+        ItemPickerPool::Suffix => model.items.suffixes.get(index),
+        ItemPickerPool::Component => model.items.components.get(index),
+        ItemPickerPool::Augment => model.items.augments.get(index),
+        ItemPickerPool::RelicBonus => model.items.relic_bonuses.get(index),
+    }
+}
+
+fn picker_context_matches(
+    cached_model: &Arc<gd_app::LoadedModel>,
+    cached_build: &Build,
+    cached_slot: Slot,
+    cached_layer: ItemLayer,
+    model: &Arc<gd_app::LoadedModel>,
+    build: &Build,
+    slot: Slot,
+    layer: ItemLayer,
+) -> bool {
+    Arc::ptr_eq(cached_model, model)
+        && cached_build == build
+        && cached_slot == slot
+        && cached_layer == layer
 }
 
 /// Visits candidates selected by the shared item predicates; `false` stops the scan.
@@ -6030,7 +6474,7 @@ fn visit_item_picker_candidates<'a>(
     build: &Build,
     slot: gd_model::items::Slot,
     layer: ItemLayer,
-    mut visit: impl FnMut(&'a Item) -> bool,
+    mut visit: impl FnMut(ItemPickerLocator, &'a Item) -> bool,
 ) -> bool {
     use gd_model::items::{Classification, affix_ascended_tier, ascended_affix_allowed_on};
 
@@ -6043,7 +6487,13 @@ fn visit_item_picker_candidates<'a>(
                 };
                 if model.items.is_player_usable(&item.path)
                     && gd_model::items::item_fills_slot(item, slot)
-                    && !visit(item)
+                    && !visit(
+                        ItemPickerLocator {
+                            pool: ItemPickerPool::Base,
+                            index: *id,
+                        },
+                        item,
+                    )
                 {
                     return false;
                 }
@@ -6064,10 +6514,20 @@ fn visit_item_picker_candidates<'a>(
             } else {
                 &model.items.suffixes
             };
-            for item in pool {
+            for (index, item) in pool.iter().enumerate() {
                 if affix_ascended_tier(&model.items, &item.path).is_none()
                     && gd_model::items::affix_reachable(&model.items, &item.path, prefix, base)
-                    && !visit(item)
+                    && !visit(
+                        ItemPickerLocator {
+                            pool: if prefix {
+                                ItemPickerPool::Prefix
+                            } else {
+                                ItemPickerPool::Suffix
+                            },
+                            index: index as u32,
+                        },
+                        item,
+                    )
                 {
                     return false;
                 }
@@ -6077,12 +6537,23 @@ fn visit_item_picker_candidates<'a>(
             let Some(base) = base else {
                 return true;
             };
-            for item in model.items.prefixes.iter().chain(&model.items.suffixes) {
-                if affix_ascended_tier(&model.items, &item.path).is_some()
-                    && ascended_affix_allowed_on(&model.items, &item.path, base)
-                    && !visit(item)
-                {
-                    return false;
+            for (pool, items) in [
+                (ItemPickerPool::Prefix, &model.items.prefixes),
+                (ItemPickerPool::Suffix, &model.items.suffixes),
+            ] {
+                for (index, item) in items.iter().enumerate() {
+                    if affix_ascended_tier(&model.items, &item.path).is_some()
+                        && ascended_affix_allowed_on(&model.items, &item.path, base)
+                        && !visit(
+                            ItemPickerLocator {
+                                pool,
+                                index: index as u32,
+                            },
+                            item,
+                        )
+                    {
+                        return false;
+                    }
                 }
             }
         }
@@ -6095,8 +6566,21 @@ fn visit_item_picker_candidates<'a>(
             } else {
                 &model.items.augments
             };
-            for item in pool {
-                if gd_model::items::addon_matches_item(item, base) && !visit(item) {
+            let pool_kind = if layer == ItemLayer::Component {
+                ItemPickerPool::Component
+            } else {
+                ItemPickerPool::Augment
+            };
+            for (index, item) in pool.iter().enumerate() {
+                if gd_model::items::addon_matches_item(item, base)
+                    && !visit(
+                        ItemPickerLocator {
+                            pool: pool_kind,
+                            index: index as u32,
+                        },
+                        item,
+                    )
+                {
                     return false;
                 }
             }
@@ -6105,9 +6589,15 @@ fn visit_item_picker_candidates<'a>(
             let Some(base) = base.filter(|_| slot == gd_model::items::Slot::Relic) else {
                 return true;
             };
-            for item in &model.items.relic_bonuses {
+            for (index, item) in model.items.relic_bonuses.iter().enumerate() {
                 if gd_model::items::relic_bonus_matches_item(&model.items, &item.path, base)
-                    && !visit(item)
+                    && !visit(
+                        ItemPickerLocator {
+                            pool: ItemPickerPool::RelicBonus,
+                            index: index as u32,
+                        },
+                        item,
+                    )
                 {
                     return false;
                 }
@@ -6127,7 +6617,7 @@ fn layer_picker_available(
         return true;
     }
     let mut available = false;
-    visit_item_picker_candidates(model, build, slot, layer, |item| {
+    visit_item_picker_candidates(model, build, slot, layer, |_, item| {
         available = item_available_at_build_level(item, build);
         !available
     });
@@ -6143,7 +6633,7 @@ fn draw_item_stats(ui: &mut egui::Ui, model: &gd_app::LoadedModel, item: &Item) 
         .default_open(false)
         .show(ui, |ui| {
             ui.label(item_display_name(item, &item.path).0);
-            ui.label(format!("Level {} · {:?} · {}", item.level, item.classification, pretty_slot(item.slot.name())));
+            ui.label(format!("Level {} · {:?}", item.level, item.classification));
             if item.reqs.iter().any(|value| *value > 0) {
                 ui.label(format!("Requirements: level {}, physique {}, cunning {}", item.reqs[0], item.reqs[1], item.reqs[2]));
             }
@@ -6151,10 +6641,20 @@ fn draw_item_stats(ui: &mut egui::Ui, model: &gd_app::LoadedModel, item: &Item) 
                 ui.small("No direct numeric stats in this record.");
             } else {
                 for (index, value) in &item.stats {
-                    ui.label(format!("{} {value:+.2}", model.vocab.name(*index)));
+                    ui.label(format!(
+                        "{} {value:+.2}",
+                        readable_identifier(model.vocab.name(*index))
+                    ));
                 }
             }
             ui.small("These are parsed record values. They do not include final scaling, attachments, or random rolls.");
+            egui::CollapsingHeader::new("Technical details").show(ui, |ui| {
+                ui.monospace(format!("Record: {}", item.path));
+                ui.monospace(format!("Source slot: {}", pretty_slot(item.slot.name())));
+                for (index, value) in &item.stats {
+                    ui.monospace(format!("{} = {value:+.2}", model.vocab.name(*index)));
+                }
+            });
         });
 }
 
@@ -6298,7 +6798,7 @@ fn item_name(model: &gd_app::LoadedModel, path: &str) -> String {
 }
 
 fn item_display_name(item: &gd_model::items::Item, path: &str) -> (String, bool) {
-    let name = item.name.trim();
+    let name = strip_game_markup(item.name.trim());
     let file_stem = path
         .rsplit('/')
         .next()
@@ -6306,13 +6806,51 @@ fn item_display_name(item: &gd_model::items::Item, path: &str) -> (String, bool)
         .trim_end_matches(".dbr");
     let fallback = name.is_empty() || name == "?" || name == file_stem;
     (
-        if fallback {
+        if fallback || name.trim().is_empty() {
             readable_identifier(path)
         } else {
-            name.to_owned()
+            name
         },
         fallback,
     )
+}
+
+fn strip_game_markup(value: &str) -> String {
+    let mut chars = value.chars().peekable();
+    let mut visible = String::with_capacity(value.len());
+    while let Some(character) = chars.next() {
+        if character == '^' {
+            if chars
+                .peek()
+                .is_some_and(|code| matches!(code, 'k' | 'w' | 'r' | 'g' | 'b' | 'y' | 'n' | 'o'))
+            {
+                chars.next();
+                continue;
+            }
+            visible.push(character);
+        } else {
+            visible.push(character);
+        }
+    }
+    visible.trim().to_string()
+}
+
+fn player_save_recovery_message(error: &anyhow::Error) -> &'static str {
+    for cause in error.chain() {
+        let Some(error) = cause.downcast_ref::<std::io::Error>() else {
+            continue;
+        };
+        return match error.kind() {
+            std::io::ErrorKind::NotFound => {
+                "Character save not found. Check the selected file path and try again."
+            }
+            std::io::ErrorKind::PermissionDenied => {
+                "Character save is not readable. Check file access and try again."
+            }
+            _ => "The character save could not be read. Check the selected file and try again.",
+        };
+    }
+    "The save could not be read or is not a supported Grim Dawn save. Choose a supported save and try again."
 }
 
 fn item_value_name(model: &gd_app::LoadedModel, value: &str) -> String {
@@ -6444,18 +6982,58 @@ fn append_item_preview(
     }
 }
 
-fn main() -> eframe::Result {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let persistence_path = settings_path_from_args(std::env::args_os().skip(1))?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([960.0, 640.0]),
+        persistence_path,
         ..Default::default()
     };
     eframe::run_native(
         "gdmm improve",
         options,
         Box::new(|cc| Ok(Box::new(Gui::from_settings(Settings::load(cc.storage))))),
-    )
+    )?;
+    Ok(())
+}
+
+fn settings_path_from_args(
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+) -> std::io::Result<Option<std::path::PathBuf>> {
+    let mut args = args.into_iter();
+    let mut path = None;
+    while let Some(argument) = args.next() {
+        if argument == "--settings-path" {
+            if path.is_some() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "--settings-path can be specified only once",
+                ));
+            }
+            let Some(value) = args.next() else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "--settings-path requires an absolute .ron file path",
+                ));
+            };
+            let value = std::path::PathBuf::from(value);
+            if !value.is_absolute()
+                || value.file_name().is_none()
+                || !value
+                    .extension()
+                    .is_some_and(|extension| extension == "ron")
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "--settings-path requires an absolute .ron file path",
+                ));
+            }
+            path = Some(value);
+        }
+    }
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -7336,7 +7914,10 @@ mod tests {
         assert!(result.source_error.is_some());
         gui.apply_freshness_check_result(result, vec![FreshnessAction::StartSearch], &task.key);
         assert!(gui.error.is_some());
-        assert!(matches!(gui.source_freshness, SourceFreshness::Stale(_)));
+        assert!(matches!(
+            gui.source_freshness,
+            SourceFreshness::VerificationFailed(_)
+        ));
         assert_eq!(gui.state, RunState::Error);
     }
 
@@ -7453,7 +8034,7 @@ mod tests {
         model.items.by_slot[gd_model::items::slot_index(Slot::Head)] = vec![0; 1024];
         let mut visited = 0;
         let completed =
-            visit_item_picker_candidates(&model, &build, Slot::Head, ItemLayer::Base, |_| {
+            visit_item_picker_candidates(&model, &build, Slot::Head, ItemLayer::Base, |_, _| {
                 visited += 1;
                 false
             });

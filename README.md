@@ -69,8 +69,12 @@ a CrossOver Steam install by default. For another install, put
 ### Launch the desktop GUI
 
 ```sh
-cargo run --release -p gd-gui
+cargo build --release -p gd-gui
+./scripts/package-gui-macos.sh release
+open target/release/gd-gui.app
 ```
+
+For development, `cargo run -p gd-gui` launches the unbundled binary directly.
 
 Set the game-data directory and character save in Configuration. These paths
 are saved locally. Import the save, choose an allocated main skill, set search
