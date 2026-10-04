@@ -174,8 +174,10 @@ unverified and is not claimed by the native check.
 The earlier statement above that owner settings stayed at the `8d21…` hash
 applied to the earlier isolated-settings restart only. Later in this same task,
 an accidental default-argument debug app launch and normal quit by the root
-wrote window metadata, changing the owner settings to the current
+wrote the preferences file, changing the owner settings to the current
 `19ebab…` hash. That write is attributable to the default app launch/quit; an
-earlier `8d21…` to `6fc…` change remains unattributed. No attempt was made to
-restore an assumed prior file. The exact `19ebab…` content was captured before
-the remaining release checks and matches the current owner file hash.
+earlier `8d21…` to `6fc…` change remains unattributed. No exact `6fc…`
+preimage was available to establish which preference fields changed. No
+attempt was made to restore an assumed prior file. The exact `19ebab…` content
+was captured before the remaining release checks and matches the current owner
+file hash.
