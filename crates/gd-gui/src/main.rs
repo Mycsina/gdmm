@@ -620,7 +620,9 @@ enum SourceFreshness {
     Unchecked,
     Checking,
     Current,
-    Stale(String),
+    InputsChanged,
+    OwnedFilesChanged,
+    VerificationFailed(String),
 }
 
 impl Default for Gui {
@@ -1114,7 +1116,9 @@ impl Gui {
             Err(TryRecvError::Empty) => self.source_check = Some(task),
             Err(TryRecvError::Disconnected) => {
                 self.fail_freshness_check(
-                    "Freshness check stopped before returning a result.".into(),
+                    SourceFreshness::VerificationFailed(
+                        "Freshness check stopped before returning a result.".into(),
+                    ),
                     task.actions,
                 );
             }
@@ -1152,7 +1156,7 @@ impl Gui {
             return;
         }
         if let Some(error) = result.source_error {
-            self.fail_freshness_check(error, actions);
+            self.fail_freshness_check(SourceFreshness::VerificationFailed(error), actions);
             return;
         }
         if key.import.is_some() && result.player_save_fingerprint.is_none() {
@@ -1165,7 +1169,12 @@ impl Gui {
             .iter()
             .any(|action| key.checks_owned_sources(*action));
         if requires_inventory_identity && result.inventory_identity.is_none() {
-            self.fail_freshness_check("Could not verify owned inventory sources.".into(), actions);
+            self.fail_freshness_check(
+                SourceFreshness::VerificationFailed(
+                    "Could not verify owned inventory sources.".into(),
+                ),
+                actions,
+            );
             return;
         }
 
@@ -1196,10 +1205,7 @@ impl Gui {
 
     fn accept_result_freshness(&mut self, identity: Option<&InventorySourceIdentity>) -> bool {
         if !self.result_configuration_matches() {
-            self.fail_freshness_check(
-                "Search inputs changed. Run the search again before saving.".into(),
-                Vec::new(),
-            );
+            self.fail_freshness_check(SourceFreshness::InputsChanged, Vec::new());
             return false;
         }
         let owned_sources_match = !self.owned_sources
@@ -1213,9 +1219,7 @@ impl Gui {
             }));
         if !owned_sources_match {
             self.result_stale = true;
-            self.source_freshness = SourceFreshness::Stale(
-                "Owned inventory files changed since this search. Run it again.".into(),
-            );
+            self.source_freshness = SourceFreshness::OwnedFilesChanged;
             self.verified_save = None;
             self.error = Some("Owned inventory changed; result marked stale.".into());
             self.error_revision = self.error_revision.wrapping_add(1);
@@ -1235,11 +1239,33 @@ impl Gui {
         }
     }
 
-    fn fail_freshness_check(&mut self, error: String, actions: Vec<FreshnessAction>) {
+    fn fail_freshness_check(&mut self, failure: SourceFreshness, actions: Vec<FreshnessAction>) {
         if self.result.is_some() {
             self.result_stale = true;
         }
-        self.source_freshness = SourceFreshness::Stale(error.clone());
+        if matches!(&failure, SourceFreshness::InputsChanged) {
+            self.source_freshness = failure;
+            self.error = None;
+            self.status.clear();
+            self.verified_save = None;
+            if actions.contains(&FreshnessAction::StartSearch) {
+                self.state = RunState::Error;
+            }
+            return;
+        }
+        let error = match &failure {
+            SourceFreshness::InputsChanged => {
+                "Search inputs changed. Run the search again before saving.".to_string()
+            }
+            SourceFreshness::OwnedFilesChanged => {
+                "Owned inventory files changed since this search. Run it again.".to_string()
+            }
+            SourceFreshness::VerificationFailed(error) => error.clone(),
+            SourceFreshness::Unchecked | SourceFreshness::Checking | SourceFreshness::Current => {
+                "Could not verify current sources.".to_string()
+            }
+        };
+        self.source_freshness = failure;
         self.error = Some(error.clone());
         self.error_revision = self.error_revision.wrapping_add(1);
         self.status = if self.result.is_some() {
@@ -2151,9 +2177,7 @@ impl Gui {
                             }
                             Err(SourceBindingError::OwnedSourcesChanged) => {
                                 self.result_stale = true;
-                                self.source_freshness = SourceFreshness::Stale(
-                                    "Owned inventory changed during search. Run it again.".into(),
-                                );
+                                self.source_freshness = SourceFreshness::OwnedFilesChanged;
                                 self.selected = self.selected_before_run.take().or(self.selected);
                                 self.error = Some(
                                     "Owned inventory changed during search; the new result was withheld.".into(),
@@ -4437,14 +4461,19 @@ impl Gui {
             })
             .collect::<Vec<_>>();
         ui.horizontal_wrapped(|ui| {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.strong("Baseline");
-                ui.label(format!("{:.0} DPS", baseline.practical_dps));
-                ui.label(format!(
-                    "{} survival",
-                    format_survival_seconds(baseline.selected_encounter_survival)
-                ));
-            });
+            if ui
+                .selectable_label(
+                    selected_identity.is_none(),
+                    format!(
+                        "Baseline\n{:.0} DPS\n{} survival",
+                        baseline.practical_dps,
+                        format_survival_seconds(baseline.selected_encounter_survival)
+                    ),
+                )
+                .clicked()
+            {
+                self.selected = None;
+            }
             for (name, identity, metrics) in cards {
                 let selected = selected_identity == Some(identity);
                 if ui
@@ -4569,87 +4598,98 @@ impl Gui {
 
     fn draw_inspection(&self, ui: &mut egui::Ui) {
         let Some(result) = &self.result else { return };
-        let Some(index) = self.selected else {
-            ui.heading("Inspect a build");
-            ui.label(inspection_prompt(!result.alternatives.is_empty()));
-            return;
-        };
-        let Some(alternative) = result.alternatives.get(index) else {
-            return;
-        };
-        ui.heading(format!("Alternative {}", index + 1));
+        let alternative = self
+            .selected
+            .and_then(|index| result.alternatives.get(index));
+        let inspection = alternative
+            .map(|alternative| &alternative.inspection)
+            .unwrap_or(&result.baseline);
+        ui.heading(
+            alternative
+                .map(|alternative| format!("Alternative {}", self.selected.unwrap_or_default() + 1))
+                .unwrap_or_else(|| "Baseline".into()),
+        );
         ui.horizontal_wrapped(|ui| {
             metric_card(
                 ui,
                 "Practical DPS",
-                alternative.inspection.metrics.practical_dps,
-                alternative.inspection.metrics.practical_dps
-                    - result.baseline.metrics.practical_dps,
+                inspection.metrics.practical_dps,
+                alternative.map(|alternative| {
+                    alternative.inspection.metrics.practical_dps
+                        - result.baseline.metrics.practical_dps
+                }),
                 "",
             );
             metric_survival_card(
                 ui,
-                alternative.inspection.metrics.selected_encounter_survival,
-                alternative.inspection.metrics.selected_encounter_survival
-                    - result.baseline.metrics.selected_encounter_survival,
+                inspection.metrics.selected_encounter_survival,
+                alternative.map(|alternative| {
+                    alternative.inspection.metrics.selected_encounter_survival
+                        - result.baseline.metrics.selected_encounter_survival
+                }),
             );
         });
-        ui.separator();
-        ui.heading("Required changes");
-        let structural = &alternative.delta.structural;
-        let model = self.app.as_ref().map(Application::model);
-        if let Some(model) = model {
-            item_change_group(
-                ui,
-                "Gear",
-                &structural.gear_base,
-                ItemChangeGroup::BaseGear,
-                model,
-                &result.baseline.build,
-                &alternative.inspection.build,
-            );
-            item_change_group(
-                ui,
-                "Affixes and Ascended bonuses",
-                &structural.gear_affixes,
-                ItemChangeGroup::Affixes,
-                model,
-                &result.baseline.build,
-                &alternative.inspection.build,
-            );
-            item_change_group(
-                ui,
-                "Components",
-                &structural.components,
-                ItemChangeGroup::Components,
-                model,
-                &result.baseline.build,
-                &alternative.inspection.build,
-            );
-            item_change_group(
-                ui,
-                "Augments",
-                &structural.augments,
-                ItemChangeGroup::Augments,
-                model,
-                &result.baseline.build,
-                &alternative.inspection.build,
-            );
-        } else {
-            structural_change_group(ui, "Gear", &structural.gear_base);
-            structural_change_group(ui, "Affixes and Ascended bonuses", &structural.gear_affixes);
-            structural_change_group(ui, "Components", &structural.components);
-            structural_change_group(ui, "Augments", &structural.augments);
-        }
-        structural_change_group(ui, "Skills", &structural.skills);
-        structural_change_group(ui, "Devotions", &structural.devotions);
-        structural_change_group(ui, "Attributes", &structural.attributes);
-        if structural.rotation.changed {
-            ui.label("• Rotation configuration changes");
+        if let Some(alternative) = alternative {
+            ui.separator();
+            ui.heading("Required changes");
+            let structural = &alternative.delta.structural;
+            let model = self.app.as_ref().map(Application::model);
+            if let Some(model) = model {
+                item_change_group(
+                    ui,
+                    "Gear",
+                    &structural.gear_base,
+                    ItemChangeGroup::BaseGear,
+                    model,
+                    &result.baseline.build,
+                    &alternative.inspection.build,
+                );
+                item_change_group(
+                    ui,
+                    "Affixes and Ascended bonuses",
+                    &structural.gear_affixes,
+                    ItemChangeGroup::Affixes,
+                    model,
+                    &result.baseline.build,
+                    &alternative.inspection.build,
+                );
+                item_change_group(
+                    ui,
+                    "Components",
+                    &structural.components,
+                    ItemChangeGroup::Components,
+                    model,
+                    &result.baseline.build,
+                    &alternative.inspection.build,
+                );
+                item_change_group(
+                    ui,
+                    "Augments",
+                    &structural.augments,
+                    ItemChangeGroup::Augments,
+                    model,
+                    &result.baseline.build,
+                    &alternative.inspection.build,
+                );
+            } else {
+                structural_change_group(ui, "Gear", &structural.gear_base);
+                structural_change_group(
+                    ui,
+                    "Affixes and Ascended bonuses",
+                    &structural.gear_affixes,
+                );
+                structural_change_group(ui, "Components", &structural.components);
+                structural_change_group(ui, "Augments", &structural.augments);
+            }
+            structural_change_group(ui, "Skills", &structural.skills);
+            structural_change_group(ui, "Devotions", &structural.devotions);
+            structural_change_group(ui, "Attributes", &structural.attributes);
+            if structural.rotation.changed {
+                ui.label("• Rotation configuration changes");
+            }
         }
         ui.heading("Burst tolerance and recovery");
-        if let Some(primary) = alternative
-            .inspection
+        if let Some(primary) = inspection
             .survival
             .outcomes
             .iter()
@@ -4672,7 +4712,7 @@ impl Gui {
                 ui.end_row();
             });
         }
-        let energy = &alternative.inspection.constraint.energy;
+        let energy = &inspection.constraint.energy;
         let (sustain_status, energy_cost, recovery_time) = energy_player_copy(
             energy.sustained_feasible,
             energy.sustained_cost_per_sec,
@@ -4682,7 +4722,7 @@ impl Gui {
         ui.label(energy_cost);
         ui.label(recovery_time);
         ui.heading("Confidence");
-        let confidence = &alternative.inspection.confidence;
+        let confidence = &inspection.confidence;
         let (reliability, reason) = self.confidence_player_summary(confidence);
         let reliability_color = match confidence.absolute() {
             gd_evaluator::confidence::Confidence::Unsupported => egui::Color32::LIGHT_RED,
@@ -4716,20 +4756,24 @@ impl Gui {
                 });
         });
         egui::CollapsingHeader::new("Technical details").show(ui, |ui| {
-            ui.label(format!(
-                "Identity {:016x}; build {:016x}",
-                alternative.identity_hash, alternative.inspection.canonical_build_hash
-            ));
+            if let Some(alternative) = alternative {
+                ui.label(format!(
+                    "Identity {:016x}; build {:016x}",
+                    alternative.identity_hash, inspection.canonical_build_hash
+                ));
+            } else {
+                ui.label(format!(
+                    "Baseline build {:016x}",
+                    inspection.canonical_build_hash
+                ));
+            }
             ui.label(format!(
                 "Confidence: absolute {} / baseline-relative {}",
                 confidence.absolute().label(),
                 confidence.relative().label()
             ));
             ui.monospace(confidence.render());
-            ui.monospace(
-                serde_json::to_string_pretty(&alternative.inspection.provenance)
-                    .unwrap_or_default(),
-            );
+            ui.monospace(serde_json::to_string_pretty(&inspection.provenance).unwrap_or_default());
             ui.label(format!(
                 "Roll mode: {:?}",
                 result.product_assumptions.roll_mode
@@ -4790,7 +4834,7 @@ impl Gui {
         });
         ui.small("These recommendations come from a bounded search across five damage and survival preferences. They are useful options, not a guarantee of the strongest possible build.");
         if !result_configuration_matches
-            && !matches!(self.source_freshness, SourceFreshness::Stale(_))
+            && !matches!(self.source_freshness, SourceFreshness::InputsChanged)
         {
             ui.colored_label(
                 egui::Color32::YELLOW,
@@ -4806,10 +4850,22 @@ impl Gui {
             SourceFreshness::Checking => {
                 ui.label("Checking owned inventory sources in the background…");
             }
-            SourceFreshness::Stale(reason) => {
+            SourceFreshness::InputsChanged => {
                 ui.colored_label(
                     egui::Color32::YELLOW,
-                    "The source changed or could not be verified. Refresh the source before saving this result.",
+                    "Search settings or build changed. Run Search again to refresh these results.",
+                );
+            }
+            SourceFreshness::OwnedFilesChanged => {
+                ui.colored_label(
+                    egui::Color32::YELLOW,
+                    "Owned inventory files changed since this search. Refresh the inventory and run Search again.",
+                );
+            }
+            SourceFreshness::VerificationFailed(reason) => {
+                ui.colored_label(
+                    egui::Color32::YELLOW,
+                    "Current sources could not be verified. Check the source paths and run Search again before saving.",
                 );
                 egui::CollapsingHeader::new("Source check details").show(ui, |ui| {
                     ui.monospace(reason);
@@ -6167,27 +6223,27 @@ fn pretty_recommendation(value: &str) -> String {
     pretty_scenario(&value.replace('_', "-"))
 }
 
-fn inspection_prompt(has_alternatives: bool) -> &'static str {
-    if has_alternatives {
-        "Select a recommendation or an alternative in the plot or table."
-    } else {
-        "No alternative builds were retained. The baseline is shown for reference."
-    }
-}
-
-fn metric_card(ui: &mut egui::Ui, label: &str, value: f32, delta: f32, unit: &str) {
+fn metric_card(ui: &mut egui::Ui, label: &str, value: f32, delta: Option<f32>, unit: &str) {
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.label(label);
         ui.strong(format!("{value:.1}{unit}"));
-        ui.label(format!("{delta:+.1}{unit} vs baseline"));
+        if let Some(delta) = delta {
+            ui.label(format!("{delta:+.1}{unit} vs baseline"));
+        } else {
+            ui.label("Baseline value");
+        }
     });
 }
 
-fn metric_survival_card(ui: &mut egui::Ui, value: f32, delta: f32) {
+fn metric_survival_card(ui: &mut egui::Ui, value: f32, delta: Option<f32>) {
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.label("Survival");
         ui.strong(format_survival_seconds(value));
-        ui.label(format!("{delta:+.1}s score change vs baseline"));
+        if let Some(delta) = delta {
+            ui.label(format!("{delta:+.1}s score change vs baseline"));
+        } else {
+            ui.label("Baseline value");
+        }
         if value >= gd_survival::HORIZON_SECONDS {
             ui.small(format!(
                 "At the {:.0} s scoring cap",
@@ -7858,7 +7914,10 @@ mod tests {
         assert!(result.source_error.is_some());
         gui.apply_freshness_check_result(result, vec![FreshnessAction::StartSearch], &task.key);
         assert!(gui.error.is_some());
-        assert!(matches!(gui.source_freshness, SourceFreshness::Stale(_)));
+        assert!(matches!(
+            gui.source_freshness,
+            SourceFreshness::VerificationFailed(_)
+        ));
         assert_eq!(gui.state, RunState::Error);
     }
 
