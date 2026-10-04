@@ -1,8 +1,21 @@
 # M49 — repair product correctness and prove the player workflow
 
-Status: ACTIVE (2026-10-03). Implementation authorized. Package 0 contract
-verification and A/C1/G preflights are underway; production edits are released
-by the root after their applicable preflight and dependency gates.
+Status: ACTIVE (2026-10-04). Implementation is authorized. A/C1, B1, C2, and E
+are integrated. F has partial release-runtime acceptance. B2, D, G, H, and I
+remain open; do not claim full workflow completion or calibrated pet damage.
+
+Current checkpoint: the copied CCarlos owned-improve CLI run used evaluator
+identity v14 and found no alternatives (107 candidate evaluations, 325 full
+requests). F passed 59 GUI tests before the M50 GUI cuts; the post-cut suite
+passed 49/49. Release packaging and real baseline inspection passed, but
+alternative inspection, smaller viewports, and missing/corrupt-save recovery
+remain open.
+The owner prefers game-behavior investigation and measurement before a decision
+on linked-modifier conversion numbers or their confidence claim. M50 has
+integrated 83 test removals; the final post-trim workspace gate is running with
+results pending. See current evidence in
+`evidence/m49/C-owned.md`, `evidence/m49/F-gui.md`, and
+`evidence/m50/test-trim-batch-1.md`.
 
 ## Purpose and release claim
 

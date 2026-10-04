@@ -353,34 +353,40 @@ that row and its 3/3 start gates pass.
 
 ## Evidence limits and next work
 
-M49 follow-on remediation is ACTIVE (authorized 2026-10-03) in
-`tasks/M49-PRODUCT-CORRECTNESS-PLAN.md`. It defines Luna High worker packages,
-dependencies, independent oracles, write ownership, stop conditions, and current
-CLI/GUI acceptance. Package 0 contracts and A/C1 implementation are integrated;
-B1 is integrated, G has bounded source research release, and F GUI corrections
-are in implementation. E is integrated with evaluator identity v14 and explicit
-pet bio-level/count confidence limits.
+M49 remains ACTIVE under `tasks/M49-PRODUCT-CORRECTNESS-PLAN.md`. A/C1, B1,
+C2, and E are integrated. E uses evaluator identity v14 and marks pet
+bio-level and expected active-count uncertainty as unsupported. F is integrated
+with partial release-runtime acceptance. B2 charged streams, D pet progression
+and counts, and G faithful public-build intake remain open.
 
-The owner also authorized a test-strategy pivot toward real E2E and integration
-tests without mocks. The first reviewed M50 batches are integrated from
-`04ad720`: 50 test deletions, two direct integrity checks replacing fake-backed
-checks, and one real binary argument check. Focused constraints 7/7, search
-7/7, session 12/12, CLI argument 1/1 and synthetic owned materialization 1/1
-passed; evaluator all-target compilation, Clippy and formatting passed. These
-are focused proofs, not the final workspace gate or damage calibration.
-The invalid synthetic generic imported-owned negative tests were removed;
-copied-save CLI no-pool and incomplete-pool failures now cover that public path.
-The subsequent core batch (`fd9e07a`) removes six more low-signal tests and
-simplifies cache checks while retaining independently expected layer sums,
-nominal/imported roll values, and snapshot identity. Its production prefixes
-are unchanged; formatting passed, with compilation/tests pending the serialized
-gate window. The next reviewed batch (`39e34de`) removes nine more parity,
-presentation, and telemetry-counter tests, retains independently calculated
-sheet/ledger values, and checks canonical variable ordering explicitly.
-Production prefixes are unchanged; compilation/tests remain pending.
-Further pruning and the final
-post-trim gate remain pending. See `evidence/m50/test-trim-batch-1.md`;
-M49 shared files stay serialized.
+The copied CCarlos owned-improve run completed under evaluator identity v14.
+Its release binary SHA-256 begins `d524e17f`. The run made 107 candidate
+evaluations against a soft target of 100, recorded 325 full evaluator requests,
+and found no alternatives. The front retained only the baseline, so this run
+proves neither candidate replay nor raw UID/seed decoding or calibrated damage.
+See [`C-owned.md`](evidence/m49/C-owned.md) for the full binary, source, output,
+and copied-input hashes.
+
+F passed 59 GUI tests before M50 removed ten GUI tests; the post-cut GUI suite
+passed 49/49. The release build and package passed. The release GUI loaded the
+copied CCarlos save and inspected its baseline, but found no alternatives.
+Alternative inspection, three target viewport sizes, and missing/corrupt-save
+recovery remain unverified. The evidence records an earlier default-app launch
+that wrote owner settings; no restore was attempted. See
+[`F-gui.md`](evidence/m49/F-gui.md) and [`test-trim-batch-1.md`](evidence/m50/test-trim-batch-1.md).
+
+The M50 pivot has integrated 83 test removals. Eleven focused backend checks
+passed on source `24270a1`; these do not replace the full post-trim workspace
+gate, which is running with results pending. See
+[`tasks/M50-E2E-INTEGRATION-TEST-PIVOT.md`](tasks/M50-E2E-INTEGRATION-TEST-PIVOT.md)
+and [`test-trim-batch-1.md`](evidence/m50/test-trim-batch-1.md).
+
+The owner prefers game-behavior investigation and measurement before a decision
+on linked-modifier conversion numbers or their confidence claim. Complete G
+attribution, B2 charge mechanics, and D pet progression/counts remain
+unresolved. No globally supported pet claim is made. GUI viewports and error
+paths, useful diverse-build alternatives, and owner-capture evidence remain
+open. The final workspace gate is running; results are pending.
 First reconcile contracts
 and source evidence, then repair input/action/ownership/pet semantics before
 judging search quality. GUI layout work can proceed independently; trusted
@@ -393,16 +399,17 @@ source rows. Independent current-format decoding cross-checks all nine saved
 levels without changing the originals. Evidence is indexed in
 `evidence/m49/A-import.md`, `A2-independent-decoder.md`, `C-owned.md`, and
 `integration-A-C1.md`. Focused checks, workspace compilation, formatting and
-Clippy passed; the final M49 default/full checkpoint gate has not run.
+Clippy passed; the final M49 default/full checkpoint gate had not run at that
+integration checkpoint.
 Evaluator identity remains v12; no formula changed in these repairs.
 
-B1 shared action admission, G source-faithful conversion, and B2/D engine-rule
-investigation are active. Pet bonus E has a typed-data preflight and waits for
-the next shared-model window. Exact-owned replay, full save conservation, story-item
-general loot eligibility, and GUI alternatives acceptance remain unclosed;
-the four story records resolve under the existing model predicate, which is
-not independent evidence of a general loot rule. Integrated A/C1 worktrees
-are removed; active worker trees and the older M39 work are preserved.
+B1 and E are integrated. G has bounded source joins, but full source attribution
+and alias/legality mapping remain open. B2 and D still need engine-rule evidence
+before broader trusted claims. Exact-owned replay, full save conservation,
+story-item general loot eligibility, and useful GUI alternatives remain
+unclosed. The four story records resolve under the existing model predicate;
+this does not prove a general loot rule. Integrated A/C1 worktrees are removed;
+the older M39 worktrees remain preserved.
 
 Static engine evidence in `evidence/m49/B2-engine.md` confirms charge-dependent
 weapon and skill-local damage paths, but does not yet map the private attribute
@@ -428,18 +435,19 @@ responsibilities. The quota interruption is no longer the active blocker.
   The fixed-level item-grant numerical correction and confidence changes bump
   evaluator identity to v13. No persistence schema changes. Post-integration
   focused gates passed one parser/grant, one physical baseline, one ordinary
-  output admission, and one equipped-grant check. Real-source E2E is running
+  output admission, and one equipped-grant check. Real-source E2E completed
   serially against copied Steam Cloud sources. CCarlos is level 42 with learned
   Flame Strike and no Grenado allocation; Grenado selection correctly fails
   with no effective rank. The acceptance workflow therefore uses learned
   Flame Strike without altering the save. Its 95-row inventory has two source
   fingerprints and matches the corresponding retained C1 physical rows
   exactly; this is correspondence evidence, not independent raw seed decoding.
-  A completed owned base-only search found no alternative: five chains,
+  The initial v13 owned base-only search found no alternative: five chains,
   107 candidate evaluations against a soft target of 100, and 325 evaluator
-  requests. Twelve baseline physical rows match the fresh envelope, including
-  distinct ring seeds. This proves baseline correspondence, not useful
-  alternative or candidate replay acceptance. The three-second run instead
+  requests. The later v14 rerun is the current result summarized above.
+  Twelve baseline physical rows match the fresh envelope, including distinct
+  ring seeds. This proves baseline correspondence, not useful alternative or
+  candidate replay acceptance. The three-second run instead
   ended at its deadline; the CLI incorrectly saved it as `no_improvement` and
   errored exporting the absent front. This interaction defect is fixed by
   integrated `93ca0e3`: real canceled runs preserve existing output files and
@@ -482,12 +490,12 @@ responsibilities. The quota interruption is no longer the active blocker.
   confidence changes bump evaluator identity to v14; Build and raw Store
   schemas are unchanged. No aggregate pet DPS calibration is claimed. Details
   and the preflight correction are in `evidence/m49/E-preflight.md`.
-- F is implementing interaction-only corrections from v13. The macOS bundle
-  is discoverable; root reviewed live Configuration and imported Build views.
-  Actual isolated settings save/restart is proved. Exact small-view resizing,
-  recovery, lock/picker and Results acceptance are still in progress or
-  unverified; `evidence/m49/F-gui.md` records the current limits. The final
-  post-integration gate and current-v14 runtime checks remain pending.
+- F's interaction changes are integrated from evaluator identity v14. The
+  release bundle ran with isolated settings and inspected the copied baseline.
+  No alternative appeared. The exact smaller viewports, missing/corrupt-save
+  recovery, useful alternative inspection, and post-trim workspace gate remain
+  unverified. `evidence/m49/F-gui.md` records the settings-file incident and
+  current limits.
   C2's preflight is `C2-preflight.md`; the initial B1 review remains preserved
   in `B1-review-initial.md`. Resume these existing responsibilities and trees,
   rather than creating duplicate workers or evidence indexes.
