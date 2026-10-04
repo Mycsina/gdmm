@@ -607,6 +607,7 @@ pub enum KnownNonGearKind {
     DevotionReset,
     AttributeReset,
     FactionWarrant,
+    ArtifactFormula,
 }
 
 #[derive(Debug, Clone)]
@@ -1736,6 +1737,7 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
             "ItemDevotionReset" => Some(KnownNonGearKind::DevotionReset),
             "ItemAttributeReset" => Some(KnownNonGearKind::AttributeReset),
             "ItemFactionWarrant" => Some(KnownNonGearKind::FactionWarrant),
+            "ItemArtifactFormula" => Some(KnownNonGearKind::ArtifactFormula),
             _ => None,
         };
         if let Some(kind) = kind {
