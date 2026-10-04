@@ -309,6 +309,38 @@ struct BuildDraft {
     confirm_nominal_rolls: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItemPickerPool {
+    Base,
+    Prefix,
+    Suffix,
+    Component,
+    Augment,
+    RelicBonus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ItemPickerLocator {
+    pool: ItemPickerPool,
+    index: u32,
+}
+
+struct ItemPickerTask {
+    model: Arc<gd_app::LoadedModel>,
+    build: Build,
+    slot: Slot,
+    layer: ItemLayer,
+    receiver: Receiver<Vec<ItemPickerLocator>>,
+}
+
+struct ItemPickerCache {
+    model: Arc<gd_app::LoadedModel>,
+    build: Build,
+    slot: Slot,
+    layer: ItemLayer,
+    choices: Vec<ItemPickerLocator>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MainSkillChoice {
     path: String,
@@ -517,6 +549,8 @@ struct Gui {
     character_name: String,
     build: Option<Build>,
     draft: Option<BuildDraft>,
+    item_picker_task: Option<ItemPickerTask>,
+    item_picker_cache: Option<ItemPickerCache>,
     selected_equipment_slot: Option<Slot>,
     manual_build: bool,
     imported_save_fingerprint: String,
@@ -622,6 +656,8 @@ impl Gui {
             character_name: String::new(),
             build: None,
             draft: None,
+            item_picker_task: None,
+            item_picker_cache: None,
             selected_equipment_slot: None,
             manual_build: false,
             imported_save_fingerprint: String::new(),
@@ -3421,12 +3457,24 @@ impl Gui {
         &mut self,
         ctx: &egui::Context,
         draft: &mut BuildDraft,
-        model: &gd_app::LoadedModel,
+        model: &Arc<gd_app::LoadedModel>,
     ) {
         let Some((slot, layer)) = draft.picker else {
             return;
         };
-        let choices = item_picker_choices(model, &draft.build, slot, layer);
+        let choices = self.ensure_item_picker_candidates(model, &draft.build, slot, layer);
+        let waiting_for_previous_scan = self.item_picker_task.as_ref().is_some_and(|task| {
+            !picker_context_matches(
+                &task.model,
+                &task.build,
+                task.slot,
+                task.layer,
+                model,
+                &draft.build,
+                slot,
+                layer,
+            )
+        });
         let mut open = true;
         let mut selected: Option<Option<String>> = None;
         egui::Window::new(format!("Choose {} · {}", layer.label(), pretty_slot(slot.name())))
@@ -3442,9 +3490,24 @@ impl Gui {
                     pretty_slot(slot.name()),
                     layer.label()
                 ));
+                let Some(choices) = choices.as_ref() else {
+                    ui.label(if waiting_for_previous_scan {
+                        "Updating the build context. The previous item scan will be discarded before this list is prepared."
+                    } else {
+                        "Finding compatible items… The picker remains open while the list is prepared."
+                    });
+                    if ui.button("Close picker").clicked() {
+                        open = false;
+                    }
+                    return;
+                };
+                let items = choices
+                    .iter()
+                    .filter_map(|choice| item_picker_item(model, *choice))
+                    .collect::<Vec<_>>();
                 ui.text_edit_singleline(&mut draft.item_filter);
                 let query = draft.item_filter.trim().to_ascii_lowercase();
-                let filtered = choices
+                let filtered = items
                     .iter()
                     .copied()
                     .filter(|item| {
@@ -3513,7 +3576,7 @@ impl Gui {
                 ui.separator();
                 ui.small("Item stats are record values; final build values can vary with level, attachments, and rolls.");
                 if let Some(item) = draft.preview_item.as_deref()
-                    .and_then(|path| choices.iter().copied().find(|item| item.path == path))
+                    .and_then(|path| items.iter().copied().find(|item| item.path == path))
                     .filter(|item| item_available_at_build_level(item, &draft.build))
                 {
                     draw_item_stats(ui, model, item);
@@ -3530,6 +3593,91 @@ impl Gui {
         if let Some(value) = selected {
             set_build_layer(&mut draft.build, slot, layer, value.as_deref());
             draft.picker = None;
+        }
+    }
+
+    fn ensure_item_picker_candidates(
+        &mut self,
+        model: &Arc<gd_app::LoadedModel>,
+        build: &Build,
+        slot: Slot,
+        layer: ItemLayer,
+    ) -> Option<Vec<ItemPickerLocator>> {
+        if let Some(cache) = &self.item_picker_cache
+            && picker_context_matches(
+                &cache.model,
+                &cache.build,
+                cache.slot,
+                cache.layer,
+                model,
+                build,
+                slot,
+                layer,
+            )
+        {
+            return Some(cache.choices.clone());
+        }
+        if self.item_picker_task.is_none() {
+            let model = Arc::clone(model);
+            let build = build.clone();
+            let worker_model = Arc::clone(&model);
+            let worker_build = build.clone();
+            let (sender, receiver) = mpsc::channel();
+            std::thread::spawn(move || {
+                let choices = item_picker_candidates(&worker_model, &worker_build, slot, layer);
+                let _ = sender.send(choices);
+            });
+            self.item_picker_task = Some(ItemPickerTask {
+                model,
+                build,
+                slot,
+                layer,
+                receiver,
+            });
+        }
+        None
+    }
+
+    fn poll_item_picker_candidates(&mut self) {
+        let Some(task) = self.item_picker_task.as_ref() else {
+            return;
+        };
+        let received = match task.receiver.try_recv() {
+            Ok(choices) => Some(Ok(choices)),
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Some(Err(())),
+        };
+        let Some(task) = self.item_picker_task.take() else {
+            return;
+        };
+        let Some(Ok(choices)) = received else {
+            return;
+        };
+        let current_model = self.app.as_ref().map(Application::model_handle);
+        let current_context = self.draft.as_ref().and_then(|draft| {
+            let (slot, layer) = draft.picker?;
+            let model = current_model.as_ref()?;
+            Some((model, &draft.build, slot, layer))
+        });
+        if current_context.is_some_and(|(model, build, slot, layer)| {
+            picker_context_matches(
+                &task.model,
+                &task.build,
+                task.slot,
+                task.layer,
+                model,
+                build,
+                slot,
+                layer,
+            )
+        }) {
+            self.item_picker_cache = Some(ItemPickerCache {
+                model: task.model,
+                build: task.build,
+                slot: task.slot,
+                layer: task.layer,
+                choices,
+            });
         }
     }
 
@@ -4899,6 +5047,7 @@ impl eframe::App for Gui {
         self.poll_source_check();
         self.poll_owned_catalog();
         self.poll_owned_catalog_check();
+        self.poll_item_picker_candidates();
         self.refresh_import_staleness();
         self.allow_navigation_dismissal = self.error_revision == error_revision_before_update;
         egui::TopBottomPanel::top("navigation").show(ctx, |ui| {
@@ -4947,6 +5096,7 @@ impl eframe::App for Gui {
             || self.source_check.is_some()
             || self.owned_catalog_task.is_some()
             || self.owned_catalog_check_task.is_some()
+            || self.item_picker_task.is_some()
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
@@ -6145,25 +6295,52 @@ fn classification_color(classification: gd_model::items::Classification) -> egui
     }
 }
 
-fn item_picker_choices<'a>(
-    model: &'a gd_app::LoadedModel,
+fn item_picker_candidates(
+    model: &gd_app::LoadedModel,
     build: &Build,
-    slot: gd_model::items::Slot,
+    slot: Slot,
     layer: ItemLayer,
-) -> Vec<&'a Item> {
+) -> Vec<ItemPickerLocator> {
     let mut choices = Vec::new();
-    visit_item_picker_candidates(model, build, slot, layer, |item| {
-        choices.push(item);
+    visit_item_picker_candidates(model, build, slot, layer, |locator, item| {
+        choices.push((
+            item_display_name(item, &item.path).0,
+            item.path.clone(),
+            locator,
+        ));
         true
     });
-    choices.sort_by(|left, right| {
-        item_display_name(left, &left.path)
-            .0
-            .cmp(&item_display_name(right, &right.path).0)
-            .then(left.path.cmp(&right.path))
-    });
-    choices.dedup_by(|left, right| left.path == right.path);
-    choices
+    choices.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
+    choices.dedup_by(|left, right| left.1 == right.1);
+    choices.into_iter().map(|(_, _, locator)| locator).collect()
+}
+
+fn item_picker_item(model: &gd_app::LoadedModel, locator: ItemPickerLocator) -> Option<&Item> {
+    let index = locator.index as usize;
+    match locator.pool {
+        ItemPickerPool::Base => model.items.items.get(index),
+        ItemPickerPool::Prefix => model.items.prefixes.get(index),
+        ItemPickerPool::Suffix => model.items.suffixes.get(index),
+        ItemPickerPool::Component => model.items.components.get(index),
+        ItemPickerPool::Augment => model.items.augments.get(index),
+        ItemPickerPool::RelicBonus => model.items.relic_bonuses.get(index),
+    }
+}
+
+fn picker_context_matches(
+    cached_model: &Arc<gd_app::LoadedModel>,
+    cached_build: &Build,
+    cached_slot: Slot,
+    cached_layer: ItemLayer,
+    model: &Arc<gd_app::LoadedModel>,
+    build: &Build,
+    slot: Slot,
+    layer: ItemLayer,
+) -> bool {
+    Arc::ptr_eq(cached_model, model)
+        && cached_build == build
+        && cached_slot == slot
+        && cached_layer == layer
 }
 
 /// Visits candidates selected by the shared item predicates; `false` stops the scan.
@@ -6172,7 +6349,7 @@ fn visit_item_picker_candidates<'a>(
     build: &Build,
     slot: gd_model::items::Slot,
     layer: ItemLayer,
-    mut visit: impl FnMut(&'a Item) -> bool,
+    mut visit: impl FnMut(ItemPickerLocator, &'a Item) -> bool,
 ) -> bool {
     use gd_model::items::{Classification, affix_ascended_tier, ascended_affix_allowed_on};
 
@@ -6185,7 +6362,13 @@ fn visit_item_picker_candidates<'a>(
                 };
                 if model.items.is_player_usable(&item.path)
                     && gd_model::items::item_fills_slot(item, slot)
-                    && !visit(item)
+                    && !visit(
+                        ItemPickerLocator {
+                            pool: ItemPickerPool::Base,
+                            index: *id,
+                        },
+                        item,
+                    )
                 {
                     return false;
                 }
@@ -6206,10 +6389,20 @@ fn visit_item_picker_candidates<'a>(
             } else {
                 &model.items.suffixes
             };
-            for item in pool {
+            for (index, item) in pool.iter().enumerate() {
                 if affix_ascended_tier(&model.items, &item.path).is_none()
                     && gd_model::items::affix_reachable(&model.items, &item.path, prefix, base)
-                    && !visit(item)
+                    && !visit(
+                        ItemPickerLocator {
+                            pool: if prefix {
+                                ItemPickerPool::Prefix
+                            } else {
+                                ItemPickerPool::Suffix
+                            },
+                            index: index as u32,
+                        },
+                        item,
+                    )
                 {
                     return false;
                 }
@@ -6219,12 +6412,23 @@ fn visit_item_picker_candidates<'a>(
             let Some(base) = base else {
                 return true;
             };
-            for item in model.items.prefixes.iter().chain(&model.items.suffixes) {
-                if affix_ascended_tier(&model.items, &item.path).is_some()
-                    && ascended_affix_allowed_on(&model.items, &item.path, base)
-                    && !visit(item)
-                {
-                    return false;
+            for (pool, items) in [
+                (ItemPickerPool::Prefix, &model.items.prefixes),
+                (ItemPickerPool::Suffix, &model.items.suffixes),
+            ] {
+                for (index, item) in items.iter().enumerate() {
+                    if affix_ascended_tier(&model.items, &item.path).is_some()
+                        && ascended_affix_allowed_on(&model.items, &item.path, base)
+                        && !visit(
+                            ItemPickerLocator {
+                                pool,
+                                index: index as u32,
+                            },
+                            item,
+                        )
+                    {
+                        return false;
+                    }
                 }
             }
         }
@@ -6237,8 +6441,21 @@ fn visit_item_picker_candidates<'a>(
             } else {
                 &model.items.augments
             };
-            for item in pool {
-                if gd_model::items::addon_matches_item(item, base) && !visit(item) {
+            let pool_kind = if layer == ItemLayer::Component {
+                ItemPickerPool::Component
+            } else {
+                ItemPickerPool::Augment
+            };
+            for (index, item) in pool.iter().enumerate() {
+                if gd_model::items::addon_matches_item(item, base)
+                    && !visit(
+                        ItemPickerLocator {
+                            pool: pool_kind,
+                            index: index as u32,
+                        },
+                        item,
+                    )
+                {
                     return false;
                 }
             }
@@ -6247,9 +6464,15 @@ fn visit_item_picker_candidates<'a>(
             let Some(base) = base.filter(|_| slot == gd_model::items::Slot::Relic) else {
                 return true;
             };
-            for item in &model.items.relic_bonuses {
+            for (index, item) in model.items.relic_bonuses.iter().enumerate() {
                 if gd_model::items::relic_bonus_matches_item(&model.items, &item.path, base)
-                    && !visit(item)
+                    && !visit(
+                        ItemPickerLocator {
+                            pool: ItemPickerPool::RelicBonus,
+                            index: index as u32,
+                        },
+                        item,
+                    )
                 {
                     return false;
                 }
@@ -6269,7 +6492,7 @@ fn layer_picker_available(
         return true;
     }
     let mut available = false;
-    visit_item_picker_candidates(model, build, slot, layer, |item| {
+    visit_item_picker_candidates(model, build, slot, layer, |_, item| {
         available = item_available_at_build_level(item, build);
         !available
     });
@@ -7683,7 +7906,7 @@ mod tests {
         model.items.by_slot[gd_model::items::slot_index(Slot::Head)] = vec![0; 1024];
         let mut visited = 0;
         let completed =
-            visit_item_picker_candidates(&model, &build, Slot::Head, ItemLayer::Base, |_| {
+            visit_item_picker_candidates(&model, &build, Slot::Head, ItemLayer::Base, |_, _| {
                 visited += 1;
                 false
             });
