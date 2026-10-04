@@ -561,3 +561,40 @@ test. Actual user-control default evidence remains separate; no help-rendering
 test existed in the current gd-cli source/integration tree. The source
 annotations dropped by this batch are not coverage totals. No Cargo or runtime
 gate was run; rustfmt and diff-check passed.
+
+### Focused verification on integrated source `24270a1`
+
+The trim worktree was clean and fast-forwarded to the integrated main source
+before these gates. The following command completed with exit 0 in 18.87 s:
+
+```text
+cargo check --all-targets -p gd-cli -p gd-constraints -p gd-data -p gd-evaluator -p gd-model -p gd-rotation -p gd-search
+```
+
+It emitted dead-code warnings for
+`gd-search/archive.rs::compact_from_entries`,
+`gd-search/diverse.rs::{submit, submit_with_admission_timing, submit_with_writer}`,
+and `gd-search/delta.rs::test_report_count` in the CLI test target. These
+warnings were recorded without claiming they predated the current source.
+
+Each of the following exact substring filters selected one test and passed
+`1 passed; 0 failed`; no zero-match filter is counted as a pass:
+
+```text
+cargo test -p gd-model compute_sheet_matches_independent_expectations
+cargo test -p gd-model mode_parse_accepts_cli_names
+cargo test -p gd-constraints input_domain_order_does_not_change_canonical_variable_order
+cargo test -p gd-evaluator ledger_cache_uses_the_expected_imported_roll_values
+cargo test -p gd-evaluator fold_cache_does_not_share_roll_dependent_results_between_imported_roll_sets
+cargo test -p gd-evaluator fold_cache_separates_nominal_and_imported_roll_values
+cargo test -p gd-evaluator gear_skill_bonus_sums_its_equipped_layers
+cargo test -p gd-evaluator same_shard_prefix_collision_alternates_snapshots_exactly
+cargo test -p gd-rotation two_skill_rotation_matches_hand_computed_schedule
+cargo test -p gd-rotation energy_per_cast_mode_stutters_at_dry_out_and_resumes_on_recovery
+cargo test -p gd-rotation filler_fills_idle_windows_without_delaying_casts
+```
+
+For the evaluator package filters, its two integration tests were also
+invoked and filtered out (`0 passed; 0 failed; 2 filtered out`); the selected
+one library test passed on each invocation. This checkpoint is focused
+compile/test evidence, not the final post-GUI integration gate.
