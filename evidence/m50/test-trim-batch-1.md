@@ -527,3 +527,37 @@ Root approved and this source batch removes those two tests:
 No replacement parity unit tests were added. No production line changed.
 Rustfmt and `git diff --check` passed; focused tests remain pending the owner
 gate window.
+
+### CLI helper and wording trims approved by root
+
+Five CLI-facing test functions were removed, with one scope test reduced to
+keep domain assertions:
+
+- Removed `gd-cli/src/guide.rs::unknown_topics_are_none`, the only test in its
+  test module. It asserted only that an unknown/empty topic maps to `None`;
+  no help output or public guide command was exercised.
+- Removed `gd-cli/src/main.rs::discover_rejects_removed_staged_flags`, which
+  passed two historical flags into the Clap helper and asserted both errors.
+  It produced no discovery behavior or output artifact.
+- Removed `improve_only_parses_and_dispatches_narrow_paths`, which compared
+  eight selector strings parsed through Clap/model helpers with expected
+  private dispatch enums. Lost selector-to-enum table parity; actual selected
+  narrow solver checks remain.
+- Removed `improve_timing_absent_when_nothing_beats_the_baseline`. Its
+  `seconds: 1` fixture comment said zero seconds, and all output assertions
+  were conditional on an empty candidate list, allowing a passing test with
+  no timing assertion.
+- Removed `improve_without_only_is_deterministic_and_keeps_the_c1_alns_path`,
+  which ran the same tiny fixture twice, compared generated `(hash, build,
+  point)` tuples, and pinned `dispatch_path == "alns"`. It had no independent
+  candidate/result oracle; ALNS remains a replaceable strategy.
+- Reduced `optimize_scopes_have_exact_domains_and_labels` to
+  `optimize_scopes_have_exact_domains`, retaining the independent exact
+  subsystem/free-slot domain assertions for scopes 1–4 and removing only four
+  hard-coded display labels.
+
+No user-facing workflow behavior was replaced by a same-fixture subprocess
+test. Actual user-control default evidence remains separate; no help-rendering
+test existed in the current gd-cli source/integration tree. The source
+annotations dropped by this batch are not coverage totals. No Cargo or runtime
+gate was run; rustfmt and diff-check passed.

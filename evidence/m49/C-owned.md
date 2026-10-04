@@ -277,3 +277,79 @@ not prove a better build is impossible or validate combat numbers.
 
 No GUI workflow, full workspace gate, or mechanics oracle was run in this
 acceptance.
+
+### Current v14 acceptance rerun (2026-10-04)
+
+This rerun uses the v14 evaluator identity on the current integrated production
+source. `cargo build --release -p gd-cli --bin gd-cli` exited 0; the binary
+SHA-256 is
+`d524e17fab2f3461322231a7017c2af9474a2583cb962f7ac409e8d9825cb312`. The
+binary was built from production source at `380c0075b5b4e42d131aa5fe3d192738165939a0`;
+the evidence checkout is `fc02ee0366a19c1bf783955092bfed216f194bf9`, whose
+crate diff from that build source consists of 101 test-only deleted lines.
+The raw command logs and outputs remain in `/tmp/m49-v14-cli.5o3jQ2`.
+
+The copied inputs came from
+`/Users/mycsina/Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/userdata/182501360/219990/remote/save`.
+Originals and copies matched both before and after these commands:
+
+| Input | SHA-256, original and copy, before and after |
+|---|---|
+| `main/_CCarlos/player.gdc` | `37c1286a69f3de196afdaea07a63896db0dfa158d88981f920194fd1a0859d6e` |
+| `transfer.gst` | `94c9ad3e24376833c49a68333947b52e886ac6641313333f7a11926277e5d985` |
+
+The game-data identity was Steam build `24825149`, executable SHA-256
+`5385c7a8b597df6d8cad64660c4aa4f41c27f1224585ff8603203cb78152e40e`, data
+fingerprint `689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a`,
+and `database.arz` SHA-256
+`68761caed0f5c6b1fc14e7eb990d41c9b67e681830e4e2e29a8cf0a8266459a6`.
+No game or save bytes were changed.
+
+The copied-save import used the learned rank-12 Fire Strike:
+
+```text
+target/release/gd-cli --game-dir "$GD_ROOT" import-save "$TMP/player.gdc" --main-skill records/skills/playerclass02/flamestrike1.dbr --output "$TMP/flamestrike.json"
+target/release/gd-cli --game-dir "$GD_ROOT" build "$TMP/flamestrike.json" --roll-mode imported
+target/release/gd-cli inventory-build --player "$TMP/player.gdc" --transfer "$TMP/transfer.gst" --output "$TMP/inventory.json"
+```
+
+All three exited 0. The build reported level 42 and absolute/relative
+confidence `approximate`; its selected action was Fire Strike. The canonical
+spec SHA-256 is
+`216cedfeb02120c470f0614ad2a7d82fc0bcb25af273ac79fba77071b499feb0`. The
+inventory contains 95 distinct physical rows, zero unresolved rows, and two
+source fingerprints; its SHA-256 is
+`9e1bdb6099cf703519ba66d727e85c798fdf0b47538689946df7ea28f421bf56`. This
+remains row correspondence to the retained source envelope, not independent
+proof of raw physical UIDs or roll seeds.
+
+An improve invocation without `--item-pool`, using the imported-roll spec and
+`--seconds 1 --top 1 --only base`, exited 1 with `roll_mode=Imported requires
+exact owned candidate provenance`; it did not write the requested outputs.
+Two further one-second runs used the 95-row envelope and the same scope. One
+started with existing save/front sentinel files; the other used absent output
+paths. Each exited 1 with `Search did not finish within the time limit or was
+canceled; no output files were changed`. The existing sentinel hashes were
+unchanged at
+`01c435ebbb0fc38f7772f3c1c7bdd0da055c4d477899c485430c967ca901f27a` and
+`b490a37e58048f25442fcd2fc0af716a650bb932646af76e881095f2a2ac9916`, and the
+absent paths remained absent. These are observations for the bounded runs,
+not a deterministic timing guarantee.
+
+The completed owned control used the exact copied spec and full envelope:
+
+```text
+target/release/gd-cli --game-dir "$GD_ROOT" improve "$TMP/flamestrike.json" --seconds 30 --top 1 --only base --portfolio-candidate-evals 100 --item-pool "$TMP/inventory.json" --save "$TMP/selected-v14.json" --front "$TMP/front-v14.json"
+```
+
+It exited 0 before the timeout, returned an empty `no_improvement` front, and
+made 107 candidate evaluations against the soft target of 100, with 325 full
+evaluator requests. Five search chains accepted zero candidates. The front
+SHA-256 is
+`cb03e9146f0830f3623fe168dd2e899562688d67a46037bd14cd9e415bfdf27c`; the
+saved JSON SHA-256 is
+`9352e83421adae3defb2faac461ae237519a861c71e134820e642d3ba27efdd5`. The
+front retained the unchanged baseline. No alternative candidate was produced,
+so there was no changed candidate to replay or test for source staleness. This
+does not show that a better build is unavailable and does not calibrate combat
+damage.

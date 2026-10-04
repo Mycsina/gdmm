@@ -719,8 +719,9 @@ fn charge_breakpoint_pinned_prepared(
 ///   and marked as cancelling in a relative comparison;
 /// - survival magnitudes are [`Confidence::Approximate`] (evaluator-only,
 ///   never capture-validated);
-/// - conversion is [`Confidence::RuleValidated`] (verified by ledger
-///   checks);
+/// - conversion stages are [`Confidence::RuleValidated`] where the current
+///   source and fixtures cover them; linked-modifier percentage routing and
+///   owner-build capture remain unverified;
 /// - the rotation scheduler is [`Confidence::Modeled`] (expectation-based
 ///   streams).
 pub fn build_confidence_components(
@@ -1444,7 +1445,9 @@ fn build_confidence_components_prepared(
     // and classified Supported, but do not contribute a survival confidence
     // component.
 
-    // Conversion: verified on the reference build.
+    // The official guide documents the stage order, but the current fixture
+    // covers direct main-skill-record conversion only. Linked-modifier
+    // percentage routing and owner-build capture remain unverified.
     let has_conversion = !ev.gear_conversions(build, true).is_empty()
         || main_skill(ev, main_skill_path).is_some_and(|s| !s.conversions.is_empty());
     if has_conversion {
@@ -1453,8 +1456,9 @@ fn build_confidence_components_prepared(
             "damage conversion order",
             Relevance::Supporting,
             Confidence::RuleValidated,
-            "The conversion order and the ledger were verified on the owner's build; \
-             off-hand conversions apply to the main hit.",
+            "The official guide documents conversion stages. Current fixtures cover \
+             direct main-skill-record cases, not linked-modifier percentage routing \
+             or an owner-build capture; off-hand behavior is not capture-validated.",
         ));
     }
 
