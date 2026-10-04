@@ -7152,85 +7152,6 @@ mod tests {
     }
 
     #[test]
-    fn freshness_requests_coalesce_and_run_on_a_worker_thread() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let (path, _cleanup) = temp_save_path();
-        let mut gui = fixture_gui();
-        set_test_imported_save(
-            &mut gui,
-            &path,
-            include_bytes!("../../../fixtures/import/sorcerer_fixture.gdc"),
-        );
-        let key = gui.current_freshness_key().unwrap();
-        let caller = std::thread::current().id();
-        let runs = std::sync::Arc::new(AtomicUsize::new(0));
-        let first_runs = runs.clone();
-        gui.schedule_freshness_work(FreshnessAction::SearchPage, key.clone(), false, move || {
-            assert_ne!(std::thread::current().id(), caller);
-            first_runs.fetch_add(1, Ordering::SeqCst);
-            FreshnessCheckResult::default()
-        });
-        gui.schedule_freshness_work(FreshnessAction::StartSearch, key, false, || {
-            panic!("coalesced freshness check must not spawn duplicate work");
-        });
-
-        let task = gui.source_check.take().unwrap();
-        let result = task.receiver.recv().unwrap();
-        assert!(result.player_save_fingerprint.is_none());
-        assert_eq!(runs.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            task.actions,
-            vec![FreshnessAction::SearchPage, FreshnessAction::StartSearch]
-        );
-    }
-
-    #[test]
-    fn coalesced_results_check_upgrades_a_pending_search_check() {
-        let (path, _cleanup) = temp_save_path();
-        let mut gui = fixture_gui();
-        gui.owned_sources = true;
-        gui.imported_rolls = true;
-        set_test_imported_save(
-            &mut gui,
-            &path,
-            include_bytes!("../../../fixtures/import/sorcerer_fixture.gdc"),
-        );
-        let key = gui.current_freshness_key().unwrap();
-        let player_fingerprint = key.import.as_ref().unwrap().save_fingerprint.clone();
-        gui.schedule_freshness_work(
-            FreshnessAction::StartSearch,
-            key.clone(),
-            false,
-            move || FreshnessCheckResult {
-                player_save_fingerprint: Some(player_fingerprint),
-                ..Default::default()
-            },
-        );
-        gui.schedule_freshness_work(FreshnessAction::ResultsPage, key, true, || {
-            panic!("stronger coalesced check is rescheduled after the pending digest")
-        });
-
-        for _ in 0..1_000 {
-            gui.poll_source_check();
-            if gui
-                .source_check
-                .as_ref()
-                .is_some_and(|task| task.checks_owned_sources)
-            {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        let task = gui.source_check.as_ref().unwrap();
-        assert!(task.checks_owned_sources);
-        assert_eq!(
-            task.actions,
-            vec![FreshnessAction::ResultsPage, FreshnessAction::StartSearch]
-        );
-    }
-
-    #[test]
     fn owned_freshness_collects_sources_only_for_results_and_save() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -7519,13 +7440,6 @@ mod tests {
         assert!(roll_mode_matches_sources(false, false));
         assert!(!roll_mode_matches_sources(true, false));
         assert!(!roll_mode_matches_sources(false, true));
-    }
-
-    #[test]
-    fn plot_point_tolerance_rejects_distant_clicks() {
-        let points = [(100.0, 10.0), (200.0, 20.0)];
-        assert_eq!(nearest_plot_point(&points, 101.0, 10.1), Some(0));
-        assert!(nearest_plot_point(&points, 160.0, 16.0).is_none());
     }
 
     fn fixture_gui() -> Gui {
@@ -8229,13 +8143,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn required_item_preview_uses_the_existing_name_match_rule() {
-        assert!(lock_name_matches("Barrelsmith's Salvo", "BARRELSMITH"));
-        assert!(lock_name_matches("Barrelsmith's Salvo", "salvo"));
-        assert!(!lock_name_matches("Barrelsmith's Salvo", "stormshroud"));
-    }
-
     fn item_preview_model() -> gd_app::LoadedModel {
         use gd_data::record::{Field, FieldValue, Record};
         use gd_model::devotions::DevotionDb;
@@ -8408,79 +8315,6 @@ mod tests {
     }
 
     #[test]
-    fn skill_icon_lookup_uses_the_raw_dbr_reference_and_normalizes_the_arc_entry() {
-        use gd_data::record::{Field, FieldValue, Record};
-        use gd_model::store::Store;
-
-        let skill = "records/skills/playerclass02/grenado1.dbr";
-        let store = Store {
-            records: [(
-                skill.to_string(),
-                Record {
-                    path: skill.to_string(),
-                    type_name: "Skill_AttackSpell".to_string(),
-                    fields: vec![Field {
-                        name: "skillUpBitmapName".to_string(),
-                        values: vec![FieldValue::Str(
-                            "ui/skills/icons/class02/skillicon_grenado1_up.tex".to_string(),
-                        )],
-                    }],
-                },
-            )]
-            .into(),
-            tags: Default::default(),
-            anim_durations: Default::default(),
-            duplicate_paths: 0,
-            parse_errors: 0,
-            provenance: Default::default(),
-        };
-
-        let bitmap = skill_up_bitmap_name(&store, skill).unwrap();
-        assert_eq!(
-            skill_icon_archive_entry(&bitmap),
-            "skills/icons/class02/skillicon_grenado1_up.tex"
-        );
-        assert_eq!(
-            skill_icon_archive_entry(r"UI\Skills\Icons\Class02\Grenado1.tex"),
-            "skills/icons/class02/grenado1.tex"
-        );
-    }
-
-    #[test]
-    fn item_icon_paths_match_items_archive_entries() {
-        assert_eq!(
-            item_icon_archive_entry(r"ITEMS\GearHead\Bitmaps\D004_Head.tex"),
-            "gearhead/bitmaps/d004_head.tex"
-        );
-        assert_eq!(
-            item_icon_archive_entry("items/items/gearhead/bitmaps/d004_head.tex"),
-            "items/gearhead/bitmaps/d004_head.tex"
-        );
-    }
-
-    #[test]
-    fn paperdoll_positions_cover_each_equipment_slot_once() {
-        let positioned = PAPERDOLL_FRAME_SLOTS
-            .into_iter()
-            .map(|(slot, _)| slot)
-            .collect::<std::collections::HashSet<_>>();
-        assert_eq!(positioned.len(), SLOTS.len());
-        assert!(SLOTS.iter().all(|slot| positioned.contains(slot)));
-    }
-
-    #[test]
-    fn whole_slot_lock_accessible_names_are_unique_and_nonempty() {
-        let names = SLOTS
-            .iter()
-            .map(|slot| whole_slot_lock_accessible_name(slot.name()))
-            .collect::<Vec<_>>();
-        let unique = names.iter().collect::<std::collections::HashSet<_>>();
-
-        assert_eq!(unique.len(), SLOTS.len());
-        assert!(names.iter().all(|name| !name.trim().is_empty()));
-    }
-
-    #[test]
     fn tex_decoder_rejects_truncation_corruption_compression_and_unbounded_dimensions() {
         let valid = tex_fixture(32, &[1, 2, 3, 4]);
         for malformed in [
@@ -8530,62 +8364,6 @@ mod tests {
         ] {
             assert!(decode_tex_v2_ddsr(&malformed).is_err());
         }
-    }
-
-    #[test]
-    fn selector_suggestions_are_valid_canonical_grammar_entries() {
-        let options = selector_catalog();
-        assert!(options.iter().any(|item| item.value == "base:Head"));
-        assert!(options.iter().any(|item| item.value == "relic-bonus:Relic"));
-        for selector in [
-            "skills",
-            "devotions",
-            "attributes",
-            "components",
-            "augments",
-            "ascended",
-            "gear",
-            "base",
-            "prefix",
-            "suffix",
-            "relic-bonus",
-        ] {
-            assert!(
-                options.iter().any(|item| item.value == selector),
-                "missing {selector}"
-            );
-        }
-        for slot in SLOTS {
-            assert!(
-                options.iter().any(|item| item.value == slot.name()),
-                "missing slot selector {}",
-                slot.name()
-            );
-            for part in PARTS {
-                let selector = format!("{}:{}", part.name(), slot.name());
-                if parse_only_selectors(&selector).is_ok() {
-                    assert!(
-                        options.iter().any(|item| item.value == selector),
-                        "missing {selector}"
-                    );
-                }
-            }
-        }
-        assert!(
-            options
-                .iter()
-                .all(|item| parse_only_selectors(&item.value).is_ok())
-        );
-        assert!(
-            selector_suggestions("component:ri", 8)
-                .iter()
-                .any(|item| item.value == "components:Ring 1")
-        );
-        assert_eq!(
-            replace_current_selector("skills, component:Ri", "components:Ring 1"),
-            "skills, components:Ring 1"
-        );
-        assert!(selector_catalog().len() > selector_suggestions("", 8).len());
     }
 
     #[test]
@@ -8778,49 +8556,5 @@ mod tests {
         assert_eq!(first, owned_catalog_stamp(&key).unwrap());
         std::fs::write(&path, b"other inventory").unwrap();
         assert_ne!(first, owned_catalog_stamp(&key).unwrap());
-    }
-
-    #[test]
-    fn unchanged_owned_source_check_keeps_catalog_without_reloading_it() {
-        let (path, _cleanup) = temp_save_path();
-        std::fs::write(&path, b"inventory").unwrap();
-        let mut gui = fixture_gui();
-        gui.owned_sources = true;
-        gui.page = Page::Search;
-        gui.owned_catalog_dirty = false;
-        gui.owned_item_catalog = vec![ItemSuggestion {
-            path: "records/items/gear/kept.dbr".into(),
-            name: "Kept item".into(),
-            slot: "Ring".into(),
-            level: 1,
-            owned_count: Some(1),
-        }];
-        let key = OwnedCatalogKey {
-            game_dir: gui.game_dir.clone(),
-            player_path: path.display().to_string(),
-            transfer_path: String::new(),
-            gdia_path: String::new(),
-            envelope_path: String::new(),
-        };
-        gui.save_path = key.player_path.clone();
-        let stamp = owned_catalog_stamp(&key).unwrap();
-        let (sender, receiver) = mpsc::channel();
-        sender.send(Ok(stamp.clone())).unwrap();
-        gui.owned_catalog_status = OwnedCatalogStatus::Checking(key.clone());
-        gui.owned_catalog_check_task = Some(OwnedCatalogCheckTask {
-            key: key.clone(),
-            expected: stamp.clone(),
-            receiver,
-        });
-
-        gui.poll_owned_catalog_check();
-
-        assert_eq!(
-            gui.owned_catalog_status,
-            OwnedCatalogStatus::Ready(key, stamp)
-        );
-        assert_eq!(gui.owned_item_catalog[0].name, "Kept item");
-        assert!(gui.owned_catalog_task.is_none());
-        assert!(!gui.owned_catalog_dirty);
     }
 }

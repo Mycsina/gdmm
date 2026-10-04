@@ -29,11 +29,6 @@ pub(crate) fn note_report_created() {
     REPORT_COUNT.fetch_add(1, Ordering::Relaxed);
 }
 
-#[cfg(test)]
-pub(crate) fn test_report_count() -> usize {
-    REPORT_COUNT.load(Ordering::Relaxed)
-}
-
 use crate::archive::{ArchivePoint, Dimension};
 
 /// One structural change. `path` is stable and suitable for text and JSON.

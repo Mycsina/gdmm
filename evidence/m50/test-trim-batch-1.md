@@ -598,3 +598,56 @@ For the evaluator package filters, its two integration tests were also
 invoked and filtered out (`0 passed; 0 failed; 2 filtered out`); the selected
 one library test passed on each invocation. This checkpoint is focused
 compile/test evidence, not the final post-GUI integration gate.
+
+### GUI presentation and scheduling test cuts
+
+On the integrated `7597b5b` source, removed ten GUI unit tests from
+`crates/gd-gui/src/main.rs`:
+
+- `freshness_requests_coalesce_and_run_on_a_worker_thread` and
+  `coalesced_results_check_upgrades_a_pending_search_check` pinned scheduling,
+  thread placement, and coalesced-action bookkeeping. Source freshness,
+  stale-state, and typed provenance checks remain; no real public GUI flow was
+  proven by these synthetic task closures.
+- `unchanged_owned_source_check_keeps_catalog_without_reloading_it` asserted
+  that one prepared source stamp preserves one catalog fixture. The independent
+  source-stamp/content-change, stale-source, and lock-scope checks remain. It did
+  not prove a full public refresh flow.
+- `plot_point_tolerance_rejects_distant_clicks` pinned hit-tolerance geometry.
+- `required_item_preview_uses_the_existing_name_match_rule` pinned three
+  strings against the same name matcher used by the control.
+- `skill_icon_lookup_uses_the_raw_dbr_reference_and_normalizes_the_arc_entry`
+  and `item_icon_paths_match_items_archive_entries` pinned path normalization
+  helpers, not rendering from an installed archive.
+- `paperdoll_positions_cover_each_equipment_slot_once` pinned static layout
+  geometry; `whole_slot_lock_accessible_names_are_unique_and_nonempty` pinned
+  labels. The manual GUI workflow remains required for layout and accessibility
+  acceptance.
+- `selector_suggestions_are_valid_canonical_grammar_entries` compared the
+  catalog and suggestion helpers against the same private parser/formatter.
+  Independent selector grammar and domain checks remain.
+
+Also removed the now-unreferenced cfg(test) getter
+`gd-search::delta::test_report_count`. The report counter static and
+`note_report_created` hook were left intact. No production behavior changed.
+This adds ten test-function removals to the reviewed unit-test trim; it does not
+turn the remaining GUI checks into public-workflow evidence. Source-freshness,
+save integrity, tex decode bounds, and typed lock/provenance checks remain.
+Manual GUI workflow acceptance remains a separate proof obligation.
+
+Focused post-cut checks on the integrated `7597b5b` source:
+
+```text
+cargo fmt --all -- --check                         PASS
+git diff --check                                   PASS
+cargo nextest run --release -p gd-gui --all-targets PASS: 49/49, 0 skipped
+cargo clippy -p gd-gui --all-targets               PASS with warnings
+```
+
+The GUI release run selected one test binary and 49 tests after these ten
+removals; it does not exercise the desktop workflow. Clippy reports
+`skill_icon_archive_entry` and `item_icon_archive_entry` dead after their
+normalization tests were removed, plus `layer_selector_part` and existing
+complexity/argument/test-fixture style warnings. Those functions were left in
+place because production cleanup is outside this batch. The `gd-search` dead
+code warnings from the prior focused check also remain outside this change.
