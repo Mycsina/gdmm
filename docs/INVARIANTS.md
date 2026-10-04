@@ -138,11 +138,13 @@ Session cache reuse is safe only for matching build, context, roll, data, and
 evaluator-version identities. Typed mutation and context changes invalidate
 affected domains; no hidden mutable global evaluator state is permitted.
 
-### INV-INT-05 — Imported improve defers explicitly
+### INV-INT-05 — Imported improve requires exact owned provenance
 
-Imported static evaluation and comparison remain supported. Imported-roll
-improve returns a typed unsupported/deferred operation until candidate-local
-roll identity can be preserved through the existing search/evaluator boundary.
+Imported static evaluation and named comparison remain supported. Imported
+improve is supported when a complete exact-owned physical source resolves and
+candidate-local provenance and roll identity remain intact through search,
+evaluation, and archive. Without exact-owned provenance, Imported improve
+fails closed before search and does not fall back to nominal rolls.
 
 ### INV-INT-02 — CLI is a preset/view
 
