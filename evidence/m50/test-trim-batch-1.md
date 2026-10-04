@@ -864,3 +864,56 @@ Focused verification on the changed source passed:
 The full post-trim workspace gate is still a separate pending checkpoint; it
 was not rerun for this focused INTERACTION change. This evidence does not claim
 that the previous full-workspace failures are resolved.
+
+## Mechanics-matrix generator alignment and current-data regeneration
+
+Source commit `daa3d3e` narrows the four conversion descriptions to the
+accepted direct-main-record test scope and linked-modifier unknowns, links the
+official Crate Combat Guide, and adds the modeled combo-charge row. The row
+lists only `skillComboChargeLevel` and `skillComboChargeDuration` as DBR fields;
+`skillComboChargeMultipliers` is identified as an engine reference. Combo
+charge has no capture state because the existing protocol has no directly
+arbitrating state for this mechanic. No generation logic, classification
+status, evaluator behavior, or numeric rule changed.
+
+`cargo fmt --all -- --check` and `git diff --check` passed.
+`cargo check --release -p gd-cli --all-targets` passed with two existing
+gd-search dead-code warnings. `cargo clippy --release -p gd-cli --all-targets`
+exited 0 with warnings (including 9 on the CLI binary and 11 on its test
+binary); it was not a strict or warning-free Clippy pass.
+
+The generated document was refreshed with:
+
+```text
+cargo run --release -p gd-cli -- dev mechanics-matrix --output docs/mechanics-matrix.md
+```
+
+The game-data provenance was Steam build `24825149`, executable SHA-256
+`5385c7a8b597df6d8cad64660c4aa4f41c27f1224585ff8603203cb78152e40e`, and data
+fingerprint `689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a`.
+The root `database.arz` SHA-256 before and after was
+`68761caed0f5c6b1fc14e7eb990d41c9b67e681830e4e2e29a8cf0a8266459a6` (58,546,766
+bytes; unchanged mtime `2026-09-02 17:54:11 WEST`). No save or game file was
+written.
+
+The regenerated matrix has 40 rows and 35 pending capture states. It reports
+`skillComboChargeLevel` as unsupported in 37 records and
+`skillComboChargeDuration` as unsupported in 32; the multiplier reference is
+not emitted as a DBR field. The conversion rows retain the agreed guide link,
+source distinctions, and test limits. The fresh coverage audit also changes
+several counts from the prior checked-in matrix; `retaliationGlobalChance` is
+now reported as not in data by this audit rather than the old six-record count.
+These are current audit outputs, not semantic/evaluator repins. The output
+retains the linked tree/item percentage-routing gap explicitly.
+
+A second render using the just-built `target/release/gd-cli` to
+`/tmp/gdmm-m50-mechanics-matrix-recheck.md` compared byte-for-byte equal to the
+checked-in matrix. Both document SHA-256 values are
+`6c0a4cbf310dba28004f1dc3666e451b31022b1dc245f035bb4f1c67d2421118`; the CLI
+binary SHA-256 is
+`64d8b11ea8046a51645fc0defe8ddd37dbc322307fa843de0f0b5deea735c41c`. Logs:
+`/tmp/gdmm-m50-mechanics-matrix-scoped-generation.log` and
+`/tmp/gdmm-m50-mechanics-matrix-recheck.log`.
+
+This scoped CLI gate and matrix regeneration do not resolve the failed
+full-workspace gate recorded above; no full suite was run here.
