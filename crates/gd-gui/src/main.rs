@@ -4606,7 +4606,7 @@ impl Gui {
             .unwrap_or(&result.baseline);
         ui.heading(
             alternative
-                .map(|alternative| format!("Alternative {}", self.selected.unwrap_or_default() + 1))
+                .map(|_| format!("Alternative {}", self.selected.unwrap_or_default() + 1))
                 .unwrap_or_else(|| "Baseline".into()),
         );
         ui.horizontal_wrapped(|ui| {
@@ -4740,7 +4740,7 @@ impl Gui {
                     ui.strong("With sustain");
                     ui.strong("Burst");
                     ui.end_row();
-                    for outcome in &alternative.inspection.survival.outcomes {
+                    for outcome in &inspection.survival.outcomes {
                         ui.label(pretty_scenario(&outcome.scenario));
                         ui.label(format_survival_seconds(outcome.time_to_death_seconds));
                         ui.label(format_survival_seconds(

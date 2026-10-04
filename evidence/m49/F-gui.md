@@ -130,3 +130,52 @@ unverified and is not claimed by the native check.
   `plutil -lint` passed for the app plist. A release build and release GUI
   runtime check are still required before treating the normal product path as
   verified.
+
+## Release runtime and Results interaction update (2026-10-04)
+
+- The branch was synchronized through merge commit
+  `8b761692cd342c079d9d1a90eaa24387939a12c4` (including current main
+  `dbedb13`). The final two-line source adjustment uses the cached inspection
+  for scenario outcomes and removes an unused closure binding. Final GUI source
+  SHA-256: `6ac5d7df7c3b0b3ac10de4869448668ed4f547df0e5f7ed4095be23e15327724`.
+- `cargo test -p gd-gui` passed 59/59 with both final source lines present;
+  `cargo build --release -p gd-gui` and
+  `./scripts/package-gui-macos.sh release` passed. `plutil -lint` passed for
+  the packaged Info.plist. The release executable and app-bundle executable
+  have SHA-256
+  `29555b48ac49755ebfb2e25c0b6ef0bfa9899a369e8a3595abbad0f1c237fde5`.
+- The release app ran as PID 44088 with explicit isolated settings argument
+  `--settings-path /tmp/gdmm-m49-gui-f-settings-20261004.ron`. The current
+  isolated settings file hash is
+  `43775a3685669f68546a4c3ad05bf6039b69ccaa4a2531fc550d21e527c1c3e6`.
+  The protected owner settings file at
+  `~/Library/Application Support/gdmm-improve/app.ron` was read-only checked
+  before and after the UI run and currently hashes to
+  `19ebab3d8a9b934d24838e4e0940ec0e540861919eaba7e29fe6ccde9967c674`.
+- On the real copied CCarlos level-42 save with Grim Dawn data loaded, Fire
+  Strike selected, and the Add-ons-only draft applied, one search was run with
+  the UI budget and timeout both set to 10. It retained no alternatives and
+  showed the baseline: practical DPS 1198.5, survival 2.0 s, no-sustain
+  tolerance 1.9 s, sustain 186.4 per second, and Approximate confidence with
+  the Enrage estimate explanation. The baseline card was selected and rendered
+  its cached inspection; no new evaluation or baseline delta was generated.
+- After changing the draft equipment locks and returning to Results, the UI
+  displayed “Search settings or build changed. Run Search again to refresh
+  these results.” The owned-source-change warning did not appear. Save actions
+  were disabled for the stale result. Root independently reviewed the live
+  baseline and stale-result screenshots.
+- These runtime checks cover baseline-only inspection and the changed-input
+  freshness branch. They do not establish alternative-build inspection,
+  owned-file-change freshness, missing/corrupt-save recovery, exact target
+  viewport sizes beyond the previously measured default, or search quality.
+
+## Settings-file incident clarification
+
+The earlier statement above that owner settings stayed at the `8d21…` hash
+applied to the earlier isolated-settings restart only. Later in this same task,
+an accidental default-argument debug app launch and normal quit by the root
+wrote window metadata, changing the owner settings to the current
+`19ebab…` hash. That write is attributable to the default app launch/quit; an
+earlier `8d21…` to `6fc…` change remains unattributed. No attempt was made to
+restore an assumed prior file. The exact `19ebab…` content was captured before
+the remaining release checks and matches the current owner file hash.
