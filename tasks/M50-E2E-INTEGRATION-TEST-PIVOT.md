@@ -1,11 +1,17 @@
 # M50 — real E2E and integration test pivot
 
-Status: ACTIVE. The first reviewed batches are integrated; focused gates are
-recorded in the manifest. Further pruning, real workflow acceptance, and the
-post-trim full project gate remain pending coordinated compute windows. The
-reviewed Batch 3 core deletions and simplifications are integrated on main;
-their exact proof losses are in the manifest, with
-focused compile/test gates still pending.
+Status: ACTIVE (2026-10-04). Seventy-three test removals are integrated; ten
+more are planned, which would bring the total to 83. Eleven focused backend
+checks passed on source `24270a1`. M49 F also passed 59 GUI tests and release
+packaging, and recorded a copied-save baseline inspection. These focused gates
+do not replace the final post-trim workspace gate, which remains pending.
+
+The copied-save owned CLI run completed with no alternatives under evaluator
+identity v13. E v14 has not received a copied-save rerun. Linked-modifier
+conversion numbers and confidence changes remain on hold pending the owner's
+decision. M49 still has open GUI viewport and error-recovery checks,
+diverse-build alternatives, and owner-capture evidence. See the linked M49
+evidence and this file's batch manifest for exact results and proof limits.
 
 The owner authorized reducing implementation-mirroring tests and prioritizing
 real public-workflow E2E and integration checks without mocks. Test counts are
@@ -50,12 +56,13 @@ invariants, not successful exit status alone:
 - GUI workflow acceptance is a manual public-flow check, not a copy of internal
   assertions. GUI persistence needs a real isolated-settings restart check.
 
-Candidate CLI surface, pending root's gate window: use existing
-`gd-cli import`, `gd-cli build`, `gd-cli improve`, and session action commands
-on temporary copies under a dedicated temporary directory. Verify exact syntax
-from current `gd-cli --help` before execution. A zero exit code, emitted JSON,
-or successful round trip proves transport/serialization only; combat numbers
-need independent game evidence.
+The copied-save CLI acceptance used public import, build, inventory-build, and
+improve commands. The owned run completed without an alternative under
+evaluator identity v13. A v14 copied-save rerun remains pending; see
+`evidence/m49/C-owned.md`. For future commands, verify syntax with current
+`gd-cli --help` and use temporary copies. Exit status and JSON output prove
+transport or serialization only; combat numbers need independent game
+evidence.
 
 ## Stop conditions
 
