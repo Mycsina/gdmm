@@ -377,16 +377,22 @@ that wrote owner settings; no restore was attempted. See
 
 The M50 pivot has integrated 83 test removals. Eleven focused backend checks
 passed on source `24270a1`. The previously recorded post-trim workspace gate
-ran against source `18e0117` and failed fast: 121 passed, six failed, two
-ignored tests skipped, and 1,145 tests not run. Later focused fixes and fixture
-updates mean this is not the current failure inventory. A full release-profile
-workspace gate on the integrated current source is pending, so the checkpoint
-is not green. A devotion fixture check was worker-reported in the debug profile
-as 1 passed, 0 failed, 0 ignored, and 2 filtered in 156.58 seconds; only its
-worker transcript remains. A debug archetype sweep was stopped before its
-final summary and has no pass count or numeric calibration claim. See
-the M50 batch manifest for prior failure details, current evidence limits, and
-focused-run disposition. See
+ran against source `18e0117` and failed fast; its historical counts remain in
+the M50 batch manifest. The current full release-profile workspace gate
+completed on source `7897477137c41b4370f36ff1f9f6a4a22f70f81c`: 1,272 tests
+ran, 1,255 passed, 17 failed, and 2 were skipped; the command exited 100. The
+checkpoint is not green. Twelve failures report the same synthetic
+main-action no-effective-rank error; the other five comprise two
+error-substring assertions, a pet-pool `24.0` versus `12.0` assertion, an
+unindexed WPS action record, and a real-data search result with DPS zero. Exact
+test names and captured errors are in
+[`final-workspace-gate-2026-10-09.md`](evidence/m50/final-workspace-gate-2026-10-09.md).
+No native GUI package build followed the failed gate. The installed
+`database.arz`, tracked owner inputs, and nine current original-save hashes
+matched before and after. The earlier debug-profile devotion check was worker-
+reported as 1 passed in 156.58 seconds; the debug archetype sweep was
+interrupted before a result. See the M50 batch manifest for prior failure
+details and current evidence limits. See
 [`tasks/M50-E2E-INTEGRATION-TEST-PIVOT.md`](tasks/M50-E2E-INTEGRATION-TEST-PIVOT.md)
 and [`test-trim-batch-1.md`](evidence/m50/test-trim-batch-1.md).
 
