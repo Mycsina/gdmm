@@ -184,3 +184,119 @@ as authoritative numeric game evidence here. This note does not accept a 500
 or 800 damage oracle, change evaluator behavior, or establish a current owner
 capture. Any numerical fix or confidence-level change needs a separate scoped
 disposition and evaluator-identity review.
+
+### Conversion capture preparation — 2026-10-09
+
+This is preparation and source evidence only. No live tooltip was captured, no
+damage formula was selected, and no evaluator change is authorized by this
+entry.
+
+The current raw Store query was run with `target/release/gd-cli map-tags` against
+Steam build `24825149`, data fingerprint
+`689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a`, cache
+`b51a687127457d06d19e71761eacf664330fc8195889e68a7cdc1285078b5f96.bin`, and
+root `database.arz` SHA-256
+`68761caed0f5c6b1fc14e7eb990d41c9b67e681830e4e2e29a8cf0a8266459a6`. The
+current `Game.dll` SHA-256 is
+`07775a297050e84a846af1182731700614fb8b7bb41cca46b37fd24c90529387`.
+The
+request and response hashes are
+`9b161e813efd9553f2fd28478545ac6e8034a6d33c45383e189fdb6c17f4ed76` and
+`8a3c3f614ae3ed201777aa42d4e2a06163acb24261e4c60bd82bced726875603`.
+The four exact rows were:
+
+| Record | Current raw values relevant to the test | Normalized row SHA-256 |
+|---|---|---|
+| `records/skills/playerclass02/grenado1.dbr` | `Skill_AttackProjectile`; rank 12 physical min 1083, max 1330; max rank 16, ultimate 26 | `ec2847d0a49d8d6e935cf456d1c9c7ca390a6383a15366dd9bcfa92bd27ef88` |
+| `records/skills/playerclass02/grenado1b.dbr` | `Skill_ProjectileTransmuter`; max/ultimate rank 1; queried generic `offensiveConvert*` fields are zero and do not expose the authored conversion percentage | `6b653b45ca893944ebe347ba4ce3f5c4fdd74b56878a6f7fac32280c89ac5efe` |
+| `records/skills/playerclass02/grenado2.dbr` | `Skill_ProjectileModifier`; rank 12 `offensivePhysicalModifier=250`, `offensiveFireMin=535`; max rank 12, ultimate 22 | `499f4a0db8ff2e1da811eef86c25645a215d811e7e3be43e184596924b685bd0` |
+| `records/skills/playerclass02/grenado3.dbr` | `Skill_ProjectileModifier`; rank 12 `offensiveFireModifier=98`; max rank 12, ultimate 22 | `a5fbf9bbd80b1f6ddf1eb489799dcf59bd40b93ee683f18f87774e39eb0e5c5c` |
+
+These are raw record values, not the test character's effective ranks or
+tooltip values. Capture the actual effective ranks for Grenado, Skyfire,
+High Impact, and Shattering, plus the character sheet's global Lightning
+percentage (`L`) and the complete per-type tooltip min/max. Keep all gear,
+devotions, toggles, buffs, and other ranks fixed; use the Spirit Guide in the
+test character to capture Skyfire off, then on, while recording the sheet and
+skill tooltip in each state. First confirm the off state agrees with the
+measured unconverted baseline. A nonzero observed `L` is needed to distinguish
+additive from multiplicative percentage stacking. Conditional on a verified
+rank-12 `S=98%`, the competing Lightning percentage factors are `1+S+L`
+(additive), `(1+S)(1+L)` (multiplicative), and `1+L` if the linked source
+percentage contributes nothing. Do not apply these predictions until actual
+ranks, source terms, and a nonzero `L` have been recorded; no numeric outcome is
+accepted here.
+
+An isolated CrossOver bottle named `M49 Conversion Test` is prepared at
+`/Users/mycsina/Library/Application Support/CrossOver/Bottles/M49 Conversion Test`.
+Its game directory is
+`.../drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn`; its local
+Documents mapping is the ordinary directory
+`.../drive_c/users/crossover/Documents`, not a symlink. The tracked fixture
+`fixtures/import/sorcerer_fixture.gdc` (SHA-256
+`6e117a2f705ba6c030ece87dbf7e57c97d6e970f80a70210779586aa0a19493d`) was
+copied to
+`.../drive_c/users/crossover/Documents/My Games/Grim Dawn/save/main/_Test Sorcerer/player.gdc`;
+the separate `measurement-baseline/player.gdc` reset copy has the same hash.
+The test-local
+`.../Documents/My Games/Grim Dawn/Settings/options.txt` has
+`cloudSaving = false` and SHA-256
+`10eb07ff3b90dc9c07424620d0f52fea7f7f35bb6bab9231a3eb25edc669c9ed`. The
+fixture is v2 / expansion 3 / archive v8, 9,983 bytes, level 100 Sorcerer;
+the read-only dump does not establish its location, currency, allocated skill
+ranks, or Spirit Guide readiness. No source Steam `userdata`, `config`,
+`loginusers.vdf`, localconfig, or authentication data was copied. The standalone
+`steam.exe` was copied to the test bottle to bootstrap the official client; its
+source and test SHA-256 are both
+`48ea0576865d2dfda26001b7b210c3f7559d46e647424cd11704eb1ea842fe5a`.
+
+Original saves were re-hashed after preparation. All nine Steam Cloud save
+files and eight host Documents save files match their preflight hashes:
+
+| Original save | SHA-256 |
+|---|---|
+| Steam `_CCarlos/player.gdc` | `37c1286a69f3de196afdaea07a63896db0dfa158d88981f920194fd1a0859d6e` |
+| Steam `_bate em mim/player.gdc` | `dd7980dc7d3fd3012a1d60d3a01857099cecf549dab9d7b2487df332c08995cf` |
+| Steam `_sabrina carpenter/player.gdc` | `f004efdafb4f1b084e899521f95a2ef5575647388f4ba8c0a688d26c5042be34` |
+| Steam `_ggg/player.gdc` | `30bae4250906ba0f0ff8a18bdde81dea275b84b02ec9eff2e800fbd92dc920a3` |
+| Steam `_eric cantona/player.gdc` | `9fbd9da795d4502d8f31f28ef75134542f73574d9df8eca717a53e81db034750` |
+| Steam `_messi/player.gdc` | `41bb93793f8d61d9e0f98eb6bf318eacca023f610ce408501775a15d8019b70a` |
+| Steam `__asd/player.gdc` | `1bc373b6c4bb691bd51e78032cf32053556c6574fdb82133763b539a804aacb3` |
+| Steam `_DamWin/player.gdc` | `8f883b63031544916f9e60dc8cb714e7736c489958ca901ef7212c7ee11534b` |
+| Steam `_asd/player.gdc` | `49ca0db96a1e3f6ad3b9b3d14b5caadcb9593a18691df8baf816ec10d71debc1` |
+| Documents `_Omen/player.gdc` | `bf95f74102039ef743a763ee9a7bd099eec5006c7ddb957481efc71e4dff3fc2` |
+| Documents `_bate em mim/player.gdc` | `0d517b4944a70da76c061aa25c2904533bcceaa26f294d1b13bbbec8d934f095` |
+| Documents `__bate em mim/player.gdc` | `f1b0ff9025a7c12640f68cda7ccddf214b601217032910b925f5bb77b82453ac` |
+| Documents `_Tomas/player.gdc` | `9bbf49fc787b85a31b4bb0902c3b7bd78ff1f2bfbcc85e7d0a46d160797b903a` |
+| Documents `_messi/player.gdc` | `8da5493b5436a080be5d1c1234d3248502e439f88ada1952a086762670b0b774` |
+| Documents `_Controla/player.gdc` | `cc39e80a688cba956edb5aa7f50dd233c44bb961f31f48e21afd599030b59859` |
+| Documents `_DamWin/player.gdc` | `79af409db3a6a9b6cf0bb95dd51a492f0626261270195aa7499638096445e1b3` |
+| Documents `_asd/player.gdc` | `49ca0db96a1e3f6ad3b9b3d14b5caadcb9593a18691df8baf816ec10d71debc1` |
+
+Before the test Steam client was bootstrapped, this supported CrossOver runner
+attempt exited 53:
+
+```sh
+/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/bin/wine \
+  --bottle 'M49 Conversion Test' --no-update --wait --verbose \
+  --debugmsg +loaddll,+module \
+  --cx-log /tmp/m49-conversion-loader.cxlog \
+  --cx-app 'C:\Program Files (x86)\Steam\steamapps\common\Grim Dawn\x64\Grim Dawn.exe'
+```
+
+Its Wine module log records
+`SteamAPI_IsSteamRunning() did not locate a running instance of Steam` and
+`Could not determine Steam client install directory`; `Game.dll` and `Engine.dll`
+loaded. This establishes that the test bottle lacked a discoverable Steam
+client at that attempt, not a licensing or game-mechanics result. The standalone
+Steam bootstrap is now running only in the test bottle (`steamwebhelper` reports
+`steamid=0`); no credentials were entered and no game launch was retried. CUA
+could not attach to the CrossOver UI (timeout), so visible login state has not
+been independently observed. Test-bottle folder for the user if the shortcut
+is absent:
+`/Users/mycsina/Library/Application Support/CrossOver/Bottles/M49 Conversion Test/drive_c/Program Files (x86)/Steam`
+(`steam.exe` is in that folder). The next required action is manual sign-in to
+this isolated Steam client; stop if it offers to enable Cloud or if it points
+to any original save path. Capture remains pending until authentication, a
+verified character state, and the paired in-game screenshots/save exports are
+available.
