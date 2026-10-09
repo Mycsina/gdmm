@@ -380,7 +380,7 @@ passed on source `24270a1`. The previously recorded post-trim workspace gate
 ran against source `18e0117` and failed fast; its historical counts remain in
 the M50 batch manifest. The first full release-profile workspace gate
 completed on source `7897477137c41b4370f36ff1f9f6a4a22f70f81c`: 1,272 tests
-ran, 1,255 passed, 17 failed, and 2 were skipped. The latest full gate
+ran, 1,255 passed, 17 failed, and 2 were skipped. The second full gate
 completed on source `2941fae430f716e4e067bfaa5fe954f1b405fc11`: 1,269 tests
 ran, 1,268 passed, one failed, and 2 were skipped; nextest exited 100. Its
 sole failure was `gd-session tests::discover_operation_runs_through_identity_preserving_boundary`,
