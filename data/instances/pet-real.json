@@ -7,7 +7,7 @@
   "Arcanist"
  ],
  "main_skill": "records/skills/playerclass06/summon_briarthorn1.dbr",
- "definition_hash": "0e270b3241a0026b64b0c2e2d2d8b41a31140f0c6bdd18ad9c97d0f6e9ddb12d",
+ "definition_hash": "ebc395753cf5fae8e7624fcf8a8101f294549a6c7c9b73e74b9d6522d789960a",
  "initialization": {
   "kind": "archetype-fixture",
   "fixture": "fixtures/archetypes/pet.json"
@@ -62,12 +62,7 @@
    {
     "mechanic": "pet-stats",
     "level": "evaluator-only",
-    "evidence": [
-     {
-      "kind": "unit-test",
-      "reference": "fixtures/archetypes/pet.json locked row (player/pet separation row)"
-     }
-    ]
+    "evidence": []
    },
    {
     "mechanic": "pet-scaling",

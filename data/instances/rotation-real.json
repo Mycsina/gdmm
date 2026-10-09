@@ -7,7 +7,7 @@
   "Arcanist"
  ],
  "main_skill": "records/skills/playerclass02/grenado1.dbr",
- "definition_hash": "aa5c19c404872761e5effef5ff89730e2bc12a558a9eb88695c8dbda50357e88",
+ "definition_hash": "c3bca0c00fc35b8fc613ec80284f5885fd9214e2711bd80b3555edbb39d266dc",
  "initialization": {
   "kind": "archetype-fixture",
   "fixture": "fixtures/archetypes/rotation.json"
@@ -69,31 +69,17 @@
   "mechanics": [
    {
     "mechanic": "multi-skill-rate",
-    "level": "capture-calibrated",
-    "evidence": [
-     {
-      "kind": "unit-test",
-      "reference": "fixtures/archetypes/rotation.json locked row (two-skill static rotation row)"
-     }
-    ]
+    "level": "evaluator-only",
+    "evidence": []
    },
    {
     "mechanic": "cooldown-casting",
-    "level": "verified",
-    "evidence": [
-     {
-      "kind": "game-capture",
-      "reference": "M4 in-game tooltip capture: Grenado base damage anchored"
-     },
-     {
-      "kind": "unit-test",
-      "reference": "fixtures/archetypes/grenado.json locked row"
-     }
-    ]
+    "level": "evaluator-only",
+    "evidence": []
    },
    {
     "mechanic": "conversion",
-    "level": "capture-calibrated",
+    "level": "evaluator-only",
     "evidence": []
    },
    {

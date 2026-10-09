@@ -865,6 +865,102 @@ The full post-trim workspace gate is still a separate pending checkpoint; it
 was not rerun for this focused INTERACTION change. This evidence does not claim
 that the previous full-workspace failures are resolved.
 
+## Selected-action fixture legality and output-gold disposition
+
+The live `explain` loop uses internal fixture inputs, not source captures, for
+the two Devotion layouts and most archetypes. The Devotion layouts originated
+in M19 and now allocate one hard point to Grenado because both name it as the
+selected action. The WPS archetype uses the installed Store's canonical native
+default action path in both its spec and evaluation row. The previous
+`defaultwpbasicattack.dbr` path was not the native record identity registered
+by the model. The valid equipped sword and the authored WPS rule remain the
+same: at these allocations 26% + 26% = 52%, leaving 48% for the basic attack.
+This is a rule-level statement; the attack-dump capture remains outstanding.
+
+The Retaliation archetype now includes a compatible Main Hand record because
+Cadence's selected weapon-pool action requires one. A bounded current Store
+`map-tags` lookup resolved the exact path
+`records/items/gearweapons/swords1h/a10_sword001.dbr`, with no missing path.
+Store provenance was Steam build `24825149`, fingerprint
+`689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a`, and root
+`database.arz` SHA-256
+`68761caed0f5c6b1fc14e7eb990d41c9b67e681830e4e2e29a8cf0a8266459a6` before
+and after the read. The item is `WeaponMelee_Sword` using
+`database/templates/weapon_sword.tpl`, Common, level 59, with base physical
+damage 54-89 and base attack speed -2%. The exact Store response had SHA-256
+`d0678a99129478b01e4a4f739f5f6b98325b02b490a79ca70712596ca3778769`; the
+request SHA-256 was
+`e3599d7d91571c404859ad2349f10c74fdfb9d439c4e53fe0030979589db0277`. The
+typed gear parser maps that class to Main Hand, and `records/items/` is the
+player item namespace. This lookup is primary Store evidence, not a captured
+game character or an in-memory `ItemDb` assertion. The record has no nonzero
+retaliation fields.
+
+The old WPS and Retaliation numeric rows were evaluator predictions, not
+independent numerical oracles or captures. Their original fixture SHA-256
+values were `61b878f38be64b63ccc73f46552baae3ad593a4f150d1e1a8c3d4e524e2c591c`
+(WPS) and
+`6ba2dded712d8d7eb5ad9e662306e09551e8c6fdfcfe01d8675a5896708261a9`
+(Retaliation). The old WPS prediction was per-hit 137.9, rate 1.47, and DPS
+223.4; its only independently stated rule is the 52%/48% WPS distribution.
+The old Retaliation prediction was per-hit 734.7, rate 1.5, retaliation DPS
+1250.4, and total DPS 2465.1 under the fixture's assumed 1.0 incoming
+attacks/second. Adding the sword changes Cadence's weapon input, so its old
+per-hit, rate, and total DPS values cannot stand as expectations for the new
+fixture. The rule-level scenario assumption remains; the retaliation sheet and
+Counterstrike tooltip capture remain outstanding. No output was re-pinned.
+
+Both rows use the existing
+`{"status":"unresolved-on-steam-build-24825149"}` marker under `expected` and
+`expected_by_build`. The archetype harness reports unresolved rows as
+unverified problems; this is an explicit remaining oracle gap, not a passing
+numeric regression result. The `run_archetypes` comparison remains separate
+from `explain` incremental/full-fold honesty.
+
+The `retal-real` and `dar-real` confidence manifests no longer label these
+unit-output rows `capture-calibrated`. The same demotion applies to the DAR and
+attack-speed rows whose fixture says the in-game tooltips await capture.
+Capture-calibrated conversion entries with no evidence in these two manifests
+were also demoted to `evaluator-only`. The Grenado manifest also claimed a
+verified skill-damage capture and capture-calibrated cooldown/conversion rows,
+but its cited M4 capture artifact is absent; its locked rank-16 row is an
+evaluator prediction. Those rows are now `evaluator-only`. The pet manifest's
+pet-stats row already had that level, but cited its own locked fixture row as
+evidence; that self-reference is removed. The Grenado fixture records a claimed
+rank-26 tooltip range of 2,475-2,955 physical and a model average of 2,715;
+the current internal rank-16 fixture row predicts 1,552.5 per hit. The cited
+M4 capture artifact is absent, so neither statement is current capture proof.
+The pet fixture cites `fixtures/captures/sorcerer-lvl100/pet-briarthorn-16.json`
+and build 24619876, but that path and the `fixtures/captures/` directory are
+absent. It records an innate tooltip of 176-223 physical, 123 bleed/s, and 445
+retaliation, plus a model scaling explanation; these remain historical authored
+observations/hypotheses, not verified capture facts. No pet formula or fixture
+primitive values were changed.
+
+The `rotation-real` manifest had the same unsupported basis: its
+`multi-skill-rate` level cited the locked `rotation.json` output, its
+`cooldown-casting` level cited the absent M4 tooltip capture and a locked
+Grenado row, and its `conversion` entry had no evidence. These three mechanics
+are now `evaluator-only`; the rotation fixture's expected values remain
+historical evaluator output and were not changed or promoted to game evidence.
+
+The underlying model outputs and confidence gates were not changed. The
+instance definition hashes cover each instance JSON, including its confidence
+declaration; they do not transitively hash the referenced fixture file. The
+post-edit hashes are `005ac130506a3b921ed7ed6c377a6549225a8331bc8239d8ac3b816270739261`
+for `retal-real`, `c6a33b79022698c364bc795e8b80d74e20a92b668fabb2a3a06a56766a24abd5`
+for `dar-real`, `97c805916bab4f62bad832396fb22f90b1347244a0eee55d46aff7731da65250`
+for `grenado-real`, and `ebc395753cf5fae8e7624fcf8a8101f294549a6c7c9b73e74b9d6522d789960a`
+for `pet-real`, and `c3bca0c00fc35b8fc613ec80284f5885fd9214e2711bd80b3555edbb39d266dc`
+for `rotation-real`. The corresponding post-edit fixture hashes are
+`12bba91986a0aeeaeaa87aa0908ec0bbfbd1aaca5f62ff3a2773b991484a851e` (WPS),
+`971890a5a50ddc1db69461c24d7466ea2c6d9d549be1f5dd430b94179aaff451`
+(Retaliation), `5711fa589534df61041a458f56ce96d73e1ccee74005c8399d6be503c2995f7e`
+(Devotion A), and
+`8a3c0e8fe4398ed8b4c24c34a0da2b1fccf7e6ad65cb306c0f13f421612186d4`
+(Devotion B). These are definition/input identities, not combat-oracle
+upgrades.
+
 ## Mechanics-matrix generator alignment and current-data regeneration
 
 Source commit `daa3d3e` narrows the four conversion descriptions to the

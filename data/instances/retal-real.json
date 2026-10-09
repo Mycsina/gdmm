@@ -7,7 +7,7 @@
   "Demolitionist"
  ],
  "main_skill": "records/skills/playerclass01/cadence1.dbr",
- "definition_hash": "c0beed21fbb85355e75799ebdca21f41592418d438f33bd30a39163cfa207784",
+ "definition_hash": "005ac130506a3b921ed7ed6c377a6549225a8331bc8239d8ac3b816270739261",
  "initialization": {
   "kind": "archetype-fixture",
   "fixture": "fixtures/archetypes/retaliation.json"
@@ -61,13 +61,8 @@
   "mechanics": [
    {
     "mechanic": "retaliation",
-    "level": "capture-calibrated",
-    "evidence": [
-     {
-      "kind": "unit-test",
-      "reference": "fixtures/archetypes/retaliation.json locked row (retaliation pools row)"
-     }
-    ]
+    "level": "evaluator-only",
+    "evidence": []
    },
    {
     "mechanic": "rata",
@@ -76,7 +71,7 @@
    },
    {
     "mechanic": "conversion",
-    "level": "capture-calibrated",
+    "level": "evaluator-only",
     "evidence": []
    },
    {

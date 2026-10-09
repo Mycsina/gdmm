@@ -20,6 +20,9 @@
    "records/skills/playerclass01/cadence1.dbr": 16
   },
   "gear": {
+   "Main Hand": {
+    "item": "records/items/gearweapons/swords1h/a10_sword001.dbr"
+   },
    "Chest": {
     "item": "records/items/geartorso/d107_torso.dbr",
     "component": "records/items/materia/compa_spinedcarapace.dbr"
@@ -52,25 +55,11 @@
   "incoming_attacks_per_second": 1.0
  },
  "expected": {
-  "cadence": {
-   "per_hit": 734.7,
-   "rate": 1.5,
-   "dot_dps": 0.0,
-   "pet_dps": 0.0,
-   "retal_dps": 1250.4,
-   "dps": 2465.1
-  }
+  "cadence": {"status": "unresolved-on-steam-build-24825149"}
  },
  "expected_by_build": {
   "steam-build-24825149": {
-   "cadence": {
-    "per_hit": 734.7,
-    "rate": 1.5,
-    "dot_dps": 0.0,
-    "pet_dps": 0.0,
-    "retal_dps": 1250.4,
-    "dps": 2465.1
-   }
+   "cadence": {"status": "unresolved-on-steam-build-24825149"}
   }
  },
  "pinned_build": "steam-build-24825149",

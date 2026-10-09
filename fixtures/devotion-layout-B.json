@@ -1,5 +1,6 @@
 {
  "classes": [2, 5],
+ "skills": {"records/skills/playerclass02/grenado1.dbr": 1},
  "main_skill": "grenado",
  "devotions": [
   "Behemoth",
