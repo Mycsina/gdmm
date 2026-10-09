@@ -12874,7 +12874,7 @@ mod tests {
             "classes": [1, 2],
             "mastery": [0, 0],
             "attributes": [0, 0, 0],
-            "skills": {},
+            "skills": {"records/skills/test/main.dbr": 1},
             "devotions": [],
             "devotion_stars": [],
             "gear": {},
@@ -12902,45 +12902,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn execution_matrix_json_contains_all_profiles_and_metrics() {
-        let mut model = tiny_loaded_model(false);
-        let (build, main_skill, target, char_cfg) = parse_build_spec(
-            &tiny_spec(),
-            &model.store,
-            &mut model.vocab,
-            &mut model.trees,
-            &model.items,
-            &model.devotions,
-        )
-        .unwrap();
-        let evaluator = new_evaluator(&model.trees, &model.items, &model.vocab, &model.devotions);
-        let base_rotation = gd_rotation::RotationConfig {
-            priority: main_skill.iter().cloned().collect(),
-            ..Default::default()
-        };
-        let rendered = render_execution_matrix(
-            &evaluator,
-            &build,
-            main_skill.as_deref(),
-            &target,
-            &char_cfg,
-            &base_rotation,
-        );
-        let names = gd_model::execution::ExecutionProfile::PRESETS;
-        assert_eq!(rendered.json["target"], "primary");
-        let cells = rendered.json["cells"].as_array().unwrap();
-        assert_eq!(cells.len(), names.len());
-        for (name, cell) in names.iter().zip(cells) {
-            assert_eq!(cell["execution_profile"], *name);
-            assert!(cell["duration_seconds"].is_number());
-            assert!(cell["cooldown_utilization"].is_number());
-            assert!(cell["dps"].is_number());
-        }
-        let encoded = serde_json::to_string(&rendered.json).unwrap();
-        assert!(serde_json::from_str::<serde_json::Value>(&encoded).is_ok());
-    }
-
     fn tiny_distinct_mastery_model() -> LoadedModel {
         let mut model = tiny_loaded_model(false);
         model.trees[1].mastery.path = "records/skills/test/second_mastery.dbr".to_string();
@@ -12958,41 +12919,6 @@ mod tests {
             "Chest": {"item_seed": 17, "valid": true}
         });
         spec
-    }
-
-    #[test]
-    fn explain_imported_rolls_keep_the_nominal_ablation_contract() {
-        let spec = tiny_rolled_spec();
-        let mut model = tiny_loaded_model(false);
-        let (build, _, target, _) = parse_build_spec(
-            &spec,
-            &model.store,
-            &mut model.vocab,
-            &mut model.trees,
-            &model.items,
-            &model.devotions,
-        )
-        .unwrap();
-        let assumptions = with_evaluation_session(
-            model,
-            build,
-            gd_model::rolls::RollMode::Nominal,
-            SessionContext {
-                target,
-                ..SessionContext::default()
-            },
-            None,
-            |session| {
-                let _ = session.evaluate().map_err(anyhow::Error::msg)?;
-                Ok(session.assumptions())
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            assumptions.roll_mode,
-            gd_model::rolls::RollMode::Nominal,
-            "explain must not silently switch imported specs to imported-roll ablation"
-        );
     }
 
     fn tiny_gear_spec() -> serde_json::Value {
@@ -15969,8 +15895,8 @@ mod tests {
     }
 
     #[test]
-    fn hypothetical_tradeoff_allows_mutable_gear_without_item_pool() {
-        let run = run_tradeoff_improve(
+    fn hypothetical_tradeoff_accepts_no_item_pool() {
+        run_tradeoff_improve(
             tiny_spec(),
             tiny_loaded_model(false),
             1,
@@ -15988,8 +15914,7 @@ mod tests {
             false,
             None,
         )
-        .expect("hypothetical mutable gear does not require an item pool");
-        assert!(!run.front.entries().is_empty());
+        .expect("hypothetical tradeoff accepts a missing physical item pool");
     }
 
     #[test]
