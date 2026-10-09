@@ -300,3 +300,48 @@ this isolated Steam client; stop if it offers to enable Cloud or if it points
 to any original save path. Capture remains pending until authentication, a
 verified character state, and the paired in-game screenshots/save exports are
 available.
+
+### Isolated Steam authentication and Cloud preflight — 2026-10-09
+
+This updates the test-bottle sign-in state above. The isolated Steam client
+logs now provide positive authentication evidence: `logs/connection_log.txt`
+contains two earlier failed attempts followed by a `logged on` event at
+22:16:30; `logs/steamui_login.txt` contains a success phrase at 22:16:34
+(local client log time). Their file mtimes are 22:16:34 and 22:16:40. This
+supports that the user completed sign-in in the test bottle. The helper process
+command-line `steamid=0` is not used to contradict those later log events.
+`config/loginusers.vdf` has `RememberPassword=1`, `WantsOfflineMode=0`, and no
+`MostRecent` key. No account name, password, token, or credential content was
+emitted or recorded here.
+
+The CUA inventory also exposes a separate native macOS Steam process:
+`/Users/mycsina/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steam_osx`
+(PID 62970 at inspection). This is distinct from Steam in the M49 CrossOver
+bottle and was not opened or changed. The CrossOver UI was selected on
+`M49 Conversion Test`; its app list reported no registered applications, and
+the only CrossOver windows were its main window and the Run Command window
+running `C:\Program Files (x86)\Steam\steam.exe`. While that command was
+running, bottle task-manager controls were disabled. CUA did not expose a
+separate Wine Steam window, so the authenticated test client could not yet be
+used to inspect or change Steam's Cloud controls.
+
+The test-local Grim Dawn `options.txt` remains `cloudSaving = false`, SHA-256
+`10eb07ff3b90dc9c07424620d0f52fea7f7f35bb6bab9231a3eb25edc669c9ed`. This is
+not proof that Steam Cloud is off. Inspected test Steam config files exposed
+no Cloud boolean; `cloud_log.txt` includes client sync activity but no Grim
+Dawn AppID `219990` or test-character reference, and the test bottle has no
+`userdata/.../219990/remote/save` directory. Steam's official control paths
+are client **Settings > Cloud** for all games and Grim Dawn **Library >
+Properties > General** for its per-game setting ([Steam Cloud support](https://help.steampowered.com/en/faqs/view/68D2-35AB-09A9-7678)).
+CrossOver documents creating an app launcher from the selected bottle's Run
+Command window ([Creating a Launcher for a Windows Application](https://support.codeweavers.com/en_US/common-actions/creating-a-launcher-for-a-windows-application));
+the active runner window was still executing, so no launcher was created during
+this inspection.
+
+The nine source Steam saves and eight host Documents saves were re-hashed after
+sign-in and remain identical to the 17 preflight SHA-256 values above. No game
+was launched after sign-in. The user's requested follow-up to bring the
+`M49 Conversion Test` Steam window into view and verify/turn off both Cloud
+controls remains pending. Do not launch Grim Dawn until those two settings are
+visibly off in the isolated client; the damage capture and all conclusions
+remain pending.
