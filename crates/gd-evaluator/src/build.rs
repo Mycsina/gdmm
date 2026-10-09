@@ -12322,12 +12322,20 @@ mod tests {
             path: bonus_path.to_string(),
             level_stats: levels,
         });
-        let trees = [ClassTree {
-            id: 0,
-            name: "Test".to_string(),
-            mastery: empty_skill(),
-            skills: vec![summon, source],
-        }];
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![summon, source],
+            },
+            ClassTree {
+                id: 1,
+                name: "Support".to_string(),
+                mastery: empty_skill(),
+                skills: vec![],
+            },
+        ];
 
         let mut ring = item("gear/ring.dbr", Slot::Ring1, vec![]);
         ring.pet_bonus = vec![(oa_pct, 5.0)];
@@ -12336,11 +12344,14 @@ mod tests {
         items.by_path.insert("gear/ring.dbr".to_string(), 0);
         let sets = HashMap::new();
         let ev = evaluator(&trees, &vocab, &sets, &items);
-        let mut build = Build::default();
+        let mut build = Build {
+            classes: [0, 1],
+            ..Default::default()
+        };
         build.skills.points.insert(summon_path.into(), 1);
         build.skills.points.insert(source_path.into(), 12);
         build.gear.items.insert(Slot::Ring1, "gear/ring.dbr".into());
-        let cfg = CharConfig::from_allocations(100, [0; 3], [0, 0]);
+        let cfg = CharConfig::from_allocations(100, [0; 3], [0, 1]);
         let target = TargetProfile::from_resists(&[0.0; N_TYPES]);
 
         let combined = ev.evaluate_target(&build, Some(summon_path), &target, &cfg);
