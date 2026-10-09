@@ -12763,17 +12763,21 @@ mod tests {
             ],
         };
         let skill = gd_model::skills::parse_skill(&skill_record, &store, &mut vocab);
+        let mut first_mastery = skill.clone();
+        first_mastery.path = "records/skills/test/first_mastery.dbr".to_string();
+        let mut second_mastery = skill.clone();
+        second_mastery.path = "records/skills/test/second_mastery.dbr".to_string();
         let trees = vec![
             ClassTree {
                 id: 1,
                 name: "Tiny One".to_string(),
-                mastery: skill.clone(),
+                mastery: first_mastery,
                 skills: vec![skill.clone()],
             },
             ClassTree {
                 id: 2,
                 name: "Tiny Two".to_string(),
-                mastery: skill.clone(),
+                mastery: second_mastery,
                 skills: Vec::new(),
             },
         ];
@@ -12900,12 +12904,6 @@ mod tests {
             spec["gear"]["Head"]["ascended"],
             "UNRESOLVED:records/affixes/ascended/test.dbr"
         );
-    }
-
-    fn tiny_distinct_mastery_model() -> LoadedModel {
-        let mut model = tiny_loaded_model(false);
-        model.trees[1].mastery.path = "records/skills/test/second_mastery.dbr".to_string();
-        model
     }
 
     fn tiny_rolled_spec() -> serde_json::Value {
@@ -14091,7 +14089,7 @@ mod tests {
         for selector in ["gear", "skills,gear"] {
             let run = run_improve(
                 tiny_gear_nominal_spec(),
-                tiny_distinct_mastery_model(),
+                tiny_loaded_model(false),
                 2,
                 1,
                 Some(selector),
@@ -14122,7 +14120,7 @@ mod tests {
     fn improve_all_selector_preset_uses_alns_and_reports_real_phase_calls() {
         let run = run_improve(
             tiny_gear_nominal_spec(),
-            tiny_distinct_mastery_model(),
+            tiny_loaded_model(false),
             2,
             1,
             Some("skills,devotions,attributes,components,augments,gear"),
