@@ -88,3 +88,8 @@ ambiguity, malformed or stale provenance, a newly exposed semantic mismatch,
 or an unsupported headline mechanic. Do not relax confidence or semantics to
 make an acceptance check pass. Run no costly CLI/search/model gate until root
 allocates the serialized compute window.
+
+The unsupported real-data devotion-search smoke assertion was removed after
+the current-main release failure. Its rationale and the retained synthetic
+algorithm oracle are recorded in
+[`search-smoke-removal-2026-10-09.md`](../evidence/m50/search-smoke-removal-2026-10-09.md).
