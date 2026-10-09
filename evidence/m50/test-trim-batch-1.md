@@ -1013,3 +1013,44 @@ binary SHA-256 is
 
 This scoped CLI gate and matrix regeneration do not resolve the failed
 full-workspace gate recorded above; no full suite was run here.
+
+## Owned artifact-formula classification review
+
+Commit `9b3348795f7d6c33869ef1601d193a88ed850bf3` adds the Store-derived
+`KnownNonGearKind::ArtifactFormula` classification for exact
+`ItemArtifactFormula` records. This is a `MODEL` change. It also changes
+physical-pool admission for inventories containing those rows: the recipe is
+excluded as a known non-candidate while the remaining resolved gear can enter
+the candidate pool. Record this as `SEARCH_COVERAGE` admission behavior; the
+change does not add the crafted target to ownership. The test confirms that
+the target relic remains a gear record but is absent from the owner snapshot.
+Evaluator values, ranking, gear legality/policy, persistence schema, and Store
+fingerprint are unchanged.
+
+The focused installed-data integration check uses the immutable owner save
+fixture. It asserts the recipe row's source identity (save SHA-256
+`60420b38b6c73cdea34efc3a6eb434ba826bc10795f0198ce5700f48ae2a6952`, bag
+1/index 11) and seed `1307993131`; verifies the recipe is
+classified outside `ItemDb::by_path`, the target relic remains gear, and no
+target row is introduced; then resolves the serialized snapshot and checks
+that ordinary gear remains candidate-eligible, the recipe is a typed known
+non-candidate, unresolved rows remain empty, and all physical rows and source
+fingerprints survive snapshot reconstruction. The public `swap` command then
+consumes that envelope and reports zero unresolved rows. The source-level
+unknown/missing-record branch remains fail-closed. This is fixture evidence,
+not current owner-save evidence; the test checks the recipe and target paths
+separately and does not verify their recipe metadata link. Its CLI assertion
+does not independently inspect detailed candidate output; those checks use
+the production collection and physical-pool resolver APIs.
+
+The focused physical-pool test and this installed-data test were reported as
+1/1 passed; the latter took 19.04 seconds. Focused Clippy was reported exit 0
+with warnings. These counts are prior-reported here; raw logs were not
+available during the read-only review. No test or compile gate was run for
+this review. The integrated devotion fixture check was worker-reported from the
+debug profile as 1 passed, 0 failed, 0 ignored, and 2 filtered in 156.58
+seconds. No raw log file was retained; the worker transcript is the only
+record. A debug archetype sweep was stopped before its final summary, so no
+pass count or numeric calibration claim is made. The full release-profile
+workspace gate on the integrated current source remains pending; the earlier
+fail-fast counts above are not a current failure inventory.

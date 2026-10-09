@@ -376,11 +376,17 @@ that wrote owner settings; no restore was attempted. See
 [`F-gui.md`](evidence/m49/F-gui.md) and [`test-trim-batch-1.md`](evidence/m50/test-trim-batch-1.md).
 
 The M50 pivot has integrated 83 test removals. Eleven focused backend checks
-passed on source `24270a1`. The final post-trim workspace gate ran against code
-source `18e0117` (unchanged through current `55e745d`) and failed: 121 passed,
-six failed, two ignored tests skipped, and 1,145 tests not run after fail-fast.
-The checkpoint is not green. Raw failures, logs, and remaining evidence limits
-are recorded in the M50 batch manifest. See
+passed on source `24270a1`. The previously recorded post-trim workspace gate
+ran against source `18e0117` and failed fast: 121 passed, six failed, two
+ignored tests skipped, and 1,145 tests not run. Later focused fixes and fixture
+updates mean this is not the current failure inventory. A full release-profile
+workspace gate on the integrated current source is pending, so the checkpoint
+is not green. A devotion fixture check was worker-reported in the debug profile
+as 1 passed, 0 failed, 0 ignored, and 2 filtered in 156.58 seconds; only its
+worker transcript remains. A debug archetype sweep was stopped before its
+final summary and has no pass count or numeric calibration claim. See
+the M50 batch manifest for prior failure details, current evidence limits, and
+focused-run disposition. See
 [`tasks/M50-E2E-INTEGRATION-TEST-PIVOT.md`](tasks/M50-E2E-INTEGRATION-TEST-PIVOT.md)
 and [`test-trim-batch-1.md`](evidence/m50/test-trim-batch-1.md).
 
@@ -389,7 +395,9 @@ on linked-modifier conversion numbers or their confidence claim. Complete G
 attribution, B2 charge mechanics, and D pet progression/counts remain
 unresolved. No globally supported pet claim is made. GUI viewports and error
 paths, useful diverse-build alternatives, and owner-capture evidence remain
-open. The final workspace gate failed; six failures remain under diagnosis.
+open. The current full release-profile workspace gate is pending; the six
+failures belong to the earlier fail-fast source checkpoint, not a verified
+current failure count.
 First reconcile contracts
 and source evidence, then repair input/action/ownership/pet semantics before
 judging search quality. GUI layout work can proceed independently; trusted

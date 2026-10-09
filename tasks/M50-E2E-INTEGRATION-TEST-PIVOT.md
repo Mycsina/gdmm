@@ -1,14 +1,19 @@
 # M50 — real E2E and integration test pivot
 
-Status: ACTIVE (2026-10-04). Eighty-three test removals are integrated. Eleven
-focused backend checks passed on source `24270a1`. M49 F passed 59 GUI tests
-before ten GUI test removals; the post-cut GUI suite passed 49/49. The release
-package and copied-save baseline inspection passed. The final post-trim
-workspace gate ran against code source `18e0117` (code unchanged through current
-`55e745d`) and failed: 121 tests passed, six failed, two ignored tests were
-skipped, and 1,145 tests were not run after fail-fast. Do not report the
-checkpoint as green. Failure details, commands, logs, and unresolved optional
-skip branches are in the [batch manifest](../evidence/m50/test-trim-batch-1.md).
+Status: ACTIVE (updated 2026-10-09). Eighty-three test removals are integrated.
+The previously recorded final post-trim workspace gate ran against source
+`18e0117` and failed fast: 121 passed, six failed, two ignored tests were
+skipped, and 1,145 tests were not run. Later focused fixes and fixture updates
+mean that count is not the current failure inventory. A full release-profile
+workspace gate on the integrated current source is pending; do not report the
+checkpoint as green before it completes. The earlier failure details and logs
+remain in the [batch manifest](../evidence/m50/test-trim-batch-1.md).
+
+A focused debug-profile devotion fixture check was worker-reported as 1 passed,
+0 failed, 0 ignored, and 2 filtered in 156.58 seconds; only the worker
+transcript remains, with no raw log file. A debug archetype sweep was stopped
+before its final summary; it produced no pass count or numeric calibration
+claim. These focused runs do not replace the pending release-profile gate.
 
 The copied-save owned CLI run completed with no alternatives under evaluator
 identity v14. Linked-modifier conversion numbers and confidence changes await
