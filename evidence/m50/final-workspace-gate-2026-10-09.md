@@ -1,8 +1,9 @@
 # M50 final workspace checkpoint — 2026-10-09
 
-Status: the latest current-main full release gate completed and failed. This
-report preserves two consecutive checkpoint records and does not diagnose or
-repair their failures. Full command output is in the log named in each record.
+Status: the latest current-main full release gate passed on source `63b2894`.
+This report preserves the prior source-`7897477` and source-`2941fae` failed
+checkpoints as historical records. Full output is in the log named in each
+record.
 
 ## First current-main checkpoint — source `7897477`
 
@@ -131,3 +132,54 @@ Full output, including Clippy warnings and the raw failure stack, is in
 `f9b8fab595446482e608f6e359dc87f287a950235e8deaeaec401498b66c31f8`). The
 gate ran on source `2941fae`; HEAD remained unchanged during execution. Since
 the release gate failed, no native GUI package was built.
+
+## Third current-main checkpoint — source `63b2894`
+
+The final full release-profile workspace gate completed on source
+`63b2894bdc87f8591b519bc7e7ffe1b161c4a913`. The tracked worktree was clean
+before the gate; only the same pre-existing untracked owner paths remained.
+This checkpoint passed the accepted gate commands:
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | exit 0 |
+| `git diff --check` | exit 0 |
+| `cargo clippy --workspace --all-targets` | exit 0 with warnings |
+| `cargo test --doc --workspace` | exit 0; zero doctests across 10 crates |
+| `GDMM_REAL_TEST=1 RUST_BACKTRACE=1 cargo nextest run --release --profile full --workspace --all-targets --no-fail-fast --success-output final --failure-output final` | exit 0 |
+
+Nextest reported `1269 tests run: 1269 passed (6 slow), 2 skipped`. There were
+no failed or not-run tests. Nextest did not name the two skipped tests, and the
+output contained no `SKIP:` branch lines; this checkpoint makes no optional-
+branch coverage claim. The previously failing
+`gd-session tests::discover_operation_runs_through_identity_preserving_boundary`
+passed in 1.015 seconds. The current pet-pool fixture, installed-data cache
+comparison, and every-archetype explain honesty checks passed as well.
+
+The pass establishes suite outcomes only. It does not calibrate game mechanics
+or add a numerical oracle. No evaluator numerical semantics or semantic
+identity changed in this checkpoint.
+
+The required installed `database.arz` was present with SHA-256
+`68761caed0f5c6b1fc14e7eb990d41c9b67e681830e4e2e29a8cf0a8266459a6` before
+and after. The three tracked owner fixture/spec/stash hashes and all nine
+current original `player.gdc` hashes matched the values in the first
+checkpoint table before and after. No game or save writes were performed.
+
+After the passing gate, `cargo build --release -p gd-gui` completed with exit
+0 and existing dead-code warnings. The supported
+`./scripts/package-gui-macos.sh release` command created
+`/Volumes/Projects/gd/gdmm/target/release/gd-gui.app`. The bundled executable
+SHA-256 is
+`e9ef25bdb991ca72fb6309e193f96bc664cef35fdec6c8aa8768a437fd29fa14`, matching
+the freshly built release binary. The `Info.plist` SHA-256 is
+`33378cecbed4996119168b9c0e017912b6a0651b98f819a1540179cab52fead3`; `plutil
+-lint` passed. The GUI was not launched, and no preferences were read or
+changed.
+
+The complete gate and packaging log is
+`/private/tmp/gdmm-m50-oct9-final-session-fixed-63b2894.log` (SHA-256
+`c7390f40aab136b5e096d8040ad37fd8b628ce119953bebcf035e4564a19c159`). The
+recorded HEAD remained `63b2894` through the gate. The failed source-`7897477`
+and source-`2941fae` results above remain part of the audit history; the latest
+accepted release gate is this passing source-`63b2894` checkpoint.

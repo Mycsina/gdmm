@@ -385,20 +385,24 @@ completed on source `2941fae430f716e4e067bfaa5fe954f1b405fc11`: 1,269 tests
 ran, 1,268 passed, one failed, and 2 were skipped; nextest exited 100. Its
 sole failure was `gd-session tests::discover_operation_runs_through_identity_preserving_boundary`,
 which asserted left 6 versus right 7 at `crates/gd-session/src/lib.rs:3323`.
-The latest checkpoint is not green. The updated pet-pool fixture, installed
-data cache comparison, and every-archetype explain honesty tests passed. Exact
-test names and captured errors from both gates are in
+The final full gate passed on source `63b2894bdc87f8591b519bc7e7ffe1b161c4a913`:
+1,269 tests passed, 2 were skipped, and none failed. The session boundary test
+passed in 1.015 seconds. The updated pet-pool fixture, installed-data cache
+comparison, and every-archetype explain honesty tests passed. Exact test names
+and captured errors from all three gates are in
 [`final-workspace-gate-2026-10-09.md`](evidence/m50/final-workspace-gate-2026-10-09.md).
-No native GUI package build followed the latest failed gate. The installed
+The release GUI package was built from the passing source at
+`target/release/gd-gui.app`; its bundled executable matches the current
+release binary. The app was not launched. The installed
 `database.arz`, tracked owner inputs, and nine current original-save hashes
-matched before and after both checkpoints. The earlier debug-profile devotion
+matched before and after all three checkpoints. The earlier debug-profile devotion
 check was worker-reported as 1 passed in 156.58 seconds; the debug archetype
 sweep was interrupted before a result. See the M50 batch manifest for prior
 failure details and current evidence limits. See
 [`tasks/M50-E2E-INTEGRATION-TEST-PIVOT.md`](tasks/M50-E2E-INTEGRATION-TEST-PIVOT.md)
 and [`test-trim-batch-1.md`](evidence/m50/test-trim-batch-1.md).
 
-## Session focused repair and remaining gate
+## Session focused repair, final gate, and remaining search limitation
 
 After the source-`2941fae` full gate, the session boundary test was rewritten
 to remove a wall-clock comparison against a second run of the same search
@@ -408,8 +412,8 @@ because the retained nonempty archive witness already proves useful output.
 The focused fixture checks session identity, frozen attributes, imported-roll
 conservation, and distinct mismatch rejection paths. It is synthetic fixture
 evidence, not installed-game or combat-calibration evidence. The corrected
-source has not yet passed the full release workspace gate; the `2941fae`
-failure inventory remains historical until that gate completes.
+source passed the full release workspace gate on `63b2894`, including the
+session boundary test. The source-`2941fae` failure remains historical.
 
 The test also surfaced a path-specific ordinary diverse-search limitation:
 `budget_evals = Some(100)` is not forwarded to per-chain execution when no
@@ -424,10 +428,9 @@ on linked-modifier conversion numbers or their confidence claim. Complete G
 attribution, B2 charge mechanics, and D pet progression/counts remain
 unresolved. No globally supported pet claim is made. GUI viewports and error
 paths, useful diverse-build alternatives, and owner-capture evidence remain
-open. The source-`7897477` full gate had 17 failures; the six failures belong
-only to the earlier fail-fast source checkpoint. The latest source-`2941fae`
-full gate has one session boundary assertion failure. The complete gate
-inventories are recorded in
+open. The source-`7897477` full gate had 17 failures; the source-`2941fae`
+checkpoint had one session boundary assertion failure. The latest
+source-`63b2894` full gate passed. The complete gate inventories are recorded in
 [`final-workspace-gate-2026-10-09.md`](evidence/m50/final-workspace-gate-2026-10-09.md).
 First reconcile contracts
 and source evidence, then repair input/action/ownership/pet semantics before
