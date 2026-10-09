@@ -1132,3 +1132,40 @@ These two removals, together with the separate pet-search smoke-test cut in
 gate disposition remains pending; no standalone pass is claimed here. No full
 workspace gate has been rerun after these changes; the integrated full release
 gate remains pending the other source work and final checkpoint.
+
+## Session boundary focused repair — 2026-10-09
+
+The release-profile test
+`gd-session::tests::discover_operation_runs_through_identity_preserving_boundary`
+was changed to remove comparison against a second one-second run of the same
+diverse-search implementation. That comparator produced different shared
+insert counts (6 versus 7) under wall-clock stopping, while asserting parity
+between two runs of the same algorithm supplied no independent oracle. The
+test now exercises one real `EvaluationSession::discover` call and retains an
+explicit nonempty archive witness, the literal runtime fingerprint
+`0x12345678`, frozen attributes and imported-roll conservation for each returned
+build, and mismatched roll, target, and policy rejection checks. A redundant
+`attempts > 0` counter assertion was then removed because the nonempty witness
+already establishes useful output. No production code or timeout changed.
+
+The focused release-profile selection passed 1/1, with 11 filtered, in 1.00
+seconds; the captured output is `/tmp/gdmm-m50-session-discover-focused-0cc6177.log`.
+This ran on source commit `0cc6177`; the subsequent removal of the redundant
+counter assertion is commit `3b44803` and was not rerun independently. The
+test uses a synthetic archive-front fixture and the actual session/search
+path. It proves session-boundary identity, policy, and imported-roll
+preservation for the fixture, not installed-game behavior or combat
+calibration. The earlier full-gate mismatch remains preserved in
+`final-workspace-gate-2026-10-09.md`; the full release workspace gate has not
+yet run on the corrected source.
+
+The same fixture sets `SearchConfig::budget_evals` to 100, but this ordinary
+`session.discover` route does not supply custom chains. In
+`crates/gd-search/src/diverse.rs:1583-1588`, `base.budget_evals` is forwarded to
+each chain only when `custom_budget` is true; otherwise each chain receives
+`None`. The one-second `base.timeout` remains active for this route. This is a
+path-specific evaluation-budget forwarding gap in ordinary diverse search,
+not evidence that every search mode ignores evaluation caps. It needs a
+separate production preflight; no budget behavior was changed here. The
+session test repair is `INTERACTION`/`EVIDENCE`; evaluator numbers, legality,
+policy, ranking, persistence identity, and search coverage are unchanged.

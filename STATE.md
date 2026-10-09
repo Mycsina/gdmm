@@ -398,6 +398,27 @@ failure details and current evidence limits. See
 [`tasks/M50-E2E-INTEGRATION-TEST-PIVOT.md`](tasks/M50-E2E-INTEGRATION-TEST-PIVOT.md)
 and [`test-trim-batch-1.md`](evidence/m50/test-trim-batch-1.md).
 
+## Session focused repair and remaining gate
+
+After the source-`2941fae` full gate, the session boundary test was rewritten
+to remove a wall-clock comparison against a second run of the same search
+implementation. Its focused release selection passed 1/1 on source `0cc6177`;
+the redundant attempt-counter assertion was removed in follow-up `3b44803`
+because the retained nonempty archive witness already proves useful output.
+The focused fixture checks session identity, frozen attributes, imported-roll
+conservation, and distinct mismatch rejection paths. It is synthetic fixture
+evidence, not installed-game or combat-calibration evidence. The corrected
+source has not yet passed the full release workspace gate; the `2941fae`
+failure inventory remains historical until that gate completes.
+
+The test also surfaced a path-specific ordinary diverse-search limitation:
+`budget_evals = Some(100)` is not forwarded to per-chain execution when no
+custom chains are supplied, while the configured wall-clock timeout remains
+active. See `crates/gd-search/src/diverse.rs:1583-1588` and the M50 batch
+manifest. This is not a claim about every search route and was not changed in
+the session test repair. Production budget-forwarding behavior requires its
+own preflight before modification.
+
 The owner prefers game-behavior investigation and measurement before a decision
 on linked-modifier conversion numbers or their confidence claim. Complete G
 attribution, B2 charge mechanics, and D pet progression/counts remain
