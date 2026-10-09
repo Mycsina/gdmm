@@ -1054,3 +1054,14 @@ record. A debug archetype sweep was stopped before its final summary, so no
 pass count or numeric calibration claim is made. The full release-profile
 workspace gate on the integrated current source remains pending; the earlier
 fail-fast counts above are not a current failure inventory.
+
+## Current checkpoint index — 2026-10-09
+
+The pending-state note above records what was known when it was written. The
+current-main full release-profile gate has since completed on source
+`7897477137c41b4370f36ff1f9f6a4a22f70f81c`: 1,272 tests ran, 1,255 passed,
+17 failed, and 2 were skipped; nextest exited 100. Use
+[`final-workspace-gate-2026-10-09.md`](final-workspace-gate-2026-10-09.md)
+for the current failure names/errors, before/after input hashes, optional skip
+disposition, and exact command/output log path. No native GUI package was
+built after this failed gate.

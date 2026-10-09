@@ -401,9 +401,10 @@ on linked-modifier conversion numbers or their confidence claim. Complete G
 attribution, B2 charge mechanics, and D pet progression/counts remain
 unresolved. No globally supported pet claim is made. GUI viewports and error
 paths, useful diverse-build alternatives, and owner-capture evidence remain
-open. The current full release-profile workspace gate is pending; the six
-failures belong to the earlier fail-fast source checkpoint, not a verified
-current failure count.
+open. The current full release-profile workspace gate on source `7897477`
+reported 17 failures; the six failures belong only to the earlier fail-fast
+source checkpoint. The complete current failure inventory is recorded in
+[`final-workspace-gate-2026-10-09.md`](evidence/m50/final-workspace-gate-2026-10-09.md).
 First reconcile contracts
 and source evidence, then repair input/action/ownership/pet semantics before
 judging search quality. GUI layout work can proceed independently; trusted
