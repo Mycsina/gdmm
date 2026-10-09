@@ -1,25 +1,27 @@
 # M50 — real E2E and integration test pivot
 
-Status: ACTIVE (updated 2026-10-09). Eighty-three test removals are integrated.
-The previously recorded final post-trim workspace gate ran against source
-`18e0117` and failed fast: 121 passed, six failed, two ignored tests were
-skipped, and 1,145 tests were not run. Later focused fixes and fixture updates
-mean that count is not the current failure inventory. The current-main full
-release-profile workspace gate completed on source
-`7897477137c41b4370f36ff1f9f6a4a22f70f81c`: 1,272 tests ran, 1,255 passed,
-17 failed, and 2 were skipped; exit status was 100. The checkpoint is not
-green. Exact failures, input hashes, and gate commands are in the
-[2026-10-09 final checkpoint](../evidence/m50/final-workspace-gate-2026-10-09.md);
-full output is in `/private/tmp/gdmm-m50-oct9-final-7897477.log`. No native
-GUI package build followed the failed gate. The earlier failure details and
-logs remain in the [batch manifest](../evidence/m50/test-trim-batch-1.md).
+Status: ACTIVE (updated 2026-10-09). Eighty-six test removals are integrated.
+The previously recorded post-trim workspace gate ran against source `18e0117`
+and failed fast: 121 passed, six failed, two ignored tests were skipped, and
+1,145 tests were not run. The first full current-main release gate on source
+`7897477137c41b4370f36ff1f9f6a4a22f70f81c` ran 1,272 tests: 1,255 passed,
+17 failed, and 2 were skipped. The latest full current-main release gate on
+source `2941fae430f716e4e067bfaa5fe954f1b405fc11` ran 1,269 tests: 1,268
+passed, one failed, and 2 were skipped; exit status was 100. The latest
+checkpoint is not green. Both full-gate records, input hashes, exact failures,
+and commands are in the
+[2026-10-09 final checkpoint](../evidence/m50/final-workspace-gate-2026-10-09.md).
+Full outputs are in `/private/tmp/gdmm-m50-oct9-final-7897477.log` and
+`/private/tmp/gdmm-m50-oct9-final-after-fixes-HEAD.log`. No native GUI package
+build followed the latest failed gate. Earlier failure details and logs remain
+in the [batch manifest](../evidence/m50/test-trim-batch-1.md).
 
 A focused debug-profile devotion fixture check was worker-reported as 1 passed,
 0 failed, 0 ignored, and 2 filtered in 156.58 seconds; only the worker
 transcript remains, with no raw log file. A debug archetype sweep was stopped
 before its final summary; it produced no pass count or numeric calibration
-claim. These focused runs do not clear the current release-profile gate's 17
-failures.
+claim. These focused runs do not clear the latest release-profile gate's
+session boundary assertion failure.
 
 The copied-save owned CLI run completed with no alternatives under evaluator
 identity v14. Linked-modifier conversion numbers and confidence changes await

@@ -375,24 +375,26 @@ recovery remain unverified. The evidence records an earlier default-app launch
 that wrote owner settings; no restore was attempted. See
 [`F-gui.md`](evidence/m49/F-gui.md) and [`test-trim-batch-1.md`](evidence/m50/test-trim-batch-1.md).
 
-The M50 pivot has integrated 83 test removals. Eleven focused backend checks
+The M50 pivot has integrated 86 test removals. Eleven focused backend checks
 passed on source `24270a1`. The previously recorded post-trim workspace gate
 ran against source `18e0117` and failed fast; its historical counts remain in
-the M50 batch manifest. The current full release-profile workspace gate
+the M50 batch manifest. The first full release-profile workspace gate
 completed on source `7897477137c41b4370f36ff1f9f6a4a22f70f81c`: 1,272 tests
-ran, 1,255 passed, 17 failed, and 2 were skipped; the command exited 100. The
-checkpoint is not green. Twelve failures report the same synthetic
-main-action no-effective-rank error; the other five comprise two
-error-substring assertions, a pet-pool `24.0` versus `12.0` assertion, an
-unindexed WPS action record, and a real-data search result with DPS zero. Exact
-test names and captured errors are in
+ran, 1,255 passed, 17 failed, and 2 were skipped. The latest full gate
+completed on source `2941fae430f716e4e067bfaa5fe954f1b405fc11`: 1,269 tests
+ran, 1,268 passed, one failed, and 2 were skipped; nextest exited 100. Its
+sole failure was `gd-session tests::discover_operation_runs_through_identity_preserving_boundary`,
+which asserted left 6 versus right 7 at `crates/gd-session/src/lib.rs:3323`.
+The latest checkpoint is not green. The updated pet-pool fixture, installed
+data cache comparison, and every-archetype explain honesty tests passed. Exact
+test names and captured errors from both gates are in
 [`final-workspace-gate-2026-10-09.md`](evidence/m50/final-workspace-gate-2026-10-09.md).
-No native GUI package build followed the failed gate. The installed
+No native GUI package build followed the latest failed gate. The installed
 `database.arz`, tracked owner inputs, and nine current original-save hashes
-matched before and after. The earlier debug-profile devotion check was worker-
-reported as 1 passed in 156.58 seconds; the debug archetype sweep was
-interrupted before a result. See the M50 batch manifest for prior failure
-details and current evidence limits. See
+matched before and after both checkpoints. The earlier debug-profile devotion
+check was worker-reported as 1 passed in 156.58 seconds; the debug archetype
+sweep was interrupted before a result. See the M50 batch manifest for prior
+failure details and current evidence limits. See
 [`tasks/M50-E2E-INTEGRATION-TEST-PIVOT.md`](tasks/M50-E2E-INTEGRATION-TEST-PIVOT.md)
 and [`test-trim-batch-1.md`](evidence/m50/test-trim-batch-1.md).
 
@@ -401,9 +403,10 @@ on linked-modifier conversion numbers or their confidence claim. Complete G
 attribution, B2 charge mechanics, and D pet progression/counts remain
 unresolved. No globally supported pet claim is made. GUI viewports and error
 paths, useful diverse-build alternatives, and owner-capture evidence remain
-open. The current full release-profile workspace gate on source `7897477`
-reported 17 failures; the six failures belong only to the earlier fail-fast
-source checkpoint. The complete current failure inventory is recorded in
+open. The source-`7897477` full gate had 17 failures; the six failures belong
+only to the earlier fail-fast source checkpoint. The latest source-`2941fae`
+full gate has one session boundary assertion failure. The complete gate
+inventories are recorded in
 [`final-workspace-gate-2026-10-09.md`](evidence/m50/final-workspace-gate-2026-10-09.md).
 First reconcile contracts
 and source evidence, then repair input/action/ownership/pet semantics before

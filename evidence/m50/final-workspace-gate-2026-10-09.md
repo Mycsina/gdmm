@@ -1,9 +1,10 @@
 # M50 final workspace checkpoint — 2026-10-09
 
-Status: the current-main full release gate completed and failed. This report
-records the source, command results, failures, skip output, and input hashes; it
-does not diagnose or repair them. Full command output is in
-`/private/tmp/gdmm-m50-oct9-final-7897477.log`.
+Status: the latest current-main full release gate completed and failed. This
+report preserves two consecutive checkpoint records and does not diagnose or
+repair their failures. Full command output is in the log named in each record.
+
+## First current-main checkpoint — source `7897477`
 
 ## Source and required inputs
 
@@ -83,3 +84,50 @@ the selected tests.
 The full stdout, stderr, backtraces, slow-test reports, and exact command
 status are in the run log. No gate failure was repaired or repinned here.
 Because the checkpoint did not pass, no native GUI package build was started.
+
+## Second current-main checkpoint — source `2941fae`
+
+The follow-up full release gate completed on source
+`2941fae430f716e4e067bfaa5fe954f1b405fc11`. The earlier source-`7897477`
+checkpoint and its 17 failures above remain historical evidence; this run
+does not erase or reinterpret them. The source-`2941fae` checkpoint also did
+not pass.
+
+Commands ran serially: `cargo fmt --all -- --check` (exit 0),
+`git diff --check` (exit 0), `cargo clippy --workspace --all-targets` (exit 0
+with warnings), `cargo test --doc --workspace` (exit 0; zero doctests across
+10 crates), then:
+
+```text
+GDMM_REAL_TEST=1 RUST_BACKTRACE=1 cargo nextest run --release --profile full --workspace --all-targets --no-fail-fast --success-output final --failure-output final
+```
+
+Nextest exited 100. Its summary was `1269 tests run: 1268 passed (11 slow,
+1 leaky), 1 failed, 2 skipped`. The run count reconciles as 1,268 passed plus
+one failed; the two skipped are outside that count. No per-test skip names or
+`SKIP:` branch lines appeared, so this run makes no optional-branch coverage
+claim. There were no not-run tests. The selected suite therefore has one
+remaining failure:
+
+| Test | Recorded failure |
+| --- | --- |
+| `gd-session tests::discover_operation_runs_through_identity_preserving_boundary` | Panic at `crates/gd-session/src/lib.rs:3323`: equality assertion left `6`, right `7`. |
+
+The updated class-pet bonus fixture test passed in this run. The installed
+data cache comparison and every-archetype explain honesty checks also passed.
+These results do not diagnose the remaining session assertion or turn the
+checkpoint green.
+
+The required installed `database.arz` remained present with SHA-256
+`68761caed0f5c6b1fc14e7eb990d41c9b67e681830e4e2e29a8cf0a8266459a6` before
+and after. The three tracked owner fixture/spec/stash inputs and all nine
+current original `player.gdc` hashes matched the values in the table above
+before and after. No game or save writes were performed. The first inventory
+attempt stopped before any gate because macOS Bash did not provide `mapfile`;
+the portable retry completed and recorded all nine inputs before the gates.
+
+Full output, including Clippy warnings and the raw failure stack, is in
+`/private/tmp/gdmm-m50-oct9-final-after-fixes-HEAD.log` (SHA-256
+`f9b8fab595446482e608f6e359dc87f287a950235e8deaeaec401498b66c31f8`). The
+gate ran on source `2941fae`; HEAD remained unchanged during execution. Since
+the release gate failed, no native GUI package was built.
