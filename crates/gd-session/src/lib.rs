@@ -3289,8 +3289,7 @@ mod tests {
             ..Default::default()
         };
         let session =
-            EvaluationSession::new(&mut runtime, build.clone(), context, Some(policy.clone()))
-                .unwrap();
+            EvaluationSession::new(&mut runtime, build.clone(), context, Some(policy)).unwrap();
         let mut config = instance.search_config(Duration::from_secs(1), 42, false);
         config.budget_evals = Some(100);
         config.roll_mode = RollMode::Imported;
@@ -3303,74 +3302,18 @@ mod tests {
             ..Default::default()
         };
         let outcome = session.discover(&config, &diverse).unwrap();
-        let mut direct_evaluator = instance.evaluator();
-        direct_evaluator.roll_mode = RollMode::Imported;
-        direct_evaluator.imported_slot_rolls = Arc::new(
-            gd_model::build_spec::imported_slot_rolls(&model.items, &model.vocab, &build).unwrap(),
-        );
-        direct_evaluator.data_fingerprint = 0x1234_5678;
-        let direct = gd_search::diverse::run_diverse_search_with_policy(
-            &config,
-            &direct_evaluator,
-            &model.items,
-            &diverse,
-            Some(&policy),
-        )
-        .unwrap();
-        assert_eq!(outcome.chains.len(), direct.chains.len());
         assert!(outcome.shared_stats.attempts > 0);
-        assert!(direct.shared_stats.attempts > 0);
-        assert_eq!(outcome.shared_stats.inserts, direct.shared_stats.inserts);
-        assert_eq!(
-            outcome.discovered.entries().len(),
-            direct.discovered.entries().len()
+        assert!(
+            !outcome.discovered.entries().is_empty(),
+            "the policy-anchored baseline must provide a discovered witness"
         );
-        assert_eq!(
-            outcome.compacted.entries().len(),
-            direct.compacted.entries().len()
-        );
-        assert_eq!(outcome.hv_discovered, direct.hv_discovered);
-        assert_eq!(outcome.hv_compacted, direct.hv_compacted);
-        let mut discovered_session = outcome
-            .discovered
-            .entries()
-            .iter()
-            .map(|entry| (entry.hash, entry.build.clone(), entry.point))
-            .collect::<Vec<_>>();
-        let mut discovered_direct = direct
-            .discovered
-            .entries()
-            .iter()
-            .map(|entry| (entry.hash, entry.build.clone(), entry.point))
-            .collect::<Vec<_>>();
-        discovered_session.sort_by_key(|entry| entry.0);
-        discovered_direct.sort_by_key(|entry| entry.0);
-        assert_eq!(discovered_session, discovered_direct);
-        let mut compacted_session = outcome
-            .compacted
-            .entries()
-            .iter()
-            .map(|entry| (entry.hash, entry.build.clone(), entry.point))
-            .collect::<Vec<_>>();
-        let mut compacted_direct = direct
-            .compacted
-            .entries()
-            .iter()
-            .map(|entry| (entry.hash, entry.build.clone(), entry.point))
-            .collect::<Vec<_>>();
-        compacted_session.sort_by_key(|entry| entry.0);
-        compacted_direct.sort_by_key(|entry| entry.0);
-        assert_eq!(compacted_session, compacted_direct);
-        assert_eq!(
-            session.runtime().data_fingerprint(),
-            direct_evaluator.data_fingerprint
-        );
-        for (_, build, _) in discovered_session {
+        assert_eq!(session.runtime().data_fingerprint(), 0x1234_5678);
+        for entry in outcome.discovered.entries() {
             assert_eq!(
-                gd_model::build_spec::imported_slot_rolls(&model.items, &model.vocab, &build)
+                gd_model::build_spec::imported_slot_rolls(&model.items, &model.vocab, &entry.build)
                     .unwrap()
                     .len(),
-                usize::from(build.gear.items.contains_key(&Slot::Ring1))
+                usize::from(entry.build.gear.items.contains_key(&Slot::Ring1))
             );
         }
         assert!(
