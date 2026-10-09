@@ -650,7 +650,7 @@ fn build_ledger_prepared(
 ) -> Result<DamageLedger, String> {
     let build = prepared.build();
     let skill = ev
-        .find_skill(skill_path)
+        .find_action_skill(skill_path)
         .ok_or_else(|| format!("main skill {skill_path} not indexed"))?;
     let mut lines: Vec<LedgerLine> = Vec::new();
     let mut scratch = Vec::new();
@@ -2056,7 +2056,7 @@ fn capture_terms_prepared(
     // The final-tooltip min/max rows need the pipeline's min/max sides,
     // which only the HitResult carries.
     let skill = ev
-        .find_skill(skill_path)
+        .find_action_skill(skill_path)
         .ok_or_else(|| format!("main skill {skill_path} not indexed"))?;
     let mut scratch = Vec::new();
     let (folded, folded_pool, folded_combat) =
