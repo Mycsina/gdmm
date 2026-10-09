@@ -1127,7 +1127,8 @@ default-attack ledger check now completes on both paths. This is ledger
 consistency and cache-parity evidence, not a combat calibration or owner
 capture.
 
-These two removals bring the integrated approved cut count to 85. The separate
-pet-search smoke-test cut is pending and is not included in that count. No full
+These two removals, together with the separate pet-search smoke-test cut in
+`5dc3eb4`, bring the integrated approved cut count to 86. That pet cut's full
+gate disposition remains pending; no standalone pass is claimed here. No full
 workspace gate has been rerun after these changes; the integrated full release
 gate remains pending the other source work and final checkpoint.
