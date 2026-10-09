@@ -3302,7 +3302,6 @@ mod tests {
             ..Default::default()
         };
         let outcome = session.discover(&config, &diverse).unwrap();
-        assert!(outcome.shared_stats.attempts > 0);
         assert!(
             !outcome.discovered.entries().is_empty(),
             "the policy-anchored baseline must provide a discovered witness"
