@@ -7,7 +7,7 @@
   "Arcanist"
  ],
  "main_skill": "records/skills/playerclass02/grenado1.dbr",
- "definition_hash": "67dd4a1df4aa4a98527c8bca6c2f37c3675a6abd59edcf4cd8762c6f0e26052a",
+ "definition_hash": "97c805916bab4f62bad832396fb22f90b1347244a0eee55d46aff7731da65250",
  "initialization": {
   "kind": "archetype-fixture",
   "fixture": "fixtures/archetypes/grenado.json"
@@ -61,31 +61,17 @@
   "mechanics": [
    {
     "mechanic": "skill-damage",
-    "level": "verified",
-    "evidence": [
-     {
-      "kind": "game-capture",
-      "reference": "M4 in-game tooltip capture: naked Grenado level 26 = 2475-2955 physical, model avg 2715 anchored, zero ledger residual"
-     },
-     {
-      "kind": "unit-test",
-      "reference": "fixtures/archetypes/grenado.json locked row (expected 684.0 dps)"
-     }
-    ]
+    "level": "evaluator-only",
+    "evidence": []
    },
    {
     "mechanic": "cooldown-casting",
-    "level": "capture-calibrated",
-    "evidence": [
-     {
-      "kind": "unit-test",
-      "reference": "fixtures/archetypes/grenado.json locked row (rate 0.4)"
-     }
-    ]
+    "level": "evaluator-only",
+    "evidence": []
    },
    {
     "mechanic": "conversion",
-    "level": "capture-calibrated",
+    "level": "evaluator-only",
     "evidence": []
    },
    {

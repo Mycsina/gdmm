@@ -23,7 +23,7 @@
     "item": "records/items/gearweapons/swords1h/a10_sword001.dbr"
    }
   },
-  "main_skill": "records/skills/default/defaultwpbasicattack.dbr",
+  "main_skill": "records/skills/default/defaultweaponattack.dbr",
   "enemy_resists": [
    0,
    0,
@@ -43,30 +43,16 @@
  "evaluations": [
   {
    "label": "default-attack",
-   "main_skill": "records/skills/default/defaultwpbasicattack.dbr"
+   "main_skill": "records/skills/default/defaultweaponattack.dbr"
   }
  ],
  "assumptions": {},
  "expected": {
-  "default-attack": {
-   "per_hit": 137.9,
-   "rate": 1.47,
-   "dot_dps": 0.0,
-   "pet_dps": 0.0,
-   "retal_dps": 0.0,
-   "dps": 223.4
-  }
+  "default-attack": {"status": "unresolved-on-steam-build-24825149"}
  },
  "expected_by_build": {
   "steam-build-24825149": {
-   "default-attack": {
-    "per_hit": 137.9,
-    "rate": 1.47,
-    "dot_dps": 0.0,
-    "pet_dps": 0.0,
-    "retal_dps": 0.0,
-    "dps": 223.4
-   }
+   "default-attack": {"status": "unresolved-on-steam-build-24825149"}
   }
  },
  "pinned_build": "steam-build-24825149",

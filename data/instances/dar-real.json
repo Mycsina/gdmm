@@ -7,7 +7,7 @@
   "Demolitionist"
  ],
  "main_skill": "records/skills/playerclass02/flamestrike1.dbr",
- "definition_hash": "ce47b3d1b14e95c8e7632a53339f607d55ffff9563427c0d988f4114b72aff99",
+ "definition_hash": "c6a33b79022698c364bc795e8b80d74e20a92b668fabb2a3a06a56766a24abd5",
  "initialization": {
   "kind": "archetype-fixture",
   "fixture": "fixtures/archetypes/dar.json"
@@ -61,33 +61,18 @@
   "mechanics": [
    {
     "mechanic": "default-attack-replacer",
-    "level": "capture-calibrated",
-    "evidence": [
-     {
-      "kind": "unit-test",
-      "reference": "fixtures/archetypes/dar.json locked row (fire-strike row)"
-     }
-    ]
+    "level": "evaluator-only",
+    "evidence": []
    },
    {
     "mechanic": "attack-speed-rate",
-    "level": "capture-calibrated",
-    "evidence": [
-     {
-      "kind": "unit-test",
-      "reference": "fixtures/archetypes/dar.json locked row (APS-driven rate)"
-     }
-    ]
+    "level": "evaluator-only",
+    "evidence": []
    },
    {
     "mechanic": "wps-renormalization",
-    "level": "capture-calibrated",
-    "evidence": [
-     {
-      "kind": "unit-test",
-      "reference": "fixtures/archetypes/wps.json locked row (WPS pool renormalization row)"
-     }
-    ]
+    "level": "evaluator-only",
+    "evidence": []
    },
    {
     "mechanic": "charged-finale-cycle",
@@ -96,7 +81,7 @@
    },
    {
     "mechanic": "conversion",
-    "level": "capture-calibrated",
+    "level": "evaluator-only",
     "evidence": []
    },
    {
