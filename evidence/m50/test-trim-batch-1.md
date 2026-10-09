@@ -1065,3 +1065,69 @@ current-main full release-profile gate has since completed on source
 for the current failure names/errors, before/after input hashes, optional skip
 disposition, and exact command/output log path. No native GUI package was
 built after this failed gate.
+
+## Current CLI fixture repair and selected-action ledger coverage
+
+The integrated CLI source changes are commits `01fa1e9`, `e1cf693`, and
+`584fbf6`. Two low-signal tests were removed:
+`explain_imported_rolls_keep_the_nominal_ablation_contract` only echoed the
+`Nominal` mode passed directly to a session helper, and
+`execution_matrix_json_contains_all_profiles_and_metrics` checked
+presentation shape/types without an independent metric oracle. The
+hypothetical no-pool test remains under the name
+`hypothetical_tradeoff_accepts_no_item_pool`; its assertion now proves only
+that the operation accepts a missing physical item pool. It does not claim
+that a mutable gear candidate was found.
+
+The shared tiny CLI baseline now allocates rank 1 in its fake attack skill.
+The synthetic model gives its two mastery records distinct paths from that
+attack skill. Before the latter correction, policy compilation correctly saw
+two different baseline pins on one fabricated path: `Exact(0)` for the class
+mastery bar and `Exact(1)` for the allocated skill. This was a test-model
+identity collision, not a production policy change. The fixture remains level
+100, has mastery bars `[0, 0]`, and the fake skill's absent
+`skillMasteryLevelRequired` metadata defaults to zero. No policy pins or
+production validators were changed.
+
+The first focused release attempt, against the rank-1 fixture before mastery
+paths were separated, is retained at
+`/tmp/m50-blueprint-cli-focused-01fa1e9.log`: 12 selected, 2 passed, 10
+failed, and 198 filtered. Nine failures reported the `Exact(0)`/`Exact(1)`
+collision. The survival-floor test failed its expected-message assertion;
+its actual earlier error was not printed, so that cause is not independently
+verified. This failed attempt is not counted as proof.
+
+After correcting the synthetic mastery identities, the focused release CLI
+selection passed 12/12, with 198 filtered, in 0.299 seconds after the release
+binary build. The exact output is retained at
+`/tmp/m50-blueprint-cli-focused-rank1-distinct-mastery.log`. It covers addon
+layer isolation, no-op/source metadata, selector dispatch and locks,
+no-item-pool acceptance, owned-source fail-closed behavior, and the survival
+floor diagnostic. `cargo fmt --all -- --check` and `git diff --check` passed.
+
+The ledger change uses the existing selected-action resolver for the two
+main-action lookups in ledger construction and capture. Allocated skills and
+modifier lookups remain tree-only. The existing ledger decomposition,
+reconciliation comparison, and tolerance are unchanged. This extends ledger
+diagnostic coverage to already-supported native default and item-grant actions;
+it does not change evaluator values or combat mechanics. Relevant contracts
+are `INV-SEM-01` and `INV-EVAL-02`. Its impact is `INTERACTION`/`EVIDENCE`
+diagnostic coverage only: evaluator semantic version, benchmark identity,
+ranking, search coverage, and persistence/cache identity are unchanged.
+
+The installed fresh/cache test
+`cached_store_load_matches_fresh_parse_on_real_data_live_data` passed 1/1 in
+10.328 seconds under the release `full` profile; 209 tests were filtered. The
+raw log is `/tmp/m50-blueprint-cache-ledger-release.log`. It recorded Steam
+build `24825149` and data fingerprint
+`689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a`. The test
+ran a cache-miss fresh parse and a cache-hit load, then compared Store and
+provenance, acceptance evaluation, audit fields, and archetype rows. The WPS
+default-attack ledger check now completes on both paths. This is ledger
+consistency and cache-parity evidence, not a combat calibration or owner
+capture.
+
+These two removals bring the integrated approved cut count to 85. The separate
+pet-search smoke-test cut is pending and is not included in that count. No full
+workspace gate has been rerun after these changes; the integrated full release
+gate remains pending the other source work and final checkpoint.
