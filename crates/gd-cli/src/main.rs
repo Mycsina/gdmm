@@ -15993,6 +15993,86 @@ mod tests {
     }
 
     #[test]
+    fn tradeoff_empty_front_writes_unchanged_baseline_and_completed_archive() {
+        let dir =
+            std::env::temp_dir().join(format!("gdmm-tradeoff-empty-front-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let save = dir.join("saved.json");
+        let archive = dir.join("front.json");
+        let mut raw = tiny_spec();
+        raw["difficulty"] = serde_json::json!("elite");
+        let baseline =
+            gd_search::archive::build_from_spec_json(&raw).expect("tiny baseline spec parses");
+
+        let run = run_tradeoff_improve(
+            raw.clone(),
+            tiny_loaded_model(false),
+            60,
+            1,
+            Some("components"),
+            Some(&save),
+            Some(&archive),
+            Some("practical"),
+            &[],
+            &[],
+            Some("celestial"),
+            &[],
+            None,
+            Some(5),
+            false,
+            None,
+        )
+        .expect("component-only tradeoff completes with no component candidates");
+        assert!(run.selected.is_empty());
+        assert!(run.front.ordered_candidates().is_empty());
+        assert_eq!(run.front.baseline.build, baseline);
+
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&save).unwrap()).unwrap();
+        let archived: gd_search::archive::ImprovementFile =
+            serde_json::from_slice(&std::fs::read(&archive).unwrap()).unwrap();
+        let saved_build =
+            gd_search::archive::build_from_spec_json(&saved).expect("saved build spec parses");
+        let archived_build = gd_search::archive::build_from_spec_json(&archived.baseline.build)
+            .expect("archived baseline build spec parses");
+        assert_eq!(
+            saved_build, baseline,
+            "saved gameplay build stays unchanged"
+        );
+        assert_eq!(archived_build, baseline, "archive baseline stays unchanged");
+
+        assert_eq!(saved["improve"]["portfolio"]["status"], "no_improvement");
+        assert_eq!(saved["improve"]["portfolio"]["difficulty"], "Elite");
+        assert_eq!(saved["improve"]["portfolio"]["encounter"], "celestial");
+        assert_eq!(
+            saved["improve"]["selectors"],
+            serde_json::json!(["components"])
+        );
+        assert_eq!(archived.improvements.len(), 0);
+        let product = archived
+            .product
+            .as_ref()
+            .expect("completed product archive");
+        assert_eq!(product["status"], "no_improvement");
+        assert_eq!(product["selected"], serde_json::json!([]));
+        assert_eq!(product["recommendation"], "none");
+        assert_eq!(product["alternatives"], serde_json::json!([]));
+        assert_eq!(product["named_recommendations"], serde_json::json!([]));
+        assert_eq!(
+            product["constraints"]["selectors"],
+            serde_json::json!(["components"])
+        );
+        assert_eq!(
+            product["constraints"]["selected_subsystems"],
+            serde_json::json!(["components"])
+        );
+        assert_eq!(product["assumptions"]["difficulty"], "Elite");
+        assert_eq!(product["assumptions"]["encounter"], "celestial");
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn owned_ascended_selector_requires_complete_source_metadata() {
         let dir = std::env::temp_dir().join(format!(
             "gdmm-owned-ascended-selector-{}",
