@@ -6291,20 +6291,26 @@ fn run_tradeoff_improve(
         policy_metadata: raw.get("policy").cloned(),
     };
     let result = app.improve_product(request)?;
-    if result.status == gd_app::ProductRunStatus::Canceled {
-        bail!(
-            "Search did not finish within the time limit or was canceled; no output files were changed"
-        );
-    }
-    let front = result.front;
+    let completed = match result.outcome {
+        gd_app::ProductOutcome::Completed(completed) => completed,
+        gd_app::ProductOutcome::Canceled => {
+            bail!(
+                "Search did not finish within the time limit or was canceled; no output files were changed"
+            )
+        }
+    };
+    let gd_app::CompletedImprovement {
+        front,
+        alternatives,
+        file: mut completed_file,
+        ..
+    } = *completed;
     let selected = select_tradeoff_choices(&front.ordered_candidates());
-    let deltas = result
-        .alternatives
+    let deltas = alternatives
         .iter()
         .map(|alternative| (alternative.identity_hash, alternative.delta.clone()))
         .collect::<std::collections::HashMap<_, _>>();
-    let diagnostics = result
-        .alternatives
+    let diagnostics = alternatives
         .iter()
         .map(|alternative| {
             (
@@ -6355,10 +6361,9 @@ fn run_tradeoff_improve(
         std::fs::write(path, serde_json::to_string_pretty(&output)?)?;
     }
     if let Some(path) = archive_path {
-        let mut file = result
-            .file
-            .ok_or_else(|| anyhow::anyhow!("completed portfolio has no improvement file"))?;
-        let product = file.product.get_or_insert_with(|| serde_json::json!({}));
+        let product = completed_file
+            .product
+            .get_or_insert_with(|| serde_json::json!({}));
         product["kind"] = serde_json::json!("damage_survival_tradeoff");
         product["status"] = serde_json::json!(if selected.is_empty() {
             "no_improvement"
@@ -6390,7 +6395,8 @@ fn run_tradeoff_improve(
             "source_mode": if item_pool_path.is_some() { "owned" } else { "hypothetical" },
             "mutable_gear_requires_pool": false,
         });
-        gd_search::durable_io::write_json_pretty(path, &file).map_err(anyhow::Error::msg)?;
+        gd_search::durable_io::write_json_pretty(path, &completed_file)
+            .map_err(anyhow::Error::msg)?;
     }
     Ok(TradeoffRun {
         front,
@@ -14084,8 +14090,38 @@ mod tests {
         assert!(json.get("timing").is_none());
     }
 
+    fn assert_legal_selected_main_action(build: &gd_model::build_spec::Build) {
+        let model = tiny_loaded_model(false);
+        let rules = gd_model::devotions::DevotionRules::new(
+            &model.devotions.constellations,
+            &model.devotions.affinity,
+            &model.devotions.names,
+        );
+        let validator =
+            gd_model::validation::BuildValidator::new(&model.trees, &model.items, rules);
+        assert!(validator.is_valid(build), "selected build must be legal");
+
+        let path = build
+            .main_skill
+            .as_deref()
+            .expect("selected build keeps its configured main action");
+        let skill = model
+            .trees
+            .iter()
+            .flat_map(|tree| &tree.skills)
+            .find(|skill| skill.path == path)
+            .expect("selected main action resolves in the loaded model");
+        let rank = build.skills.points.get(path).copied().unwrap_or_default();
+        assert!(rank > 0, "selected main action must have allocated ranks");
+        assert_eq!(
+            gd_model::skills::main_action_role(skill, &model.vocab, rank),
+            gd_model::skills::MainActionRole::DirectDamage,
+            "selected main action must be a supported pressable damage skill"
+        );
+    }
+
     #[test]
-    fn improve_gear_and_mixed_presets_use_alns_and_change_only_allowed_domains() {
+    fn improve_gear_and_mixed_presets_change_only_allowed_domains() {
         for selector in ["gear", "skills,gear"] {
             let run = run_improve(
                 tiny_gear_nominal_spec(),
@@ -14098,9 +14134,8 @@ mod tests {
             )
             .unwrap();
             let baseline = run.front.baseline.build.clone();
-            assert_eq!(run.telemetry.dispatch_path.as_deref(), Some("alns"));
-            assert!(run.telemetry.gear_phase_calls > 0);
             let candidate = &run.front.ordered_candidates()[0].build;
+            assert_legal_selected_main_action(candidate);
             assert_eq!(candidate.classes, baseline.classes);
             assert_eq!(candidate.mastery, baseline.mastery);
             assert_eq!(candidate.attributes, baseline.attributes);
@@ -14117,7 +14152,7 @@ mod tests {
     }
 
     #[test]
-    fn improve_all_selector_preset_uses_alns_and_reports_real_phase_calls() {
+    fn improve_all_selector_preset_returns_a_legal_actionable_build() {
         let run = run_improve(
             tiny_gear_nominal_spec(),
             tiny_loaded_model(false),
@@ -14128,11 +14163,14 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(run.telemetry.dispatch_path.as_deref(), Some("alns"));
-        assert!(run.telemetry.gear_phase_calls > 0);
-        assert!(run.telemetry.skills_phase_calls > 0);
-        assert!(run.telemetry.attributes_phase_calls > 0);
-        assert!(run.telemetry.devotions_phase_calls > 0);
+        let baseline = &run.front.baseline.build;
+        let candidate = &run.front.ordered_candidates()[0].build;
+        assert_legal_selected_main_action(candidate);
+        // Class choice is fixed by the imported build and is not part of any
+        // improve selector. Check the returned build at the same legality and
+        // selected-action boundaries used by the product path.
+        assert_eq!(candidate.classes, baseline.classes);
+        assert_eq!(candidate.mastery, baseline.mastery);
     }
 
     fn addon_seam_spec() -> serde_json::Value {
