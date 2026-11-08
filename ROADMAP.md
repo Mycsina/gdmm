@@ -198,9 +198,11 @@ See `evidence/m38/player-ux.md` for details.
 
 ## Current data identity
 
-The operational data identity is Steam build `24825149` with fingerprint
-`689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a`. Active
-registry and archetype fixtures use this identity. M31 found only typed data,
+The installed game is now Steam build `25813250`, as recorded by M51.
+The retained registry and archetype fixtures use build `24825149` with fingerprint
+`689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a`.
+Their acceptance does not transfer to the new installation without review.
+M31 found only typed data,
 historical-fixture, and mutable-input drift; it found no evaluator or search
 semantic regression. The current Arcane Missile path is
 `records/skills/playerclass05/arcanemissile.dbr`.

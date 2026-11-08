@@ -1,6 +1,8 @@
 # M51 — explicit Grim Dawn improvement workflow
 
-Status: ACTIVE (2026-11-08).
+Status: ACTIVE (2026-11-08). The shared workflow is implemented on local main.
+The full release gate remains unaccepted: 1,272 passed, 3 failed, 2 skipped.
+See `evidence/m51/verification.md` for the identity and feasibility findings.
 
 ## Purpose and scope
 

@@ -5,6 +5,33 @@ contracts and evidence limits that must survive cleanup of iteration history.
 Historical study detail is disposable after the accepted facts below are
 preserved in current fixtures and reports.
 
+## Active checkpoint — M51 constrained improvement restructuring
+
+The owner confirmed that Grim Dawn is the only supported game. The primary
+product searches for improvements to an existing or edited build under explicit
+constraints. The active task is
+[`M51`](tasks/M51-CONSTRAINED-IMPROVEMENT-RESTRUCTURE.md).
+
+Three Luna 6 High audits cover behavioral tests, implicit state machines, and
+unconfirmed assumptions. The shared application workflow now separates requests,
+physical sources, policy, inspections, operation ownership, and completed/canceled
+outcomes. CLI and GUI use the same result contract. Findings and dispositions are
+indexed in [`the M51 audit`](evidence/m51/restructuring-audit.md).
+
+Focused gates passed: application 33, GUI 51, CLI allowed-change cases 2, CLI
+empty-front artifact case 1, GDIA adapter 3, and GrimTools adapter 13. The full
+release gate ran 1,275 tests: 1,272 passed, 3 failed, and 2 were skipped. Two
+failures are stale data-identity inputs. The third is an unseeded sampled-pool
+search with no proved feasibility witness. Exact results are in
+[`M51 verification`](evidence/m51/verification.md). No game-mechanic calibration
+follows from these checks. Evaluator identity remains v14.
+
+The installed game is now Steam build `25813250`. Its archive hash differs from
+the October 9 gate, while the retained registry and capture fixtures still name
+`24825149`. Historical identity and acceptance paragraphs below describe their
+recorded checkpoints. M51 does not repin those fixtures or resolve M49's remaining
+confidence, progression, activation, or live-game questions.
+
 ## Product route
 
 The production pipeline is:

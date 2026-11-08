@@ -133,4 +133,8 @@ The retained registry and capture-command inputs name build `24825149` and its
 older fingerprint. Those pins remain unchanged. The integration gate must
 distinguish stale input identity from a restructuring regression.
 
-The final accepted integration gate is pending.
+The full release gate finished with 1,272 passed, 3 failed, and 2 skipped.
+The [verification record](verification.md) separates two stale identity inputs
+from one unproved random-pool feasibility premise. The gate is not green.
+An independent header/table census and the production parser agree on the
+installed archive metadata. Historical registry and capture pins remain unchanged.

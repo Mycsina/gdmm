@@ -93,11 +93,10 @@ cargo run --release -p gd-cli -- build build.json --roll-mode imported --scenari
 ```
 
 `build` evaluates the imported build and prints survival results for the six
-modeled scenarios. All values are model predictions. The current known-save
-import limitation is documented in
-[`evidence/m38/live-import-blocker.md`](evidence/m38/live-import-blocker.md):
-the recorded save has an unsupported unique prefix and Waist affixes that fail
-current legality checks. Do not edit the save to work around that limitation.
+modeled scenarios. All values are model predictions. Import checks the selected
+action and modeled build legality. Improving imported rolls also requires an
+exact physical inventory source. Current mechanic and acceptance limits are
+indexed in [`STATE.md`](STATE.md).
 
 ### Improve an existing build
 
