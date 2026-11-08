@@ -1,0 +1,210 @@
+//! Exact physical sources for a Grim Dawn improvement request.
+
+use crate::LoadedModel;
+use anyhow::{Context, Result, bail};
+use gd_model::build_spec::{Build, CandidateBuild};
+use gd_model::inventory::InventorySnapshot;
+use gd_model::items::Slot;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+/// All physical sources accepted by the product operation.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct OwnedSources {
+    pub envelope: Option<String>,
+    /// Deferred file input, mutually exclusive with `envelope`. Application-only
+    /// intent: this field does not change the serialized OwnedSources contract.
+    #[serde(skip)]
+    pub envelope_path: Option<PathBuf>,
+    pub player: Option<PathBuf>,
+    pub transfers: Vec<PathBuf>,
+    pub gdia: Option<PathBuf>,
+}
+
+impl OwnedSources {
+    pub(super) fn resolve_with_reader(
+        &self,
+        model: &LoadedModel,
+        read: &mut impl FnMut(&std::path::Path) -> std::io::Result<Vec<u8>>,
+    ) -> Result<ResolvedOwnedSources> {
+        if self.envelope.is_some() && self.envelope_path.is_some() {
+            bail!("owned sources cannot specify both envelope JSON and envelope_path");
+        }
+        // Repeated identical paths within this operation share the same bytes.
+        // The cache is local: later operations always resolve fresh input.
+        let mut bytes_by_path = BTreeMap::new();
+        let mut read_once = |path: &std::path::Path| {
+            if let Some(bytes) = bytes_by_path.get(path) {
+                return Ok(Vec::clone(bytes));
+            }
+            let bytes = read(path)?;
+            bytes_by_path.insert(path.to_path_buf(), bytes.clone());
+            Ok(bytes)
+        };
+        let envelope = if let Some(path) = &self.envelope_path {
+            Some(
+                String::from_utf8(
+                    read_once(path).with_context(|| {
+                        format!("reading inventory envelope {}", path.display())
+                    })?,
+                )
+                .with_context(|| format!("inventory envelope {} is not UTF-8", path.display()))?,
+            )
+        } else {
+            self.envelope.clone()
+        };
+        let mut merged = InventorySnapshot::default();
+        let mut any = false;
+        let mut input_sources = usize::from(envelope.is_some());
+        let mut deduplicated = 0;
+        if let Some(raw) = &envelope {
+            let physical = gd_search::item_pool::resolve_physical_pool(raw, &model.items)
+                .map_err(anyhow::Error::msg)?;
+            if physical.source_fingerprints.is_empty() || !physical.unresolved.is_empty() {
+                bail!(
+                    "owned search requires complete source fingerprints and zero unresolved inventory rows"
+                );
+            }
+            if physical
+                .items
+                .iter()
+                .all(|item| item.base_record.is_empty())
+            {
+                bail!("--item-pool resolves to zero owned base records; refusing empty pool");
+            }
+            merged = physical.into_inventory_snapshot();
+            any = true;
+        }
+        if self.player.is_some() || !self.transfers.is_empty() || self.gdia.is_some() {
+            let (snapshot, report) = crate::collect_inventory_with_reader(
+                self.player.as_deref(),
+                &self.transfers,
+                self.gdia.as_deref(),
+                Some(&model.items),
+                &mut read_once,
+            )?;
+            input_sources += report.input_sources;
+            deduplicated += report.deduplicated;
+            let merge_report = merged
+                .try_extend(&snapshot)
+                .map_err(|error| anyhow::anyhow!("merging owned sources: {error}"))?;
+            deduplicated += merge_report.deduplicated_instance_ids.len();
+            any = true;
+        }
+        if !any {
+            bail!(
+                "owned improve requires an inventory envelope, save, transfer stash, or GDIA source"
+            );
+        }
+        if merged.items.is_empty() {
+            bail!("owned improve source has no resolved physical items");
+        }
+        if !merged.unresolved.is_empty() {
+            bail!(
+                "owned improve source has {} unresolved items",
+                merged.unresolved.len()
+            );
+        }
+        if merged.source_fingerprints.is_empty() {
+            bail!("owned improve source has no source fingerprints");
+        }
+        let metadata = serde_json::json!({
+            "player": self.player,
+            "transfers": self.transfers,
+            "gdia": self.gdia,
+            "envelope": envelope.as_ref().map(|raw| serde_json::json!({
+                "path": self.envelope_path,
+                "content_sha256": gd_data::provenance::sha256_hex(raw.as_bytes()),
+            })),
+            "source_fingerprints": merged.source_fingerprints,
+            "inventory_report": {
+                "input_sources": input_sources,
+                "source_fingerprints": merged.source_fingerprints.len(),
+                "items": merged.items.len(),
+                "unresolved": merged.unresolved.len(),
+                "deduplicated": deduplicated,
+            },
+        });
+        Ok(ResolvedOwnedSources {
+            snapshot: merged,
+            metadata,
+        })
+    }
+}
+
+pub(super) struct ResolvedOwnedSources {
+    pub(super) snapshot: InventorySnapshot,
+    pub(super) metadata: serde_json::Value,
+}
+
+/// Keep caller/import provenance separate from the authoritative current source.
+/// The existing extensible source metadata object is not a request to reread files.
+pub(super) fn resolved_source_metadata(
+    imported: Option<&serde_json::Value>,
+    resolved: Option<&ResolvedOwnedSources>,
+) -> Option<serde_json::Value> {
+    match resolved {
+        Some(resolved) => Some(serde_json::json!({
+            "character": imported,
+            "owned_sources": resolved.metadata,
+        })),
+        None => imported.cloned(),
+    }
+}
+
+/// Resolve every equipped slot to one exact, unused physical source row.
+/// Baselines without enough roll identity to distinguish duplicate copies
+/// fail closed instead of depending on source iteration order.
+pub fn resolve_owned_baseline_candidate(
+    build: &Build,
+    source_items: &[gd_model::inventory::OwnedItemInstance],
+    source_fingerprints: &BTreeMap<String, String>,
+) -> Result<CandidateBuild> {
+    let mut selected = BTreeMap::new();
+    let mut used = BTreeSet::new();
+    for (slot, base) in &build.gear.items {
+        let layer = |actual: &str, expected: Option<&String>| {
+            expected.map_or(actual.is_empty(), |expected| expected == actual)
+        };
+        let matches = source_items.iter().filter(|row| {
+            row.base_record == *base
+                && !used.contains(&row.instance_id)
+                && build.rolls.get(slot.name()).is_none_or(|rolls| {
+                    rolls.item_seed == row.item_seed
+                        && rolls.component_seed == row.component_seed
+                        && rolls.augment_seed == row.augment_seed
+                        && rolls.seed_rerolls == row.seed_rerolls
+                        && rolls.affix_rerolls == row.affix_rerolls
+                })
+                && layer(&row.prefix_record, build.gear.prefix.get(slot))
+                && layer(&row.suffix_record, build.gear.suffix.get(slot))
+                && layer(&row.component_record, build.gear.component.get(slot))
+                && layer(&row.augment_record, build.gear.augment.get(slot))
+                && layer(&row.ascended_affix_record, build.gear.ascended.get(slot))
+                && (*slot != Slot::Relic
+                    || layer(
+                        &row.relic_completion_bonus_record,
+                        build.gear.relic_bonus.as_ref(),
+                    ))
+        });
+        let mut matches = matches.collect::<Vec<_>>();
+        if matches.len() > 1 {
+            bail!(
+                "owned source has multiple matching copies for {} ({}); exact roll/instance identity is required",
+                slot.name(),
+                base
+            );
+        }
+        let row = matches.pop().ok_or_else(|| {
+            anyhow::anyhow!(
+                "owned source has no exact baseline row for {} ({})",
+                slot.name(),
+                base
+            )
+        })?;
+        used.insert(row.instance_id.clone());
+        selected.insert(*slot, row.clone());
+    }
+    CandidateBuild::from_owned_complete(build.clone(), selected, source_fingerprints.clone())
+        .map_err(anyhow::Error::msg)
+}

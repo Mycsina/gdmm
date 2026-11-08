@@ -1,0 +1,170 @@
+//! Build inspection and recommendations from accepted improvement candidates.
+
+use super::{ProductAlternative, ProductInspection, ProductPlotMetrics};
+use anyhow::Result;
+use gd_model::build_spec::CandidateBuild;
+use gd_model::charsheet::CharConfig;
+use gd_search::archive::FrontierMetric;
+use gd_search::search::SearchEngine;
+
+pub(super) fn practical_dps(point: &gd_search::archive::ArchivePoint) -> f32 {
+    point
+        .frontier
+        .and_then(|p| {
+            p.schema
+                .axes()
+                .iter()
+                .position(|a| a.metric == FrontierMetric::PracticalDps)
+                .map(|i| p.values[i])
+        })
+        .unwrap_or_else(|| point.dps())
+}
+
+pub(super) fn energy_json(energy: &gd_evaluator::quality::EnergyVerdicts) -> serde_json::Value {
+    serde_json::json!({
+        "max_energy": energy.max_energy,
+        "reserved_energy": energy.reserved_energy,
+        "available_energy": energy.available_energy,
+        "sustained_cost_per_sec": energy.sustained_cost_per_sec,
+        "sustained_feasible": energy.sustained_feasible,
+        "burst_seconds": energy.burst_seconds,
+        "recovery_seconds": energy.recovery_seconds,
+    })
+}
+
+pub(super) fn scenario_outcome_json(outcome: &gd_survival::ScenarioOutcome) -> serde_json::Value {
+    serde_json::json!({
+        "scenario": outcome.scenario,
+        "description": outcome.description,
+        "hit_chance_pct": outcome.hit_chance_pct,
+        "landed_hits_per_sec": outcome.landed_hits_per_sec,
+        "incoming_dps_base": outcome.incoming_dps_base,
+        "incoming_dps_coverage": outcome.incoming_dps_coverage,
+        "sustain_per_sec": outcome.sustain_per_sec,
+        "leech_per_sec": outcome.leech_per_sec,
+        "energy_absorbed_per_sec": outcome.energy_absorbed_per_sec,
+        "dot_pressure_per_sec": outcome.dot_pressure_per_sec,
+        "time_to_death_seconds": outcome.time_to_death_seconds,
+        "time_to_death_sustain_seconds": outcome.time_to_death_sustain_seconds,
+        "survived_horizon": outcome.survived_horizon,
+        "burst_window_seconds": outcome.burst_window_seconds,
+        "burst_percentile": outcome.burst_percentile,
+        "burst_damage_percentile": outcome.burst_damage_percentile,
+        "burst_survived": outcome.burst_survived,
+        "burst_survived_no_cb": outcome.burst_survived_no_cb,
+        "score": outcome.score,
+    })
+}
+
+pub(super) fn named_recommendations(
+    alternatives: &[ProductAlternative],
+) -> Vec<(String, ProductAlternative)> {
+    let Some(damage) = alternatives.iter().max_by(|a, b| {
+        a.inspection
+            .metrics
+            .practical_dps
+            .total_cmp(&b.inspection.metrics.practical_dps)
+    }) else {
+        return Vec::new();
+    };
+    let survival = alternatives.iter().max_by(|a, b| {
+        a.inspection
+            .metrics
+            .selected_encounter_survival
+            .total_cmp(&b.inspection.metrics.selected_encounter_survival)
+    });
+    let max_dps = alternatives
+        .iter()
+        .map(|a| a.inspection.metrics.practical_dps)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let max_survival = alternatives
+        .iter()
+        .map(|a| a.inspection.metrics.selected_encounter_survival)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let balanced = alternatives.iter().max_by(|a, b| {
+        let score = |candidate: &ProductAlternative| {
+            let dps = if max_dps > 0.0 {
+                candidate.inspection.metrics.practical_dps / max_dps
+            } else {
+                0.0
+            };
+            let survival = if max_survival > 0.0 {
+                candidate.inspection.metrics.selected_encounter_survival / max_survival
+            } else {
+                0.0
+            };
+            dps + survival
+        };
+        score(a).total_cmp(&score(b))
+    });
+    let mut output = vec![("damage".to_string(), damage.clone())];
+    if let Some(survival) = survival
+        && survival.inspection.build != damage.inspection.build
+    {
+        output.push(("survival".to_string(), survival.clone()));
+    }
+    if let Some(balanced) = balanced
+        && !output
+            .iter()
+            .any(|(_, current)| current.inspection.build == balanced.inspection.build)
+    {
+        output.push(("balanced".to_string(), balanced.clone()));
+    }
+    output
+}
+
+pub(super) fn make_inspection(
+    engine: &SearchEngine<'_>,
+    candidate: &CandidateBuild,
+    outcome: &gd_search::search::EvalOutcome,
+    survival: &gd_survival::SurvivalConfig,
+    selected: &str,
+    rotation: Option<&gd_rotation::RotationConfig>,
+    main_skill: &str,
+) -> Result<ProductInspection> {
+    let point = engine
+        .archive_point_for_build(&candidate.build, outcome)
+        .map_err(anyhow::Error::msg)?;
+    let char_cfg = CharConfig::from_allocations(
+        candidate.build.level,
+        candidate.build.attributes,
+        candidate.build.mastery,
+    );
+    let scores = gd_survival::evaluate_survival(
+        &engine.ev,
+        &candidate.build,
+        Some(main_skill),
+        &char_cfg,
+        survival,
+        rotation,
+    )
+    .scores;
+    let selected_encounter_survival = survival
+        .index_of(selected)
+        .and_then(|i| scores.outcomes.get(i))
+        .map(|o| o.score)
+        .unwrap_or(0.0);
+    let constraint = engine.constraint_report(outcome);
+    let confidence = gd_evaluator::confidence::ConfidenceReport::new(
+        gd_evaluator::confidence::build_confidence_components(
+            &engine.ev,
+            &candidate.build,
+            Some(main_skill),
+            &outcome.result,
+        ),
+    );
+    Ok(ProductInspection {
+        build: candidate.build.clone(),
+        canonical_build_hash: engine.ev.build_hash(&candidate.build),
+        result: outcome.result.clone(),
+        survival: scores,
+        constraint,
+        confidence,
+        candidate: candidate.clone(),
+        provenance: candidate.provenance(),
+        metrics: ProductPlotMetrics {
+            practical_dps: practical_dps(&point),
+            selected_encounter_survival,
+        },
+    })
+}
