@@ -7538,6 +7538,179 @@ mod tests {
         gui
     }
 
+    fn worker_fixture_gui() -> Gui {
+        use gd_data::record::{Field, FieldValue, Record};
+        use gd_model::devotions::DevotionDb;
+        use gd_model::items::{Classification, Item, ItemDb, Slot};
+        use gd_model::skills::ClassTree;
+        use gd_model::store::Store;
+
+        let main_path = "records/skills/test/lifecycle_attack.dbr";
+        let mastery_one_path = "records/skills/test/lifecycle_mastery_one.dbr";
+        let mastery_two_path = "records/skills/test/lifecycle_mastery_two.dbr";
+        let skill_record = |path: &str, type_name: &str, fields: Vec<Field>| Record {
+            path: path.into(),
+            type_name: type_name.into(),
+            fields,
+        };
+        let attack_record = skill_record(
+            main_path,
+            "Skill_AttackSpell",
+            vec![
+                Field {
+                    name: "skillMaxLevel".into(),
+                    values: vec![FieldValue::Float(16.0)],
+                },
+                Field {
+                    name: "skillUltimateLevel".into(),
+                    values: vec![FieldValue::Float(20.0)],
+                },
+                Field {
+                    name: "skillDisplayName".into(),
+                    values: vec![FieldValue::Str("TAG_LIFECYCLE_ATTACK".into())],
+                },
+                Field {
+                    name: "offensivePhysicalMin".into(),
+                    values: vec![FieldValue::Float(100.0)],
+                },
+                Field {
+                    name: "offensivePhysicalMax".into(),
+                    values: vec![FieldValue::Float(200.0)],
+                },
+            ],
+        );
+        let mastery_one = skill_record(mastery_one_path, "Skill_Mastery", Vec::new());
+        let mastery_two = skill_record(mastery_two_path, "Skill_Mastery", Vec::new());
+        let store = Store {
+            records: std::collections::HashMap::from([
+                (main_path.into(), attack_record.clone()),
+                (mastery_one_path.into(), mastery_one.clone()),
+                (mastery_two_path.into(), mastery_two.clone()),
+            ]),
+            tags: std::collections::HashMap::from([(
+                "TAG_LIFECYCLE_ATTACK".into(),
+                "Lifecycle Attack".into(),
+            )]),
+            anim_durations: std::collections::HashMap::new(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let mut vocab = gd_model::vocab::StatVocab::new();
+        let attack = gd_model::skills::parse_skill(&attack_record, &store, &mut vocab);
+        let mastery_one = gd_model::skills::parse_skill(&mastery_one, &store, &mut vocab);
+        let mastery_two = gd_model::skills::parse_skill(&mastery_two, &store, &mut vocab);
+        let trees = vec![
+            ClassTree {
+                id: 1,
+                name: "Lifecycle One".into(),
+                mastery: mastery_one,
+                skills: vec![attack],
+            },
+            ClassTree {
+                id: 2,
+                name: "Lifecycle Two".into(),
+                mastery: mastery_two,
+                skills: Vec::new(),
+            },
+        ];
+        let resist_stats = gd_model::charsheet::CONSTRAINT_RESISTS
+            .into_iter()
+            .map(|ty| {
+                (
+                    vocab.intern(&format!("defensive{}", gd_model::damage::field_name(ty))),
+                    300.0,
+                )
+            })
+            .collect();
+        let head = Item {
+            id: 0,
+            path: "records/items/gearhead/lifecycle_head.dbr".into(),
+            type_name: "ArmorProtective_Head".into(),
+            name: "Lifecycle Head".into(),
+            slot: Slot::Head,
+            level: 1,
+            attribute_scale: 0.0,
+            classification: Classification::Common,
+            stats: resist_stats,
+            skill_bonuses: Vec::new(),
+            mastery_bonuses: Vec::new(),
+            skill_modifiers: Vec::new(),
+            pet_bonus: Vec::new(),
+            conversions: Vec::new(),
+            pierce_ratio: 0.0,
+            augment_slots: Vec::new(),
+            links: Vec::new(),
+            granted_skills: Vec::new(),
+            base_attack_speed: 0.0,
+            attack_speed_tag: None,
+            jitter: 0.0,
+            reqs: [0; 4],
+            set: None,
+            armor: 0.0,
+            block: 0.0,
+            block_chance: 0.0,
+            block_recovery_seconds: 0.0,
+            dual_wield_melee: false,
+            dual_wield_ranged: false,
+            two_hand: false,
+        };
+        let mut items = ItemDb::default();
+        items.by_path.insert(head.path.clone(), head.id);
+        items.by_slot[gd_model::items::slot_index(Slot::Head)].push(head.id);
+        items.items.push(head);
+
+        let model = gd_app::LoadedModel {
+            store,
+            vocab,
+            trees,
+            items,
+            devotions: DevotionDb {
+                constellations: Default::default(),
+                names: Default::default(),
+                star_stats: Default::default(),
+                affinity: Default::default(),
+                procs: Default::default(),
+            },
+        };
+        let mut build = Build {
+            level: 100,
+            classes: [1, 2],
+            mastery: [50, 50],
+            ..Build::default()
+        };
+        build.skills.points.insert(main_path.into(), 1);
+        build.gear.items.insert(
+            Slot::Head,
+            "records/items/gearhead/lifecycle_head.dbr".into(),
+        );
+        build.main_skill = Some(main_path.into());
+
+        let mut gui = Gui::default();
+        gui.app = Some(Application::new(model));
+        gui.loaded_game_dir = Some(String::new());
+        gui.manual_build = true;
+        gui.build = Some(build);
+        gui.main_skill = main_path.into();
+        gui.selector_text = "skills".into();
+        gui.budget = "5".into();
+        gui.timeout = "90".into();
+        assert!(gui.search_disabled_reason().is_none());
+        gui
+    }
+
+    fn poll_worker_to_completion(gui: &mut Gui) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(100);
+        while gui.pending_improvement.is_some() && std::time::Instant::now() < deadline {
+            gui.poll_operation();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            gui.pending_improvement.is_none(),
+            "the bounded improvement worker did not finish"
+        );
+    }
+
     #[test]
     fn owned_request_only_captures_paths_and_original_import_provenance() {
         let mut gui = fixture_gui();
@@ -8005,6 +8178,66 @@ mod tests {
         assert!(!retained_result_is_stale(false, true));
         assert!(retained_result_is_stale(false, false));
         assert!(retained_result_is_stale(true, true));
+    }
+
+    #[test]
+    fn worker_completion_keeps_the_request_snapshot_and_metadata() {
+        let mut gui = worker_fixture_gui();
+        let request = gui.request().unwrap();
+        let expected_snapshot = gui.snapshot_for_request(&request).unwrap();
+        gui.start();
+
+        // Simulate controls changing while the worker owns the request.
+        gui.encounter = "celestial".into();
+        gui.budget = "11".into();
+        poll_worker_to_completion(&mut gui);
+
+        assert_eq!(gui.state, RunState::Complete);
+        let result = gui.result.as_ref().expect("completed result is retained");
+        assert!(result.completed().is_some());
+        assert_eq!(gui.completed_snapshot.as_ref(), Some(&expected_snapshot));
+        let metadata = gui
+            .last_request_metadata
+            .as_ref()
+            .expect("completed request metadata is retained");
+        assert_eq!(metadata["budgets"]["evaluations"], "5");
+        assert_eq!(
+            metadata["input_snapshot"],
+            serde_json::to_value(&expected_snapshot).unwrap()
+        );
+        assert!(!gui.result_matches_current_inputs());
+
+        gui.save_front();
+        assert_eq!(
+            gui.error.as_deref(),
+            Some("Results are stale or canceled; run a successful search before saving.")
+        );
+    }
+
+    #[test]
+    fn invalidating_a_pending_worker_withholds_completion_and_export() {
+        let mut gui = worker_fixture_gui();
+        gui.start();
+        gui.invalidate_context();
+        poll_worker_to_completion(&mut gui);
+
+        assert!(gui.completed_snapshot.is_none());
+        assert!(gui.last_request_metadata.is_none());
+        assert!(!gui.result_matches_current_inputs());
+        match gui.result.as_ref() {
+            Some(result) => {
+                assert!(result.completed().is_none());
+                assert!(result.file().is_none());
+                assert_eq!(gui.state, RunState::Canceled);
+            }
+            None => assert_eq!(gui.state, RunState::Error),
+        }
+
+        gui.save_front();
+        assert_eq!(
+            gui.error.as_deref(),
+            Some("Results are stale or canceled; run a successful search before saving.")
+        );
     }
 
     #[test]
