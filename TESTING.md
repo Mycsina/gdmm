@@ -39,6 +39,10 @@ cargo nextest run --release --profile full --workspace --all-targets
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets
 cargo test --doc --workspace
+
+# Import adapters used by the owned/public-build workflows:
+uv run --offline --no-project python -B scripts/test-gdia-export.py
+uv run --offline --no-project python -B scripts/test-gt-builds-convert.py
 ```
 
 The default and full profiles select test cases; neither is a measured code
@@ -51,6 +55,10 @@ tests that otherwise require `GDMM_REAL_TEST=1`. The default profile excludes
 tests marked `_live_data`. Some optional tests still depend on an owner save or
 transfer file and can print `SKIP`; a claim about those paths needs an explicit
 record that the branch ran. The Rust suite does not launch the game.
+
+The Python checks are part of the integration gate. The GDIA fixture checks
+physical-copy conservation, source immutability, and snapshot identity. Synthetic
+adapter checks do not establish compatibility with every external database version.
 
 The core suite protects algorithm and integrity contracts. It cannot replace
 current owner sheet/tooltip captures, encounter calibration, or desktop GUI

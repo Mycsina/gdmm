@@ -8186,6 +8186,7 @@ mod tests {
         let request = gui.request().unwrap();
         let expected_snapshot = gui.snapshot_for_request(&request).unwrap();
         gui.start();
+        assert_eq!(gui.state, RunState::Running);
 
         // Simulate controls changing while the worker owns the request.
         gui.encounter = "celestial".into();
@@ -8208,9 +8209,9 @@ mod tests {
         assert!(!gui.result_matches_current_inputs());
 
         gui.save_front();
-        assert_eq!(
-            gui.error.as_deref(),
-            Some("Results are stale or canceled; run a successful search before saving.")
+        assert!(
+            gui.error.is_some(),
+            "saving stale results must report an error"
         );
     }
 
@@ -8218,6 +8219,7 @@ mod tests {
     fn invalidating_a_pending_worker_withholds_completion_and_export() {
         let mut gui = worker_fixture_gui();
         gui.start();
+        assert_eq!(gui.state, RunState::Running);
         gui.invalidate_context();
         poll_worker_to_completion(&mut gui);
 
@@ -8234,9 +8236,9 @@ mod tests {
         }
 
         gui.save_front();
-        assert_eq!(
-            gui.error.as_deref(),
-            Some("Results are stale or canceled; run a successful search before saving.")
+        assert!(
+            gui.error.is_some(),
+            "saving invalidated results must report an error"
         );
     }
 

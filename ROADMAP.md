@@ -5,9 +5,21 @@ raw study outputs are not the roadmap.
 
 ## North star
 
-A trustworthy CLI loads a real Grim Dawn build, evaluates it under visible
-assumptions, applies constrained improvements, explains changes, and discovers
-credible alternatives.
+A trustworthy application loads a real or manually edited Grim Dawn build,
+finds improvements under explicit constraints, and explains the accepted changes.
+Grim Dawn is the only supported game.
+
+## Current restructuring
+
+M51 is active at `tasks/M51-CONSTRAINED-IMPROVEMENT-RESTRUCTURE.md`.
+Its three Luna 6 High audits cover behavioral tests, implicit state machines,
+and assumptions without confirmation. The shared improvement boundary separates
+request resolution, constraints, operation ownership, inspection, and outcomes.
+CLI and GUI compose the same completed/canceled result contract.
+
+M51 preserves game mechanics and the existing search strategy. M49 remains the
+source of unresolved game-rule and product-acceptance work. The M51 evidence
+records which audit findings changed and which still require semantic evidence.
 
 ## Next iteration: correctness before wider product claims
 
@@ -54,8 +66,9 @@ compose this contract. `optimize` is specialized for imported-build search
 with four explicit scopes: addons; addons plus attributes; addons plus
 attributes plus Ring1/Ring2/Medal gear; or addons plus attributes plus
 devotions with all gear fixed. Scope 1 is the default. `explain` remains a
-pure diagnostic. Imported-roll improve stays typed unsupported/deferred until
-candidate-local roll identity is preserved through search.
+pure diagnostic. Imported-roll improvement requires a complete exact-owned
+source and candidate-local roll identity. The bounded owned acceptance retained
+no alternative, so changed-candidate replay remains unproved by that run.
 
 The M46 follow-up to the manual editor closes a base-item level-requirement gap in
 central legality. Scope and proof obligations are indexed in

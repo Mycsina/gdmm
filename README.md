@@ -8,6 +8,10 @@ that model to predict build performance and search for viable high-quality
 builds. Damage is optimized inside defensive and legality constraints; it is
 not the sole definition of build quality.
 
+Grim Dawn is the only supported game. The primary workflow improves an existing
+or manually edited character under explicit allowed changes and constraints.
+Discovery and research commands support that workflow.
+
 > **For players:** use the command examples below. For longer explanations,
 > see the [user guide](docs/user-guide.md) or run `gdmm guide <topic>`.
 

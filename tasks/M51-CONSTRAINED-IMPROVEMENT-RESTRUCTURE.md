@@ -32,6 +32,9 @@ and diagnostic tools remain available. Their removal needs a separate decision.
   The GUI stores a running operation, metadata, and snapshot independently.
 - Planned files: `crates/gd-app/src/product.rs`, its responsibility modules,
   `crates/gd-app/src/lib.rs`, CLI and GUI improvement consumers, and task evidence.
+  `SYSTEM.md`, `README.md`, and `ROADMAP.md` record the owner-defined product scope.
+  The stale GDIA exporter fixture receives physical-copy behavior checks in
+  `scripts/test-gdia-export.py`. `TESTING.md` includes both Python adapter checks.
 - Impact classes: INTERACTION, EVIDENCE. Canonical game models and file formats
   retain their existing meanings.
 - Required proof: completed empty and nonempty fronts remain exportable.

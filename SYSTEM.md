@@ -8,9 +8,15 @@ The core design goal is semantic singularity:
 
 > Every product surface must describe, validate, evaluate, compare, and search the same build model through the same contracts.
 
+The only supported game is Grim Dawn. The primary product takes an existing
+or manually edited build and searches for improvements under explicit constraints.
+The baseline, allowed changes, physical sources, and evaluation assumptions
+define the problem. Search strategies operate inside that problem.
+
 ## 1. System shape
 
-gdmm is not one optimizer. It is a tower of typed abstractions connected through five planes.
+The architecture separates Grim Dawn semantics, constrained search, and user
+operations. Evidence and task control support those responsibilities.
 
 ```text
                          EPISTEMIC PLANE
@@ -37,7 +43,7 @@ FeasibleInitializer
 Exact local solvers                typed actions
 Repair operators                   comparisons
 SearchStrategy                     improve/discover/swap
-CandidateGate                      CLI / future UI
+CandidateGate                      CLI / native UI
 Pareto archive
                  \                       /
                   \                     /
@@ -376,7 +382,23 @@ local roll identity is not yet preserved across the search boundary.
 
 EvaluationSession must not become a new evaluator and must not use PoB-style uncontrolled global mutable calculator state.
 
-## 9. CLI and future UI
+## 9. CLI and native UI
+
+`gd-app::product` owns the shared constrained-improvement operation. Its request,
+physical-source, policy, inspection, operation, and outcome modules have separate
+responsibilities. Numerical mechanics remain in the existing semantic crates.
+
+An operation acquires an exclusive application lease. Scope exit releases that
+lease on completion, cancellation, returned errors, or panic unwinding. Its
+progress monitor also stops before the operation leaves scope.
+
+`ProductOutcome::Completed` owns the front, recommendations, and exportable file.
+An empty completed front is valid. `ProductOutcome::Canceled` retains the
+verified baseline and diagnostics without an exportable partial front.
+
+The GUI keeps each worker with its original snapshot, request metadata, and
+previous selection. Input invalidation cancels the worker and withholds obsolete
+completion. The CLI handles cancellation before output writes.
 
 CLI commands are presets/views over the same semantic and interaction contracts.
 

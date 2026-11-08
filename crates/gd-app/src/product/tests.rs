@@ -790,12 +790,12 @@ fn selector_policy_preserves_granular_layer_freezes() {
 
 #[test]
 fn completed_search_without_improvements_still_exports_its_verified_baseline() {
-    let app = tiny_application();
+    let (app, baseline) = selector_fixture();
     let mut request = tiny_request();
+    request.build = baseline.clone();
     request.only = Some("components".into());
     request.improve_subsystems = Some(vec![Subsystem::Components]);
     request.timeout = std::time::Duration::from_secs(10);
-    let baseline = request.build.clone();
     let result = app
         .improve_product(request)
         .expect("completed components search");
