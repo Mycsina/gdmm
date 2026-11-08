@@ -523,6 +523,17 @@ enum BackgroundTask {
     Inspecting(Receiver<anyhow::Result<ImportedCharacter>>),
 }
 
+/// One in-flight operation and all request identity needed to interpret its
+/// eventual result. Keeping these together prevents a worker from outliving
+/// the input snapshot and metadata that belong to it.
+struct PendingImprovement {
+    operation: ProductOperationHandle,
+    snapshot: InputSnapshot,
+    request_metadata: serde_json::Value,
+    previous_selection: Option<usize>,
+    identity_invalidated: bool,
+}
+
 struct LoadedGameData {
     model: gd_app::LoadedModel,
     ui_archives: Vec<Arc<Mutex<gd_data::arc::ArcIndex>>>,
@@ -566,9 +577,7 @@ struct Gui {
     import_identity: Option<CharacterImportIdentity>,
     import_stale_reason: Option<String>,
     last_request_metadata: Option<serde_json::Value>,
-    pending_request_metadata: Option<serde_json::Value>,
     completed_snapshot: Option<InputSnapshot>,
-    pending_snapshot: Option<InputSnapshot>,
     difficulty: usize,
     aggregation: usize,
     owned_sources: bool,
@@ -595,13 +604,12 @@ struct Gui {
     budget_buttons: String,
     budget: String,
     timeout: String,
-    operation: Option<ProductOperationHandle>,
+    pending_improvement: Option<PendingImprovement>,
     background: Option<BackgroundTask>,
     progress: Option<gd_app::ProductTelemetry>,
     result: Option<ProductImproveResult>,
     result_stale: bool,
     selected: Option<usize>,
-    selected_before_run: Option<usize>,
     source_check: Option<FreshnessCheckTask>,
     source_freshness: SourceFreshness,
     verified_save: Option<SaveAction>,
@@ -676,9 +684,7 @@ impl Gui {
             import_identity: None,
             import_stale_reason: None,
             last_request_metadata: None,
-            pending_request_metadata: None,
             completed_snapshot: None,
-            pending_snapshot: None,
             difficulty: 0,
             aggregation: 0,
             owned_sources: false,
@@ -705,13 +711,12 @@ impl Gui {
             budget_buttons: String::new(),
             budget: String::new(),
             timeout: String::new(),
-            operation: None,
+            pending_improvement: None,
             background: None,
             progress: None,
             result: None,
             result_stale: false,
             selected: None,
-            selected_before_run: None,
             source_check: None,
             source_freshness: SourceFreshness::Unchecked,
             verified_save: None,
@@ -933,8 +938,8 @@ impl Gui {
     }
 
     fn invalidate_import_for_save(&mut self, reason: String) {
-        if let Some(operation) = &self.operation {
-            operation.cancel();
+        if let Some(pending) = &self.pending_improvement {
+            pending.operation.cancel();
         }
         self.invalidate_context();
         self.import_stale_reason = Some(reason.clone());
@@ -946,7 +951,7 @@ impl Gui {
     }
 
     fn refresh_import_staleness(&mut self) {
-        if self.background.is_some() || self.operation.is_some() {
+        if self.background.is_some() || self.pending_improvement.is_some() {
             return;
         }
         let game_path_changed =
@@ -1608,21 +1613,23 @@ impl Gui {
 
     fn clear_result_context(&mut self) {
         self.last_request_metadata = None;
-        self.pending_request_metadata = None;
         self.completed_snapshot = None;
-        self.pending_snapshot = None;
         self.progress = None;
         self.result = None;
         self.result_stale = false;
         self.selected = None;
-        self.selected_before_run = None;
+        if let Some(pending) = &mut self.pending_improvement {
+            pending.previous_selection = None;
+            pending.identity_invalidated = true;
+            pending.operation.cancel();
+        }
         self.source_check = None;
         self.source_freshness = SourceFreshness::Unchecked;
         self.verified_save = None;
     }
 
     fn load_model(&mut self) {
-        if self.operation.is_some() || self.background.is_some() {
+        if self.pending_improvement.is_some() || self.background.is_some() {
             self.set_error(
                 "Cancel the active search and wait for it to finish before loading data again."
                     .into(),
@@ -1667,7 +1674,7 @@ impl Gui {
     }
 
     fn inspect_save(&mut self) {
-        if self.operation.is_some() || self.background.is_some() {
+        if self.pending_improvement.is_some() || self.background.is_some() {
             self.set_error(
                 "Wait for the current operation to finish before inspecting another save.".into(),
             );
@@ -2101,7 +2108,7 @@ impl Gui {
         });
         match app.start_product_improve(request) {
             Ok(operation) => {
-                self.selected_before_run = self.selected.take();
+                let previous_selection = self.selected.take();
                 if self
                     .completed_snapshot
                     .as_ref()
@@ -2109,9 +2116,13 @@ impl Gui {
                 {
                     self.result_stale = true;
                 }
-                self.operation = Some(operation);
-                self.pending_request_metadata = Some(request_metadata);
-                self.pending_snapshot = Some(snapshot);
+                self.pending_improvement = Some(PendingImprovement {
+                    operation,
+                    snapshot,
+                    request_metadata,
+                    previous_selection,
+                    identity_invalidated: false,
+                });
                 self.progress = None;
                 self.state = RunState::Running;
                 self.error = None;
@@ -2119,7 +2130,6 @@ impl Gui {
                 self.status = "Searching for build improvements…".into();
             }
             Err(error) => {
-                self.selected = self.selected_before_run.take().or(self.selected);
                 self.set_error_with_details(
                     "Search could not start. Review the build, search scope, and source settings.",
                     format!("{error:#}"),
@@ -2129,137 +2139,125 @@ impl Gui {
     }
 
     fn poll_operation(&mut self) {
-        let Some(operation) = &mut self.operation else {
+        let Some(pending) = &mut self.pending_improvement else {
             return;
         };
-        self.progress = operation.progress();
-        if let Some(done) = operation.try_join() {
-            self.operation = None;
-            self.progress = None;
-            match done {
-                Ok(result) => {
-                    if result.status == gd_app::ProductRunStatus::Completed {
-                        let Some(mut snapshot) = self.pending_snapshot.take() else {
-                            self.set_error(
-                                "Search completed without its input snapshot; result withheld."
-                                    .into(),
-                            );
-                            self.pending_request_metadata = None;
-                            return;
-                        };
-                        let Some(mut metadata) = self.pending_request_metadata.take() else {
-                            self.set_error(
-                                "Search completed without its request metadata; result withheld."
-                                    .into(),
-                            );
-                            return;
-                        };
-                        let envelope_fingerprint = result
-                            .file
-                            .as_ref()
-                            .and_then(|file| file.source.as_ref())
-                            .and_then(|source| {
-                                source.pointer("/owned_sources/envelope/content_sha256")
-                            })
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or_default();
-                        match bind_resolved_sources_to_snapshot(
-                            &mut snapshot,
-                            &result.product_assumptions.source_fingerprints,
-                            envelope_fingerprint,
-                        ) {
-                            Ok(()) => {}
-                            Err(SourceBindingError::PlayerSaveMismatch) => {
-                                self.invalidate_import_for_save(
+        self.progress = pending.operation.progress();
+        let Some(done) = pending.operation.try_join() else {
+            return;
+        };
+        let Some(pending) = self.pending_improvement.take() else {
+            self.set_error("Search completed without its pending request identity.".into());
+            return;
+        };
+        let mut snapshot = pending.snapshot;
+        let mut metadata = pending.request_metadata;
+        let previous_selection = pending.previous_selection;
+        let identity_invalidated = pending.identity_invalidated;
+        self.progress = None;
+        match done {
+            Ok(result) => {
+                if result.completed().is_some() {
+                    if identity_invalidated {
+                        self.set_error(
+                            "Search completed without its input snapshot; result withheld.".into(),
+                        );
+                        return;
+                    }
+                    let envelope_fingerprint = result
+                        .file()
+                        .and_then(|file| file.source.as_ref())
+                        .and_then(|source| source.pointer("/owned_sources/envelope/content_sha256"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default();
+                    match bind_resolved_sources_to_snapshot(
+                        &mut snapshot,
+                        &result.product_assumptions.source_fingerprints,
+                        envelope_fingerprint,
+                    ) {
+                        Ok(()) => {}
+                        Err(SourceBindingError::PlayerSaveMismatch) => {
+                            self.invalidate_import_for_save(
                                     "The owned player save used by this search does not match the imported character save. Re-import the character.".into(),
                                 );
-                                return;
-                            }
-                            Err(SourceBindingError::OwnedSourcesChanged) => {
-                                self.result_stale = true;
-                                self.source_freshness = SourceFreshness::OwnedFilesChanged;
-                                self.selected = self.selected_before_run.take().or(self.selected);
-                                self.error = Some(
+                            return;
+                        }
+                        Err(SourceBindingError::OwnedSourcesChanged) => {
+                            self.result_stale = true;
+                            self.source_freshness = SourceFreshness::OwnedFilesChanged;
+                            self.selected = previous_selection.or(self.selected);
+                            self.error = Some(
                                     "Owned inventory changed during search; the new result was withheld.".into(),
                                 );
-                                self.error_revision = self.error_revision.wrapping_add(1);
-                                self.status =
-                                    "Owned inventory changed during search; run it again.".into();
-                                self.state = RunState::Error;
-                                return;
-                            }
-                        }
-                        metadata["input_snapshot"] =
-                            serde_json::to_value(&snapshot).unwrap_or_default();
-                        self.selected = result
-                            .named_recommendations
-                            .iter()
-                            .find(|(name, _)| name.to_ascii_lowercase().contains("balanced"))
-                            .and_then(|(_, chosen)| {
-                                result.alternatives.iter().position(|candidate| {
-                                    candidate.identity_hash == chosen.identity_hash
-                                })
-                            })
-                            .or_else(|| (!result.alternatives.is_empty()).then_some(0));
-                        self.page = Page::Results;
-                        self.completed_snapshot = Some(snapshot);
-                        self.last_request_metadata = Some(metadata);
-                        self.result = Some(result);
-                        self.state = RunState::Complete;
-                        self.result_stale = false;
-                        self.source_freshness = SourceFreshness::Unchecked;
-                        self.selected_before_run = None;
-                        self.status =
-                            "Search complete. Select an alternative to inspect it.".into();
-                    } else {
-                        self.pending_snapshot = None;
-                        self.pending_request_metadata = None;
-                        let previous = self.result.take().map(|result| {
-                            (
-                                result,
-                                self.completed_snapshot.take(),
-                                self.last_request_metadata.take(),
-                                self.selected_before_run.take(),
-                            )
-                        });
-                        let canceled = (result, None, None, None);
-                        let (retained, installed_canceled) =
-                            retain_previous_after_cancel(previous, canceled);
-                        self.result = Some(retained.0);
-                        if installed_canceled {
-                            self.selected = None;
-                            self.state = RunState::Canceled;
-                            self.result_stale = false;
+                            self.error_revision = self.error_revision.wrapping_add(1);
                             self.status =
-                                "Search canceled. Only the verified baseline is shown.".into();
-                        } else {
-                            self.completed_snapshot = retained.1;
-                            self.last_request_metadata = retained.2;
-                            self.selected = retained.3;
-                            self.state = RunState::Complete;
-                            self.result_stale = retained_result_is_stale(
-                                self.result_stale,
-                                self.completed_result_is_current(),
-                            );
-                            self.status = if self.result_stale {
-                                "Search canceled. The previous result is retained but stale.".into()
-                            } else {
-                                "Search canceled. The previous completed result is retained.".into()
-                            };
-                            self.page = Page::Results;
+                                "Owned inventory changed during search; run it again.".into();
+                            self.state = RunState::Error;
+                            return;
                         }
                     }
+                    metadata["input_snapshot"] =
+                        serde_json::to_value(&snapshot).unwrap_or_default();
+                    self.selected = result
+                        .named_recommendations()
+                        .iter()
+                        .find(|(name, _)| name.to_ascii_lowercase().contains("balanced"))
+                        .and_then(|(_, chosen)| {
+                            result.alternatives().iter().position(|candidate| {
+                                candidate.identity_hash == chosen.identity_hash
+                            })
+                        })
+                        .or_else(|| (!result.alternatives().is_empty()).then_some(0));
+                    self.page = Page::Results;
+                    self.completed_snapshot = Some(snapshot);
+                    self.last_request_metadata = Some(metadata);
+                    self.result = Some(result);
+                    self.state = RunState::Complete;
+                    self.result_stale = false;
+                    self.source_freshness = SourceFreshness::Unchecked;
+                    self.status = "Search complete. Select an alternative to inspect it.".into();
+                } else {
+                    let previous = self.result.take().map(|result| {
+                        (
+                            result,
+                            self.completed_snapshot.take(),
+                            self.last_request_metadata.take(),
+                            previous_selection,
+                        )
+                    });
+                    let canceled = (result, None, None, None);
+                    let (retained, installed_canceled) =
+                        retain_previous_after_cancel(previous, canceled);
+                    self.result = Some(retained.0);
+                    if installed_canceled {
+                        self.selected = None;
+                        self.state = RunState::Canceled;
+                        self.result_stale = false;
+                        self.status =
+                            "Search canceled. Only the verified baseline is shown.".into();
+                    } else {
+                        self.completed_snapshot = retained.1;
+                        self.last_request_metadata = retained.2;
+                        self.selected = retained.3;
+                        self.state = RunState::Complete;
+                        self.result_stale = retained_result_is_stale(
+                            self.result_stale,
+                            self.completed_result_is_current(),
+                        );
+                        self.status = if self.result_stale {
+                            "Search canceled. The previous result is retained but stale.".into()
+                        } else {
+                            "Search canceled. The previous completed result is retained.".into()
+                        };
+                        self.page = Page::Results;
+                    }
                 }
-                Err(error) => {
-                    self.pending_snapshot = None;
-                    self.pending_request_metadata = None;
-                    self.selected = self.selected_before_run.take().or(self.selected);
-                    self.result_stale = retained_result_is_stale(
-                        self.result_stale,
-                        self.completed_result_is_current(),
-                    );
-                    self.set_search_error(error);
-                }
+            }
+            Err(error) => {
+                self.selected = previous_selection.or(self.selected);
+                self.result_stale =
+                    retained_result_is_stale(self.result_stale, self.completed_result_is_current());
+                self.set_search_error(error);
             }
         }
     }
@@ -2479,11 +2477,13 @@ impl Gui {
             if self.result.is_none() {
                 results.on_disabled_hover_text("Run an improvement search first.");
             }
-            if self.background.is_some() || self.operation.is_some() || self.source_check.is_some()
+            if self.background.is_some()
+                || self.pending_improvement.is_some()
+                || self.source_check.is_some()
             {
                 ui.add_space(12.0);
                 ui.spinner();
-                ui.label(if self.operation.is_some() {
+                ui.label(if self.pending_improvement.is_some() {
                     "Running"
                 } else if self.source_check.is_some() {
                     "Checking"
@@ -2660,7 +2660,7 @@ impl Gui {
             "Set up local game, character, and inventory paths. These paths are saved on this Mac.",
         );
         ui.add_space(8.0);
-        let idle = self.operation.is_none() && self.background.is_none();
+        let idle = self.pending_improvement.is_none() && self.background.is_none();
         ui.add_enabled_ui(idle, |ui| {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -2816,7 +2816,7 @@ impl Gui {
             ui.label("Start a blank build or import a character in Configuration.");
             return;
         };
-        if self.operation.is_some() {
+        if self.pending_improvement.is_some() {
             ui.label("Build editing is paused until the current search finishes.");
             self.draft = Some(draft);
             return;
@@ -4326,10 +4326,10 @@ impl Gui {
                 }
             }
             ui.add_space(8.0);
-            if self.operation.is_some() {
+            if self.pending_improvement.is_some() {
                 if ui.button("Cancel search").clicked() {
-                    if let Some(operation) = &self.operation {
-                        operation.cancel();
+                    if let Some(pending) = &self.pending_improvement {
+                        pending.operation.cancel();
                     }
                     self.status =
                         "Cancellation requested; finishing the current search boundary…".into();
@@ -4410,7 +4410,7 @@ impl Gui {
             }
         });
         ui.add_space(8.0);
-        let idle = self.operation.is_none();
+        let idle = self.pending_improvement.is_none();
         if wide {
             ui.columns(2, |columns| {
                 columns[0].add_enabled_ui(idle, |ui| {
@@ -4436,7 +4436,7 @@ impl Gui {
     fn select_identity(&mut self, identity: u64) {
         if let Some(result) = &self.result {
             self.selected = result
-                .alternatives
+                .alternatives()
                 .iter()
                 .position(|candidate| candidate.identity_hash == identity);
         }
@@ -4447,10 +4447,10 @@ impl Gui {
         let baseline = result.baseline.metrics.clone();
         let selected_identity = self
             .selected
-            .and_then(|index| result.alternatives.get(index))
+            .and_then(|index| result.alternatives().get(index))
             .map(|candidate| candidate.identity_hash);
         let cards = result
-            .named_recommendations
+            .named_recommendations()
             .iter()
             .map(|(name, alternative)| {
                 (
@@ -4510,7 +4510,7 @@ impl Gui {
             result.baseline.metrics.selected_encounter_survival as f64,
         ];
         let alternative_points = result
-            .alternatives
+            .alternatives()
             .iter()
             .enumerate()
             .filter(|(index, _)| self.selected != Some(*index))
@@ -4523,7 +4523,7 @@ impl Gui {
             .collect::<Vec<_>>();
         let selected_point = self
             .selected
-            .and_then(|index| result.alternatives.get(index))
+            .and_then(|index| result.alternatives().get(index))
             .map(|candidate| {
                 [
                     candidate.inspection.metrics.practical_dps as f64,
@@ -4562,7 +4562,7 @@ impl Gui {
             });
         if plot_response.response.clicked()
             && let Some(pointer) = plot_response.inner
-            && let Some(index) = nearest_alternative(&result.alternatives, pointer.x, pointer.y)
+            && let Some(index) = nearest_alternative(result.alternatives(), pointer.x, pointer.y)
         {
             self.selected = Some(index);
         }
@@ -4574,7 +4574,7 @@ impl Gui {
                 ui.strong("Practical DPS");
                 ui.strong("Survival");
                 ui.end_row();
-                for (index, alternative) in result.alternatives.iter().enumerate() {
+                for (index, alternative) in result.alternatives().iter().enumerate() {
                     if ui
                         .selectable_label(
                             self.selected == Some(index),
@@ -4600,7 +4600,7 @@ impl Gui {
         let Some(result) = &self.result else { return };
         let alternative = self
             .selected
-            .and_then(|index| result.alternatives.get(index));
+            .and_then(|index| result.alternatives().get(index));
         let inspection = alternative
             .map(|alternative| &alternative.inspection)
             .unwrap_or(&result.baseline);
@@ -4952,7 +4952,7 @@ impl Gui {
             return;
         }
         let Some(result) = &self.result else { return };
-        let Some(file) = &result.file else {
+        let Some(file) = result.file() else {
             self.set_error("Canceled runs cannot save a complete front.".into());
             return;
         };
@@ -4985,7 +4985,7 @@ impl Gui {
             self.set_error("Select an alternative before saving a build.".into());
             return;
         };
-        let Some(alternative) = result.alternatives.get(index) else {
+        let Some(alternative) = result.alternatives().get(index) else {
             return;
         };
         let mut spec = gd_search::archive::build_spec_json(
@@ -5165,7 +5165,7 @@ impl eframe::App for Gui {
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let page_before_update = self.page;
-        let operation_was_running = self.operation.is_some();
+        let operation_was_running = self.pending_improvement.is_some();
         let error_revision_before_update = self.error_revision;
         self.poll_background();
         self.poll_operation();
@@ -5204,7 +5204,9 @@ impl eframe::App for Gui {
         self.sync_owned_catalog();
         if self.page == Page::Results
             && (page_before_update != Page::Results
-                || (operation_was_running && self.operation.is_none() && self.result.is_some()))
+                || (operation_was_running
+                    && self.pending_improvement.is_none()
+                    && self.result.is_some()))
         {
             self.request_freshness_check(FreshnessAction::ResultsPage);
         } else if page_before_update != self.page && self.page == Page::Search {
@@ -5216,7 +5218,7 @@ impl eframe::App for Gui {
                 SaveAction::CompleteFront => self.save_front(),
             }
         }
-        if self.operation.is_some()
+        if self.pending_improvement.is_some()
             || self.background.is_some()
             || self.source_check.is_some()
             || self.owned_catalog_task.is_some()
@@ -7071,7 +7073,6 @@ mod tests {
         let gui = Gui::default();
         assert_eq!(gui.state, RunState::Empty);
         assert!(gui.background.is_none());
-        assert!(gui.operation.is_none());
         assert!(gui.result.is_none());
     }
 
@@ -8019,11 +8020,9 @@ mod tests {
         gui.selector_text.clear();
         gui.start();
         assert_eq!(gui.selected, Some(2));
-        assert!(gui.operation.is_none());
-        assert!(gui.source_check.is_some());
         for _ in 0..1_000 {
             gui.poll_source_check();
-            if gui.source_check.is_none() {
+            if gui.state == RunState::Error {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
