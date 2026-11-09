@@ -682,6 +682,14 @@ impl SearchConfig {
         })
     }
 
+    fn source_budgets_conflict(&self) -> bool {
+        self.point_budgets.is_some()
+            && self
+                .initial_build
+                .as_ref()
+                .is_some_and(|build| self.point_budgets != build.point_budgets)
+    }
+
     fn source_budgets(&self) -> Option<gd_model::build_spec::PointBudgets> {
         self.initial_build
             .as_ref()
@@ -712,7 +720,7 @@ impl SearchConfig {
             if build.level != self.level {
                 return Err("initial build level differs from search level".into());
             }
-            if self.point_budgets.is_some() && self.point_budgets != build.point_budgets {
+            if self.source_budgets_conflict() {
                 return Err("initial build point budgets differ from search source".into());
             }
         }
@@ -3098,6 +3106,9 @@ impl<'a> SearchEngine<'a> {
         hash: u64,
         build: &Build,
     ) -> Result<(u64, CandidateBuild), String> {
+        if self.cfg.source_budgets_conflict() {
+            return Err("initial build point budgets differ from search source".into());
+        }
         if build.level != self.cfg.level || build.point_budgets != self.cfg.source_budgets() {
             return Err("candidate changed its source point budget or level".into());
         }
@@ -3264,7 +3275,7 @@ impl<'a> SearchEngine<'a> {
     /// validator's result.
     fn validator_is_valid(&self, validator: &BuildValidator<'_>, build: &Build) -> bool {
         self.ev.cache.record_validation_check();
-        if !validator.is_valid(build) {
+        if self.cfg.source_budgets_conflict() || !validator.is_valid(build) {
             return false;
         }
         let caps = self.cfg.effective_budgets();
@@ -17801,6 +17812,22 @@ mod tests {
             ..Default::default()
         };
         baseline.skills.points.insert("main".into(), 1);
+        let mut conflicting = baseline.clone();
+        conflicting.point_budgets = None;
+        let conflicting_engine = SearchEngine::new(
+            evaluator(&trees, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [0, 1],
+                initial_build: Some(conflicting.clone()),
+                point_budgets: Some(caps),
+                ..Default::default()
+            },
+        );
+        assert!(
+            conflicting_engine
+                .candidate_for_admission(0, &conflicting)
+                .is_err()
+        );
         let mut engine = SearchEngine::new(
             evaluator(&trees, &vocab, &sets, &db),
             SearchConfig {
@@ -17812,6 +17839,7 @@ mod tests {
                 beam_width: 2,
                 seed: 7,
                 initial_build: Some(baseline),
+                archive: Some(crate::archive::ArchiveConfig::default()),
                 skill_budget: Some(250),
                 attribute_budget: Some(0),
                 devotion_budget: Some(0),
@@ -17839,6 +17867,25 @@ mod tests {
                 .map(|&p| u32::from(p))
                 .sum::<u32>();
         assert!(spent <= caps.skills);
+        assert!(
+            !outcome.archive.is_empty(),
+            "search must retain a feasible candidate"
+        );
+        for entry in &outcome.archive {
+            let build = &entry.build;
+            let spent = u32::from(build.mastery[0])
+                + u32::from(build.mastery[1])
+                + build
+                    .skills
+                    .points
+                    .values()
+                    .map(|&p| u32::from(p))
+                    .sum::<u32>();
+            assert_eq!(build.point_budgets, Some(caps));
+            assert!(spent <= caps.skills);
+            assert!(build.attributes.iter().all(|&p| p == 0));
+            assert_eq!(build.devotions.points_spent, 0);
+        }
         assert!(
             outcome
                 .builds
