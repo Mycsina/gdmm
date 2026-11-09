@@ -16477,6 +16477,7 @@ mod tests {
         )])));
         ev.sheet_refs = charsheet::sheet_refs(&vocab);
         let initial = Build {
+            point_budgets: None,
             level: 100,
             classes: [0, 1],
             mastery: [10, 20],

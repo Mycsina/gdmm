@@ -150,6 +150,7 @@ impl Instance {
     /// unique count.
     pub fn search_config(&self, timeout: Duration, seed: u64, rotation: bool) -> SearchConfig {
         SearchConfig {
+            point_budgets: None,
             classes: self.classes,
             main_skill: Some(self.main_skill.clone()),
             budget_evals: None,
@@ -2690,6 +2691,7 @@ pub fn solve_exhaustive(inst: &Instance, threads: usize) -> ExhaustiveResult {
                 * allocs.len() as u64)
                 + chunk_offsets[ck] as u64;
             let mut build = Build {
+                point_budgets: None,
                 rolls: Default::default(),
                 level: inst.level,
                 classes: inst.classes,
@@ -3565,6 +3567,7 @@ pub(crate) fn enumerate_archive_points(
     let mut out = Vec::new();
     for alloc in &allocs {
         let mut build = Build {
+            point_budgets: None,
             rolls: Default::default(),
             level: inst.level,
             classes: inst.classes,
