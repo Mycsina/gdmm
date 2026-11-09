@@ -384,9 +384,10 @@ impl<'a> JointAttrGearOracle<'a> {
         }
     }
 
-    fn budget(&self) -> u32 {
+    fn budget(&self, build: &Build) -> u32 {
         self.attribute_budget
-            .unwrap_or_else(|| charsheet::attribute_points_total(self.level))
+            .unwrap_or_else(|| build.resolved_point_budgets().attributes)
+            .min(build.resolved_point_budgets().attributes)
     }
 
     /// The joint attrs+gear repair: scans every slot whose pool holds an
@@ -431,7 +432,7 @@ impl<'a> JointAttrGearOracle<'a> {
                 break;
             }
             let interesting =
-                requirement_trap_items(self.ev, self.level, self.budget(), build, pools);
+                requirement_trap_items(self.ev, self.level, self.budget(build), build, pools);
             if interesting.is_empty() {
                 break;
             }
@@ -439,7 +440,7 @@ impl<'a> JointAttrGearOracle<'a> {
             let mut slots: Vec<Slot> = interesting.iter().map(|(s, _)| *s).collect();
             slots.sort_by_key(|s| slot_index(*s));
             slots.dedup();
-            let dists = self.distributions(&interesting);
+            let dists = self.distributions(&interesting, build);
             if dists.is_empty() {
                 break;
             }
@@ -517,14 +518,14 @@ impl<'a> JointAttrGearOracle<'a> {
             result.rank_after = Some(r);
         }
         result.proposed = changed;
-        result.used_leftover_sample = changed && self.budget() > FULL_DIST_MAX_BUDGET;
+        result.used_leftover_sample = changed && self.budget(build) > FULL_DIST_MAX_BUDGET;
         result
     }
 
     /// The attribute distributions the joint scan enumerates: the full set
     /// on small budgets, the requirements frontier otherwise.
-    fn distributions(&self, interesting: &[(Slot, u32)]) -> Vec<[u16; 3]> {
-        let budget = self.budget();
+    fn distributions(&self, interesting: &[(Slot, u32)], build: &Build) -> Vec<[u16; 3]> {
+        let budget = self.budget(build);
         if budget <= FULL_DIST_MAX_BUDGET {
             let mut out = Vec::with_capacity(16);
             for p in 0..=budget {

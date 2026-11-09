@@ -98,6 +98,7 @@ impl EvalScratch {
 
 /// Exact skill/mastery allocator. Standalone and seeded; harness can
 /// drive it directly.
+#[derive(Clone)]
 pub struct SkillAllocator<'a> {
     pub ev: &'a Evaluator<'a>,
     pub constraints: &'a BuildConstraints,
@@ -188,6 +189,12 @@ impl<'a> SkillAllocator<'a> {
     }
 
     fn allocate_inner(&self, start: &Build, evals: &mut u64, deadline: Option<Instant>) -> Build {
+        let source_limit = start.resolved_point_budgets().skills;
+        if self.budget > source_limit {
+            let mut bounded = self.clone();
+            bounded.budget = source_limit;
+            return bounded.allocate_inner(start, evals, deadline);
+        }
         let alloc_start = Instant::now();
         let table = self.table();
         if let Some(telemetry) = &self.telemetry {
@@ -1342,7 +1349,8 @@ impl<'a> AttributeAllocator<'a> {
     pub fn allocate(&self, start: &Build, evals: &mut u64) -> Build {
         let budget = self
             .budget
-            .unwrap_or_else(|| charsheet::attribute_points_total(self.level));
+            .unwrap_or_else(|| start.resolved_point_budgets().attributes)
+            .min(start.resolved_point_budgets().attributes);
         if let Some(telemetry) = &self.telemetry {
             let combinations = (budget as usize + 1) * (budget as usize + 2) / 2;
             crate::search::record_shared_initializer_pool(
@@ -2588,6 +2596,60 @@ mod tests {
             "allocator rank {ar:?} must equal the exhaustive optimum {br:?}\nallocator points: {:?}; brute mastery {:?}, points {:?}",
             out.skills.points, brute_build.mastery, brute_build.skills.points
         );
+    }
+
+    #[test]
+    fn skill_reallocation_cannot_exceed_character_earned_points() {
+        use gd_model::build_spec::PointBudgets;
+        let mut vocab = StatVocab::new();
+        let trees = grenado_shaped_model(&mut vocab);
+        let sets = HashMap::new();
+        let db = empty_db();
+        let constraints = constraints_fixture();
+        let ev = make_ev(&trees, &vocab, &db, &sets);
+        let caps = PointBudgets {
+            skills: 10,
+            attributes: 2,
+            devotions: 0,
+        };
+        let mut start = Build {
+            level: 100,
+            classes: [2, 5],
+            mastery: [1, 0],
+            point_budgets: Some(caps),
+            main_skill: Some("grenado".into()),
+            ..Default::default()
+        };
+        start.skills.points.insert("grenado".into(), 1);
+        let mut allocator = SkillAllocator::new(
+            &ev,
+            &constraints,
+            Objective::Dps,
+            Baseline::default(),
+            TargetProfile::from_resists(&[0.0; N_TYPES]),
+            Some("grenado"),
+            100,
+            250,
+            7,
+            [2, 5],
+        );
+        allocator.beam_width = 8;
+        let mut evals = 0;
+        let out = allocator.allocate_unbounded(&start, &mut evals);
+        let spent = u32::from(out.mastery[0])
+            + u32::from(out.mastery[1])
+            + out
+                .skills
+                .points
+                .values()
+                .map(|&p| u32::from(p))
+                .sum::<u32>();
+        assert!(spent <= caps.skills);
+        assert_ne!(
+            (out.mastery, &out.skills.points),
+            (start.mastery, &start.skills.points)
+        );
+        assert_eq!(out.point_budgets, Some(caps));
     }
 
     #[test]

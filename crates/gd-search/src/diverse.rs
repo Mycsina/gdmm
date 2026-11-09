@@ -1780,6 +1780,7 @@ fn run_chain(
         top_n: base.top_n,
         seed: base.seed ^ (index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
         roll_mode: base.roll_mode,
+        point_budgets: base.point_budgets,
         skill_budget: base.skill_budget,
         attribute_budget: base.attribute_budget,
         devotion_budget: base.devotion_budget,

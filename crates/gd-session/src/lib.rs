@@ -729,6 +729,14 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
     }
 
     fn validate_build(&self, build: &Build) -> Result<(), SessionError> {
+        if build.level != self.baseline.level {
+            return Err(SessionError::OperationMismatch { field: "level" });
+        }
+        if build.point_budgets != self.baseline.point_budgets {
+            return Err(SessionError::OperationMismatch {
+                field: "point_budgets",
+            });
+        }
         let validator = BuildValidator::new(
             self.runtime.evaluator.trees,
             self.runtime.evaluator.items,
@@ -1506,6 +1514,23 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         &self,
         config: &gd_search::search::SearchConfig,
     ) -> Result<(), SessionError> {
+        if config.level != self.baseline.level {
+            return Err(SessionError::OperationMismatch { field: "level" });
+        }
+        if config.point_budgets.is_some() && config.point_budgets != self.baseline.point_budgets {
+            return Err(SessionError::OperationMismatch {
+                field: "point_budgets",
+            });
+        }
+        if let Some(initial) = &config.initial_build {
+            if initial.level != self.baseline.level
+                || initial.point_budgets != self.baseline.point_budgets
+            {
+                return Err(SessionError::OperationMismatch {
+                    field: "initial_build point budgets or level",
+                });
+            }
+        }
         let operation_target = TargetProfile {
             resists: config.enemy_resist,
             da: config.enemy_da,
@@ -1636,6 +1661,7 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         config.classes = self.current.classes;
         config.level = self.current.level;
         config.main_skill = self.current.main_skill.clone();
+        config.point_budgets = self.baseline.point_budgets;
         config.initial_build = Some(self.current.clone());
         config.preserve_initial_build = true;
         if config.policy.is_none() {
@@ -1770,8 +1796,10 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         let policy_override = (config.policy.is_none())
             .then_some(self.policy.as_ref())
             .flatten();
+        let mut config = config.clone();
+        config.point_budgets = self.baseline.point_budgets;
         let outcome = gd_search::diverse::run_diverse_search_with_policy(
-            config,
+            &config,
             &ev,
             items,
             diverse,
@@ -1833,9 +1861,11 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         let policy_override = (config.policy.is_none())
             .then_some(self.policy.as_ref())
             .flatten();
+        let mut config = config.clone();
+        config.point_budgets = self.baseline.point_budgets;
         let outcome =
             gd_search::diverse::run_diverse_search_with_policy_and_chains_and_stop_progress(
-                config,
+                &config,
                 &ev,
                 items,
                 diverse,
@@ -2608,6 +2638,11 @@ mod tests {
             level: instance.level,
             classes: instance.classes,
             mastery: [3, 0],
+            point_budgets: Some(gd_model::build_spec::PointBudgets {
+                skills: 8,
+                attributes: 2,
+                devotions: 0,
+            }),
             main_skill: Some(instance.main_skill.clone()),
             ..Build::default()
         };
@@ -2630,8 +2665,17 @@ mod tests {
             Some(policy),
         )
         .unwrap();
+        let mut widened = session.current().clone();
+        widened.point_budgets = None;
+        assert!(matches!(
+            session.compare_named("widened", widened),
+            Err(SessionError::OperationMismatch {
+                field: "point_budgets"
+            })
+        ));
         let mut config = instance.search_config(std::time::Duration::from_secs(1), 71, false);
         config.budget_evals = Some(4);
+        config.skill_budget = Some(250);
         let outcome = session.improve(config).unwrap();
         assert!(
             outcome
@@ -2639,12 +2683,10 @@ mod tests {
                 .as_ref()
                 .is_some_and(|report| report.feasible())
         );
-        assert!(
-            outcome
-                .builds
-                .iter()
-                .all(|(_, candidate, _)| candidate.attributes == [0, 0, 0])
-        );
+        assert!(outcome.builds.iter().all(|(_, candidate, _)| {
+            candidate.attributes == [0, 0, 0]
+                && candidate.point_budgets == session.baseline().point_budgets
+        }));
     }
 
     #[test]

@@ -405,6 +405,7 @@ pub struct SearchConfig {
     /// level 100). Setting it does not change any search algorithm; it
     /// re-scopes the feasible set to the configured instance's own space so
     /// the search and the exhaustive solver agree on the optimum.
+    pub point_budgets: Option<gd_model::build_spec::PointBudgets>,
     pub skill_budget: Option<u32>,
     /// Attribute point budget of the instance.
     /// `None` keeps the level-derived budget (109 at level 100). An instance
@@ -594,6 +595,7 @@ impl Default for SearchConfig {
             top_n: 5,
             seed: 42,
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            point_budgets: None,
             skill_budget: None,
             attribute_budget: None,
             devotion_budget: None,
@@ -625,9 +627,43 @@ impl Default for SearchConfig {
 }
 
 impl SearchConfig {
+    fn source_budgets(&self) -> Option<gd_model::build_spec::PointBudgets> {
+        self.initial_build
+            .as_ref()
+            .map(|build| build.point_budgets)
+            .unwrap_or(self.point_budgets)
+    }
+
+    fn effective_budgets(&self) -> gd_model::build_spec::PointBudgets {
+        let mut caps = self
+            .source_budgets()
+            .unwrap_or_else(|| gd_model::build_spec::PointBudgets::maximum(self.level));
+        if let Some(limit) = self.skill_budget {
+            caps.skills = caps.skills.min(limit);
+        }
+        if let Some(limit) = self.attribute_budget {
+            caps.attributes = caps.attributes.min(limit);
+        }
+        if let Some(limit) = self.devotion_budget {
+            caps.devotions = caps.devotions.min(limit);
+        }
+        caps
+    }
+
     /// Validate query-selected metrics before search starts. This keeps an
     /// unavailable practical result from being silently treated as static DPS.
     pub fn validate_frontier(&self) -> Result<(), String> {
+        if let Some(build) = &self.initial_build {
+            if build.level != self.level {
+                return Err("initial build level differs from search level".into());
+            }
+            if self.point_budgets.is_some() && self.point_budgets != build.point_budgets {
+                return Err("initial build point budgets differ from search source".into());
+            }
+        }
+        if let Some(caps) = self.source_budgets() {
+            caps.validate_for_level(self.level)?;
+        }
         if let SearchSource::Owned {
             items,
             source_fingerprints,
@@ -1735,9 +1771,7 @@ impl<'a> SearchEngine<'a> {
             ev.devotion_names,
         );
         let devotion_rules = DevotionRules {
-            budget: cfg
-                .devotion_budget
-                .unwrap_or(gd_model::devotions::DEVOTION_POINT_BUDGET),
+            budget: cfg.effective_budgets().devotions,
             ..devotion_rules
         };
         // Zobrist hashes keying the transposition table: one u64 per
@@ -2730,7 +2764,7 @@ impl<'a> SearchEngine<'a> {
                 self.cfg.main_skill.as_deref(),
                 self.cfg.level,
             );
-            allocator.budget = self.cfg.attribute_budget;
+            allocator.budget = Some(self.cfg.effective_budgets().attributes);
             allocator.eval_limit = eval_limit.map(|limit| limit.saturating_sub(evaluations));
             allocator.deadline = context.and_then(|ctx| ctx.deadline);
             let mut allocator_evals = 0;
@@ -3009,6 +3043,13 @@ impl<'a> SearchEngine<'a> {
         hash: u64,
         build: &Build,
     ) -> Result<(u64, CandidateBuild), String> {
+        if build.level != self.cfg.level || build.point_budgets != self.cfg.source_budgets() {
+            return Err("candidate changed its source point budget or level".into());
+        }
+        let validator = BuildValidator::new(self.ev.trees, self.ev.items, self.devotion_rules);
+        if !self.validator_is_valid(&validator, build) {
+            return Err("candidate exceeds search or character constraints".into());
+        }
         let candidate = match self.candidate_for_build(build)? {
             Some(candidate) => candidate,
             None => CandidateBuild::new(build.clone()),
@@ -3168,7 +3209,16 @@ impl<'a> SearchEngine<'a> {
     /// validator's result.
     fn validator_is_valid(&self, validator: &BuildValidator<'_>, build: &Build) -> bool {
         self.ev.cache.record_validation_check();
-        validator.is_valid(build)
+        if !validator.is_valid(build) {
+            return false;
+        }
+        let caps = self.cfg.effective_budgets();
+        if build.resolved_point_budgets() == caps {
+            return true;
+        }
+        let mut limited = build.clone();
+        limited.point_budgets = Some(caps);
+        validator.is_valid(&limited)
     }
 
     fn validator_validate(
@@ -3177,7 +3227,20 @@ impl<'a> SearchEngine<'a> {
         build: &Build,
     ) -> Vec<gd_model::validation::BuildViolation> {
         self.ev.cache.record_validation_check();
-        validator.validate(build)
+        let mut violations = validator.validate(build);
+        let caps = self.cfg.effective_budgets();
+        if build.resolved_point_budgets() == caps {
+            return violations;
+        }
+        let mut limited = build.clone();
+        limited.point_budgets = Some(caps);
+        let extra = validator
+            .validate(&limited)
+            .into_iter()
+            .filter(|v| !violations.contains(v))
+            .collect::<Vec<_>>();
+        violations.extend(extra);
+        violations
     }
 
     /// Insert only a candidate that passed both structural and policy
@@ -5274,6 +5337,7 @@ impl<'a> SearchEngine<'a> {
             level: self.cfg.level,
             classes: self.cfg.classes,
             mastery: spec.mastery,
+            point_budgets: spec.point_budgets,
             attributes: spec.attributes,
             skills: spec.skills.clone(),
             devotions: spec.devotions.clone(),
@@ -6901,10 +6965,7 @@ impl<'a> SearchEngine<'a> {
                 // never sees the classification.
                 let oracle_repair = repair_name == "attrs_gear_joint";
                 let exact_trap = self.oracle_telemetry && oracle_repair && {
-                    let budget = self
-                        .cfg
-                        .attribute_budget
-                        .unwrap_or_else(|| charsheet::attribute_points_total(self.cfg.level));
+                    let budget = self.cfg.effective_budgets().attributes;
                     !crate::oracle::exact_requirement_trap_items(
                         &self.ev,
                         self.cfg.level,
@@ -9567,7 +9628,7 @@ impl<'a> SearchEngine<'a> {
             self.cfg.baseline,
             self.target(),
             self.cfg.level,
-            self.cfg.attribute_budget,
+            Some(self.cfg.effective_budgets().attributes),
         );
         let mut oracle = oracle;
         oracle.eval_limit = self
@@ -9816,10 +9877,7 @@ impl<'a> SearchEngine<'a> {
     /// distribution could. Feeds the per-repair-class
     /// failure measurement and the oracle's trigger.
     fn requirements_trap(&self, build: &Build, pools: &Pools) -> bool {
-        let budget = self
-            .cfg
-            .attribute_budget
-            .unwrap_or_else(|| charsheet::attribute_points_total(self.cfg.level));
+        let budget = self.cfg.effective_budgets().attributes;
         !crate::oracle::requirement_trap_items(&self.ev, self.cfg.level, budget, build, pools)
             .is_empty()
     }
@@ -9927,9 +9985,7 @@ impl<'a> SearchEngine<'a> {
     /// instance budget when set, else the level-derived
     /// budget.
     fn skill_budget(&self) -> u32 {
-        self.cfg
-            .skill_budget
-            .unwrap_or_else(|| charsheet::skill_points_total(self.cfg.level))
+        self.cfg.effective_budgets().skills
     }
 
     fn char_config(&self, build: &Build) -> CharConfig {
@@ -9943,6 +9999,7 @@ impl<'a> SearchEngine<'a> {
             classes: self.cfg.classes,
             mastery: [0, 0],
             attributes: [0, 0, 0],
+            point_budgets: self.cfg.source_budgets(),
             main_skill: self.cfg.main_skill.clone(),
             ..Default::default()
         };
@@ -9951,7 +10008,7 @@ impl<'a> SearchEngine<'a> {
         let total = self.skill_budget();
         let mut budget = total as i32;
         for i in 0..2 {
-            let m = self.rng.gen_range(35..=50);
+            let m = self.rng.gen_range(35..=50).min(budget.max(0) as u16);
             build.mastery[i] = m;
             budget -= m as i32;
         }
@@ -10047,7 +10104,7 @@ impl<'a> SearchEngine<'a> {
             }
         }
         // Attributes: spread mostly physique.
-        let attr_pts = charsheet::attribute_points_total(self.cfg.level) as i32;
+        let attr_pts = self.cfg.effective_budgets().attributes as i32;
         let p = self.rng.gen_range(0..=attr_pts);
         let rest = attr_pts - p;
         build.attributes[0] = p as u16;
@@ -10116,7 +10173,7 @@ impl<'a> SearchEngine<'a> {
                 candidate.gear.ascended.remove(&slot);
                 if !loadout_legal(self.ev.items, &candidate.gear.items)
                     || !self.gear_requirements_met(&candidate)
-                    || !validator.is_valid(&candidate)
+                    || !self.validator_is_valid(&validator, &candidate)
                     || !self.policy_is_valid(&candidate)
                 {
                     self.record_pre_evaluation_rejection("optimize_gear_local_illegal");
@@ -10141,10 +10198,7 @@ impl<'a> SearchEngine<'a> {
     /// also used by the ordinary search, but its aggregate score is not the
     /// strict survival ordering required at this boundary.
     fn attributes_optimize_exact(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
-        let total = self
-            .cfg
-            .attribute_budget
-            .unwrap_or_else(|| charsheet::attribute_points_total(self.cfg.level));
+        let total = self.cfg.effective_budgets().attributes;
         let original = build.clone();
         let validator = BuildValidator::new(self.ev.trees, self.ev.items, self.devotion_rules);
         let mut best = original.clone();
@@ -10161,7 +10215,7 @@ impl<'a> SearchEngine<'a> {
                     cunning as u16,
                     (total - physique - cunning) as u16,
                 ];
-                if !validator.is_valid(&candidate)
+                if !self.validator_is_valid(&validator, &candidate)
                     || !self.gear_requirements_met(&candidate)
                     || !self.policy_is_valid(&candidate)
                 {
@@ -11579,7 +11633,7 @@ impl<'a> SearchEngine<'a> {
             self.cfg.main_skill.as_deref(),
             self.cfg.level,
         );
-        allocator.budget = self.cfg.attribute_budget;
+        allocator.budget = Some(self.cfg.effective_budgets().attributes);
         allocator
     }
 
@@ -11663,7 +11717,7 @@ impl<'a> SearchEngine<'a> {
                 cand.devotions.stars.sort();
             }
             cand.devotions.points_spent = 0;
-            if !validator.is_valid(&cand) || !self.policy_is_valid(&cand) {
+            if !self.validator_is_valid(&validator, &cand) || !self.policy_is_valid(&cand) {
                 continue;
             }
             *evals += 1;
@@ -17677,6 +17731,20 @@ mod tests {
         let db = db_with(items, sets.clone());
         let mut constraints = noop_constraints();
         constraints.max_rotation_buttons = Some(2);
+        let caps = gd_model::build_spec::PointBudgets {
+            skills: 12,
+            attributes: 0,
+            devotions: 0,
+        };
+        let mut baseline = Build {
+            level: 100,
+            classes: [0, 1],
+            mastery: [1, 0],
+            point_budgets: Some(caps),
+            main_skill: Some("main".into()),
+            ..Default::default()
+        };
+        baseline.skills.points.insert("main".into(), 1);
         let mut engine = SearchEngine::new(
             evaluator(&trees, &vocab, &sets, &db),
             SearchConfig {
@@ -17687,7 +17755,8 @@ mod tests {
                 top_n: 1,
                 beam_width: 2,
                 seed: 7,
-                skill_budget: Some(12),
+                initial_build: Some(baseline),
+                skill_budget: Some(250),
                 attribute_budget: Some(0),
                 devotion_budget: Some(0),
                 search_source: SearchSource::Hypothetical,
@@ -17704,6 +17773,22 @@ mod tests {
             build.skills.points
         );
         assert!(engine.constraint_report(&bundle(result.clone())).feasible);
+        assert_eq!(build.point_budgets, Some(caps));
+        let spent = u32::from(build.mastery[0])
+            + u32::from(build.mastery[1])
+            + build
+                .skills
+                .points
+                .values()
+                .map(|&p| u32::from(p))
+                .sum::<u32>();
+        assert!(spent <= caps.skills);
+        assert!(
+            outcome
+                .builds
+                .iter()
+                .all(|(_, build, _)| build.point_budgets == Some(caps))
+        );
     }
 
     /// A known feasible allocation retains its movement skill through exact
