@@ -20708,14 +20708,11 @@ mod tests {
         );
     }
 
-    /// Live-data acceptance: import the configured spec (gear,
-    /// skills, attributes, and roll seeds) and verify
-    /// that every granted skill is either evaluated through the shared
-    /// machinery or explicitly reported unsupported — no headline-relevant
-    /// item skill is silently zero. WPS grants follow the actual filler plan
-    /// and stream, including a known-zero result when no swing executes.
+    /// Installed-data grant reporting for an explicitly hypothetical build.
+    /// Every headline item skill must resolve and carry a modeled or explicit
+    /// unsupported status through the same rotation binder used by sessions.
     #[test]
-    fn owner_build_granted_skills_are_reported_not_silently_zero_live_data() {
+    fn installed_gear_granted_skills_are_reported_not_silently_zero_live_data() {
         if !crate::real_data_tests_enabled() {
             return;
         }
@@ -20732,50 +20729,38 @@ mod tests {
         let trees = gd_model::skills::class_trees(&store, &mut vocab);
         let items = gd_model::items::build_item_db(&store, &mut vocab);
         let devotions = gd_model::devotions::build_devotion_db(&store, &mut vocab);
-        let spec_path = {
-            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .and_then(|p| p.parent())
-                .expect("workspace root");
-            root.join("fixtures/optimizer/optimize-mode-owner-spec.json")
+        let main_skill = "records/skills/playerclass02/grenado1.dbr";
+        let mut build = Build {
+            level: 100,
+            classes: [2, 5],
+            mastery: [50, 0],
+            main_skill: Some(main_skill.into()),
+            ..Build::default()
         };
-        let spec: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&spec_path).expect("owner spec exists"))
-                .expect("owner spec parses");
-        // Use the same complete build-spec inverse as the archive warm-start
-        // path.  The owner fixture predates the optional `devotions` field,
-        // so supply its empty default before parsing it; all actual selected
-        // devotion stars remain in `devotion_stars`.
-        let mut spec = spec;
-        spec.as_object_mut()
-            .expect("owner spec object")
-            .entry("devotions")
-            .or_insert_with(|| serde_json::json!([]));
-        let mut build = crate::archive::build_from_spec_json(&spec)
-            .expect("owner spec contains a complete build");
-        if let Some(rolls) = spec.get("rolls").and_then(serde_json::Value::as_object) {
-            for (slot, value) in rolls {
-                let Some(value) = value.as_object() else {
-                    continue;
-                };
-                let seed = |name: &str| {
-                    value
-                        .get(name)
-                        .and_then(serde_json::Value::as_u64)
-                        .unwrap_or_default() as u32
-                };
-                build.rolls.insert(
-                    slot.clone(),
-                    gd_model::build_spec::SlotRollSeeds {
-                        item_seed: seed("item_seed"),
-                        component_seed: seed("component_seed"),
-                        augment_seed: seed("augment_seed"),
-                        seed_rerolls: seed("seed_rerolls"),
-                        affix_rerolls: seed("affix_rerolls"),
-                    },
-                );
-            }
-        }
+        build.skills.points.insert(main_skill.into(), 1);
+        build.gear.items.insert(
+            Slot::MainHand,
+            "records/items/upgraded/gearweapons/guns1h/d009_gun1h.dbr".into(),
+        );
+        build
+            .gear
+            .items
+            .insert(Slot::Relic, "records/items/gearrelic/d008_relic.dbr".into());
+        build.gear.component.insert(
+            Slot::MainHand,
+            "records/items/materia/compa_sealcorruption.dbr".into(),
+        );
+        let rules = gd_model::devotions::DevotionRules::new(
+            &devotions.constellations,
+            &devotions.affinity,
+            &devotions.names,
+        );
+        let validator = BuildValidator::new(&trees, &items, rules);
+        let violations = validator.validate(&build);
+        assert!(
+            violations.iter().all(|v| v.severity != Severity::Error),
+            "hypothetical installed-gear build must be structurally legal: {violations:?}"
+        );
         let mut ev = Evaluator {
             trees: &trees,
             items: &items,
@@ -20790,7 +20775,7 @@ mod tests {
             item_sets: Default::default(),
             refs: Default::default(),
             sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
-            roll_mode: gd_model::rolls::RollMode::Imported,
+            roll_mode: gd_model::rolls::RollMode::Nominal,
             imported_slot_rolls: Default::default(),
             data_fingerprint: 0,
             hash_values: std::collections::HashMap::new(),
@@ -20799,7 +20784,7 @@ mod tests {
         };
         ev.build_index();
         let grants = ev.resolved_grants(&build);
-        eprintln!("owner build granted skills: {}", grants.len());
+        eprintln!("installed gear granted skills: {}", grants.len());
         let headline = [
             "records/skills/itemskills/legendary/item_barrelsmithcrossfire.dbr",
             "records/skills/itemskills/legendary/item_lightningchain_01.dbr",
@@ -20808,7 +20793,7 @@ mod tests {
         for h in headline {
             assert!(
                 grants.iter().any(|g| g.skill == h),
-                "headline grant {h} resolved from the owner's gear"
+                "headline grant {h} resolved from the selected gear"
             );
         }
         let static_reports = ev.grant_reports(
@@ -20928,7 +20913,7 @@ mod tests {
             "an on-attack proc bound by the rotation reports its DPS"
         );
         eprintln!(
-            "owner build grant acceptance PASSED ({} grants)",
+            "installed gear grant reporting passed ({} grants)",
             reports.len()
         );
     }
