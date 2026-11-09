@@ -656,6 +656,7 @@ fn build_ledger_prepared(
     let mut scratch = Vec::new();
     let (mut folded, mut folded_pool, folded_combat) =
         crate::build::fold_build_base_prepared(prepared, cfg);
+    let raw_sheet = gd_model::charsheet::compute_sheet_refs(&folded, &ev.sheet_refs);
     let combat_stats = if combat_stats.is_empty() {
         &folded_combat
     } else {
@@ -728,7 +729,7 @@ fn build_ledger_prepared(
             probe_hr.base_aps,
             global_cdr_probe,
         );
-        let fold = ev.static_buff_fold(build, target, &probe_sheet, probe_rate.rate as f64);
+        let fold = ev.static_buff_fold(build, target, &raw_sheet, probe_rate.rate as f64);
         apply_timed(&mut folded, &mut folded_pool);
         if fold.has_stats() {
             let (cb, cm) = fold.combat_vectors(&folded, &folded_pool);
@@ -1821,12 +1822,13 @@ fn build_ledger_prepared(
     // families the documented encounter assumptions.
     {
         let mut stream_leech = gd_model::leech::LeechReport::default();
+        let trigger_sheet = gd_model::charsheet::compute_sheet_refs(&folded, &ev.sheet_refs);
         let summary = ev.static_trigger_stream(
             build,
             target,
-            base,
+            &folded,
             &folded_pool,
-            &sheet,
+            &trigger_sheet,
             rate_terms.rate,
             &mut stream_leech,
         );
@@ -2339,7 +2341,7 @@ mod tests {
     use super::*;
     use gd_model::build_spec::Build;
     use gd_model::charsheet::CharConfig;
-    use gd_model::items::{Classification, Item, ItemDb, Slot};
+    use gd_model::items::{Classification, Item, ItemDb, ItemSkillModifier, Slot};
     use gd_model::skills::ClassTree;
     use gd_model::vocab::StatVocab;
     use std::collections::HashMap;
@@ -2619,6 +2621,140 @@ mod tests {
         for line in &ledger.lines {
             assert!(!line.source.is_empty(), "every line has a source chain");
         }
+    }
+
+    #[test]
+    fn scoped_main_skill_flat_does_not_inflate_trigger_proc() {
+        let (vocab, trees, mut items, mut build) = fixture();
+        let fire_min = vocab.get("offensiveFireMin").unwrap();
+        let fire_max = vocab.get("offensiveFireMax").unwrap();
+        let main_path = "records/skills/main.dbr";
+        let proc_path = "records/skills/devotion/test_proc.dbr";
+        items.items[0].stats.clear();
+        items.items[0].skill_modifiers.push(ItemSkillModifier {
+            modified_skill: main_path.to_string(),
+            modifier_skill: "records/skills/itemmodifier/test.dbr".to_string(),
+            stats: vec![(fire_min, 50.0), (fire_max, 50.0)],
+            conversions: Vec::new(),
+        });
+        build.devotions.stars.push(proc_path.to_string());
+
+        let mut ev = evaluator(&trees, &vocab, &items);
+        ev.procs = Box::leak(Box::new(HashMap::from([(
+            proc_path.to_string(),
+            gd_model::procs::ProcSkill {
+                skill: proc_path.to_string(),
+                trigger: gd_model::procs::ProcTrigger::OnAttack,
+                chance: 100.0,
+                icd: 0.0,
+                duration: 0.0,
+                buff_stats: Vec::new(),
+                damage_stats: vec![(fire_min, 10.0), (fire_max, 10.0)],
+                type_name: "Skill_AttackProjectileAreaEffect".to_string(),
+                has_damage: true,
+                level: 1,
+            },
+        )])));
+        let target = target0();
+        let cfg = CharConfig::default();
+        let ledger =
+            build_ledger(&ev, &build, main_path, &target, &[], false, &cfg).expect("ledger builds");
+
+        // The scoped +50 Fire flat affects the main hit, but the proc is a
+        // separate 10 Fire hit once per main-skill attack.
+        assert!((ledger.hit[damage::FIRE as usize] - 600.0).abs() < 0.01);
+        let proc_dps = ledger
+            .lines
+            .iter()
+            .find(|line| line.key == format!("trigger-stream:{proc_path}"))
+            .expect("trigger proc has a ledger row")
+            .value;
+        let expected_proc_dps = 10.0 * ledger.crit_mult * ledger.rate;
+        assert!(proc_dps > 0.0);
+        assert!((proc_dps - expected_proc_dps).abs() < 0.01);
+
+        let result = ev.evaluate_target(&build, Some(main_path), &target, &cfg);
+        assert!((ledger.dps - result.dps).abs() < 0.001);
+    }
+
+    #[test]
+    fn scoped_main_skill_oa_does_not_activate_build_wide_crit_proc_buff() {
+        let (mut vocab, trees, mut items, mut build) = fixture();
+        let fire_min = vocab.get("offensiveFireMin").unwrap();
+        let fire_max = vocab.get("offensiveFireMax").unwrap();
+        let oa = vocab.intern("characterOffensiveAbility");
+        let main_path = "records/skills/main.dbr";
+        let proc_path = "records/skills/devotion/test_proc_buff.dbr";
+        items.items[0].stats.clear();
+        build.devotions.stars.push(proc_path.to_string());
+        let procs = Box::leak(Box::new(HashMap::from([(
+            proc_path.to_string(),
+            gd_model::procs::ProcSkill {
+                skill: proc_path.to_string(),
+                trigger: gd_model::procs::ProcTrigger::OnCrit,
+                chance: 100.0,
+                icd: 0.0,
+                duration: 3.0,
+                buff_stats: vec![(oa, 5_000.0)],
+                damage_stats: vec![(fire_min, 10.0), (fire_max, 10.0)],
+                type_name: "Skill_BuffAttackRadiusFire".to_string(),
+                has_damage: true,
+                level: 1,
+            },
+        )])));
+
+        let mut base_ev = evaluator(&trees, &vocab, &items);
+        base_ev.procs = procs;
+        let mut target = target0();
+        target.da = 1_500.0;
+        let cfg = CharConfig::default();
+        let base = build_ledger(&base_ev, &build, main_path, &target, &[], false, &cfg)
+            .expect("base ledger builds");
+        drop(base_ev);
+
+        items.items[0].skill_modifiers.push(ItemSkillModifier {
+            modified_skill: main_path.to_string(),
+            modifier_skill: "records/skills/itemmodifier/test_oa.dbr".to_string(),
+            stats: vec![(oa, 5_000.0)],
+            conversions: Vec::new(),
+        });
+        let mut scoped_ev = evaluator(&trees, &vocab, &items);
+        scoped_ev.procs = procs;
+
+        let (wide_base, _, combat_stats) = crate::build::fold_build_base(&scoped_ev, &build, &cfg);
+        let wide_sheet = gd_model::charsheet::compute_sheet_refs(&wide_base, &scoped_ev.sheet_refs);
+        let mut local_base = Vec::new();
+        let skill = scoped_ev
+            .find_action_skill(main_path)
+            .expect("main skill indexed");
+        scoped_ev.collect_skill_inputs(&wide_base, &build, skill, &combat_stats, &mut local_base);
+        let local_sheet =
+            gd_model::charsheet::compute_sheet_refs(&local_base, &scoped_ev.sheet_refs);
+        assert!(gd_model::damage::crit_chance(local_sheet.oa, target.da) > 0.0);
+        let raw_rate = scoped_ev
+            .evaluate_target(&build, Some(main_path), &target, &cfg)
+            .rate;
+        assert!(
+            !scoped_ev
+                .static_buff_fold(&build, &target, &wide_sheet, raw_rate as f64)
+                .has_stats()
+        );
+        assert!(
+            scoped_ev
+                .static_buff_fold(&build, &target, &local_sheet, raw_rate as f64)
+                .has_stats()
+        );
+
+        let scoped = build_ledger(&scoped_ev, &build, main_path, &target, &[], false, &cfg)
+            .expect("scoped ledger builds");
+
+        // The build-wide sheet has no crit chance against this target, so its
+        // OnCrit buff cannot activate. Scoped OA still changes the main hit.
+        let proc_key = format!("trigger-stream:{proc_path}");
+        assert!(!base.lines.iter().any(|line| line.key == proc_key));
+        assert!(!scoped.lines.iter().any(|line| line.key == proc_key));
+        assert!((base.rate - scoped.rate).abs() < 1e-6);
+        assert!(scoped.crit_mult > base.crit_mult);
     }
 
     #[test]
