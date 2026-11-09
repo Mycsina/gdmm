@@ -14,10 +14,19 @@ Test count is an inventory, not code coverage or evidence of game accuracy.
    exhaustive answer on a small instance. For heuristic search, prove legality,
    archive correctness, and retention of a known solution under a stated budget;
    do not call a full-scale result optimal without an exhaustive proof.
-3. **Integrity boundaries:** reject malformed data, preserve canonical build
-   identity through serialization, and fail closed on unsupported headline
-   mechanics. Internal incremental/full parity is useful for separate runtime
-   paths, but both paths can share the same game-mechanic error.
+3. **Constrained improvement:** enforce physical ownership, frozen domains,
+   change budgets, feasible builds, and recommendation admission. Reject
+   unsupported headline mechanics instead of giving them a trusted score.
+
+The owner restricted the suite to business logic on 2026-11-08. A test belongs
+here when its assertions establish one of these rules. Its entrypoint can be a
+domain function, the application, or the CLI. The entrypoint alone does not
+make a test a business test.
+
+Remove tests of serialization round trips, parser mechanics, cache keys,
+internal ordering, counters, strategy dispatch, GUI wiring, settings, and output
+formatting. Do not retain such assertions inside an otherwise useful business
+test. Game-produced inputs used to check a business rule belong in `fixtures/`.
 
 Do not add tests that pin historical gdmm output, an unreleased strategy's
 operator usage, or presentation wording. Do not auto-repin a changed expected
@@ -57,9 +66,13 @@ transfer file and can print `SKIP`; a claim about those paths needs an explicit
 record that the branch ran. The Rust suite does not launch the game.
 
 The Python checks are part of the integration gate. The GDIA fixture checks
-physical-copy conservation, source immutability, and snapshot identity. Synthetic
-adapter checks do not establish compatibility with every external database version.
+physical-copy conservation and unresolved-item accounting. The GrimTools check
+rejects source mechanics that conversion cannot represent. These synthetic
+checks do not establish external-format compatibility.
 
-The core suite protects algorithm and integrity contracts. It cannot replace
+The core suite protects game and constrained-improvement rules. It cannot replace
 current owner sheet/tooltip captures, encounter calibration, or desktop GUI
-acceptance. Track those evidence gaps in `STATE.md` and the active task brief.
+acceptance. Keep durable findings and unresolved questions in the
+[existing GD wiki](../knowledge/README.md). `STATE.md` and the active task brief
+index the current work. Technical tests removed by the owner's scope decision
+do not count as repaired compatibility, cache, or persistence coverage.

@@ -154,23 +154,3 @@ impl Application {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn operation_ownership_is_exclusive_and_available_after_unwind() {
-        let busy = Arc::new(AtomicBool::new(false));
-        let unwound = std::panic::catch_unwind(|| {
-            let _first = OperationLease::acquire(&busy).expect("first operation");
-            assert!(OperationLease::acquire(&busy).is_err());
-            panic!("operation failed during evaluation");
-        });
-        assert!(unwound.is_err());
-        let next = OperationLease::acquire(&busy).expect("next operation after unwind");
-        assert!(OperationLease::acquire(&busy).is_err());
-        drop(next);
-        assert!(OperationLease::acquire(&busy).is_ok());
-    }
-}

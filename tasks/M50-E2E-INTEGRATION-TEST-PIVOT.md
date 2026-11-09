@@ -1,5 +1,10 @@
 # M50 — real E2E and integration test pivot
 
+Storage update (2026-11-08): the owner removed the evidence collection after
+consolidation into the [existing GD wiki](../../knowledge/README.md). Original
+output paths inside historical command blocks are obsolete. Do not recreate
+them; update the relevant wiki topic instead.
+
 Status: ACTIVE (updated 2026-10-09). Eighty-six test removals are integrated.
 The previously recorded post-trim workspace gate ran against source `18e0117`
 and failed fast: 121 passed, six failed, two ignored tests were skipped, and
@@ -11,12 +16,12 @@ one failed, and 2 were skipped. The latest full current-main release gate on
 source `63b2894bdc87f8591b519bc7e7ffe1b161c4a913` passed: 1,269 passed, 2
 skipped, and 0 failed. Both earlier failure records remain historical. The
 latest gate record, input hashes, commands, and package proof are in the
-[2026-10-09 final checkpoint](../evidence/m50/final-workspace-gate-2026-10-09.md).
+[2026-10-09 final checkpoint](../../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08).
 Full gate outputs are in `/private/tmp/gdmm-m50-oct9-final-7897477.log`,
 `/private/tmp/gdmm-m50-oct9-final-after-fixes-HEAD.log`, and
 `/private/tmp/gdmm-m50-oct9-final-session-fixed-63b2894.log`. The GUI package
 is at `target/release/gd-gui.app`; it was not launched. Earlier failure details
-and logs remain in the [batch manifest](../evidence/m50/test-trim-batch-1.md).
+and logs remain in the [batch manifest](../../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08).
 
 A focused debug-profile devotion fixture check was worker-reported as 1 passed,
 0 failed, 0 ignored, and 2 filtered in 156.58 seconds; only the worker
@@ -36,7 +41,7 @@ evidence and this file's batch manifest for exact results and proof limits.
 The owner authorized reducing implementation-mirroring tests and prioritizing
 real public-workflow E2E and integration checks without mocks. Test counts are
 not quality or correctness scores. Exact cuts, retained proof, and pending
-checks are recorded in [the batch manifest](../evidence/m50/test-trim-batch-1.md).
+checks are recorded in [the batch manifest](../../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08).
 
 ## Scope and contracts
 
@@ -80,7 +85,7 @@ The copied-save CLI acceptance used public import, build, inventory-build, and
 improve commands. The owned run completed without an alternative under
 evaluator identity v14. The release binary hash begins `d524e17f`; the run
 made 107 candidate evaluations and 325 full evaluator requests, then retained
-the baseline with no alternative. See `evidence/m49/C-owned.md`. For future
+the baseline with no alternative. See [the GD wiki](../../knowledge/09-gdmm-architecture.md#import-ownership-and-source-faithful-conversion-limits). For future
 commands, verify syntax with current
 `gd-cli --help` and use temporary copies. Exit status and JSON output prove
 transport or serialization only; combat numbers need independent game
@@ -97,4 +102,4 @@ allocates the serialized compute window.
 The unsupported real-data devotion-search smoke assertion was removed after
 the current-main release failure. Its rationale and the retained synthetic
 algorithm oracle are recorded in
-[`search-smoke-removal-2026-10-09.md`](../evidence/m50/search-smoke-removal-2026-10-09.md).
+[`search-smoke-removal-2026-10-09.md`](../../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08).

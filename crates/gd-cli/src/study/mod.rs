@@ -85,9 +85,6 @@ mod lineage;
 mod path;
 mod report;
 mod runner;
-#[cfg(test)]
-mod test_support;
-
 pub use budget::{
     CUMULATIVE_BUDGETS_SECONDS, ColdStartBudget, INCREMENTAL_BUDGETS_SECONDS, WarmStartBudgetPlan,
     WarmStartBudgetStep,

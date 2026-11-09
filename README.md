@@ -12,6 +12,9 @@ Grim Dawn is the only supported game. The primary workflow improves an existing
 or manually edited character under explicit allowed changes and constraints.
 Discovery and research commands support that workflow.
 
+Game research, verified findings, and open questions live in the existing
+[Grim Dawn wiki](../knowledge/README.md).
+
 > **For players:** use the command examples below. For longer explanations,
 > see the [user guide](docs/user-guide.md) or run `gdmm guide <topic>`.
 

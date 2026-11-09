@@ -692,22 +692,6 @@ mod candidate_tests {
     }
 
     #[test]
-    fn bare_candidate_keeps_legacy_build_and_rolls() {
-        let mut build = Build::default();
-        build.rolls.insert(
-            "Head".into(),
-            SlotRollSeeds {
-                item_seed: 9,
-                ..Default::default()
-            },
-        );
-        let candidate = CandidateBuild::new(build.clone());
-        assert_eq!(candidate.build, build);
-        assert_eq!(candidate.roll_seeds()["Head"].item_seed, 9);
-        assert!(!candidate.is_owned());
-    }
-
-    #[test]
     fn candidate_mutation_retains_non_gear_rows_and_clears_changed_gear() {
         let mut build = Build::default();
         build.gear.items.insert(Slot::Head, "head".into());

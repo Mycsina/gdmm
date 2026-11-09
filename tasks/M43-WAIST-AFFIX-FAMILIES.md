@@ -1,5 +1,10 @@
 # M43 — Waist ordinary affix families
 
+Storage update (2026-11-08): the owner removed the evidence collection after
+consolidation into the [existing GD wiki](../../knowledge/README.md). Original
+output paths inside historical command blocks are obsolete. Do not recreate
+them; update the relevant wiki topic instead.
+
 Status: IMPLEMENTED / FOCUSED-GATES-PASSED
 
 ## Why now
@@ -7,7 +12,7 @@ Status: IMPLEMENTED / FOCUSED-GATES-PASSED
 The supported unmodded save contains ordinary Waist items with Jewelry-table
 affixes. Current centralized legality rejects them, and search omits those
 tables from Waist pools. The read-only evidence is `target/belt-affix-rule/`;
-tracked findings will be `evidence/m43/waist-affix-families.md`.
+tracked findings will be [the GD wiki](../../knowledge/02-data-formats.md#item-applicability-corrections-steam-build-24825149).
 
 ## Decision
 
@@ -49,7 +54,7 @@ multiple saved natural-affix examples.
 - Add negative tests for JewelryRing-only, Shield-only, and weapon-only leaves,
   plus prefix/suffix polarity.
 - Record observations, inference, implementation decision, focused gates, and
-  remaining engine-level uncertainty in `evidence/m43/waist-affix-families.md`.
+  remaining engine-level uncertainty in [the GD wiki](../../knowledge/02-data-formats.md#item-applicability-corrections-steam-build-24825149).
 
 ## Non-goals
 

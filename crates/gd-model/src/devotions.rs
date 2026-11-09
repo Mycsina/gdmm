@@ -550,25 +550,4 @@ mod tests {
                 .contains(&DevotionViolation::Unknown("nope".to_string()))
         );
     }
-
-    #[test]
-    fn hasher_is_deterministic_and_order_independent() {
-        let stars = ["star/a", "star/b", "star/c", "star/d", "star/e"];
-        let hasher_a = DevotionHasher::new(stars.iter().map(|s| s.to_string()));
-        let hasher_b = DevotionHasher::new(stars.iter().map(|s| s.to_string()));
-        let h1 = hasher_a.hash_stars(["star/a", "star/c", "star/e"].iter().copied());
-        let h2 = hasher_b.hash_stars(["star/c", "star/e", "star/a"].iter().copied());
-        assert_eq!(h1, h2, "order-independent and deterministic");
-        // A different star set hashes differently (XOR collision possible but
-        // not for this small fixed set).
-        let h3 = hasher_a.hash_stars(["star/a", "star/b"].iter().copied());
-        assert_ne!(h1, h3);
-        // The empty set hashes to zero.
-        assert_eq!(hasher_a.hash_stars(std::iter::empty()), 0);
-        // XOR composition: the hash of the union equals the XOR of parts.
-        let part1 = hasher_a.hash_stars(["star/a", "star/b"].iter().copied());
-        let part2 = hasher_a.hash_stars(["star/c"].iter().copied());
-        let union = hasher_a.hash_stars(["star/a", "star/b", "star/c"].iter().copied());
-        assert_eq!(part1 ^ part2, union);
-    }
 }

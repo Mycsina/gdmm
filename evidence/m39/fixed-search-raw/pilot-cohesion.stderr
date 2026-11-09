@@ -1,9 +1,0 @@
-
-thread 'main' (4956401) panicked at crates/gd-search/examples/m39_fixed_search.rs:28:5:
-assertion `left == right` failed: fixed evaluator budget
-  left: 3038
- right: 8
-note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
-real 0.30
-user 0.03
-sys 0.00

@@ -1,9 +1,0 @@
-error: unrecognized subcommand 'compare'
-
-  tip: some similar subcommands exist: 'improve', 'completions'
-
-Usage: gd-cli [OPTIONS] <COMMAND>
-
-For more information, try '--help'.
-CLI_HELP_EXIT=0
-COMPARE_ATTEMPT_EXIT=2

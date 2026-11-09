@@ -1,8 +1,0 @@
-save_name	selected_main_skill	classes	mastery_ranks	allocated_skill_count	exit	elapsed_seconds	output_spec	raw_log
-_CCarlos	records/skills/playerclass01/blitz1.dbr	[1, 2]	[31, 20]	16	0	2.593	evidence/m48-product-audit/cli/inputs/imported-saves/ccarlos-selected-main.json	evidence/m48-product-audit/cli/raw/import-selected-ccarlos.txt
-_DamWin	records/skills/playerclass06/devouringswarm1.dbr	[3, 6]	[50, 40]	14	0	2.611	evidence/m48-product-audit/cli/inputs/imported-saves/damwin-selected-main.json	evidence/m48-product-audit/cli/raw/import-selected-damwin.txt
-_asd	records/skills/playerclass01/cadence1.dbr	[1, 4]	[6, 50]	18	0	2.555	evidence/m48-product-audit/cli/inputs/imported-saves/asd-selected-main.json	evidence/m48-product-audit/cli/raw/import-selected-asd.txt
-_bate em mim	records/skills/playerclass02/canisterbomb1.dbr	[2, 5]	[50, 50]	21	0	2.774	evidence/m48-product-audit/cli/inputs/imported-saves/bate-em-mim-selected-main.json	evidence/m48-product-audit/cli/raw/import-selected-bate-em-mim.txt
-_eric cantona	records/skills/playerclass06/savagery1.dbr	[1, 6]	[20, 15]	16	0	2.592	evidence/m48-product-audit/cli/inputs/imported-saves/eric-cantona-selected-main.json	evidence/m48-product-audit/cli/raw/import-selected-eric-cantona.txt
-_messi	records/skills/playerclass09/righteousfervor1.dbr	[1, 9]	[10, 11]	12	0	2.605	evidence/m48-product-audit/cli/inputs/imported-saves/messi-selected-main.json	evidence/m48-product-audit/cli/raw/import-selected-messi.txt
-_sabrina carpenter	records/skills/playerclass10/werewolf1_skill01_claws.dbr	[3, 10]	[15, 40]	12	0	2.592	evidence/m48-product-audit/cli/inputs/imported-saves/sabrina-carpenter-selected-main.json	evidence/m48-product-audit/cli/raw/import-selected-sabrina-carpenter.txt

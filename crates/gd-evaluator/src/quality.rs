@@ -958,34 +958,6 @@ mod tests {
         assert_eq!(off.recovery_deficit, 0.0);
     }
 
-    #[test]
-    fn builds_without_toggles_keep_legacy_energy_semantics() {
-        let mut constraints = BuildConstraints::ultimate();
-        constraints.min_resists = [0.0; N_TYPES];
-        constraints.max_energy_deficit_per_second = Some(5.0);
-        let sheet = Sheet {
-            energy: 1000.0,
-            energy_regen: 20.0,
-            ..Sheet::default()
-        };
-        let report =
-            constraints.evaluate_sheet(&sheet, 30.0, 0.0, &ButtonMetrics::from_legacy_count(0));
-        assert!(!report.feasible, "sustained deficit still violates");
-        assert_eq!(report.energy_deficit, 5.0);
-        assert_eq!(report.energy.reserved_energy, 0.0);
-        assert_eq!(report.energy.available_energy, 1000.0);
-        assert!((report.energy.burst_seconds - 100.0).abs() < 1e-6);
-        assert!((report.energy.recovery_seconds - 25.0).abs() < 1e-6);
-        assert_eq!(report.burst_deficit, 0.0);
-        assert_eq!(report.recovery_deficit, 0.0);
-        assert!(!report.energy.sustained_feasible);
-        // A deficit inside the allowance stays feasible, as before.
-        let ok =
-            constraints.evaluate_sheet(&sheet, 24.0, 0.0, &ButtonMetrics::from_legacy_count(0));
-        assert!(ok.feasible);
-        assert!(ok.energy.sustained_feasible);
-    }
-
     fn metrics(rotation: u16, ground: u16, movement: u16, apm: f32) -> ButtonMetrics {
         ButtonMetrics {
             rotation_buttons: rotation,

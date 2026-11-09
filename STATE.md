@@ -3,28 +3,35 @@
 This file is the current project cockpit. It records the implementation
 contracts and evidence limits that must survive cleanup of iteration history.
 Historical study detail is disposable after the accepted facts below are
-preserved in current fixtures and reports.
+preserved in current fixtures and the existing GD wiki at `../knowledge/`.
 
-## Active checkpoint — M51 constrained improvement restructuring
+## Current checkpoint — M51 constrained improvement restructuring
 
 The owner confirmed that Grim Dawn is the only supported game. The primary
 product searches for improvements to an existing or edited build under explicit
-constraints. The active task is
+constraints. The completed task is
 [`M51`](tasks/M51-CONSTRAINED-IMPROVEMENT-RESTRUCTURE.md).
 
 Three Luna 6 High audits cover behavioral tests, implicit state machines, and
 unconfirmed assumptions. The shared application workflow now separates requests,
 physical sources, policy, inspections, operation ownership, and completed/canceled
 outcomes. CLI and GUI use the same result contract. Findings and dispositions are
-indexed in [`the M51 audit`](evidence/m51/restructuring-audit.md).
+indexed in [`the M51 audit`](../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08).
 
-Focused gates passed: application 33, GUI 51, CLI allowed-change cases 2, CLI
-empty-front artifact case 1, GDIA adapter 3, and GrimTools adapter 13. The full
-release gate ran 1,275 tests: 1,272 passed, 3 failed, and 2 were skipped. Two
-failures are stale data-identity inputs. The third is an unseeded sampled-pool
-search with no proved feasibility witness. Exact results are in
-[`M51 verification`](evidence/m51/verification.md). No game-mechanic calibration
-follows from these checks. Evaluator identity remains v14.
+The owner restricted tests to business logic and authorized deletion of the
+entire evidence collection after wiki consolidation. All 487 evidence files
+are removed. Important findings, including negative results and unresolved
+questions, are retained in the existing GD wiki.
+
+On 2026-11-09, the retained source inventory is 656 Rust tests and three Python
+tests. The full release gate passed all 656 Rust cases with no skips; it includes
+the nine application policy cases. All three Python checks pass. Formatting,
+diff checks, Clippy, and workspace documentation checks pass; Clippy retains
+warnings, and there are no runnable documentation examples. Exact scope and the
+earlier gate failures remain in
+[`the wiki`](../knowledge/09-gdmm-architecture.md#business-only-cleanup-verification-2026-11-09).
+Evaluator identity remains v14; no production formulas, policy, ranking, search
+coverage, or persistence meanings changed in this cleanup.
 
 The installed game is now Steam build `25813250`. Its archive hash differs from
 the October 9 gate, while the retained registry and capture fixtures still name
@@ -82,7 +89,7 @@ candidate-local provenance and roll identity remain intact through search,
 evaluation, and archive. Without exact-owned provenance, Imported improve
 fails closed before search with an ordinary error. Neither route falls back to
 nominal rolls. The latest copied-save run completed with no improvement. See
-[C-owned acceptance](evidence/m49/C-owned.md). This status supersedes the M36
+[C-owned acceptance](../knowledge/09-gdmm-architecture.md#import-ownership-and-source-faithful-conversion-limits). This status supersedes the M36
 statement below. That entry remains historical.
 
 ## Current confidence and persistence contract
@@ -193,7 +200,7 @@ interactive import, improve, plot, inspection, and save acceptance remains
 pending because the macOS console was locked, preventing reliable final
 control interaction after the responsive-import fix. This is the only current
 interactive acceptance limitation; the prior synchronous import defect is
-fixed in code. The tracked evidence report is `evidence/m37/gui-v1.md`. Its
+fixed in code. The tracked evidence report is [the GD wiki](../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48). Its
 raw report and screenshots are retained at
 `target/m37-gui-acceptance-20260915/acceptance-report.md`; generated target
 artifacts are not part of the control-plane commit.
@@ -227,22 +234,22 @@ plainly stated; bounded-search language is in Results; and unsupported-effect
 errors name the affected effect in player language. The scope summary says that
 the search may change the build and does not show editable/frozen equipment-cell
 counts. Icon mapping and runtime implementation evidence are recorded in
-`evidence/m38/skill-icons.md`; no game artwork is bundled.
+[the GD wiki](../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48); no game artwork is bundled.
 
 M43 corrected the ordinary Waist rule by allowing Armor + Jewelry table
 families; see `tasks/M43-WAIST-AFFIX-FAMILIES.md` and
-`evidence/m43/waist-affix-families.md`. M45 classifies source-linked
+[the GD wiki](../knowledge/02-data-formats.md#item-applicability-corrections-steam-build-24825149). M45 classifies source-linked
 `prefixunique` LootRandomizer leaves as prefixes and derives polarity from
 their parent table path. The exact current save now imports both unique Ring
 prefixes and its nominal build passes centralized legality. Exact-owned
 inventory acceptance remains separate. See `tasks/M45-PREFIXUNIQUE-AFFIX-IMPORT.md`
-and `evidence/m45/prefixunique-affixes.md`.
+and [the GD wiki](../knowledge/02-data-formats.md#item-applicability-corrections-steam-build-24825149).
 
 The M46 follow-up to the manual editor also exposed a central legality gap: base gear
 level requirements are filtered by search but absent from `BuildValidator`.
 The follow-up is indexed at `tasks/M46-BASE-ITEM-LEVEL-LEGALITY.md`; its
 implementation and focused evidence are recorded at
-`evidence/m46/base-item-level-legality.md`.
+[the GD wiki](../knowledge/02-data-formats.md#item-applicability-corrections-steam-build-24825149).
 
 M44's manual Build editor is integrated locally, and its engineering checks and
 code review passed. Status remains `IMPLEMENTED / LIVE-ACCEPTANCE-PENDING`:
@@ -252,7 +259,7 @@ been visually accepted: Sky timed out despite the app being launched and listed
 while the desktop was open. Acceptance at 1225x768, 960x768, and 960x640 remains
 open; no claim of accepted visual quality is made. The old-layout failure and
 redesigned-layout timeout are recorded separately in
-`evidence/m44/live-acceptance-2026-09-27.md`. M45 repaired exact-current-save
+[the GD wiki](../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48). M45 repaired exact-current-save
 prefix import, and M46 added base-item level checks to centralized legality;
 neither closes M44's remaining GUI acceptance.
 
@@ -271,7 +278,7 @@ comparison/inspection, old/new Head hovers, complete-front and selected-build
 JSON saves, and path/preference restart persistence passed. Search/Results
 stacked and scrolled at 961x769; exact 960x640 and transitions among distinct
 alternatives remain untested. Exact-current-save import/legality and
-exact-owned inventory remain separate blockers. See `evidence/m42/gui-acceptance.md`.
+exact-owned inventory remain separate blockers. See [the GD wiki](../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48).
 
 The M38 Results review also exposed raw record paths in required-change rows.
 M41 implements localized names and hover previews for base gear, affixes,
@@ -282,7 +289,7 @@ persistence semantics unchanged. The 2026-09-26 run verified old and new base
 Head previews, including attached component and augment, so that narrow live
 path is accepted. Other item-layer hover paths and narrow-window wrapping
 remain pending; M41's full live acceptance is not claimed. See
-`tasks/M41-RESULT-ITEM-PREVIEWS.md` and `evidence/m41/item-delta-previews.md`.
+`tasks/M41-RESULT-ITEM-PREVIEWS.md` and [the GD wiki](../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48).
 
 The product candidate-budget accounting correction is integrated at `d892e32`
 (preceded by baseline-only inspection copy at `e0b465b`). The 128 setting is a
@@ -298,7 +305,7 @@ counts. Two exact-selector CLI repeats retained different candidate hashes
 despite the same seed and work, an observed reproducibility limit under the
 wall-time search. Hash equality is not required as a parity condition here;
 these results do not support a backend defect claim. See `tasks/M42-GUI-ACCEPTANCE.md`
-and `evidence/m42/gui-acceptance.md`.
+and [the GD wiki](../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48).
 
 ## Parallel performance work
 
@@ -317,16 +324,16 @@ approximate, and missing filler outcomes remain unsupported. Numeric evaluator
 fixtures were not repinned; semantic identity is v12. Exact-owned improve
 remains unverified because the available physical inventory has unresolved
 rows. Implementation commit `eda5e04` is integrated on current `main`. See
-`evidence/m40/zero-swing-confidence.md` for its focused proof and a later GUI
+[the GD wiki](../knowledge/12-key-mechanics.md#current-source-status-2026-09-27) for its focused proof and a later GUI
 smoke that does not directly inspect WPS outcome classification.
 The full-input `improve --single-objective` pilot reached the search route but failed in both versions with the same change-cost error.
 Four failed pilots produced no usable front or work counters. No search speedup or default GUI/portfolio gain is established.
-Historical failed-improve evidence: `evidence/m39/search-comparison.md`.
+Historical failed-improve evidence: [the GD wiki](../knowledge/09-gdmm-architecture.md#search-performance-findings-m39-integrated).
 Owner review then authorized an existing restricted fixture for search-engine evidence only, with no semantic gate bypass or fixture changes.
 The budget-8 pilot's 3,038-evaluation outcome counter did not indicate engine overshoot: the engine counter was 10, and neither version reached an ALNS iteration.
 The corrected comparison used requested budget 128 on the unchanged fixture and reached actual search: 41 ALNS iterations in both versions, with matching work counters, results, hashes, archive points, and provenance.
 Twelve alternating pairs measured medians 71.195 ms (main) and 70.902 ms (candidate); the 0.4% median difference is small relative to run variation.
-Current evidence: `evidence/m39/completed-search-comparison.md`, which supersedes `evidence/m39/fixed-search-budget-pilot.md` as the current measurement.
+Current evidence: [the GD wiki](../knowledge/09-gdmm-architecture.md#search-performance-findings-m39-integrated), which supersedes [the GD wiki](../knowledge/09-gdmm-architecture.md#search-performance-findings-m39-integrated) as the current measurement.
 No search speedup is established. The signature optimization stays unmerged pending a representative completed-workload profile.
 Its scope is `SEARCH_PERF EVIDENCE`. M38 remains the independent GUI task.
 The phase-3 prepared gear-bonus snapshot is implemented and committed at `13ba0db`; evidence at `79f0fb7`.
@@ -336,7 +343,7 @@ byte-identical fronts; wall medians fell from 11.28/11.39 s (before, signature-o
 but a small warm-run wall regression (~0.069 → 0.100 s), which is unresolved evidence and the
 reason the patch is not merged. Focused gates: 202 evaluator lib tests, 2 integration,
 28 rotation/survival, 18 session, format clean. Current evidence:
-`evidence/m39/prepared-gear-bonus-snapshot.md`. No product/GUI gain claim is made.
+[the GD wiki](../knowledge/09-gdmm-architecture.md#search-performance-findings-m39-integrated). No product/GUI gain claim is made.
 The v2 review fixes resolve that report's fixture regression: fixture budget-128 medians
 0.0659 s corrected versus 0.0997 s original-prepared (0.0689 s main) with identical
 deterministic work in all 24 runs, and real-search medians 7.940 s corrected versus
@@ -344,7 +351,7 @@ deterministic work in all 24 runs, and real-search medians 7.940 s corrected ver
 Work-accounting correction: the CLI's 42 baseline evaluation requests are not total search
 work; only the restricted fixture provides fixed-work parity. One corrected-real-search batch
 used a stale binary from an example-only rebuild and is marked invalid in the evidence.
-Current v3 evidence: `evidence/m39/prepared-gear-bonus-snapshot-v2.md`
+Current v3 evidence: [the GD wiki](../knowledge/09-gdmm-architecture.md#search-performance-findings-m39-integrated)
 (v3 section; v2/v1 retained below in the same file).
 
 ### Owner-approved GUI policy correction
@@ -380,6 +387,143 @@ that row and its 3/3 start gates pass.
 
 ## Evidence limits and next work
 
+The October 12 isolated real-save Skyfire experiment records enabled and
+disabled Grenado sheet ranges of 151,077–173,959 and 71,246–80,767. A stable
+40-file saved-off copy imports under test Steam build 25813250 with only
+`grenado1b.dbr` changed from rank 1 to 0. The current CLI sheet-mode pair reports
+91,082 to 35,385, so the displayed quantity and delta are not reconciled.
+Skill-node and sheet-mode accounting remain unreconciled. The October 13
+diagnostic fix keeps main-skill item bonuses out of unrelated ledger proc
+streams; both real on/off ledgers now equal evaluator DPS with zero residual.
+Evaluator totals, sheet-mode values and semantic identity v14 are unchanged.
+See [`ledger-scope-fix-2026-10-13.md`](../knowledge/04-combat-engine-damage.md#m49-conversion-and-selected-skill-display-boundary-2026-10-13).
+This evidence selects no conversion formula and establishes no combat
+calibration. The owner stopped restoration
+work on the disposable save; post-reload rank/bank were verified, but damage
+panels were not repeated after reload. See
+[`skyfire-live-comparison-2026-10-12.md`](../knowledge/04-combat-engine-damage.md#m49-conversion-and-selected-skill-display-boundary-2026-10-13).
+
+The single next case, `M49HighImpactOff`, was generated with pinned portable
+gd-edit v0.2.558 and Temurin 21 inside the M49 bottle. Skyfire stays at 1;
+High Impact is removed and its point is refunded. Independent canonical import
+and validation pass, with only that allocation changed. All 38 companion files
+match the preserved enabled baseline, whose bytes remain unchanged. The
+39-file variant was copied additively into the test local save tree. Its
+The owner has now released Steam for a bounded three-state live comparison:
+both modifiers enabled, Skyfire disabled, and High Impact disabled with Skyfire
+enabled. First verify the isolated runtime and saves; record skill-node and
+character-sheet values separately under matching buff and weapon states.
+REA continues with a capped final trace of the Physical modifier loader and
+application order. No additional variants or combat trials are planned unless
+the root first explains the remaining evidence gap.
+All three named copies now pass full canonical parity checks and explicit-data
+CLI import/build/validation/ledger runs. The offline ledger residual is zero
+in each case. Removing High Impact changes evaluator DPS from 274,388.8 to
+252,532.7, while diagnostic sheet-mode per-hit remains 91,082; these are
+separate accounting boundaries, not live-game validation. See
+[`m49-three-state-cli-comparison-2026-10-13.md`](../knowledge/04-combat-engine-damage.md#m49-conversion-and-selected-skill-display-boundary-2026-10-13).
+The scoped Steam launch reached a warning that starting Grim Dawn will
+disconnect another computer's active For Honor session. No game process
+started and the warning was not accepted. The owner has now said the game is
+unavailable and directed offline work; leave Steam and that session untouched.
+Live capture is parked. CUA can read Steam screenshots but coordinate input
+fails with `-10005 noWindowsAvailable`.
+The old gdmm reverse-engineering skill was removed at the owner's request;
+REA 6.4.0 is connected. The refreshed October 13 session reports Ghidra 12.1.4
+available with full JDK 21.0.12.1 and the matching Apple Silicon native
+decompiler; all provider readiness checks pass. The completed bounded static
+trace maps `offensivePhysicalModifier` to a per-level value array and emission
+into the separate combat modifier vector at `+0x20`. Conversion traverses the
+damage vector at `+0x8`; its pass does not rewrite that modifier vector. The
+emitted enum and downstream application remain unresolved, so this is not
+proof of High Impact's contribution to converted Lightning. See
+[`rea-conversion-2026-10-13.md`](../knowledge/04-combat-engine-damage.md#m49-conversion-and-selected-skill-display-boundary-2026-10-13).
+This supersedes the earlier missing-engine status.
+The capped six-function follow-up resolves the modifier consumer's separate
+type and damage-type filters. It also retracts the earlier inferred enum call
+at vtable `+0x8`: that slot returns chance; the emitted field comes from
+`+0x28`. Observed numeric tags do not establish named engine enums or Grenado's
+post-conversion caller path. That static session was closed and its exports
+are retained. The owner has now requested a full connected offline trace of
+how Grenado's numbers emerge: resolve caller ordering, enum meanings, loaded
+modifier inputs, conversion and percentage application, and distinguish actual
+attack calculation from tooltip assembly. Luna High owns an initial ten-new-
+function segment; root reviews each connected continuation and interprets the
+equations. Reuse retained analyses and preserve the active Ghidra project where
+supported. This is EVIDENCE only; no Steam/game/runtime or numerical edits.
+The first ten-function segment finds a key mechanism: queued typed modifiers
+are consumed before conversion into damage attributes' percentage fields;
+conversion copies and apportions those fields, and later processing applies
+them to the flat channels. A connected eight-function continuation is active
+for global/chance inputs, partial-conversion details and attack/tooltip output
+contexts. This does not yet reconstruct the complete Grenado calculation.
+Subsequent connected segments now resolve the ordinary attack processing loop,
+separate additive `offensiveTotalDamageModifier` from flat-scaling
+`offensiveDamageMultModifier`, and bind the selected projectile skill's DPS
+callback to `SkillActivatedSpell::CalculateDPS`. The selected-skill equation is
+recorded symbolically. The concrete projectile getter dispatch now resolves
+through `Skill::GetCurrentLevel` into a level-selected modifier profile and an
+additive field merge. Numeric skill-attribute type 1 is associated by its loader
+with cooldown reduction; runtime chance behavior remains unresolved. Root review
+identified a further offset distinction, now confirmed against caller assembly:
+the DPS consumer's `+0x38` is copied from profile `+0x48`, not profile `+0x38`.
+The loader binds profile `+0x48` to `skillCooldownTime` and `+0x30` to
+`skillActiveDuration`, with per-level floats and zero defaults. Profile rows
+are selected by level minus one, clamped to the last row; level zero uses a
+separate default profile. These fields are accumulated before use, so raw DBR
+values alone do not establish the live inputs. The callback's duration input
+must not be relabeled a charge count. Earlier pointer/offset claims are
+superseded explicitly in the evidence note. Private
+snapshots under the test bottle's `measurement-tools/rea` are reused; no game
+or production changes are authorized in this trace.
+The source-binding and absolute low/high segments are closed and privately
+checkpointed. The concrete absolute-damage entry's `+0x70` method is
+`GetMinMaxDamage`: it adds stored processed low/high values without another
+percentage multiply or chance check. Its caller supplies the matching entry
+type and a zero selector. The second accumulator pair's interpretation,
+duration subclasses, display chance state and exact tooltip bridge remain
+unresolved; do not equate the second pair with duration damage. No exact
+reconstruction of the owner's live display or combat DPS is claimed.
+
+October 18 low-resource continuation: raw constructor disassembly establishes
+that both local selected-skill display accumulators start with chance state
+`+0x88 = 0`, `+0x84 = 1`, and `+0x85 = 0`. The incoming accumulator parameters
+are output snapshots; they are not the local vectors folded into the result.
+The retained collector has no direct chance-state write, but its indirect
+callbacks remain unaudited. This narrows the selected-skill question separately
+from the Player member accumulator's state. See
+[`display-boundary-2026-10-18.md`](../knowledge/04-combat-engine-damage.md#m49-conversion-and-selected-skill-display-boundary-2026-10-13).
+The owner permits a targeted Ghidra pass alongside a separate benchmark;
+whole-program analysis, unrestricted CPU use and game execution remain out of
+scope. A no-autoanalysis UI-helper attempt used `-max-cpu 1`, a 1 GB heap,
+lower priority and JVM processor settings, but startup still measured above
+one core and the script failed to compile. No new decompilation was produced.
+Further Ghidra attempts are stopped for this pass; bounded raw disassembly
+of `CreateUIShortSummaryText` is complete. It observes text-store calls and
+unresolved virtual dispatch, with no direct call to the retained DPS
+callbacks; this does not settle the tooltip bridge. These settings are not a
+hard CPU cap for startup/import. Private logs and raw output are indexed in
+the October 18 note. No numerical changes or live observations were made.
+
+The source-only sheet-mode audit reconciles the unchanged High Impact sheet
+line through tree-modifier flat exclusion, and flags a retaliation subtraction
+from a tooltip hit assembled before retaliation was added. Its intended game
+display boundary remains unresolved. See
+[`sheet-mode-high-impact-accounting-2026-10-13.md`](../knowledge/04-combat-engine-damage.md#m49-conversion-and-selected-skill-display-boundary-2026-10-13).
+
+The ledger review found proc-buff folding using a skill-local sheet where the
+evaluator uses a build-wide sheet. The minimal diagnostic correction is now
+applied (INTERACTION/diagnostic EVALUATION plus EVIDENCE); both focused scope
+oracles pass, and restoring the wrong input makes the new OA oracle fail.
+Release CLI rebuild passed (82 seconds; SHA-256
+`cd1b690e572494b420e682bc8497fbad8795612653d988cd3372466633756512`).
+All three preserved-build ledger checks exited 0 with zero residual and
+unchanged evaluation/sheet values. New `ledger-fold-corrected` artifacts and
+input/command hashes are linked from the ledger scope-fix report; the fixed
+imports stayed hash-stable. No workspace-wide suite or live game check was run.
+No new variants, runtime interaction or production damage-formula correction
+is authorized by this pass; evaluator semantic identity stays v14.
+
 M49 remains ACTIVE under `tasks/M49-PRODUCT-CORRECTNESS-PLAN.md`. A/C1, B1,
 C2, and E are integrated. E uses evaluator identity v14 and marks pet
 bio-level and expected active-count uncertainty as unsupported. F is integrated
@@ -391,7 +535,7 @@ Its release binary SHA-256 begins `d524e17f`. The run made 107 candidate
 evaluations against a soft target of 100, recorded 325 full evaluator requests,
 and found no alternatives. The front retained only the baseline, so this run
 proves neither candidate replay nor raw UID/seed decoding or calibrated damage.
-See [`C-owned.md`](evidence/m49/C-owned.md) for the full binary, source, output,
+See [`C-owned.md`](../knowledge/09-gdmm-architecture.md#import-ownership-and-source-faithful-conversion-limits) for the full binary, source, output,
 and copied-input hashes.
 
 F passed 59 GUI tests before M50 removed ten GUI tests; the post-cut GUI suite
@@ -400,7 +544,7 @@ copied CCarlos save and inspected its baseline, but found no alternatives.
 Alternative inspection, three target viewport sizes, and missing/corrupt-save
 recovery remain unverified. The evidence records an earlier default-app launch
 that wrote owner settings; no restore was attempted. See
-[`F-gui.md`](evidence/m49/F-gui.md) and [`test-trim-batch-1.md`](evidence/m50/test-trim-batch-1.md).
+[`F-gui.md`](../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08) and [`test-trim-batch-1.md`](../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08).
 
 The M50 pivot has integrated 86 test removals. Eleven focused backend checks
 passed on source `24270a1`. The previously recorded post-trim workspace gate
@@ -417,7 +561,7 @@ The final full gate passed on source `63b2894bdc87f8591b519bc7e7ffe1b161c4a913`:
 passed in 1.015 seconds. The updated pet-pool fixture, installed-data cache
 comparison, and every-archetype explain honesty tests passed. Exact test names
 and captured errors from all three gates are in
-[`final-workspace-gate-2026-10-09.md`](evidence/m50/final-workspace-gate-2026-10-09.md).
+[`final-workspace-gate-2026-10-09.md`](../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08).
 The release GUI package was built from the passing source at
 `target/release/gd-gui.app`; its bundled executable matches the current
 release binary. The app was not launched. The installed
@@ -427,7 +571,7 @@ check was worker-reported as 1 passed in 156.58 seconds; the debug archetype
 sweep was interrupted before a result. See the M50 batch manifest for prior
 failure details and current evidence limits. See
 [`tasks/M50-E2E-INTEGRATION-TEST-PIVOT.md`](tasks/M50-E2E-INTEGRATION-TEST-PIVOT.md)
-and [`test-trim-batch-1.md`](evidence/m50/test-trim-batch-1.md).
+and [`test-trim-batch-1.md`](../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08).
 
 ## Session focused repair, final gate, and remaining search limitation
 
@@ -458,7 +602,7 @@ paths, useful diverse-build alternatives, and owner-capture evidence remain
 open. The source-`7897477` full gate had 17 failures; the source-`2941fae`
 checkpoint had one session boundary assertion failure. The latest
 source-`63b2894` full gate passed. The complete gate inventories are recorded in
-[`final-workspace-gate-2026-10-09.md`](evidence/m50/final-workspace-gate-2026-10-09.md).
+[`final-workspace-gate-2026-10-09.md`](../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08).
 First reconcile contracts
 and source evidence, then repair input/action/ownership/pet semantics before
 judging search quality. GUI layout work can proceed independently; trusted
@@ -469,7 +613,7 @@ seeded CLI search level propagation, classifies known non-gear inventory while
 retaining complete physical rows, and refuses owned swap advice on unresolved
 source rows. Independent current-format decoding cross-checks all nine saved
 levels without changing the originals. Evidence is indexed in
-`evidence/m49/A-import.md`, `A2-independent-decoder.md`, `C-owned.md`, and
+[the GD wiki](../knowledge/09-gdmm-architecture.md#import-ownership-and-source-faithful-conversion-limits), `A2-independent-decoder.md`, `C-owned.md`, and
 `integration-A-C1.md`. Focused checks, workspace compilation, formatting and
 Clippy passed; the final M49 default/full checkpoint gate had not run at that
 integration checkpoint.
@@ -483,7 +627,7 @@ unclosed. The four story records resolve under the existing model predicate;
 this does not prove a general loot rule. Integrated A/C1 worktrees are removed;
 the older M39 worktrees remain preserved.
 
-Static engine evidence in `evidence/m49/B2-engine.md` confirms charge-dependent
+Static engine evidence in [the GD wiki](../knowledge/04-combat-engine-damage.md#charged-weapon-pool-scaling-static-trace-build-24825149) confirms charge-dependent
 weapon and skill-local damage paths, but does not yet map the private attribute
 tables to DBR field names or prove callback eligibility. `D-rule-ledger.md`
 confirms a narrow same-owner spawn-limit clamp; pet level, broader summon
@@ -525,7 +669,7 @@ responsibilities. The quota interruption is no longer the active blocker.
   integrated `93ca0e3`: real canceled runs preserve existing output files and
   leave absent files absent. Actual no-pool and incomplete-pool runs fail
   closed; a completed empty portfolio still exports normally. See the latest
-  acceptance in `evidence/m49/C-owned.md`.
+  acceptance in [the GD wiki](../knowledge/09-gdmm-architecture.md#import-ownership-and-source-faithful-conversion-limits).
   The observed unseeded Coordinate movement case found no feasible build in
   ten seconds despite a known legal three-point witness; this is a named
   search-coverage limit. Raw CLI unsupported-confidence exposure and charge
@@ -543,7 +687,7 @@ responsibilities. The quota interruption is no longer the active blocker.
   bounded target/modifier/pool candidate each; exact source template alias and
   equipped-base identity/legality remain unverified. Three stat-only identities
   remain unresolved. These are evidence-only joins, not accepted canonical
-  inputs; see `G-ascended-phase2-phase3-result-summary.json` in `evidence/m49`.
+  inputs; see `G-ascended-phase2-phase3-result-summary.json` in [the GD wiki](../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08).
 - C2 commit `33b0c3d` replaces CLI first-match baseline selection with the
   shared strict resolver. Root reviewed and integrated it at `4d1961e`;
   all Rust production/test source exactly matches its three-check passing
@@ -561,12 +705,12 @@ responsibilities. The quota interruption is no longer the active blocker.
   Pure-player builds do not receive unused pet-aura flags. Numerical and
   confidence changes bump evaluator identity to v14; Build and raw Store
   schemas are unchanged. No aggregate pet DPS calibration is claimed. Details
-  and the preflight correction are in `evidence/m49/E-preflight.md`.
+  and the preflight correction are in [the GD wiki](../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08).
 - F's interaction changes are integrated from evaluator identity v14. The
   release bundle ran with isolated settings and inspected the copied baseline.
   No alternative appeared. The exact smaller viewports, missing/corrupt-save
   recovery, useful alternative inspection, and post-trim workspace gate remain
-  unverified. `evidence/m49/F-gui.md` records the settings-file incident and
+  unverified. [the GD wiki](../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08) records the settings-file incident and
   current limits.
   C2's preflight is `C2-preflight.md`; the initial B1 review remains preserved
   in `B1-review-initial.md`. Resume these existing responsibilities and trees,
@@ -577,7 +721,7 @@ until integration, then verify ancestry and clean state before removing them.
 
 M48 evidence-only GUI/CLI/diverse-build audit is complete at
 `tasks/M48-PRODUCT-EXPLORATION-AUDIT.md`; root interpretation and reproducible
-observations are indexed in `evidence/m48-product-audit/REPORT.md`.
+observations are indexed in [the GD wiki](../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48).
 The M48 checkpoint found imported level defaulting to 100, GUI omission of
 charged attack replacers, zero practical main rates on those cases, missing
 pet multiplicity/passive contribution routes, and owned-pool intake rejection.
@@ -636,7 +780,7 @@ encounter calibration is claimed. Crowd control is excluded from survival
 scoring; unresolved CC-join questions are parked unless a CC model is
 authorized. Timed-buff uptime and search proc credit use documented
 approximations. M40 distinguishes a known zero-swing filler outcome from
-missing/unsupported outcomes; see `evidence/m40/zero-swing-confidence.md`.
+missing/unsupported outcomes; see [the GD wiki](../knowledge/12-key-mechanics.md#current-source-status-2026-09-27).
 
 One read-only CCarlos Grenado import/evaluation reported DPS 465 with
 Approximate absolute and relative confidence and no Unsupported component for
@@ -654,7 +798,7 @@ so this fix does not reclassify them retroactively. See
 
 M33, M35, and M36 are complete. Accepted scope, evidence limits, and gates are
 recorded in `tasks/M33-ASCENDED-SURVIVAL-SEMANTICS.md`,
-`evidence/m33/ascended-survival-semantics.md`, and
+[the GD wiki](../knowledge/12-key-mechanics.md#ascended-items-and-survival-objective-boundary), and
 `tasks/M35-TRADEOFF-PRODUCT.md`, and `tasks/M36-ASCENDED-SEARCH.md`.
 
 - `IMPROVE-TOPOLOGY-001` is `OPEN / RESOURCE-LIMITED`: obtain genuine improve
@@ -668,7 +812,7 @@ recorded in `tasks/M33-ASCENDED-SURVIVAL-SEMANTICS.md`,
   result. The live owner grant acceptance now runs the complete build-spec
   inverse through the production rotation binder and passes with 11 grants.
 - M37 GUI v1 is implementation-complete history with retained evidence at
-  `tasks/M37-GUI-V1.md` and `evidence/m37/gui-v1.md`. Its live acceptance gap
+  `tasks/M37-GUI-V1.md` and [the GD wiki](../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48). Its live acceptance gap
   remains open; M38 implementation is complete but its own live acceptance is
   pending at `tasks/M38-GUI-REDESIGN.md`.
 - M38 GUI redesign is `IMPLEMENTED / ACCEPTANCE-PENDING`; the 2026-09-26
@@ -676,15 +820,15 @@ recorded in `tasks/M33-ASCENDED-SURVIVAL-SEMANTICS.md`,
   import, alternative inspection, and save acceptance. Narrow viewport and
   distinct-alternative transitions remain open. The exact current save's
   prefixunique import and legality were accepted separately in M45; exact-owned
-  inventory remains open. See `evidence/m38/gui-redesign.md`,
-  `evidence/m42/gui-acceptance.md`, and `evidence/m45/prefixunique-affixes.md`.
+  inventory remains open. See [the GD wiki](../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48),
+  [the GD wiki](../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48), and [the GD wiki](../knowledge/02-data-formats.md#item-applicability-corrections-steam-build-24825149).
 - M44 manual Build editor is `IMPLEMENTED / LIVE-ACCEPTANCE-PENDING`. The
   original full-width layout failed live review and was superseded by the
   paper-doll revision; that revision remains visually untested because Sky
   timed out with the app running and the desktop open. M45 exact-save import and
   M46 centralized base-item level legality are follow-ups, not live editor
-  acceptance. See `evidence/m44/manual-build-editor.md` and
-  `evidence/m44/live-acceptance-2026-09-27.md`.
+  acceptance. See [the GD wiki](../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48) and
+  [the GD wiki](../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48).
 - Bloody Pox finalization-path correctness remains queued after M38.
 - Keep live-sheet and improve-topology evidence separate from both.
 

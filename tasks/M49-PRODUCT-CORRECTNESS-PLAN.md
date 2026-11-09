@@ -1,5 +1,10 @@
 # M49 — repair product correctness and prove the player workflow
 
+Storage update (2026-11-08): the owner removed the evidence collection after
+consolidation into the [existing GD wiki](../../knowledge/README.md). Original
+output paths inside historical command blocks are obsolete. Do not recreate
+them; update the relevant wiki topic instead.
+
 Status: ACTIVE (2026-10-04). Implementation is authorized. A/C1, B1, C2, and E
 are integrated. F has partial release-runtime acceptance. B2, D, G, H, and I
 remain open; do not claim full workflow completion or calibrated pet damage.
@@ -14,8 +19,8 @@ The owner prefers game-behavior investigation and measurement before a decision
 on linked-modifier conversion numbers or their confidence claim. M50 has
 integrated 83 test removals; the final post-trim workspace gate is running with
 results pending. See current evidence in
-`evidence/m49/C-owned.md`, `evidence/m49/F-gui.md`, and
-`evidence/m50/test-trim-batch-1.md`.
+[the GD wiki](../../knowledge/09-gdmm-architecture.md#import-ownership-and-source-faithful-conversion-limits), [the GD wiki](../../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08), and
+[the GD wiki](../../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08).
 
 ## Purpose and release claim
 
@@ -30,8 +35,8 @@ screen cannot compensate for incorrect character levels or omitted pet bonuses.
 
 Evidence baseline: source `24b1e18`, M48 runtime source `cf66fb9`, evaluator
 `gd-evaluator-semantics-2026-09-20-v12`, installed Steam build 24825149.
-[M48 report](../evidence/m48-product-audit/REPORT.md) is immutable prior evidence.
-New observations go under `evidence/m49/` and explicitly supersede claims.
+[M48 report](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48) is immutable prior evidence.
+New observations go under [the GD wiki](../../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08) and explicitly supersede claims.
 
 Completion means the supported workflows below pass independently justified
 checks and current end-to-end use. It does not mean every mechanic, every
@@ -228,7 +233,7 @@ Non-goals: guessing level from spent points, rewriting save bytes, changing
 game formulas to compensate, repairing arbitrary affix legality, or declaring
 all nine imports faithful because seven decode.
 Stop: unknown decoded level/gear origin, ambiguous point/quest reward rule, or
-unreviewed schema/default compatibility. Evidence: `evidence/m49/A-import.md`.
+unreviewed schema/default compatibility. Evidence: [the GD wiki](../../knowledge/09-gdmm-architecture.md#import-ownership-and-source-faithful-conversion-limits).
 
 ## A2 — import shapes and rejected-save discrepancies
 
@@ -277,7 +282,7 @@ Non-goals: accepting every suffix, removing skill caps, ignoring offhand errors,
 inventing a transformed weapon exception, or coercing classInfo to two IDs.
 Stop when source history/game behavior is the only discriminator; request one
 small specific observation. Block only the affected case/family, not A or other
-supported workflows. Evidence: `evidence/m49/A2-import-discrepancies.md`.
+supported workflows. Evidence: [the GD wiki](../../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08).
 
 ## B1/B2 — selected actions and charged-replacer damage streams
 
@@ -339,7 +344,7 @@ adding filler solely to improve a number, unsupported→approximate relabeling
 to admit a baseline, or changing search preferences.
 Stop: unknown charge/cadence/anchor semantics, evidence distinguishing models
 requires a game observation, or broader mechanics emerge. Evidence:
-`evidence/m49/B-action-streams.md`, B1 and B2 results separated.
+[the GD wiki](../../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08), B1 and B2 results separated.
 
 ## C1/C2 — inventory classification and exact-owned search
 
@@ -403,7 +408,7 @@ owned affixes/Ascended/rolls to create candidates, or treating collector success
 as search support. Ascended reroll/recraft ownership is a separate policy
 decision: preserve current exact rows until the authorized mutation semantics
 are explicit. Stop on unknown relevance/class or candidate-local identity gap.
-Evidence: `evidence/m49/C-owned.md` with census, C1 and C2 separately.
+Evidence: [the GD wiki](../../knowledge/09-gdmm-architecture.md#import-ownership-and-source-faithful-conversion-limits) with census, C1 and C2 separately.
 
 ## D — pet progression, spawn variants, counts, and uptime
 
@@ -444,7 +449,7 @@ calculator total is only a comparator, not a tuning target or live capture.
 
 Stop per unresolved rule; independently proved OA or one-pet semantics may
 proceed while other families remain unsupported. Do not make all pets wait for
-one unknown, or mark unknown armies supported. Evidence: `evidence/m49/D-pets.md`.
+one unknown, or mark unknown armies supported. Evidence: [the GD wiki](../../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08).
 
 ## E — pet bonus sources, target scope, activation, and confidence
 
@@ -491,7 +496,7 @@ progression/count rules are proved; do not block a proved local correction on an
 unrelated pet family, or use a correct pool delta to claim correct aggregate DPS.
 
 Stop on unknown target/activation/stacking; confidence must name omitted material
-effects. Evidence: `evidence/m49/E-pet-bonuses.md`.
+effects. Evidence: [the GD wiki](../../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08).
 
 ## F — coherent native GUI and player-facing recovery
 
@@ -542,7 +547,7 @@ Hover both old and selected layers; verify identity/source. Record-only values
 retain that label and caveats; exact-roll deltas require retained physical
 identity and computed roll values, not synthesized nominal tooltip numbers.
 No presentation wording assertions or GUI technology replacement. Evidence:
-`evidence/m49/F-gui.md`; visual acceptance and full workflow acceptance separated.
+[the GD wiki](../../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08); visual acceptance and full workflow acceptance separated.
 
 ## G — faithful public build conversion
 
@@ -572,7 +577,7 @@ unambiguous tag/record maps; central validation; version mismatch and unknown
 ID failures. Nominal roll assumptions remain explicit. GD Stash primary source
 can help validate decoded fields; it is not a combat oracle. No save crafting,
 general downloader framework, broad ecosystem adapter, or community-DPS fitting.
-Evidence: `evidence/m49/G-intake.md` with approved full inputs and loss reports.
+Evidence: [the GD wiki](../../knowledge/09-gdmm-architecture.md#import-ownership-and-source-faithful-conversion-limits) with approved full inputs and loss reports.
 
 ## H — explain no-improvement outcomes before tuning search
 
@@ -605,7 +610,7 @@ candidate-gate retention; actual candidate and full evaluator-request counters;
 serial matched real-build runs at 60s/512 complete-candidate budget and smaller
 deterministic checks. Record raw argv, termination, front hashes and useful
 retained options. Stop if the cause is input/semantics, not search. Evidence:
-`evidence/m49/H-search.md`.
+[the GD wiki](../../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08).
 
 ## I — checkpoint gates and current end-to-end diversity acceptance
 
@@ -662,7 +667,7 @@ captures, not implied by green build/search results.
 Only artifact-backed rows count as attempted. The denominator 45 is not a
 completion quota; absent pairs remain untested rather than inferred from names.
 
-Checkpoint output: `evidence/m49/REPORT.md` plus compact inputs, command manifest,
+Checkpoint output: [the GD wiki](../../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08) plus compact inputs, command manifest,
 raw evidence and current screenshots. Root states accepted capabilities,
 remaining named gaps, and next decision. Update STATE/ROADMAP/knowledge indexes
 after accepted semantic changes; preserve M48 and supersede it explicitly.

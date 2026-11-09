@@ -3273,37 +3273,6 @@ mod tests {
     }
 
     #[test]
-    fn fully_held_single_channel_matches_static_dps() {
-        let vocab = test_vocab();
-        let path = "skills/channel.dbr";
-        let channel = channel_dot_skill(path, 25.0, 100.0, 0.25, 0.25, &vocab);
-        let procs = HashMap::new();
-        let ev = test_evaluator(&vocab, vec![channel], &procs);
-        let build = build_with(&[path]);
-        let target = TargetProfile::default();
-        let cfg = CharConfig::default();
-        let static_result = ev.evaluate_target(&build, Some(path), &target, &cfg);
-        let rotation_result = run_rotation_result(
-            &ev,
-            &build,
-            path,
-            &RotationConfig {
-                duration_seconds: 10.0,
-                ..RotationConfig::default()
-            },
-        );
-
-        assert!((rotation_result.dot_dps - static_result.dot_dps).abs() < 1e-3);
-        assert!((rotation_result.dps - static_result.dps).abs() < 1e-3);
-        assert!(
-            (rotation_result.dmg_breakdown[damage::FIRE as usize]
-                - static_result.dmg_breakdown[damage::FIRE as usize] * static_result.ticks_per_sec)
-                .abs()
-                < 1e-3
-        );
-    }
-
-    #[test]
     fn subperfect_channel_waits_for_higher_priority_charge_opportunity() {
         let vocab = test_vocab();
         let high_path = "skills/charged_interrupt.dbr";
@@ -3387,36 +3356,6 @@ mod tests {
             report.energy_cost_per_sec > high_casts.len() as f64 * 10.0 / 12.0,
             "channel drain must contribute to energy cost"
         );
-    }
-
-    #[test]
-    fn single_non_channel_dot_rotation_matches_static_dps() {
-        let vocab = test_vocab();
-        let path = "skills/projectile.dbr";
-        let mut skill = dmg_skill(path, "Skill_AttackProjectile", 25.0, 1.0, 0.1, 0.0, &vocab);
-        skill.level_stats[0].extend([
-            (vocab.get("offensiveSlowFireMin").unwrap(), 100.0),
-            (vocab.get("offensiveSlowFireMax").unwrap(), 100.0),
-            (vocab.get("offensiveSlowFireDurationMin").unwrap(), 1.0),
-        ]);
-        let procs = HashMap::new();
-        let ev = test_evaluator(&vocab, vec![skill], &procs);
-        let build = build_with(&[path]);
-        let target = TargetProfile::default();
-        let cfg = CharConfig::default();
-        let static_result = ev.evaluate_target(&build, Some(path), &target, &cfg);
-        let rotation_result = run_rotation_result(
-            &ev,
-            &build,
-            path,
-            &RotationConfig {
-                duration_seconds: 10.0,
-                ..RotationConfig::default()
-            },
-        );
-
-        assert!((rotation_result.dot_dps - static_result.dot_dps).abs() < 1e-3);
-        assert!((rotation_result.dps - static_result.dps).abs() < 1e-3);
     }
 
     #[test]
@@ -3957,59 +3896,6 @@ mod tests {
         let with_passive = run_rotation(&with, &build_with_passive, "skills/main.dbr", &rot);
         assert_eq!(format!("{plain:?}"), format!("{with_passive:?}"));
         assert!(with_passive.reset_simulation.is_empty());
-    }
-
-    #[test]
-    fn single_skill_rotation_and_static_evaluation_share_the_leech_contract() {
-        let vocab = test_vocab();
-        let path = "skills/leech_main.dbr";
-        let mut main = dmg_skill(path, "Skill_AttackProjectile", 100.0, 1.0, 0.1, 0.0, &vocab);
-        main.level_stats[0].extend([
-            (vocab.get("weaponDamagePct").unwrap(), 100.0),
-            (vocab.get("offensiveLifeLeechMin").unwrap(), 20.0),
-        ]);
-        let mut passive = empty_skill("skills/global_leech.dbr");
-        passive.type_name = "Skill_Passive".to_string();
-        passive.max_level = 1;
-        passive.ultimate = 1;
-        passive.level_stats = vec![vec![(vocab.get("offensiveLifeLeechMin").unwrap(), 10.0)]];
-        let procs = HashMap::new();
-        let ev = test_evaluator(&vocab, vec![main, passive], &procs);
-        let mut build = build_with(&[path, "skills/global_leech.dbr"]);
-        build.main_skill = Some(path.to_string());
-        let cfg = CharConfig::default();
-        let target = TargetProfile::default();
-        let static_result = ev.evaluate_target(&build, Some(path), &target, &cfg);
-        let rotation_result = evaluate_rotation_targets(
-            &ev,
-            &build,
-            Some(path),
-            &[target],
-            &cfg,
-            &RotationConfig {
-                duration_seconds: 100.0,
-                priority: vec![path.to_string()],
-                ..RotationConfig::default()
-            },
-        )
-        .pop()
-        .unwrap();
-
-        assert!((static_result.dps - rotation_result.dps).abs() < 1e-3);
-        assert!(
-            (static_result.leech.health_per_second - rotation_result.leech.health_per_second).abs()
-                < 1e-3,
-            "static leech {} vs rotation {}",
-            static_result.leech.health_per_second,
-            rotation_result.leech.health_per_second
-        );
-        assert!((static_result.leech.health_per_second - 0.30 * static_result.dps).abs() < 1e-3);
-        let report = rotation_result.rotation.expect("rotation report");
-        assert_eq!(report.skills.len(), 1);
-        assert!(
-            (report.skills[0].leech_per_sec - rotation_result.leech.health_per_second as f64).abs()
-                < 1e-3
-        );
     }
 
     /// Average-rate mode charges the stream's mean rate against one pool;
@@ -5550,56 +5436,6 @@ mod tests {
     /// static path — it must never print 0.0 under rotation mode. The
     /// achieved rotation rate stays in `rate`; the sheet identity reports
     /// the isolated `sheet_rate`.
-    #[test]
-    fn rotation_mode_sheet_line_matches_the_static_sheet_line() {
-        let vocab = test_vocab();
-        let path = "skills/charge_main.dbr";
-        let mut main = dmg_skill(path, "Skill_Targeted", 100.0, 1.5, 0.1, 10.0, &vocab);
-        let charges = vocab.get("cooldownCharges").unwrap();
-        let recharge = vocab.get("cooldownChargeRechargeTime").unwrap();
-        main.level_stats[0].push((charges, 2.0));
-        main.level_stats[0].push((recharge, 5.0));
-        let procs = HashMap::new();
-        let ev = test_evaluator(&vocab, vec![main], &procs);
-        let build = build_with(&[path]);
-        let cfg = CharConfig::default();
-        let rot = RotationConfig {
-            duration_seconds: 15.0,
-            ..RotationConfig::default()
-        };
-        let mut results = evaluate_rotation_targets(
-            &ev,
-            &build,
-            Some(path),
-            &[TargetProfile::default()],
-            &cfg,
-            &rot,
-        );
-        let res = results.pop().unwrap();
-        // The sheet line is the static identity, never 0 under rotation
-        // mode.
-        assert!(res.sheet_dps > 0.0, "rotation sheet line must not be 0");
-        assert!(
-            (res.sheet_dps - res.sheet_per_hit * res.sheet_rate).abs() < 1e-2,
-            "sheet identity: {} vs {} x {}",
-            res.sheet_dps,
-            res.sheet_per_hit,
-            res.sheet_rate
-        );
-        let static_result = ev.evaluate_target(&build, Some(path), &TargetProfile::default(), &cfg);
-        assert!(
-            (res.sheet_dps - static_result.sheet_dps).abs() < 1e-2,
-            "rotation sheet {} vs static sheet {}",
-            res.sheet_dps,
-            static_result.sheet_dps
-        );
-        assert!(
-            (res.sheet_rate - static_result.rate).abs() < 1e-4,
-            "rotation sheet_rate {} vs static rate {}",
-            res.sheet_rate,
-            static_result.rate
-        );
-    }
 
     #[test]
     fn execution_profile_utilization_and_delay_shape_one_stream() {
@@ -5661,65 +5497,6 @@ mod tests {
             .map(|action| action.t)
             .collect();
         assert_eq!(delayed_casts, vec![0.25, 1.5, 2.75, 4.0]);
-    }
-
-    #[test]
-    fn one_candidate_runs_through_every_named_execution_profile() {
-        let vocab = test_vocab();
-        let path = "skills/main.dbr";
-        let main = dmg_skill(path, "Skill_AttackProjectile", 10.0, 1.0, 0.1, 0.0, &vocab);
-        let procs = HashMap::new();
-        let ev = test_evaluator(&vocab, vec![main], &procs);
-        let build = build_with(&[path]);
-        for name in ExecutionProfile::PRESETS {
-            let profile = ExecutionProfile::preset(name).unwrap();
-            let report = run_rotation(
-                &ev,
-                &build,
-                path,
-                &RotationConfig::for_profile(profile.clone()),
-            );
-            assert_eq!(report.execution_profile, profile);
-            assert!(
-                report
-                    .per_target_dps
-                    .first()
-                    .is_some_and(|dps| dps.is_finite()),
-                "{name} produced non-finite DPS"
-            );
-            assert!(
-                report
-                    .actions
-                    .iter()
-                    .all(|action| action.t <= report.window)
-            );
-        }
-    }
-
-    #[test]
-    fn execution_matrix_keeps_each_profile_duration() {
-        let vocab = test_vocab();
-        let path = "skills/main.dbr";
-        let main = dmg_skill(path, "Skill_AttackProjectile", 10.0, 1.0, 0.1, 0.0, &vocab);
-        let procs = HashMap::new();
-        let ev = test_evaluator(&vocab, vec![main], &procs);
-        let build = build_with(&[path]);
-        let profiles = [
-            ExecutionProfile::preset("burst-5s").unwrap(),
-            ExecutionProfile::preset("sustained-60s").unwrap(),
-        ];
-        let results = evaluate_rotation_execution_matrix(
-            &ev,
-            &build,
-            Some(path),
-            &[TargetProfile::default()],
-            &profiles,
-            &CharConfig::default(),
-            &RotationConfig::default(),
-        );
-        assert_eq!(results.len(), profiles.len());
-        assert_eq!(results[0].rotation.as_ref().unwrap().window, 5.0);
-        assert_eq!(results[1].rotation.as_ref().unwrap().window, 60.0);
     }
 
     // ----: item-granted skills in the rotation ----

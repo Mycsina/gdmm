@@ -1,4 +1,0 @@
-case	character	level	status	requested_timeout_s	requested_candidate_evals	search_budget_evals	search_actual_evals	actual_evals	budget_overrun	total_evaluator_requests	roll_mode	source_mode	alternatives	front_sha256	front_path
-ccarlos	CCarlos	42	no_improvement	60.0	512	512	420	420	0	36735	Nominal	hypothetical	0	1e5e05de732fbf74da5eb17e8ead221b2e0b2bd73b83834860ce14a2a1d9d687	evidence/m48-product-audit/cli/front/save-ccarlos-nominal-hypothetical-60s512.json
-eric-cantona	eric cantona	33	no_improvement	60.0	512	512	321	321	0	70536	Nominal	hypothetical	0	8772db1a53a270f39a297ab921721e7d0d90b0ff087356240c985d39f14b75f5	evidence/m48-product-audit/cli/front/save-eric-cantona-nominal-hypothetical-60s512.json
-messi	messi	24	no_improvement	60.0	512	512	322	322	0	52881	Nominal	hypothetical	0	15f1c9a580e1fdcaf500c1d649d4f89e7b8ca6d557fb5a3ecbf332402efe629e	evidence/m48-product-audit/cli/front/save-messi-nominal-hypothetical-60s512.json

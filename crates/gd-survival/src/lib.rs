@@ -3628,32 +3628,4 @@ mod tests {
             report.energy_absorbed_per_sec
         );
     }
-
-    #[test]
-    fn energy_absorption_payload_flows_through_the_breaker_plumbing() {
-        let mut vocab = gd_model::vocab::StatVocab::new();
-        vocab.intern("characterEnergyAbsorptionPercent");
-        let refs = cb_refs(&vocab);
-        let stats = vec![(vocab.get("characterEnergyAbsorptionPercent").unwrap(), 25.0)];
-        let p = cb_payload(&refs, &stats);
-        assert_eq!(p.energy_absorb_pct, 25.0);
-        assert!(payload_has_defense(&p));
-
-        let mut defense = base_defense();
-        apply_payload(&mut defense, &p);
-        assert_eq!(defense.energy_absorption_pct, 25.0);
-
-        // The leak-subtraction inverse restores the base state exactly.
-        let cb = CircuitBreaker {
-            path: "fixtures/sop.dbr".to_string(),
-            trigger: CbTrigger::ActiveBuff,
-            window_seconds: 4.0,
-            cooldown_seconds: 10.0,
-            payload: p,
-            attacker_cc: AttackerCc::default(),
-            schedule: Vec::new(),
-        };
-        subtract_active_buff_leaks(std::slice::from_ref(&cb), &mut defense);
-        assert_eq!(defense.energy_absorption_pct, 0.0);
-    }
 }

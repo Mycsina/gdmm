@@ -1,5 +1,10 @@
 # M42 — GUI acceptance and candidate-budget accounting checkpoint
 
+Storage update (2026-11-08): the owner removed the evidence collection after
+consolidation into the [existing GD wiki](../../knowledge/README.md). Original
+output paths inside historical command blocks are obsolete. Do not recreate
+them; update the relevant wiki topic instead.
+
 Status: live workflow partially accepted; M38 remains acceptance-pending
 
 ## Scope and preflight
@@ -30,7 +35,7 @@ It does not establish fixed-work parity or global search quality.
   independent.
 - Record the release build, GUI workflow, JSON validation, and CLI replay.
 
-See [`../evidence/m42/gui-acceptance.md`](../evidence/m42/gui-acceptance.md).
+See [[the GD wiki](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48)](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48).
 
 ## Handoff
 

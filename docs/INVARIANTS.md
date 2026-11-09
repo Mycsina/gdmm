@@ -156,11 +156,13 @@ Target, execution, survival, and approximation assumptions survive into output/p
 
 ## Evidence/provenance invariants
 
-### INV-EPI-01 — Evidence is immutable history
+### INV-EPI-01 — Knowledge retains applicability
 
-Do not rewrite an old evidence artifact to make it agree with a new result.
-
-Supersede it.
+Important empirical knowledge belongs in the existing GD wiki at
+`../../knowledge/`. Preserve its identity, method, and limits when consolidating
+reports. Date corrected claims and explain supersession. The owner's
+2026-11-08 evidence-file removal instruction supersedes artifact retention;
+it does not permit invented observations or removal of uncertainty labels.
 
 ### INV-EPI-02 — Claims identify applicability
 

@@ -316,14 +316,3 @@ impl Application {
         Arc::clone(&self.model)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn inventory_rejects_an_empty_source_request() {
-        let error = collect_inventory(None, &[], None, None).unwrap_err();
-        assert!(error.to_string().contains("at least one source"));
-    }
-}

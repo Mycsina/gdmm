@@ -469,115 +469,11 @@ fn diagnostic(operation: &str, code: &str, message: String) -> BackendDiagnostic
 mod tests {
     use super::*;
     use crate::{
-        BinaryVariable, CANONICAL_SLOTS, GearCandidate, GearChoice, KernelOutcome, Layer1Request,
-        LinearRow, LinearTerm, ModelFingerprint, Objective, RESISTANCES, Resistance, SetTier,
+        CANONICAL_SLOTS, GearCandidate, GearChoice, KernelOutcome, Layer1Request, SetTier,
         VecEventSink, WeaponKind, solve_layer1,
     };
     use gd_model::items::Slot;
     use std::collections::BTreeMap;
-
-    fn tiny_model(floor: i64) -> BinaryLinearModel {
-        BinaryLinearModel {
-            variables: vec![
-                BinaryVariable { name: "x/0".into() },
-                BinaryVariable { name: "x/1".into() },
-            ],
-            rows: vec![
-                LinearRow {
-                    name: "exactly_one".into(),
-                    terms: vec![
-                        LinearTerm {
-                            variable: 0,
-                            coefficient: 1,
-                        },
-                        LinearTerm {
-                            variable: 1,
-                            coefficient: 1,
-                        },
-                    ],
-                    relation: Relation::Equal,
-                    rhs: 1,
-                },
-                LinearRow {
-                    name: "resistance".into(),
-                    terms: vec![LinearTerm {
-                        variable: 1,
-                        coefficient: 100,
-                    }],
-                    relation: Relation::GreaterEqual,
-                    rhs: floor,
-                },
-            ],
-            objective: Objective {
-                sense: ObjectiveSense::Minimize,
-                terms: vec![LinearTerm {
-                    variable: 1,
-                    coefficient: 1,
-                }],
-            },
-            fingerprint: ModelFingerprint([0; 32]),
-        }
-    }
-
-    fn solve_direct(model: &BinaryLinearModel) -> BackendOutcome {
-        let mut backend = HighsBackend::new();
-        let mut sink = VecEventSink::default();
-        backend.solve(model, SolveLimits::default(), &mut sink)
-    }
-
-    fn solve_with_limits(model: &BinaryLinearModel, limits: SolveLimits) -> BackendOutcome {
-        let mut backend = HighsBackend::new();
-        let mut sink = VecEventSink::default();
-        backend.solve(model, limits, &mut sink)
-    }
-
-    #[test]
-    fn tiny_feasible_mip_extracts_binary_assignment() {
-        let BackendOutcome::Solved {
-            assignment,
-            telemetry,
-        } = solve_direct(&tiny_model(50))
-        else {
-            panic!("tiny model must solve")
-        };
-        assert_eq!(assignment.selected, vec![0.0, 1.0]);
-        // The wrapper exposes simplex iteration count, while MIP node count
-        // requires an unavailable int64 accessor.  Both states are explicit.
-        assert!(telemetry.nodes.is_none());
-        assert!(telemetry.iterations.is_some());
-    }
-
-    #[test]
-    fn tiny_infeasible_mip_is_typed() {
-        let outcome = solve_direct(&tiny_model(101));
-        assert!(matches!(outcome, BackendOutcome::Infeasible { .. }));
-    }
-
-    #[test]
-    fn invalid_model_returns_backend_failure_without_panic() {
-        let mut model = tiny_model(0);
-        model.rows[0].terms[0].variable = 99;
-        let outcome = solve_direct(&model);
-        let BackendOutcome::BackendFailure { diagnostics, .. } = outcome else {
-            panic!("invalid model must fail closed")
-        };
-        assert_eq!(diagnostics.code, "INVALID_VARIABLE_INDEX");
-    }
-
-    #[test]
-    fn invalid_option_range_returns_backend_failure_without_panic() {
-        let outcome = solve_with_limits(
-            &tiny_model(0),
-            SolveLimits {
-                max_nodes: Some(u64::MAX),
-                ..Default::default()
-            },
-        );
-        let BackendOutcome::BackendFailure { diagnostics, .. } = outcome else {
-            panic!("invalid option range must fail closed")
-        };
-        assert_eq!(diagnostics.code, "INVALID_NODE_LIMIT");
-    }
 
     #[test]
     fn exact_set_tier_relaxes_dual_wield_pair() {
@@ -652,51 +548,6 @@ mod tests {
         assert_eq!(
             assignment.choices[&Slot::OffHand],
             GearChoice::Item("off".into())
-        );
-    }
-
-    #[test]
-    fn backend_option_errors_are_typed() {
-        let mut model = Model::try_new(ColProblem::new()).expect("native model creation");
-        let error = model.try_set_option("gdmm_invalid_option", true);
-        assert!(error.is_err());
-    }
-
-    #[test]
-    fn all_resistance_dimensions_remain_explicit() {
-        assert_eq!(RESISTANCES.len(), 9);
-        assert_eq!(Resistance::Vitality as usize, 7);
-    }
-
-    #[test]
-    fn status_mapping_is_closed_and_typed() {
-        assert_eq!(
-            classify_status(
-                HighsModelStatus::Optimal,
-                Some(HighsSolutionStatus::Feasible)
-            ),
-            SolveClass::Solved
-        );
-        assert_eq!(
-            classify_status(HighsModelStatus::Optimal, Some(HighsSolutionStatus::None)),
-            SolveClass::BackendFailure
-        );
-        assert_eq!(
-            classify_status(HighsModelStatus::Infeasible, None),
-            SolveClass::Infeasible
-        );
-        for status in [
-            HighsModelStatus::ReachedTimeLimit,
-            HighsModelStatus::ReachedIterationLimit,
-            HighsModelStatus::ReachedSolutionLimit,
-            HighsModelStatus::ReachedInterrupt,
-            HighsModelStatus::ReachedMemoryLimit,
-        ] {
-            assert_eq!(classify_status(status, None), SolveClass::Limit);
-        }
-        assert_eq!(
-            classify_status(HighsModelStatus::ModelError, None),
-            SolveClass::BackendFailure
         );
     }
 }

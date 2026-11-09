@@ -1,5 +1,10 @@
 # M40 — distinguish zero filler swings from missing filler support
 
+Storage update (2026-11-08): the owner removed the evidence collection after
+consolidation into the [existing GD wiki](../../knowledge/README.md). Original
+output paths inside historical command blocks are obsolete. Do not recreate
+them; update the relevant wiki topic instead.
+
 Status: IMPLEMENTED / GATES-PASSED; integrated on `main` via `eda5e04`
 
 Owner authorization: separate confidence work after the M39 pilot. M39 remains
@@ -7,7 +12,7 @@ Owner authorization: separate confidence work after the M39 pilot. M39 remains
 
 ## Why now
 
-`evidence/m39/main-workflow-pilot.md` records a practical Grenado baseline with
+[the GD wiki](../../knowledge/09-gdmm-architecture.md#search-performance-findings-m39-integrated) records a practical Grenado baseline with
 a valid four-row filler plan and simulator stream, but zero executed filler
 swings. The three granted WPS rows were classified unsupported because the
 zero stream did not publish outcomes. The reason then incorrectly claimed
@@ -90,7 +95,7 @@ unknown or absent filler outcomes fail-closed?
 
 ## Evidence output
 
-`evidence/m40/zero-swing-confidence.md`, separating observation,
+[the GD wiki](../../knowledge/12-key-mechanics.md#current-source-status-2026-09-27), separating observation,
 interpretation, decision, and remaining unknowns. Preserve the M39 pilot as
 historical evidence.
 
@@ -115,7 +120,7 @@ historical evidence.
 - Focused evaluator, rotation, search confidence, and stale-checkpoint tests
   passed 1/1 each; the live CLI confidence suite passed 4/4. Formatting,
   workspace check, focused Clippy, and diff checks passed.
-- See `evidence/m40/zero-swing-confidence.md` for observations, exact commands,
+- See [the GD wiki](../../knowledge/12-key-mechanics.md#current-source-status-2026-09-27) for observations, exact commands,
   gate counts, and remaining limits.
 
 ## Handoff

@@ -1,5 +1,10 @@
 # M44 — native manual build editor
 
+Storage update (2026-11-08): the owner removed the evidence collection after
+consolidation into the [existing GD wiki](../../knowledge/README.md). Original
+output paths inside historical command blocks are obsolete. Do not recreate
+them; update the relevant wiki topic instead.
+
 Status: IMPLEMENTED / LIVE-INTERACTION-PENDING
 
 ## Scope and preflight
@@ -89,7 +94,7 @@ not define alternate legality.
 - `crates/gd-gui/src/main.rs` — workflow state, editor, selection filters,
   draft application, validation gate, and focused tests.
 - `tasks/M44-MANUAL-BUILD-EDITOR.md` — this scope/preflight and final handoff.
-- `evidence/m44/manual-build-editor.md` — engineering and live acceptance
+- [the GD wiki](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48) — engineering and live acceptance
   evidence, if interactive environment permits.
 
 ### Tests and acceptance
@@ -136,13 +141,13 @@ The native editor implements blank and imported build flows, full manual
 allocations, shared-helper item selection, previews, and independent search
 locks. Focused checks pass; visual wide/narrow interaction acceptance remains
 open because no interactive GUI control was available. The evidence report is
-`evidence/m44/manual-build-editor.md`.
+[the GD wiki](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48).
 
 - Impact: `INTERACTION`.
 - Invariants composed: `INV-INT-01..04`, `INV-SEM-01`, `INV-SEM-03`,
   `INV-SRCH-01`, `INV-SRCH-07`, `INV-ENG-03`, and `INV-ENG-05`.
 - Files: `crates/gd-gui/src/main.rs`, this task brief, and
-  `evidence/m44/manual-build-editor.md`.
+  [the GD wiki](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48).
 - Gates: `cargo fmt --all -- --check`; `cargo test -p gd-gui` (63 passed);
   `cargo check -p gd-gui`; `cargo clippy -p gd-gui --all-targets` (passes with
   existing workspace and test-style warnings); `git diff --check`.

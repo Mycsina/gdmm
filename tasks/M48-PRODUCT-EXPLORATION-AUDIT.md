@@ -1,8 +1,13 @@
 # M48 — GUI, CLI, and build-diversity audit
 
+Storage update (2026-11-08): the owner removed the evidence collection after
+consolidation into the [existing GD wiki](../../knowledge/README.md). Original
+output paths inside historical command blocks are obsolete. Do not recreate
+them; update the relevant wiki topic instead.
+
 Status: COMPLETE, 2026-10-01
 
-Result: [root product audit](../evidence/m48-product-audit/REPORT.md). Evidence
+Result: [root product audit](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48). Evidence
 collection covered live GUI use, serial CLI execution, current-game pet data,
 and public-build/GD Stash intake. Blocked/untested cases are explicit. No
 production semantics or game saves changed; generated audit scratch was cleaned.
@@ -20,7 +25,7 @@ Relevant invariants: `INV-SEM-05`, `INV-EVAL-04`, `INV-EVAL-05`,
 
 Inputs: current code, STATE/SYSTEM/INVARIANTS, existing current evidence,
 installed game data, copied save inputs, and attributed public build sources.
-Writes: this brief, STATE audit index, and `evidence/m48-product-audit/`.
+Writes: this brief, STATE audit index, and [the GD wiki](../../knowledge/09-gdmm-architecture.md#current-scope-and-workflow-2026-11-08).
 No production edits, live save writes, fabricated captures, or new mechanics.
 
 ## Evidence collection

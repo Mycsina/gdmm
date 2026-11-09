@@ -1,5 +1,10 @@
 # M37-GUI-V1 — baseline improvement GUI
 
+Storage update (2026-11-08): the owner removed the evidence collection after
+consolidation into the [existing GD wiki](../../knowledge/README.md). Original
+output paths inside historical command blocks are obsolete. Do not recreate
+them; update the relevant wiki topic instead.
+
 Status: IMPLEMENTED / ACCEPTANCE-PENDING
 
 ## Why now
@@ -281,7 +286,7 @@ Do not run long search gates concurrently with GUI compilation.
 
 ## Evidence output
 
-The tracked implementation evidence report is `evidence/m37/gui-v1.md`. The
+The tracked implementation evidence report is [the GD wiki](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48). The
 raw acceptance artifact is retained at
 `target/m37-gui-acceptance-20260915/acceptance-report.md`, with screenshots in
 the same directory. Those generated files are evidence inputs only and are not
@@ -303,7 +308,7 @@ calibration claim is made.
   integration.
 - Version/fingerprint disposition: no evaluator semantic or game-data
   fingerprint change expected.
-- Evidence: `evidence/m37/gui-v1.md`, plus
+- Evidence: [the GD wiki](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48), plus
   `target/m37-gui-acceptance-20260915/acceptance-report.md` and its
   screenshots; generated artifacts remain outside Git.
 - Limitations: bounded improve remains best-known; owner calibration and full

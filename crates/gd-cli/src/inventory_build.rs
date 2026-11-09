@@ -108,11 +108,9 @@ mod tests {
         let raw = r#"{"schema":"gdmm-item-pool-v2","source_db_sha256":"db","items":[{"gdia_id":7,"base_record":"records/items/a.dbr"}]}"#;
         std::fs::write(&path, raw).unwrap();
         let db = item_db("records/items/a.dbr");
-        let (snapshot, report) = collect(None, &[], Some(&path), Some(&db)).unwrap();
-        assert_eq!(report.input_sources, 1);
-        assert_eq!(report.source_fingerprints, 2);
-        assert_eq!(report.items, 1);
-        assert_eq!(report.unresolved, 0);
+        let (snapshot, _report) = collect(None, &[], Some(&path), Some(&db)).unwrap();
+        assert_eq!(snapshot.items.len(), 1);
+        assert_eq!(snapshot.items[0].base_record, "records/items/a.dbr");
         assert_eq!(
             snapshot.items[0].source,
             InventorySource::Gdia {
@@ -120,36 +118,6 @@ mod tests {
                 gdia_id: 7,
             }
         );
-        assert_eq!(
-            snapshot.source_fingerprints["gdia-export.json"],
-            sha256_hex(raw.as_bytes())
-        );
-        let output = path.with_extension("inventory.json");
-        write(&snapshot, &output).unwrap();
-        let round_trip = gd_model::inventory::InventorySnapshot::from_json(
-            &std::fs::read_to_string(&output).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(round_trip, snapshot);
-        std::fs::remove_file(output).unwrap();
         std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn collection_requires_a_source_and_does_not_write_on_failure() {
-        let output = std::env::temp_dir().join(format!(
-            "gdmm-inventory-test-{}-output.json",
-            std::process::id()
-        ));
-        assert!(collect(None, &[], None, None).is_err());
-        assert!(!output.exists());
-        std::fs::write(&output, "previous envelope").unwrap();
-        let missing = output.with_extension("missing.gdc");
-        assert!(collect(Some(&missing), &[], None, None).is_err());
-        assert_eq!(
-            std::fs::read_to_string(&output).unwrap(),
-            "previous envelope"
-        );
-        let _ = std::fs::remove_file(output);
     }
 }

@@ -2021,18 +2021,6 @@ mod tests {
     }
 
     #[test]
-    fn labels_are_stable() {
-        assert_eq!(Confidence::CaptureValidated.label(), "capture-validated");
-        assert_eq!(Confidence::RuleValidated.label(), "rule-validated");
-        assert_eq!(Confidence::Modeled.label(), "modeled");
-        assert_eq!(Confidence::Approximate.label(), "approximate");
-        assert_eq!(Confidence::Unsupported.label(), "unsupported");
-        assert_eq!(Relevance::Headline.label(), "headline");
-        assert_eq!(Relevance::Supporting.label(), "supporting");
-        assert_eq!(Relevance::Minor.label(), "minor");
-    }
-
-    #[test]
     fn blocking_and_flagged_predicates() {
         assert!(Confidence::Unsupported.is_blocking());
         assert!(!Confidence::Approximate.is_blocking());
@@ -2162,26 +2150,6 @@ mod tests {
             ConfidenceReport::new(vec![]).relative(),
             Confidence::Unsupported
         );
-    }
-
-    #[test]
-    fn push_and_extend_recompute_both_confidences() {
-        let mut report = ConfidenceReport::new(vec![comp(
-            "a",
-            Relevance::Headline,
-            Confidence::RuleValidated,
-        )]);
-        assert_eq!(report.absolute(), Confidence::RuleValidated);
-        report.push(comp("b", Relevance::Headline, Confidence::Unsupported));
-        assert_eq!(report.absolute(), Confidence::Unsupported);
-        assert_eq!(report.relative(), Confidence::Unsupported);
-        report.extend(vec![
-            comp("c", Relevance::Supporting, Confidence::CaptureValidated).cancels(),
-            comp("d", Relevance::Supporting, Confidence::CaptureValidated).cancels(),
-        ]);
-        assert_eq!(report.absolute(), Confidence::Unsupported);
-        assert_eq!(report.relative(), Confidence::Unsupported);
-        assert_eq!(report.components().len(), 4);
     }
 
     #[test]

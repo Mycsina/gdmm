@@ -11,15 +11,19 @@ Grim Dawn is the only supported game.
 
 ## Current restructuring
 
-M51 is active at `tasks/M51-CONSTRAINED-IMPROVEMENT-RESTRUCTURE.md`.
+M51 is complete at `tasks/M51-CONSTRAINED-IMPROVEMENT-RESTRUCTURE.md`.
 Its three Luna 6 High audits cover behavioral tests, implicit state machines,
 and assumptions without confirmation. The shared improvement boundary separates
 request resolution, constraints, operation ownership, inspection, and outcomes.
 CLI and GUI compose the same completed/canceled result contract.
+The owner-directed business-test reduction and evidence-to-wiki consolidation
+are complete. Remaining GUI lifecycle and semantic findings stay named in the
+wiki; this checkpoint does not claim they are all implemented or resolved.
 
 M51 preserves game mechanics and the existing search strategy. M49 remains the
-source of unresolved game-rule and product-acceptance work. The M51 evidence
-records which audit findings changed and which still require semantic evidence.
+source of unresolved game-rule and product-acceptance work. The existing
+[GD wiki](../knowledge/10-open-questions.md) records the corrected audit findings
+and the questions that still require semantic evidence.
 
 ## Next iteration: correctness before wider product claims
 
@@ -34,7 +38,7 @@ The first product remains improving an existing or manually edited character
 under visible constraints. Keep the shared damage–selected-survival frontier,
 existing native GUI, and current search machinery. Broader discovery exposure
 and optimizer replacements are outside this iteration. See
-`evidence/m48-product-audit/REPORT.md` for measured problems and named unknowns.
+[the GD wiki](../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48) for measured problems and named unknowns.
 
 ## Current implementation
 
@@ -80,7 +84,7 @@ context, and Results-axis overlap are confirmed. A modified diagnostic draft
 reached baseline-only Results; genuine alternative selection/inspection, hover,
 owned GUI search, and narrow-window acceptance remain unverified. Status is
 `IMPLEMENTED / PARTIAL LIVE ACCEPTANCE / VISUAL FIXES REQUIRED`. Current evidence
-is `evidence/m48-product-audit/gui/access-and-source-observations.md`; prior
+is [the GD wiki](../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48); prior
 M44 evidence remains historical. M49 F/I require actual screenshots and workflow
 checks at 1280x852, 1225x768, 960x768 and 960x640. Build/lint success does not close
 those visual or recommendation-quality gaps.
@@ -146,7 +150,7 @@ reported 1,257 passed and 68 skipped; workspace format/check and doc gates
 passed, with strict Clippy limited to pre-existing `gd-model` diagnostics.
 Post-fix targeted checks report 12 `gd-gui` tests and 10 `gd-app` tests passed,
 plus format, check, Clippy, and diff checks. Live launch and path-entry
-evidence is retained in `evidence/m37/gui-v1.md`; its raw report is in
+evidence is retained in [the GD wiki](../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48); its raw report is in
 `target/m37-gui-acceptance-20260915/acceptance-report.md`. Full interactive
 import-to-plot acceptance is still pending because the macOS console was
 locked during the final interaction pass; no additional code blocker is known.
@@ -175,16 +179,16 @@ bonus; player-language scope/freshness; bounded-search copy in Results; and
 actionable explanations for unsupported effects. The scope summary says the
 search may change the build and omits editable/frozen equipment-cell counts.
 Icon research and installed-archive implementation are recorded in
-`evidence/m38/skill-icons.md`; no game artwork is bundled.
+[the GD wiki](../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48); no game artwork is bundled.
 
 The 2026-09-20 current-save blocker report is preserved at
-`evidence/m38/live-import-blocker.md`. M43 corrected the separate Waist
+[the GD wiki](../knowledge/02-data-formats.md#item-applicability-corrections-steam-build-24825149). M43 corrected the separate Waist
 Armor/Jewelry table-family rule. M45 then classified prefixunique records from
 the installed prefix-table graph; the exact current save imports both unique
 Ring prefixes without unresolved paths, and the nominal build passes
 centralized legality. This resolves exact-save import/legality acceptance only;
 M38's remaining GUI viewport, distinct-alternative, hover, and exact-owned
-inventory acceptance stays separate. See `evidence/m45/prefixunique-affixes.md`.
+inventory acceptance stays separate. See [the GD wiki](../knowledge/02-data-formats.md#item-applicability-corrections-steam-build-24825149).
 
 M38 status is `IMPLEMENTED / ACCEPTANCE-PENDING`. Final engineering gates
 passed: workspace release nextest reported 1,320 passed and 69 skipped; the
@@ -194,7 +198,7 @@ Workspace release check, formatting, documentation, and Clippy passed, and code
 reviews approved the integrated changes. The release GUI builds and launches,
 but live interaction could not be completed because `@oai/sky` Computer Use
 requires `NODE_REPL_TRUSTED_SERVICES`, unavailable in the current environment.
-See `evidence/m38/player-ux.md` for details.
+See [the GD wiki](../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48) for details.
 
 ## Current data identity
 
@@ -238,5 +242,5 @@ the narrow baseline-improve GUI; neither authorizes a discovery interface.
 - `STATE.md` is the current cockpit and evidence disposition.
 - `SYSTEM.md` is stable architecture and ownership.
 - `docs/INVARIANTS.md` is the invariant contract.
-- `docs/EPISTEMIC_PROTOCOL.md` defines evidence retention and supersession.
+- `docs/EPISTEMIC_PROTOCOL.md` defines wiki consolidation and claim supersession.
 - `TESTING.md` defines accepted gates and profile rules.

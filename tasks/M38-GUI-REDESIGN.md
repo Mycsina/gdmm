@@ -1,5 +1,10 @@
 # M38-GUI-REDESIGN — usable baseline-improvement desktop workflow
 
+Storage update (2026-11-08): the owner removed the evidence collection after
+consolidation into the [existing GD wiki](../../knowledge/README.md). Original
+output paths inside historical command blocks are obsolete. Do not recreate
+them; update the relevant wiki topic instead.
+
 Status: IMPLEMENTED / ACCEPTANCE-PENDING
 
 ## Why now
@@ -49,7 +54,7 @@ Any newly required impact class is a stop/replan event.
 ## Read set
 
 - `STATE.md`, `ROADMAP.md`, `SYSTEM.md`, and the invariant IDs above.
-- `tasks/M37-GUI-V1.md` and `evidence/m37/gui-v1.md` for the implemented
+- `tasks/M37-GUI-V1.md` and [the GD wiki](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48) for the implemented
   workflow, accepted engineering evidence, and remaining live acceptance gap.
 - `crates/gd-gui/src/main.rs` for UI state, request mapping, workers, plot,
   inspection, and current focused tests.
@@ -74,7 +79,7 @@ Expected control/evidence write set:
 
 - `tasks/M38-GUI-REDESIGN.md`.
 - `STATE.md` and `ROADMAP.md`.
-- `evidence/m38/gui-redesign.md`, `evidence/m38/skill-icons.md`, plus bounded
+- [the GD wiki](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48), [the GD wiki](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48), plus bounded
   visual acceptance artifacts.
 
 Do not edit semantic crates unless the brief is amended after owner review.
@@ -97,14 +102,14 @@ Do not edit semantic crates unless the brief is amended after owner review.
   workflow requirements; shared search/evaluation semantics remain
   authoritative.
 - Skill-icon reverse engineering and runtime implementation are complete for
-  the current game data. `evidence/m38/skill-icons.md` records the save-skill
+  the current game data. [the GD wiki](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48) records the save-skill
   `skillUpBitmapName` to installed `resources/UI.arc` entry mapping, a corpus
   census, and decoded hashes. The GUI reads the configured installation at
   runtime and does not bundle extracted game assets. Full live GUI acceptance
   remains pending.
 - Live-save import diagnostics found a separate item-model/legality blocker for
   `prefixunique` and Waist Woven Cord affixes. Its tracked read-only evidence is
-  `evidence/m38/live-import-blocker.md`. That blocker is `WAITING_FOR_EVIDENCE`
+  [the GD wiki](../../knowledge/02-data-formats.md#item-applicability-corrections-steam-build-24825149). That blocker is `WAITING_FOR_EVIDENCE`
   for a future `MODEL`/`LEGALITY` task and is not permission to add a GUI import
   workaround or broaden M38 semantics.
 - M37 engineering results remain valid and must be retained, including the
@@ -404,7 +409,7 @@ use guessed icons. Evidence verifies Grenado's
 `skillUpBitmapName = ui/skills/icons/class02/skillicon_grenado1_up.tex` maps to
 `skills/icons/class02/skillicon_grenado1_up.tex` in the installed `UI.arc`
 after stripping the leading `ui/`. The mapping research is complete and
-tracked in `evidence/m38/skill-icons.md`; runtime extraction, decoding, and
+tracked in [the GD wiki](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48); runtime extraction, decoding, and
 cache are implemented. Visual live acceptance remains pending.
 Each aggregation choice has help describing the current shared calculation in
 player terms. The Relic matrix cell is named and explained as the equipped
@@ -433,7 +438,7 @@ On the unlocked macOS console, run configuration through data load, character
 import, hypothetical or owned improve, cancellation where practical, plot
 selection, inspection, and JSON save. Capture wide and narrow views and record
 any platform-specific persistence path or dialog limitation. The verified
-current-save import issue in `evidence/m38/live-import-blocker.md` is a separate
+current-save import issue in [the GD wiki](../../knowledge/02-data-formats.md#item-applicability-corrections-steam-build-24825149) is a separate
 `WAITING_FOR_EVIDENCE` item: exact-save acceptance cannot pass until a dedicated
 `MODEL`/`LEGALITY` task resolves prefixunique and Waist Woven Cord affix
 applicability. It does not authorize M38 to patch import/model semantics. The
@@ -463,7 +468,7 @@ gate.
 
 ## Evidence output
 
-Write `evidence/m38/gui-redesign.md` and separate:
+Write [the GD wiki](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48) and separate:
 
 - observations: screenshots, viewport sizes, state transitions, storage path,
   commands, and actual test counts;
@@ -471,7 +476,7 @@ Write `evidence/m38/gui-redesign.md` and separate:
 - decision: accepted layout and persistence behavior;
 - remaining unknowns: platform coverage or untested live paths.
 
-Preserve `evidence/m37/gui-v1.md` and its raw artifacts as historical evidence.
+Preserve [the GD wiki](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48) and its raw artifacts as historical evidence.
 
 ## Handoff
 
@@ -501,9 +506,9 @@ Clippy passed. Code reviews approved the integrated changes. These gates do not
 replace manual GUI acceptance.
 
 The verified icon mapping and installed-archive implementation are recorded in
-`evidence/m38/skill-icons.md`. Exact-current-save acceptance remains blocked by
+[the GD wiki](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48). Exact-current-save acceptance remains blocked by
 the separate `prefixunique` and Waist Woven Cord applicability issue in
-`evidence/m38/live-import-blocker.md`; no M38 semantic workaround was made.
+[the GD wiki](../../knowledge/02-data-formats.md#item-applicability-corrections-steam-build-24825149); no M38 semantic workaround was made.
 The release GUI binary builds and launches, but the required live interaction
 acceptance could not be completed because `@oai/sky` Computer Use requires
 `NODE_REPL_TRUSTED_SERVICES`, which is unavailable in the current environment.
@@ -524,8 +529,8 @@ Skills and Attributes locked, first at 128 evaluations/30 seconds and then at
 locking Devotions, Skills, and Attributes. All three completed with the
 baseline only (155,707 practical DPS; 300.0 seconds survival) and zero retained
 alternatives. No candidate selection, comparison details, or item-change
-inspection was available. See `evidence/m38/gui-redesign.md` and
-`evidence/m41/item-delta-previews.md` for exact limits and screenshots.
+inspection was available. See [the GD wiki](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48) and
+[the GD wiki](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48) for exact limits and screenshots.
 
 The complete-front JSON action saved a temporary valid `gdmm-front-v1` file
 with a baseline and zero improvements; it was deleted after validation. The
@@ -546,4 +551,4 @@ after restart passed. The stacked Search and Results panes remained scrollable
 at 961x769. Exact 960x640 and transitions among distinct alternatives remain
 untested. M38 stays `IMPLEMENTED / ACCEPTANCE-PENDING`; exact-current-save
 import/legality and exact-owned evidence remain separate. See
-[`../evidence/m42/gui-acceptance.md`](../evidence/m42/gui-acceptance.md).
+[[the GD wiki](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48)](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48).

@@ -1,5 +1,10 @@
 # M41 — player-facing required-change item previews
 
+Storage update (2026-11-08): the owner removed the evidence collection after
+consolidation into the [existing GD wiki](../../knowledge/README.md). Original
+output paths inside historical command blocks are obsolete. Do not recreate
+them; update the relevant wiki topic instead.
+
 Status: IMPLEMENTED / GATES-PASSED; base Head preview accepted; full live acceptance pending
 
 ## Why now
@@ -32,14 +37,14 @@ shared delta and build semantics?
   currently exists.
 - Invariants: `INV-INT-01`, `INV-INT-02`, `INV-INT-03`, `INV-SEM-01`,
   `INV-ENG-03`, `INV-ENG-05`, and `INV-EPI-03`.
-- Evidence inputs: `tasks/M38-GUI-REDESIGN.md`, `evidence/m38/player-ux.md`,
-  `evidence/m38/gui-redesign.md`, `tasks/M40-ZERO-SWING-CONFIDENCE.md`,
-  `evidence/m40/zero-swing-confidence.md`, and current Results/delta/model
+- Evidence inputs: `tasks/M38-GUI-REDESIGN.md`, [the GD wiki](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48),
+  [the GD wiki](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48), `tasks/M40-ZERO-SWING-CONFIDENCE.md`,
+  [the GD wiki](../../knowledge/12-key-mechanics.md#current-source-status-2026-09-27), and current Results/delta/model
   code.
 - Exact gap: player-facing Results expose canonical DBR paths as primary
   labels, and old/new item-layer entries have no hover details.
 - Planned files: `crates/gd-gui/src/main.rs`, this brief, `STATE.md`, and
-  `evidence/m41/item-delta-previews.md`.
+  [the GD wiki](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48).
 - Semantic disposition: no evaluator numbers, legality or policy universe,
   ranking, search coverage, persistent schema, evaluator identity, or benchmark
   identity changes. The existing canonical delta remains authoritative.
@@ -101,7 +106,7 @@ old/new item delta rows or hovers were available to inspect. The baseline plot
 point displayed its coordinates, while the inspection pane still asked for a
 recommendation, plot point, or table row. M41 remains live-acceptance-pending;
 this run does not establish either pass or failure of localized row names or
-hover composition. See `evidence/m41/item-delta-previews.md` and the retained
+hover composition. See [the GD wiki](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48) and the retained
 screenshots under `target/m38-gui-acceptance/m41-20260921/`.
 
 ## Live acceptance update — 2026-09-26
@@ -112,6 +117,6 @@ localized previews showing item level, rarity, requirements, and the actual
 slot's component and augment. This accepts the observed base-Head preview path.
 It does not verify other base slots, standalone affix/Ascended/component/
 augment/Relic rows, fallback names, or narrow-window wrapping. Full M41 live
-acceptance remains pending. See [`../evidence/m42/gui-acceptance.md`](../evidence/m42/gui-acceptance.md)
+acceptance remains pending. See [[the GD wiki](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48)](../../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48)
 and ignored screenshots `08-item-preview-old.png` and `09-item-preview-new.png`
 under `target/m38-gui-acceptance/m42-20260926/`.

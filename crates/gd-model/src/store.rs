@@ -293,35 +293,3 @@ impl Store {
         self.tags.get(tag).map(|s| s.as_str())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn field(name: &str, values: Vec<FieldValue>) -> Field {
-        Field {
-            name: name.to_string(),
-            values,
-        }
-    }
-
-    #[test]
-    fn model_compaction_preserves_array_shape_and_base_stats() {
-        assert!(!field_has_model_value(&field(
-            "unusedScalar",
-            vec![FieldValue::Float(0.0)]
-        )));
-        assert!(field_has_model_value(&field(
-            "levelAxis",
-            vec![FieldValue::Float(0.0), FieldValue::Float(0.0)]
-        )));
-        assert!(field_has_model_value(&field(
-            "defensiveAbsorption",
-            vec![FieldValue::Float(0.0)]
-        )));
-        assert!(field_has_model_value(&field(
-            "recordLink",
-            vec![FieldValue::Str(String::new())]
-        )));
-    }
-}

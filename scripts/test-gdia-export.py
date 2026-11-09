@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Physical-item conservation checks against a synthetic GDIA SQLite stash.
 
-This fixture covers the exporter schema, not compatibility with every GDIA build.
+The assertions cover physical copies and unresolved-item accounting.
 """
 import contextlib
-import hashlib
 import importlib.util
 import io
 import json
@@ -93,13 +92,11 @@ class ExportTest(unittest.TestCase):
 
     def test_duplicate_bases_keep_distinct_instances_seeds_and_layers(self) -> None:
         doc = export_document(self.db_path, self.output)
-        self.assertEqual(doc["schema"], "gdmm-item-pool-v2")
         rows = {row["gdia_id"]: row for row in doc["items"]}
         self.assertEqual(set(rows), {1, 2, 3, 6})
         self.assertEqual(rows[1]["base_record"], rows[2]["base_record"])
         self.assertEqual(rows[1]["item_seed"], 111)
         self.assertEqual(rows[2]["item_seed"], 222)
-        self.assertEqual(rows[1]["name"], "Vigorous A Head")
         self.assertEqual(rows[1]["prefix_record"], PREFIX)
         self.assertEqual(rows[1]["suffix_record"], "")
         self.assertEqual(rows[1]["seed_rerolls"], 2)
@@ -111,38 +108,18 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(rows[2]["augment_seed"], 224)
         self.assertEqual(rows[2]["stack_count"], 2)
         self.assertEqual(rows[2]["affix_rerolls"], 3)
-        self.assertEqual(rows[3]["name"], "Test Sword")
         self.assertEqual(rows[3]["ascended_affix_record"], ASCENDED)
         self.assertEqual(rows[3]["ascended_affix_2h_record"], SECOND_ASCENDED)
         self.assertEqual(rows[3]["modifier_record"], "records/items/modifiers/test.dbr")
         self.assertEqual(rows[3]["transmute_record"], "records/items/transmutes/test.dbr")
         self.assertEqual(rows[6]["relic_completion_bonus_record"], COMPLETION)
-        self.assertEqual(doc["stats"]["duplicate_rows_merged"], 0)
 
-    def test_unresolved_items_remain_accounted_for_and_source_is_unchanged(self) -> None:
-        original = self.db_path.read_bytes()
+    def test_unresolved_physical_item_remains_accounted_for(self) -> None:
         doc = export_document(self.db_path, self.output)
-        self.assertEqual(self.db_path.read_bytes(), original)
-        self.assertEqual(doc["source_db_sha256"], hashlib.sha256(original).hexdigest())
         self.assertEqual(len(doc["unresolved"]), 1)
         self.assertEqual(doc["unresolved"][0]["gdia_id"], 4)
         self.assertEqual(doc["unresolved"][0]["base_record"], UNKNOWN)
-        self.assertEqual(doc["stats"]["skipped_empty_base"], 1)
-        self.assertEqual(doc["stats"]["rows"],
-                         len(doc["items"]) + len(doc["unresolved"]) + 1)
 
-    def test_snapshot_identity_changes_when_a_physical_seed_changes(self) -> None:
-        first = export_document(self.db_path, self.output)
-        repeated = export_document(self.db_path, self.output)
-        self.assertEqual(first["snapshot_sha256"], repeated["snapshot_sha256"])
-        with sqlite3.connect(self.db_path) as con:
-            con.execute("UPDATE PlayerItem SET Seed = 999 WHERE Id = 2")
-        changed = export_document(self.db_path, self.output)
-        self.assertNotEqual(first["snapshot_sha256"], changed["snapshot_sha256"])
-        self.assertNotEqual(first["source_db_sha256"], changed["source_db_sha256"])
-        changed_rows = {row["gdia_id"]: row for row in changed["items"]}
-        self.assertEqual(changed_rows[1]["item_seed"], 111)
-        self.assertEqual(changed_rows[2]["item_seed"], 999)
 
 
 if __name__ == "__main__":

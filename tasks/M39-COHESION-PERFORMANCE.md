@@ -1,5 +1,10 @@
 # M39 — reduce repeated work before vectorizing evaluation
 
+Storage update (2026-11-08): the owner removed the evidence collection after
+consolidation into the [existing GD wiki](../../knowledge/README.md). Original
+output paths inside historical command blocks are obsolete. Do not recreate
+them; update the relevant wiki topic instead.
+
 Status: ACTIVE, isolated branch `perf/m39-cohesion`.
 Owner direction: turn the code review into a plan and start implementation.
 M38 remains a separate GUI responsibility. This task does not modify GUI files.
@@ -82,14 +87,14 @@ Wall-clock-bounded search can perform more work after an optimization. That is n
 
 Phase 1a is implemented: devotion occurrence tags now use one sorted vector and no occurrence hash map.
 Exact parity passed. Two paired runs measured 2.39–2.44 times faster signature construction.
-Evidence and limitations: `evidence/m39/signature-allocation.md`.
+Evidence and limitations: [the GD wiki](../../knowledge/09-gdmm-architecture.md#search-performance-findings-m39-integrated).
 Product speed remains unmeasured. Phase 2 rebuilt main and candidate and attempted the owner workflow.
 Both versions rejected the current Grenado nominal baseline for unsupported headline confidence before search.
-Historical evidence: `evidence/m39/main-workflow-pilot.md`. Its confidence investigation is now parked outside M39.
+Historical evidence: [the GD wiki](../../knowledge/09-gdmm-architecture.md#search-performance-findings-m39-integrated). Its confidence investigation is now parked outside M39.
 The redirected search pilot used a clean rebuilt candidate at `50965da` against main `98cff42`.
 Four full-input 20-second `improve --single-objective` requests failed with the same default change-cost error.
 No front or raw work count was available. The planned ABBA repetitions stopped at the failed-pilot gate.
-Current evidence and reproducible runner: `evidence/m39/search-comparison.md` and `scripts/m39-search-comparison.py`.
+Current evidence and reproducible runner: [the GD wiki](../../knowledge/09-gdmm-architecture.md#search-performance-findings-m39-integrated) and `scripts/m39-search-comparison.py`.
 No completed-search speedup, fixed-work gain, or default GUI/portfolio gain is claimed.
 The production patch remains unmerged pending completed search evidence. No support fix is authorized by this task.
 
@@ -102,7 +107,7 @@ It preserves seed 37, ALNS, one worker, the eight-evaluation request, and the 30
 Both versions returned 3,038 evaluations and then failed the harness's strict-budget assertion (exit 101).
 The unchanged telemetry identity test passed in both trees: one passed, zero failed, 349 filtered out each.
 No repeated timing or profile followed. No signature-patch regression or search gain is established.
-Evidence, preflight, exact commands, and limits: `evidence/m39/fixed-search-budget-pilot.md`.
+Evidence, preflight, exact commands, and limits: [the GD wiki](../../knowledge/09-gdmm-architecture.md#search-performance-findings-m39-integrated).
 The strict-work mismatch is a shared execution blocker. Its cause remains uninvestigated.
 
 ## Completed restricted search comparison
@@ -112,7 +117,7 @@ This supersedes the strict-budget pilot as current measurement; its logs remain 
 The corrected identical evidence runner uses requested budget 128 and reached actual search.
 Twelve alternating pairs show medians 71.195 ms (main) versus 70.902 ms (candidate).
 The 0.4% median difference is within observed noise. Work counters, results, hashes, archive points, and provenance match in all 24 runs.
-Current evidence: `evidence/m39/completed-search-comparison.md`. Recommendation: `DO_NOT_MERGE` on this evidence.
+Current evidence: [the GD wiki](../../knowledge/09-gdmm-architecture.md#search-performance-findings-m39-integrated). Recommendation: `DO_NOT_MERGE` on this evidence.
 The production diff between the worktrees is `b1fffbf` only (evaluator signature change plus its test and this evidence example).
 The telemetry identity test passes in both trees. The patch stays unmerged; next optimization requires a representative completed-workload profile.
 
@@ -135,7 +140,7 @@ medians 11.095 s (main) / 11.215 s (signature-only) / 7.940 s (corrected), −28
 Work-accounting correction: the CLI's "42 baseline evaluation requests" is not total search
 work; only the fixture provides fixed-work parity. A first corrected-real-search batch used a
 stale binary (example-only rebuild) and is marked invalid. Evidence:
-`evidence/m39/prepared-gear-bonus-snapshot-v2.md` (supersedes v1's measurement status).
+[the GD wiki](../../knowledge/09-gdmm-architecture.md#search-performance-findings-m39-integrated) (supersedes v1's measurement status).
 Recommendation: `MERGE` candidate for owner review.
 
 Owner-approved phase-3 change resolves the gear-bonus snapshot once per evaluation and reuses it
@@ -156,7 +161,7 @@ gd-app 10, gd-cli 223 + integration, format clean, clippy no new errors.
 Pre-existing failure (both trees, untouched by this diff): 2 `addon_search` wall-clock tests fail
 under full-suite parallel load and pass standalone; at `--test-threads=4` all 346 tests pass
 (0 failed), confirming CPU contention as the mechanism — not a semantic change.
-Evidence: `evidence/m39/prepared-gear-bonus-snapshot.md`.
+Evidence: [the GD wiki](../../knowledge/09-gdmm-architecture.md#search-performance-findings-m39-integrated).
 Recommendation: `WAITING_FOR_EVIDENCE` (fixture direction needs parent review before merge).
 
 ## Owner-approved GUI policy follow-up

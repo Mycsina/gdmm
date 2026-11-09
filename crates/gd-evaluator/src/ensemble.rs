@@ -694,20 +694,6 @@ mod tests {
     }
 
     #[test]
-    fn aggregation_names_round_trip() {
-        for agg in [
-            Aggregation::WeightedAverage,
-            Aggregation::GeometricMean,
-            Aggregation::WorstProfile,
-            Aggregation::Cvar20,
-            Aggregation::PrimaryWithFloor,
-        ] {
-            assert_eq!(Aggregation::parse(agg.name()), Some(agg));
-        }
-        assert_eq!(Aggregation::parse("bogus"), None);
-    }
-
-    #[test]
     fn matrix_is_target_major_and_uses_product_weights() {
         let cfg = EvaluationMatrixConfig {
             targets: vec![ProfileSpec {

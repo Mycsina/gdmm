@@ -1,5 +1,10 @@
 # M33 — Ascended gear and survival semantics
 
+Storage update (2026-11-08): the owner removed the evidence collection after
+consolidation into the [existing GD wiki](../../knowledge/README.md). Original
+output paths inside historical command blocks are obsolete. Do not recreate
+them; update the relevant wiki topic instead.
+
 Status: COMPLETE; implementation and integration gates passed
 
 ## Why now
@@ -131,7 +136,7 @@ make survival sustain and ranking agree with the existing evaluator contracts.
 
 ## Evidence output
 
-`evidence/m33/ascended-survival-semantics.md`
+[the GD wiki](../../knowledge/12-key-mechanics.md#ascended-items-and-survival-objective-boundary)
 
 ## Handoff
 

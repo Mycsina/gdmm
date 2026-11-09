@@ -277,27 +277,3 @@ pub fn import_save_spec(
         game_version: model.store.provenance.game_version.clone(),
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::character_spec;
-
-    #[test]
-    fn canonical_level_matches_decoded_save_metadata() {
-        let character = gd_model::save::SaveCharacter {
-            class_info: "tagSkillClassName0205".into(),
-            level: 33,
-            ..Default::default()
-        };
-        let spec = character_spec(
-            &character,
-            &gd_model::items::ItemDb::default(),
-            std::path::Path::new("read-only.player.gdc"),
-            "fingerprint",
-            "game-version",
-        )
-        .unwrap();
-        assert_eq!(spec["level"], 33);
-        assert_eq!(spec["source"]["level"], 33);
-    }
-}

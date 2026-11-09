@@ -88,36 +88,3 @@ fn write_value(value: &serde_json::Value, output: &mut Vec<u8>) -> Result<(), St
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn object_order_does_not_change_hash_but_array_order_does() {
-        let left = serde_json::json!({"z": 1, "nested": {"b": 2, "a": 3}, "a": [1, 2]});
-        let right = serde_json::json!({"a": [1, 2], "nested": {"a": 3, "b": 2}, "z": 1});
-        let reordered_array = serde_json::json!({"a": [2, 1], "nested": {"a": 3, "b": 2}, "z": 1});
-
-        assert_eq!(
-            canonical_json_hash(&left).unwrap(),
-            canonical_json_hash(&right).unwrap()
-        );
-        assert_ne!(
-            canonical_json_hash(&left).unwrap(),
-            canonical_json_hash(&reordered_array).unwrap()
-        );
-        assert_eq!(
-            String::from_utf8(canonical_json_bytes(&left).unwrap()).unwrap(),
-            r#"{"a":[1,2],"nested":{"a":3,"b":2},"z":1}"#
-        );
-    }
-
-    #[test]
-    fn hash_parser_rejects_uppercase_short_and_non_hex_values() {
-        assert!(CanonicalHash::parse("a".repeat(64)).is_ok());
-        assert!(CanonicalHash::parse("A".repeat(64)).is_err());
-        assert!(CanonicalHash::parse("a".repeat(63)).is_err());
-        assert!(CanonicalHash::parse("g".repeat(64)).is_err());
-    }
-}

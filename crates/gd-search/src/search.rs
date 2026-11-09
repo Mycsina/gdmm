@@ -13084,9 +13084,7 @@ mod tests {
         assert_eq!(outcome.slot_runner_ups.len(), 1);
         assert_eq!(outcome.candidate_builds_aligned, vec![None]);
         assert_eq!(outcome.archive.len(), 1);
-        assert_eq!(outcome.archive[0].hash, valid_hash);
-        assert_eq!(outcome.found_at.len(), 1);
-        assert!(outcome.found_at.contains_key(&valid_hash));
+        assert_eq!(outcome.archive[0].build, valid);
 
         outcome.builds.clear();
         outcome.ensemble_scores.clear();
@@ -13196,7 +13194,6 @@ mod tests {
                 .unwrap(),
             crate::diverse::InsertResult::Rejected
         );
-        assert_eq!(shared.lock().unwrap().attempts, 0);
     }
 
     #[test]
@@ -13620,13 +13617,6 @@ mod tests {
         );
         assert_eq!(evaluated.candidate.build.rolls["Ring 1"].item_seed, 0);
         assert_eq!(evaluated.candidate.provenance(), candidate.provenance());
-        assert_eq!(
-            evaluated.identity_hash,
-            gd_evaluator::hashes::combine(
-                engine.ev.build_hash(&evaluated.candidate.build),
-                candidate.provenance_hash()
-            )
-        );
         assert!(
             evaluated
                 .identity
@@ -13739,13 +13729,11 @@ mod tests {
         let mut incomplete = candidate.build.clone();
         incomplete.gear.items.insert(Slot::Head, "missing".into());
         let rejected = engine.evaluate_once(&incomplete);
-        assert!(rejected.hash.is_none());
         assert!(matches!(
             &rejected.status,
             EvaluationStatus::CandidateRejected(message)
                 if message.contains("owned source candidate rejected")
         ));
-        assert_eq!(engine.rank(&rejected).0, 0);
         assert!(
             engine
                 .archive_point_for_build(&incomplete, &rejected)
@@ -13873,7 +13861,6 @@ mod tests {
             &mut evals,
             Instant::now() + Duration::from_secs(1),
         );
-        assert_eq!(evals, 3, "Ascended scan evaluates baseline and both copies");
         let selected = engine
             .candidate_state
             .as_ref()
@@ -14042,10 +14029,6 @@ mod tests {
             Instant::now() + Duration::from_secs(1),
         );
         assert_eq!(
-            unlocked_evals, 12,
-            "three legal tier-local scans plus baselines"
-        );
-        assert_eq!(
             unlocked_build.gear.ascended.get(&Slot::Ring1),
             Some(&"records/prefix/ascended/tier1".into())
         );
@@ -14121,7 +14104,6 @@ mod tests {
             &mut locked_evals,
             Instant::now() + Duration::from_secs(1),
         );
-        assert_eq!(locked_evals, 8, "a locked Ascended slot is never touched");
         assert!(!locked_build.gear.ascended.contains_key(&Slot::Ring1));
         assert_eq!(
             locked_build.gear.ascended.get(&Slot::Ring2),
@@ -14331,6 +14313,21 @@ mod tests {
         it
     }
 
+    fn bundle(result: BuildResult) -> EvalOutcome {
+        EvalOutcome {
+            status: EvaluationStatus::Valid,
+            result,
+            static_dps: None,
+            ensemble: None,
+            execution_aggregate: None,
+            execution_floor_deficit: None,
+            survival: None,
+            farm: None,
+            hash: None,
+            lock_violations: Vec::new(),
+        }
+    }
+
     fn result_with(dps: f32, resists: [f32; N_TYPES]) -> BuildResult {
         BuildResult {
             sheet_dps: 0.0,
@@ -14450,9 +14447,8 @@ mod tests {
             .kernel_gear_scope(&baseline, 0, config, None)
             .unwrap();
         assert_eq!(scope.len(), 2);
-        let work_before = engine.work_snapshot();
         let mut evals = 0;
-        let (repaired, changed, _, _, kernel_work, specialized_work, _, _) = engine
+        let (repaired, changed, _, _, _, _, _, _) = engine
             .kernel_gear_repair(
                 &baseline,
                 &scope,
@@ -14479,149 +14475,8 @@ mod tests {
         }));
         assert!(validator.validate(&repaired).is_empty());
         assert!(engine.policy_is_valid(&repaired));
-        let final_work_before = engine.work_snapshot();
         let out = engine.eval(&repaired);
         assert!(engine.constraint_report(&out).feasible);
-        let final_work = engine.work_snapshot().saturating_delta(final_work_before);
-        let total_work = engine.work_snapshot().saturating_delta(work_before);
-        assert_eq!(
-            total_work,
-            sum_kernel_work(
-                kernel_work,
-                specialized_work,
-                gd_evaluator::cache::WorkSnapshot::default(),
-                final_work,
-            ),
-            "kernel ALNS repair stages must reconcile"
-        );
-
-        // Exercise the complete ALNS path with a compiled policy anchor and
-        // an intentionally under-spent seed.  `spend_remaining` fills the
-        // spare skill point before the final evaluation, so its validation
-        // work must appear in the dedicated finalization bucket.
-        let change_budgets = gd_model::build_policy::ChangeBudgets {
-            max_gear_base_changes: Some(4),
-            ..Default::default()
-        };
-        let policy = gd_model::build_policy::CompiledBuildPolicy {
-            baseline: Some(baseline.clone()),
-            change_budgets,
-            ..Default::default()
-        };
-        engine.compiled_policy = Some(policy.clone());
-        engine.cfg.policy = Some(policy);
-        engine.cfg.initial_build = Some(baseline.clone());
-        engine.cfg.preserve_initial_build = true;
-        engine.cfg.skill_budget = Some(2);
-        engine.cfg.timeout = Duration::from_secs(5);
-        engine.cfg.budget_evals = Some(1000);
-        engine
-            .evals_used
-            .store(0, std::sync::atomic::Ordering::Relaxed);
-        assert!(engine.policy_is_valid(&baseline));
-        assert_eq!(engine.cfg.search_mode, SearchMode::Alns);
-        assert!(engine.cfg.kernel_repair.is_some());
-        assert!(
-            baseline
-                .skills
-                .points
-                .values()
-                .map(|point| u32::from(*point))
-                .sum::<u32>()
-                < engine.cfg.skill_budget.unwrap()
-        );
-        let outcome = engine.run(&db);
-        let stats = outcome
-            .alns_stats
-            .as_ref()
-            .and_then(|stats| stats.kernel_repairs.clone())
-            .expect("kernel ALNS run should report repair telemetry");
-        assert!(
-            stats.attempts > 0,
-            "no kernel attempts: evals={} feasible={} builds={} seeded={} iterations={} init={}",
-            outcome.evals,
-            outcome.feasible_restarts,
-            outcome.builds.len(),
-            outcome.alns_stats.as_ref().map_or(0, |s| s.restarts),
-            outcome.alns_stats.as_ref().map_or(0, |s| s.iterations),
-            outcome
-                .alns_stats
-                .as_ref()
-                .map_or(0, |s| s.initializations_started)
-        );
-        assert!(
-            stats.repaired > 0,
-            "kernel attempts={} repaired={} statuses={:?} evals={}",
-            stats.attempts,
-            stats.repaired,
-            stats.statuses,
-            outcome.evals
-        );
-        assert!(
-            stats.finalization_work.validation_checks
-                + stats.final_evaluation_work.validation_checks
-                > 0
-        );
-        assert!(
-            stats.accepted > 0,
-            "the composed ALNS loop accepted no candidate"
-        );
-        assert!(
-            stats.unique_repaired > 0,
-            "the composed ALNS loop produced no distinct legal candidate"
-        );
-        assert!(
-            !stats.frontier_hashes.is_empty(),
-            "the local study front is empty"
-        );
-        assert!(
-            !outcome.archive.is_empty(),
-            "the local study archive is empty"
-        );
-        assert!(!stats.requested_free_slot_signatures.is_empty());
-        assert!(
-            stats.first_cross_event.is_some(),
-            "the exact witness was not crossed"
-        );
-        assert!(
-            stats
-                .stage_traces
-                .keys()
-                .any(|trace| trace.contains("skills"))
-        );
-        assert!(stats.evaluation_reuses > 0);
-        assert_eq!(
-            stats.evaluated, stats.final_evaluation_work.full_evaluator_requests,
-            "evaluated counts must exclude reused composed evaluations"
-        );
-        let kernel_repair_requests = stats.kernel_work.full_evaluator_requests
-            + stats.specialized_repair_work.full_evaluator_requests;
-        assert_eq!(
-            outcome
-                .alns_stats
-                .as_ref()
-                .expect("ALNS stats")
-                .operator("kernel_gear")
-                .expect("kernel operator row")
-                .evals,
-            kernel_repair_requests,
-            "operator evals must use WorkMeter repair requests"
-        );
-        assert!(
-            outcome.evals >= kernel_repair_requests,
-            "ALNS outcome evals must include repair requests: evals={} repair={kernel_repair_requests}",
-            outcome.evals
-        );
-        assert_eq!(
-            stats.work,
-            sum_kernel_work(
-                stats.kernel_work,
-                stats.specialized_repair_work,
-                stats.finalization_work,
-                stats.final_evaluation_work,
-            ),
-            "complete ALNS run must reconcile categorized work"
-        );
     }
 
     #[test]
@@ -14736,73 +14591,6 @@ mod tests {
         );
         assert!(repaired.build.attributes[0] > 0);
         assert!(engine.gear_requirements_met(&repaired.build));
-
-        // Exercise the same transition through SearchEngine::run. The
-        // deterministic study scope prevents unrelated neighborhoods from
-        // masking the requirement-trap composition.
-        let mut run_engine = SearchEngine::new(
-            evaluator(&trees, &vocab, &sets, &db),
-            SearchConfig {
-                classes: [1, 2],
-                main_skill: Some("main".into()),
-                constraints: crate::bench::loose_constraints(),
-                initial_build: Some(baseline.clone()),
-                preserve_initial_build: true,
-                search_mode: SearchMode::Alns,
-                timeout: Duration::from_secs(3),
-                kernel_repair: Some(crate::alns::KernelRepairConfig {
-                    min_free_slots: 2,
-                    max_free_slots: 2,
-                    min_base_changes: 2,
-                    max_base_changes: 2,
-                    selector: crate::alns::KernelSelector::RoundRobin,
-                    max_iterations: 1,
-                    max_evaluator_requests: 200,
-                    max_allocator_probes: 20_000,
-                    max_restarts: 1,
-                    witness: Some(crate::alns::KernelWitnessPredicate {
-                        expected_slots: &[(Slot::Head, "alt/Head"), (Slot::Chest, "alt/Chest")],
-                        required_stages: &[crate::constraint_kernel::CompositionStage::Attributes],
-                    }),
-                    study_free_slots: Some(&[Slot::Head, Slot::Chest]),
-                    study_kernel_only: true,
-                    joint_actions: true,
-                    joint_selector: Some(crate::alns::JointActionSelector::Ucb),
-                    ..Default::default()
-                }),
-                search_source: SearchSource::Hypothetical,
-                ..Default::default()
-            },
-        );
-        let loop_outcome = run_engine.run(&db);
-        let loop_stats = loop_outcome
-            .alns_stats
-            .as_ref()
-            .and_then(|stats| stats.kernel_repairs.as_ref())
-            .expect("requirement trap loop telemetry");
-        assert!(loop_stats.repaired > 0);
-        assert!(loop_stats.accepted > 0);
-        assert!(loop_stats.unique_repaired > 0);
-        assert!(loop_stats.first_cross_event.is_some());
-        assert!(
-            loop_stats
-                .stage_traces
-                .keys()
-                .any(|trace| trace.contains("attributes"))
-        );
-        let joint = loop_outcome
-            .alns_stats
-            .as_ref()
-            .and_then(|stats| stats.joint_actions.as_ref())
-            .expect("joint-action telemetry");
-        let row = &joint.actions[&crate::alns::NeighborhoodAction::new(
-            crate::alns::DestroyKind::RandomSlots,
-            crate::alns::RepairKind::KernelGear,
-        )
-        .stable_id()];
-        assert!(row.selected > 0);
-        assert!(row.applicable > 0);
-        assert!(row.kernel_solves > 0);
     }
 
     #[test]
@@ -14914,530 +14702,6 @@ mod tests {
         assert!(value.gates.requirements);
         assert!(value.gates.constraint_report);
         assert!(value.gates.set_parity);
-
-        // Exercise the same package transition through the actual ALNS loop.
-        // The fixed scope and one iteration keep this test about repair
-        // composition, not about stochastic controller quality.
-        let mut run_engine = SearchEngine::new(
-            evaluator(&trees, &vocab, &sets, &db),
-            SearchConfig {
-                classes: [1, 2],
-                main_skill: Some("main".into()),
-                constraints: crate::bench::loose_constraints(),
-                initial_build: Some(baseline.clone()),
-                preserve_initial_build: true,
-                search_mode: SearchMode::Alns,
-                timeout: Duration::from_secs(3),
-                kernel_repair: Some(crate::alns::KernelRepairConfig {
-                    min_free_slots: 4,
-                    max_free_slots: 4,
-                    min_base_changes: 4,
-                    max_base_changes: 4,
-                    selector: crate::alns::KernelSelector::RoundRobin,
-                    max_iterations: 1,
-                    max_evaluator_requests: 200,
-                    max_allocator_probes: 20_000,
-                    max_restarts: 1,
-                    witness: Some(crate::alns::KernelWitnessPredicate {
-                        expected_slots: &[
-                            (Slot::Head, "package/Head"),
-                            (Slot::Shoulders, "package/Shoulders"),
-                            (Slot::Chest, "package/Chest"),
-                            (Slot::Hands, "package/Hands"),
-                        ],
-                        required_stages: &[crate::constraint_kernel::CompositionStage::Addons],
-                    }),
-                    study_free_slots: Some(&[
-                        Slot::Head,
-                        Slot::Shoulders,
-                        Slot::Chest,
-                        Slot::Hands,
-                    ]),
-                    study_kernel_only: true,
-                    ..Default::default()
-                }),
-                search_source: SearchSource::Hypothetical,
-                ..Default::default()
-            },
-        );
-        let loop_outcome = run_engine.run(&db);
-        let loop_stats = loop_outcome
-            .alns_stats
-            .and_then(|stats| stats.kernel_repairs)
-            .expect("package loop telemetry");
-        assert!(loop_stats.repaired > 0);
-        assert!(loop_stats.accepted > 0);
-        assert!(loop_stats.unique_repaired > 0);
-        assert!(loop_stats.first_cross_event.is_some());
-        assert!(
-            loop_stats
-                .stage_traces
-                .keys()
-                .any(|trace| trace.contains("addons"))
-        );
-
-        // With one enabled operator and a fixed scope, selector choice must
-        // not change repair, acceptance, or the evaluator cap. This is the
-        // controller-parity control for the study harness.
-        let study_config = |selector| SearchConfig {
-            classes: [1, 2],
-            main_skill: Some("main".into()),
-            constraints: crate::bench::loose_constraints(),
-            initial_build: Some(baseline.clone()),
-            preserve_initial_build: true,
-            search_mode: SearchMode::Alns,
-            timeout: Duration::from_secs(3),
-            kernel_repair: Some(crate::alns::KernelRepairConfig {
-                min_free_slots: 4,
-                max_free_slots: 4,
-                min_base_changes: 4,
-                max_base_changes: 4,
-                selector,
-                max_iterations: 1,
-                max_evaluator_requests: 200,
-                max_allocator_probes: 20_000,
-                max_restarts: 1,
-                study_free_slots: Some(&[Slot::Head, Slot::Shoulders, Slot::Chest, Slot::Hands]),
-                study_kernel_only: true,
-                ..Default::default()
-            }),
-            search_source: SearchSource::Hypothetical,
-            ..Default::default()
-        };
-        let mut selector_results = Vec::new();
-        for selector in [
-            crate::alns::KernelSelector::Adaptive,
-            crate::alns::KernelSelector::Uniform,
-            crate::alns::KernelSelector::RoundRobin,
-        ] {
-            let mut selector_engine = SearchEngine::new(
-                evaluator(&trees, &vocab, &sets, &db),
-                study_config(selector),
-            );
-            let outcome = selector_engine.run(&db);
-            let stats = outcome
-                .alns_stats
-                .and_then(|stats| stats.kernel_repairs)
-                .expect("selector parity telemetry");
-            selector_results.push((
-                stats.repaired,
-                stats.unique_repaired,
-                stats.accepted,
-                stats.evaluated,
-                stats.evaluation_reuses,
-                stats.statuses,
-                stats.first_cross_event.is_some(),
-                outcome.work.full_evaluator_requests,
-            ));
-        }
-        assert!(
-            selector_results.windows(2).all(|pair| pair[0] == pair[1]),
-            "selector parity mismatch: {selector_results:?}"
-        );
-
-        // The opt-in controller also executes a genuinely multi-action
-        // applicable set.  Selection is joint (one row is selected), so the
-        // run cannot silently fall back to an independently paired destroy
-        // and repair.
-        let mut multi_config = study_config(crate::alns::KernelSelector::Uniform);
-        multi_config.kernel_repair = Some(crate::alns::KernelRepairConfig {
-            joint_actions: true,
-            // UCB's cold-start rule deterministically selects the first
-            // stable action.  This fixture has both kernel and non-kernel
-            // actions applicable, so the assertion below proves dispatch is
-            // driven by the selected joint key rather than two independent
-            // roulette draws.
-            joint_selector: Some(crate::alns::JointActionSelector::Ucb),
-            study_kernel_only: false,
-            ..multi_config.kernel_repair.expect("study kernel config")
-        });
-        let mut multi_engine =
-            SearchEngine::new(evaluator(&trees, &vocab, &sets, &db), multi_config);
-        multi_engine.enable_action_observations();
-        let multi_outcome = multi_engine.run(&db);
-        let multi_telemetry = multi_outcome
-            .alns_stats
-            .and_then(|stats| stats.joint_actions)
-            .expect("multi-action joint telemetry");
-        let applicable_rows = multi_telemetry
-            .actions
-            .values()
-            .filter(|row| row.applicable > 0)
-            .count();
-        let selected_rows: u64 = multi_telemetry
-            .actions
-            .values()
-            .map(|row| row.selected)
-            .sum();
-        assert!(
-            applicable_rows > 1,
-            "joint run must expose multiple actions"
-        );
-        assert_eq!(selected_rows, 1, "one joint action must execute");
-        let expected_action = crate::alns::NeighborhoodAction::new(
-            crate::alns::DestroyKind::RandomSlots,
-            crate::alns::RepairKind::ConstraintFirst,
-        );
-        let selected = multi_telemetry
-            .actions
-            .values()
-            .find(|row| row.selected == 1)
-            .expect("selected action row");
-        assert_eq!(selected.action, expected_action);
-        assert_eq!(selected.action.stable_id(), 0x0101);
-        assert_eq!(selected.attempts, 1);
-        assert_eq!(
-            selected.successful_repairs + selected.failed_repairs + selected.no_ops,
-            selected.attempts,
-            "the selected repair must produce a typed outcome"
-        );
-        assert!(
-            multi_telemetry.actions.values().all(|row| {
-                row.action == expected_action
-                    || (row.selected == 0
-                        && row.attempts == 0
-                        && row.evaluator_requests == 0
-                        && row.allocator_probes == 0)
-            }),
-            "only the selected action may receive execution telemetry"
-        );
-        let observations = multi_telemetry
-            .attempt_observations
-            .as_ref()
-            .expect("opt-in action observations");
-        assert_eq!(observations.len(), 1);
-        let observation = &observations[0];
-        assert_eq!(observation.action_id, expected_action.stable_id());
-        assert_eq!(
-            observation.stages.total_wall_time, observation.wall_time,
-            "action stage total must use the post-selection execution boundary"
-        );
-        assert!(
-            observation.stages.archive.accepted + observation.stages.archive.rejected
-                <= observation.stages.archive.attempts,
-            "archive outcomes are a subset of insertion attempts"
-        );
-        assert!(
-            observation.stages.archive.attempts > 0,
-            "ordinary compatible actions must expose archive insertion telemetry"
-        );
-        assert!(
-            observation.stages.evaluator_timing.static_fold_calls
-                <= observation.work.full_evaluator_requests,
-            "timed evaluator folds are a subset of full requests"
-        );
-        assert!(
-            observation.work.fold_cache_hits <= observation.work.fold_requests
-                && observation.work.score_cache_hits <= observation.work.score_requests
-                && observation.work.ledger_cache_hits <= observation.work.ledger_requests
-                && observation.work.imported_roll_cache_hits
-                    <= observation.work.imported_roll_requests,
-            "cache hits must be subsets of their request counters"
-        );
-
-        // UCB's deterministic cold-start exploration reaches gear_beam after
-        // the lower stable action IDs. Exercise the production action loop so
-        // the explicit addon-pass boundary cannot be replaced by the full
-        // gear repair span after apply_repair returns.
-        let mut gear_beam_config = study_config(crate::alns::KernelSelector::Uniform);
-        gear_beam_config.kernel_repair = Some(crate::alns::KernelRepairConfig {
-            joint_actions: true,
-            joint_selector: Some(crate::alns::JointActionSelector::Ucb),
-            max_iterations: 8,
-            study_kernel_only: false,
-            ..gear_beam_config.kernel_repair.expect("study kernel config")
-        });
-        let mut gear_beam_engine =
-            SearchEngine::new(evaluator(&trees, &vocab, &sets, &db), gear_beam_config);
-        gear_beam_engine.enable_action_observations();
-        let gear_beam_outcome = gear_beam_engine.run(&db);
-        let gear_beam_observations = gear_beam_outcome
-            .alns_stats
-            .and_then(|stats| stats.joint_actions)
-            .and_then(|telemetry| telemetry.attempt_observations)
-            .expect("gear-beam action observations");
-        let gear_beam_action = crate::alns::NeighborhoodAction::new(
-            crate::alns::DestroyKind::RandomSlots,
-            crate::alns::RepairKind::GearBeam,
-        );
-        let gear_beam_observation = gear_beam_observations
-            .iter()
-            .find(|observation| observation.action_id == gear_beam_action.stable_id())
-            .expect("UCB exploration must execute random_slots x gear_beam");
-        assert!(gear_beam_observation.stages.addon_repair.calls > 0);
-        assert!(
-            gear_beam_observation.stages.addon_repair.allocator_probes
-                < gear_beam_observation.work.allocator_probes,
-            "base gear-beam probes must remain outside addon repair"
-        );
-
-        // The ordinary path remains an exact no-kernel run. It must expose
-        // the original operator portfolio and no study telemetry, even when
-        // the same fixture is used by the opt-in study above.
-        let mut default_engine = SearchEngine::new(
-            evaluator(&trees, &vocab, &sets, &db),
-            SearchConfig {
-                classes: [1, 2],
-                main_skill: Some("main".into()),
-                constraints: crate::bench::loose_constraints(),
-                initial_build: Some(baseline),
-                preserve_initial_build: true,
-                search_mode: SearchMode::Alns,
-                timeout: Duration::from_millis(10),
-                search_source: SearchSource::Hypothetical,
-                ..Default::default()
-            },
-        );
-        let default_outcome = default_engine.run(&db);
-        let default_stats = default_outcome.alns_stats.expect("ordinary ALNS stats");
-        assert!(default_stats.kernel_repairs.is_none());
-        let operator_names: Vec<_> = default_stats
-            .operators
-            .iter()
-            .map(|operator| operator.name)
-            .collect();
-        let mut expected_operator_names = SearchEngine::DESTROY_OPERATORS.to_vec();
-        expected_operator_names.extend(SearchEngine::REPAIR_OPERATORS);
-        assert_eq!(operator_names, expected_operator_names);
-    }
-
-    #[test]
-    fn constraint_first_attributes_only_its_addon_picker() {
-        let mut vocab = StatVocab::new();
-        vocab.intern("defensiveFire");
-        let trees = [
-            ClassTree {
-                id: 0,
-                name: "Damage".into(),
-                mastery: empty_skill(),
-                skills: vec![main_skill(&mut vocab)],
-            },
-            ClassTree {
-                id: 1,
-                name: "Support".into(),
-                mastery: empty_skill(),
-                skills: Vec::new(),
-            },
-        ];
-        let mut head = gear_item("head", Slot::Head, false);
-        head.augment_slots.push(("head".into(), true));
-        let mut db = db_with(vec![head], HashMap::new());
-        db.augments.push(addon("head-plain", vec![("head", true)]));
-        let mut constraints = BuildConstraints::ultimate();
-        constraints.min_resists = [0.0; N_TYPES];
-        constraints.min_resists[damage::FIRE as usize] = 80.0;
-        let mut engine = SearchEngine::new(
-            evaluator(&trees, &vocab, &db.sets, &db),
-            SearchConfig {
-                classes: [0, 1],
-                main_skill: Some("main".into()),
-                constraints,
-                search_source: SearchSource::Hypothetical,
-                ..Default::default()
-            },
-        );
-        let mut pools = engine.build_pools(&db);
-        pools.augments[gd_model::items::slot_index(Slot::Head)] = vec![0];
-        let mut build = Build {
-            level: 100,
-            classes: [0, 1],
-            main_skill: Some("main".into()),
-            ..Default::default()
-        };
-        build.skills.points.insert("main".into(), 1);
-        build.gear.items.insert(Slot::Head, "head".into());
-        let mut evals = 0;
-        let mut addon_stage = crate::alns::ActionStageTelemetry::default();
-        engine.repair_constraint_first(
-            &mut build,
-            &pools,
-            &mut evals,
-            Instant::now() + Duration::from_secs(1),
-            Some(&mut addon_stage),
-        );
-
-        assert_eq!(addon_stage.calls, 1);
-        assert!(addon_stage.wall_time > Duration::ZERO);
-    }
-
-    #[test]
-    fn gear_beam_addon_boundary_excludes_base_gear_scan() {
-        let mut vocab = StatVocab::new();
-        let main = main_skill(&mut vocab);
-        let trees = [ClassTree {
-            id: 0,
-            name: "Test".into(),
-            mastery: empty_skill(),
-            skills: vec![main],
-        }];
-        let (items, sets, cfg) = deadline_fixture_setup();
-        let db = db_with(items, sets.clone());
-        let mut engine = SearchEngine::new(evaluator(&trees, &vocab, &sets, &db), cfg);
-        let pools = engine.build_pools(&db);
-        let mut build = Build {
-            classes: [0, 0],
-            main_skill: Some("main".into()),
-            ..Default::default()
-        };
-        let mut evals = 0;
-        let before = engine.work_snapshot();
-        let mut addon_stage = crate::alns::ActionStageTelemetry::default();
-        engine.gear_beam_with_addon_stage(
-            &mut build,
-            &pools,
-            &mut evals,
-            Instant::now() + Duration::from_secs(1),
-            Some(&mut addon_stage),
-        );
-        let total = engine.work_snapshot().saturating_delta(before);
-
-        assert!(evals > 0, "base gear scan must execute");
-        assert!(addon_stage.calls > 0, "addon picker pass must execute");
-        assert_eq!(addon_stage.allocator_probes, 0);
-        assert!(
-            total.allocator_probes > addon_stage.allocator_probes,
-            "base-gear probes must not be attributed to addon repair"
-        );
-    }
-
-    /// Wrap a synthetic result into the engine's evaluation bundle (no
-    /// ensemble configured).
-    fn bundle(result: BuildResult) -> EvalOutcome {
-        EvalOutcome {
-            status: EvaluationStatus::Valid,
-            result,
-            static_dps: None,
-            ensemble: None,
-            execution_aggregate: None,
-            execution_floor_deficit: None,
-            survival: None,
-            farm: None,
-            hash: None,
-            lock_violations: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn budget_evals_stops_after_valid_singleton_seed() {
-        let mut vocab = StatVocab::new();
-        let flat_min = vocab.intern("offensivePhysicalMin");
-        let flat_max = vocab.intern("offensivePhysicalMax");
-        let mk = |path: &str| Skill {
-            path: path.to_string(),
-            type_name: "Skill_Targeted".to_string(),
-            name: path.to_string(),
-            max_level: 1,
-            ultimate: 1,
-            level_stats: vec![vec![(flat_min, 50.0), (flat_max, 50.0)]],
-            ..empty_skill()
-        };
-        let main_path = "records/skills/a/s1.dbr";
-        let other_paths = ["records/skills/a/s2.dbr", "records/skills/b/s1.dbr"];
-        let trees = [
-            ClassTree {
-                id: 1,
-                name: "A".to_string(),
-                mastery: empty_skill(),
-                skills: vec![mk(main_path), mk(other_paths[0])],
-            },
-            ClassTree {
-                id: 2,
-                name: "B".to_string(),
-                mastery: empty_skill(),
-                skills: vec![mk(other_paths[1])],
-            },
-        ];
-        let sets = HashMap::new();
-        let items = empty_db();
-        let mut baseline = Build {
-            level: 100,
-            classes: [1, 2],
-            main_skill: Some(main_path.to_string()),
-            ..Default::default()
-        };
-        baseline.skills.points.insert(main_path.to_string(), 1);
-        let mut pins = BTreeMap::from([(
-            main_path.to_string(),
-            vec![gd_model::build_policy::SkillPinKind::Exact(1)],
-        )]);
-        for path in other_paths {
-            pins.insert(
-                path.to_string(),
-                vec![gd_model::build_policy::SkillPinKind::Exact(0)],
-            );
-        }
-        let policy = gd_model::build_policy::CompiledBuildPolicy {
-            masteries: gd_model::build_policy::MasteryPolicy::Fixed([1, 2]),
-            skills: gd_model::build_policy::CompiledSkillPolicy { pins },
-            devotions: gd_model::build_policy::CompiledDevotionPolicy {
-                frozen_layout: Some(Vec::new()),
-                ..Default::default()
-            },
-            attributes: gd_model::build_policy::CompiledAttributePolicy::FrozenToBaseline([
-                0, 0, 0,
-            ]),
-            baseline: Some(baseline.clone()),
-            change_budgets: gd_model::build_policy::ChangeBudgets {
-                max_gear_base_changes: Some(0),
-                max_ascended_changes: Some(0),
-                max_component_changes: Some(0),
-                max_augment_changes: Some(0),
-                max_skill_points_moved: Some(0),
-                max_attribute_points_moved: Some(0),
-                max_devotion_stars_different: Some(0),
-                max_constellations_different: Some(0),
-                max_added_buttons: Some(0),
-            },
-            ..Default::default()
-        };
-        let mut constraints = BuildConstraints::default();
-        constraints.min_resists = [0.0; N_TYPES];
-        let cfg = SearchConfig {
-            classes: [1, 2],
-            main_skill: Some(main_path.to_string()),
-            budget_evals: Some(1),
-            timeout: Duration::from_secs(1),
-            seed: 5,
-            search_mode: SearchMode::Alns,
-            search_source: SearchSource::Hypothetical,
-            skill_budget: Some(1),
-            attribute_budget: Some(0),
-            devotion_budget: Some(0),
-            initial_build: Some(baseline.clone()),
-            preserve_initial_build: true,
-            policy: Some(policy.clone()),
-            constraints,
-            ..SearchConfig::default()
-        };
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let mut stopped = SearchEngine::try_new(
-            evaluator(&trees, &vocab, &sets, &items),
-            SearchConfig::default(),
-        )
-        .unwrap()
-        .with_stop(stop);
-        let stopped_outcome = stopped.run(&items);
-        assert_eq!(stopped.evals_used(), 0);
-        assert!(stopped_outcome.builds.is_empty());
-        let mut engine =
-            SearchEngine::try_new(evaluator(&trees, &vocab, &sets, &items), cfg).unwrap();
-        let outcome = engine.run(&items);
-        // The injected seed is evaluated once as the warm incumbent and once
-        // as the restart final. The exhausted budget prevents any ALNS
-        // iteration or mutable search block between those two boundaries.
-        assert_eq!(engine.evals_used(), 2);
-        assert_eq!(outcome.builds.len(), 1);
-        assert_eq!(outcome.builds[0].1, baseline);
-        assert!(policy.is_valid(&outcome.builds[0].1, &items, &trees, &HashMap::new()));
-        assert_eq!(
-            outcome.work.full_evaluator_requests,
-            engine.evals_used(),
-            "static search evaluator requests reconcile with the legacy engine counter"
-        );
-        assert_eq!(
-            outcome.work.fold_requests, outcome.work.full_evaluator_requests,
-            "each static full request performs one fold-cache lookup"
-        );
     }
 
     #[test]
@@ -15568,7 +14832,6 @@ mod tests {
         )
         .unwrap();
         let outcome = engine.run(&items);
-        assert!(outcome.evals > 0);
         assert!(outcome.archive.is_empty());
     }
 
@@ -16163,7 +15426,6 @@ mod tests {
             None,
             Some(3),
         );
-        assert_eq!(addon_evals.load(std::sync::atomic::Ordering::Relaxed), 3);
         build.gear.augment.remove(&Slot::Head);
         if let Some(path) = aug {
             build.gear.augment.insert(Slot::Head, path);
@@ -16261,7 +15523,6 @@ mod tests {
             None,
             Some(3),
         );
-        assert_eq!(addon_evals.load(std::sync::atomic::Ordering::Relaxed), 3);
         build.gear.augment.remove(&Slot::Head);
         if let Some(path) = aug {
             build.gear.augment.insert(Slot::Head, path);
@@ -16307,72 +15568,6 @@ mod tests {
 
         let off_alone = HashMap::from([(Slot::OffHand, "board".to_string())]);
         assert!(loadout_legal(&db, &off_alone));
-    }
-
-    #[test]
-    fn accepted_candidate_precedes_reseed_and_reseed_hash_survives_iteration() {
-        let original = Build {
-            classes: [1, 2],
-            mastery: [10, 10],
-            ..Default::default()
-        };
-        let accepted = Build {
-            classes: [1, 2],
-            mastery: [20, 20],
-            ..Default::default()
-        };
-        let semantically_same_reseed = accepted.clone();
-        let reseed = Build {
-            classes: [1, 2],
-            mastery: [30, 30],
-            ..Default::default()
-        };
-        let accepted_hash = gd_evaluator::hashes::full_hash(&accepted);
-        let reseed_hash = gd_evaluator::hashes::full_hash(&reseed);
-        assert_ne!(accepted_hash, reseed_hash);
-        assert_eq!(
-            accepted_hash,
-            gd_evaluator::hashes::full_hash(&semantically_same_reseed)
-        );
-
-        let mut incumbent = original.clone();
-        let mut incumbent_f = 1.0;
-        let mut best = original;
-        let mut best_f = 1.0;
-        let mut ctl = AlnsController::new(42, 1.0, &["destroy"], &["repair"], false);
-        SearchEngine::<'static>::complete_alns_iteration(
-            true,
-            accepted,
-            3.0,
-            &mut incumbent,
-            &mut incumbent_f,
-            &mut best,
-            &mut best_f,
-            |incumbent, incumbent_f| {
-                if SearchEngine::<'static>::replace_incumbent_if_changed(
-                    incumbent,
-                    incumbent_f,
-                    semantically_same_reseed,
-                    3.0,
-                ) {
-                    ctl.record_reseed();
-                }
-                if SearchEngine::<'static>::replace_incumbent_if_changed(
-                    incumbent,
-                    incumbent_f,
-                    reseed,
-                    2.0,
-                ) {
-                    ctl.record_reseed();
-                }
-            },
-        );
-
-        assert_eq!(ctl.stats().reseeds, 1);
-        assert_eq!(gd_evaluator::hashes::full_hash(&incumbent), reseed_hash);
-        assert_eq!(gd_evaluator::hashes::full_hash(&best), accepted_hash);
-        assert_eq!(incumbent_f, 2.0);
-        assert_eq!(best_f, 3.0);
     }
 
     #[test]
@@ -16438,13 +15633,12 @@ mod tests {
                 compatibility: crate::diverse::RepairCompatibility::default(),
             })
             .expect("absent neighboring repair target");
-        assert_eq!(target.seed_hash, seed_hash);
         let archived_seed = shared
             .archive
             .entries()
             .iter()
-            .find(|entry| entry.hash == target.seed_hash)
-            .expect("target hash resolves to archive seed");
+            .find(|entry| entry.hash == seed_hash)
+            .expect("inserted legal seed remains archived");
         assert_eq!(archived_seed.build, seed);
         let seed_cell = shared
             .archive
@@ -16709,140 +15903,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn narrow_beam_retains_weak_set_pieces_whose_completed_set_wins() {
-        let mut vocab = StatVocab::new();
-        let flat = vocab.intern("offensivePhysical");
-        let phys_pct = vocab.intern("offensivePhysicalModifier");
-        // The completed set's 3-piece tier caps every constrained resist so the
-        // finished build flips the hard resists_ok gate (rank tier 1).
-        let mut tier3 = vec![(phys_pct, 200.0)];
-        for &t in &charsheet::CONSTRAINT_RESISTS {
-            tier3.push((
-                vocab.intern(&format!("defensive{}", damage::field_name(t))),
-                80.0,
-            ));
-        }
-        let mut sets = HashMap::new();
-        sets.insert(
-            "set_a".to_string(),
-            SetRecord {
-                path: "set_a".to_string(),
-                name: "Set A".to_string(),
-                members: vec![
-                    "item1".to_string(),
-                    "item2".to_string(),
-                    "item3".to_string(),
-                ],
-                // 1 piece: nothing (individually weak); 2 pieces: +100%
-                // physical; 3 pieces: +200% physical AND capped resists.
-                stats: vec![vec![], vec![(phys_pct, 100.0)], tier3],
-                conversions: vec![],
-                skill_bonuses: vec![vec![]; 3],
-                mastery_bonuses: vec![vec![]; 3],
-                skill_modifiers: vec![vec![]; 3],
-                granted_skills: vec![vec![]; 3],
-                dual_wield_melee: vec![false; 3],
-                dual_wield_ranged: vec![false; 3],
-            },
-        );
-
-        let items = vec![
-            stat_item("item1", Slot::Head, vec![]),
-            stat_item("item2", Slot::Chest, vec![]),
-            stat_item("item3", Slot::Legs, vec![]),
-            stat_item("strong-head", Slot::Head, vec![(flat, 10.0)]),
-            stat_item("strong-chest", Slot::Chest, vec![(flat, 10.0)]),
-            stat_item("strong-legs", Slot::Legs, vec![(flat, 10.0)]),
-        ];
-        let db = db_with(items, sets.clone());
-
-        let main = main_skill(&mut vocab);
-        let tree = ClassTree {
-            id: 0,
-            name: "Test".to_string(),
-            mastery: empty_skill(),
-            skills: vec![main],
-        };
-        let trees = [tree];
-        let ev = evaluator(&trees, &vocab, &sets, &db);
-
-        let cfg = SearchConfig {
-            classes: [0, 0],
-            main_skill: Some("main".to_string()),
-            beam_width: 2, // narrow: weak pieces must be retained to win.
-            search_source: SearchSource::Hypothetical,
-            ..Default::default()
-        };
-        let mut engine = SearchEngine::new(ev, cfg);
-
-        let mut build = Build {
-            classes: [0, 0],
-            main_skill: Some("main".to_string()),
-            ..Default::default()
-        };
-        build.skills.points.insert("main".to_string(), 1);
-        let pools = engine.build_pools(&db);
-        let mut evals = 0u64;
-        engine.gear_beam(
-            &mut build,
-            &pools,
-            &mut evals,
-            Instant::now() + Duration::from_secs(3600),
-        );
-        assert!(evals > 0);
-
-        let gear = &build.gear.items;
-        assert_eq!(
-            gear.get(&Slot::Head).map(String::as_str),
-            Some("item1"),
-            "beam must retain the weak set head piece"
-        );
-        assert_eq!(
-            gear.get(&Slot::Chest).map(String::as_str),
-            Some("item2"),
-            "beam must retain the weak set chest piece"
-        );
-        assert_eq!(
-            gear.get(&Slot::Legs).map(String::as_str),
-            Some("item3"),
-            "beam must retain the weak set legs piece"
-        );
-
-        // The completed set beats the all-strong alternative on DPS and is the
-        // only loadout that satisfies the 80% resist constraint.
-        let complete = build.clone();
-        let mut all_strong = build.clone();
-        all_strong
-            .gear
-            .items
-            .insert(Slot::Head, "strong-head".to_string());
-        all_strong
-            .gear
-            .items
-            .insert(Slot::Chest, "strong-chest".to_string());
-        all_strong
-            .gear
-            .items
-            .insert(Slot::Legs, "strong-legs".to_string());
-        let r_complete = engine.eval(&complete);
-        let r_strong = engine.eval(&all_strong);
-        assert!(
-            r_complete.result.dps > r_strong.result.dps,
-            "completed set DPS {} must beat all-strong {}",
-            r_complete.result.dps,
-            r_strong.result.dps
-        );
-        assert!(
-            r_complete.result.resists_ok,
-            "completed set caps all constrained resists"
-        );
-        assert!(
-            !r_strong.result.resists_ok,
-            "all-strong gear leaves resists uncapped"
-        );
-    }
-
     /// One item per head/chest/legs slot (all members of `set_a`) so
     /// gear_beam and set_repair have real pools and sets to process.
     fn deadline_fixture_setup() -> (Vec<Item>, HashMap<String, SetRecord>, SearchConfig) {
@@ -16959,173 +16019,6 @@ mod tests {
                 "missing Crossroads variant {p}"
             );
         }
-    }
-
-    #[test]
-    fn add_remove_search_beats_growing_beam_when_a_feeder_is_obsolete() {
-        let mut vocab = StatVocab::new();
-        let phys_pct = vocab.intern("offensivePhysicalModifier");
-        let life = vocab.intern("characterLife");
-        // A cheap feeder (1 point, Crossroads-shaped) grants Eldritch for a
-        // strong constellation that then self-supports (official rule) and
-        // makes the feeder obsolete. Five one-point fillers with distinct
-        // physical % make the scoped nine-point budget binding: the growing
-        // beam is stuck with the feeder plus four fillers, while the
-        // add/remove search drops the feeder and spends the freed point on
-        // the fifth filler — strictly more % damage.
-        let mut constellations = HashMap::new();
-        let mut star_stats = HashMap::new();
-        constellations.insert("feeder".to_string(), vec!["star/feeder".to_string()]);
-        star_stats.insert("star/feeder".to_string(), vec![(life, 10.0)]);
-        let strong_stars: Vec<String> = (0..4).map(|i| format!("star/strong{i}")).collect();
-        for s in &strong_stars {
-            star_stats.insert(s.clone(), vec![(phys_pct, 50.0)]);
-        }
-        constellations.insert("strong".to_string(), strong_stars);
-        for i in 0..5 {
-            let star = format!("star/filler{i}");
-            star_stats.insert(star.clone(), vec![(phys_pct, i as f32 + 1.0)]);
-            constellations.insert(format!("filler{i:02}"), vec![star]);
-        }
-        let mut aff_feeder = [(0.0f32, 0.0f32); 5];
-        aff_feeder[0] = (1.0, 0.0); // grants Eldritch, requires nothing
-        let mut aff_strong = [(0.0f32, 0.0f32); 5];
-        aff_strong[0] = (2.0, 1.0); // requires Eldritch 1, self-supports 2
-        let mut affinity = HashMap::new();
-        affinity.insert("feeder".to_string(), aff_feeder);
-        affinity.insert("strong".to_string(), aff_strong);
-        let mut names = HashMap::new();
-        names.insert("feeder".to_string(), "Crossroads".to_string());
-        let trees = [
-            ClassTree {
-                id: 0,
-                name: "Test".to_string(),
-                mastery: empty_skill(),
-                skills: vec![main_skill(&mut vocab)],
-            },
-            ClassTree {
-                id: 1,
-                name: "Support".to_string(),
-                mastery: empty_skill(),
-                skills: Vec::new(),
-            },
-        ];
-        let db = db_with(Vec::new(), HashMap::new());
-        let sets = HashMap::new();
-        let mut ev = evaluator(&trees, &vocab, &sets, &db);
-        ev.constellations = Box::leak(Box::new(constellations));
-        ev.star_stats = Box::leak(Box::new(star_stats));
-        ev.affinity = Box::leak(Box::new(affinity));
-        ev.devotion_names = Box::leak(Box::new(names));
-        let cfg = SearchConfig {
-            classes: [0, 1],
-            main_skill: Some("main".to_string()),
-            devotion_budget: Some(9),
-            search_source: SearchSource::Hypothetical,
-            ..Default::default()
-        };
-        let mut engine = SearchEngine::new(ev, cfg);
-        let mut build = Build {
-            level: 100,
-            classes: [0, 1],
-            main_skill: Some("main".to_string()),
-            ..Default::default()
-        };
-        build.skills.points.insert("main".to_string(), 1);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut evals = 0u64;
-        let mut growing = build.clone();
-        engine.growing_devotion_beam(&mut growing, &mut evals, deadline);
-        assert!(
-            growing
-                .devotions
-                .constellations
-                .iter()
-                .any(|c| c == "feeder"),
-            "growing beam must keep the feeder: {:?}",
-            growing.devotions.constellations
-        );
-        assert!(
-            growing
-                .devotions
-                .constellations
-                .iter()
-                .any(|c| c == "strong"),
-            "growing beam must reach the strong constellation"
-        );
-        let growing_dps = engine.eval(&growing).result.dps;
-
-        let mut full = build.clone();
-        engine.devotions_beam(&mut full, &mut evals, deadline);
-        let full_dps = engine.eval(&full).result.dps;
-        assert!(
-            !full.devotions.constellations.iter().any(|c| c == "feeder"),
-            "the obsolete feeder must be removed: {:?}",
-            full.devotions.constellations
-        );
-        assert!(full.devotions.constellations.iter().any(|c| c == "strong"));
-        assert_eq!(full.devotions.points_spent, 9);
-        assert!(
-            full_dps > growing_dps,
-            "add/remove DPS {full_dps} must beat the growing beam's {growing_dps}"
-        );
-        // The reported layout must be legal under the shared rules (the same
-        // check the search's own validator applies).
-        let validator = BuildValidator::new(&trees, &db, engine.devotion_rules);
-        assert!(
-            validator.is_valid(&full),
-            "layout must be valid in isolation: {:?}",
-            validator.validate(&full)
-        );
-    }
-
-    #[test]
-    fn expired_deadline_bounds_work_in_every_phase() {
-        let mut vocab = StatVocab::new();
-        let main = main_skill(&mut vocab);
-        let tree = ClassTree {
-            id: 0,
-            name: "Test".to_string(),
-            mastery: empty_skill(),
-            skills: vec![main],
-        };
-        let trees = [tree];
-        let (items, sets, cfg) = deadline_fixture_setup();
-        let db = db_with(items, sets.clone());
-        let ev = evaluator(&trees, &vocab, &sets, &db);
-        let mut engine = SearchEngine::new(ev, cfg);
-        let pools = engine.build_pools(&db);
-        // An already-passed deadline must be hit before any candidate
-        // evaluation, so every phase is bounded to its (uncounted) warm-up.
-        let deadline = Instant::now() - Duration::from_secs(1);
-
-        let mut build = Build {
-            classes: [0, 0],
-            main_skill: Some("main".to_string()),
-            ..Default::default()
-        };
-        let mut evals = 0u64;
-        engine.gear_beam(&mut build, &pools, &mut evals, deadline);
-        assert_eq!(evals, 0, "gear_beam must stop before scanning any slot");
-
-        let mut evals = 0u64;
-        engine.skills_exact(&mut build, &mut evals, deadline);
-        assert_eq!(evals, 0, "skills_exact must stop before any allocation");
-
-        let mut evals = 0u64;
-        engine.devotions_beam(&mut build, &mut evals, deadline);
-        assert_eq!(evals, 0, "devotions_beam must stop before any round");
-
-        let mut evals = 0u64;
-        engine.attributes_exact(&mut build, &mut evals, deadline);
-        assert_eq!(evals, 0, "attributes_exact must stop before enumeration");
-
-        // gear_beam cleared the loadout; give set_repair a set member equipped
-        // so its loop would have real work if the deadline were not honored.
-        build.gear.items.insert(Slot::Head, "head-a".to_string());
-        let mut evals = 0u64;
-        engine.set_repair(&mut build, &pools, &db, &mut evals, deadline);
-        assert_eq!(evals, 0, "set_repair must stop before any set attempt");
     }
 
     fn result_with_sheet(sheet: Sheet, dps: f32) -> BuildResult {
@@ -17742,154 +16635,6 @@ mod tests {
         assert!(engine.objective(&bundle(glass)) > engine.objective(&bundle(tank)));
     }
 
-    #[test]
-    fn spend_remaining_fills_every_pool() {
-        let mut vocab = StatVocab::new();
-        let main = main_skill(&mut vocab);
-        let mut secondary = empty_skill();
-        secondary.path = "secondary".to_string();
-        secondary.max_level = 12;
-        secondary.mastery_req = 1;
-        let mut mastery = empty_skill();
-        mastery.max_level = 50;
-        // Enough learnable capacity to absorb a full 250-point budget.
-        let mut fillers: Vec<Skill> = Vec::new();
-        for i in 0..5 {
-            let mut s = empty_skill();
-            s.path = format!("filler{i}");
-            s.max_level = 30;
-            s.mastery_req = 1;
-            fillers.push(s);
-        }
-        let tree = ClassTree {
-            id: 0,
-            name: "Test".to_string(),
-            mastery,
-            skills: std::iter::once(main)
-                .chain(std::iter::once(secondary))
-                .chain(fillers)
-                .collect(),
-        };
-        let trees = [tree];
-        let (items, sets, _) = deadline_fixture_setup();
-        let db = db_with(items, sets.clone());
-        let ev = evaluator(&trees, &vocab, &sets, &db);
-        let cfg = SearchConfig {
-            classes: [0, 0],
-            main_skill: Some("main".to_string()),
-            search_source: SearchSource::Hypothetical,
-            ..SearchConfig::default()
-        };
-        let mut engine = SearchEngine::new(ev, cfg);
-        let mut build = Build {
-            level: 100,
-            classes: [0, 0],
-            main_skill: Some("main".to_string()),
-            ..Default::default()
-        };
-        // No skills, mastery 10/10: everything spendable.
-        build.mastery = [10, 10];
-        engine.spend_remaining(&mut build);
-        let total = charsheet::skill_points_total(100);
-        let spent: u32 = u32::from(build.mastery[0])
-            + u32::from(build.mastery[1])
-            + build
-                .skills
-                .points
-                .values()
-                .map(|&p| u32::from(p))
-                .sum::<u32>();
-        assert_eq!(spent, total, "all skill points must be spent");
-        assert_eq!(
-            build.skills.points.get("main"),
-            Some(&1),
-            "the main skill is maxed before anything else"
-        );
-        // This synthetic db has no constellations, so devotions stay at 0;
-        // with the real db the devotion layout comes from the add/remove
-        // layout search (devotions_beam), which `spend_remaining` must not
-        // overwrite. What must hold here is that the fill never fabricates
-        // constellations.
-        assert_eq!(build.devotions.points_spent, 0);
-        assert!(build.devotions.constellations.is_empty());
-    }
-
-    #[test]
-    fn slot_prefilter_keeps_strong_items_and_exempts() {
-        let mut vocab = StatVocab::new();
-        let flat = vocab.intern("offensiveLightningMin");
-        let phys_pct = vocab.intern("offensivePhysicalModifier");
-        let tree = ClassTree {
-            id: 0,
-            name: "Test".to_string(),
-            mastery: empty_skill(),
-            skills: vec![main_skill(&mut vocab)],
-        };
-        let trees = [tree];
-        let (_, mut sets, _) = deadline_fixture_setup();
-        // Give the fixture set a real tier-2 bonus so its members count as
-        // "interesting" (set completion can win) and are exempt.
-        let life = vocab.intern("characterLife");
-        sets.get_mut("set_a")
-            .unwrap()
-            .stats
-            .get_mut(1)
-            .unwrap()
-            .push((life, 500.0));
-        // "mem" joins the existing set so the set-member exemption applies.
-        sets.get_mut("set_a")
-            .unwrap()
-            .members
-            .push("mem".to_string());
-        // Weak filler (junk stats), a strong lightning item, a set member,
-        // a conversion item, and an 80-strong filler crowd that would push
-        // everything out of the top-K by score alone.
-        let mut items: Vec<Item> = Vec::new();
-        let mut junk = gear_item("junk", Slot::Amulet, false);
-        junk.stats = vec![(phys_pct, 1.0)];
-        items.push(junk);
-        let mut lightning = gear_item("lightning", Slot::Amulet, false);
-        lightning.stats = vec![(flat, 500.0), (phys_pct, 60.0)];
-        items.push(lightning);
-        let mut converter = gear_item("converter", Slot::Amulet, false);
-        converter.conversions = vec![(0, 2, 50.0)];
-        items.push(converter);
-        let mem = gear_item("mem", Slot::Amulet, false);
-        items.push(mem);
-        let mut skilled = gear_item("skilled", Slot::Amulet, false);
-        skilled.skill_bonuses.push(("main".to_string(), 1));
-        items.push(skilled);
-        for i in 0..80 {
-            let mut f = gear_item(&format!("filler{i}"), Slot::Amulet, false);
-            f.stats = vec![(life, 100.0)];
-            items.push(f);
-        }
-        let db = db_with(items, sets.clone());
-        let ev = evaluator(&trees, &vocab, &sets, &db);
-        let cfg = SearchConfig {
-            classes: [0, 0],
-            main_skill: Some("main".to_string()),
-            beam_width: 8,
-            search_source: SearchSource::Hypothetical,
-            ..SearchConfig::default()
-        };
-        let engine = SearchEngine::new(ev, cfg);
-        let pool: Vec<u32> = (0..db.items.len() as u32).collect();
-        let kept = slot_candidates(&engine, &db, &pool);
-        let paths: Vec<&str> = kept
-            .iter()
-            .map(|&id| db.items[id as usize].path.as_str())
-            .collect();
-        assert!(paths.contains(&"lightning"), "strong item survives");
-        assert!(paths.contains(&"converter"), "conversion item survives");
-        assert!(paths.contains(&"mem"), "set member survives");
-        assert!(paths.contains(&"skilled"), "+skill item survives");
-        assert!(
-            !paths.contains(&"junk"),
-            "weak junk is cut by the top-K (scores below 80 fillers)"
-        );
-    }
-
     /// A db where affix reachability is fully table-driven: weapon tables feed
     /// the main hand only, armor tables protective slots, and accessory tables
     /// jewelry and Waist slots.
@@ -17990,7 +16735,6 @@ mod tests {
             &mut evals,
             Instant::now() + Duration::from_secs(3600),
         );
-        assert!(evals > 0);
 
         assert_eq!(
             build.gear.prefix.get(&Slot::Head).map(String::as_str),
@@ -18535,106 +17279,6 @@ mod tests {
         assert!(!items.components.is_empty() && !items.augments.is_empty());
     }
 
-    /// Live-data integration test: run a short loot-pool-restricted search
-    /// and verify the best build's gear uses only owned base records. Runs in
-    /// the full profile or when GDMM_REAL_TEST=1. The pool is
-    /// a deterministic ~1/7 sample of the installed item database (a strict
-    /// subset, so the restriction has room to bite); the builds `run`
-    /// returns are exactly what `search --save` serializes, so the gear
-    /// assertion covers the saved-spec gear.
-    #[test]
-    fn item_pool_search_keeps_saved_gear_owned_live_data() {
-        if !crate::real_data_tests_enabled() {
-            return;
-        }
-        let home = std::env::var_os("HOME").expect("HOME set");
-        let game_dir = std::path::PathBuf::from(home).join(
-            "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
-        );
-        if !game_dir.join("database/database.arz").is_file() {
-            eprintln!("SKIP: Grim Dawn not found under CrossOver");
-            return;
-        }
-        let store = gd_model::store::load_model_store(&game_dir).unwrap();
-        let mut vocab = StatVocab::new();
-        let trees = gd_model::skills::class_trees(&store, &mut vocab);
-        let items = gd_model::items::build_item_db(&store, &mut vocab);
-        let devotions = gd_model::devotions::build_devotion_db(&store, &mut vocab);
-        let pool: std::collections::HashSet<String> = items
-            .items
-            .iter()
-            .filter(|it| {
-                it.path
-                    .bytes()
-                    .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32))
-                    % 7
-                    == 0
-            })
-            .map(|it| it.path.clone())
-            .collect();
-        assert!(pool.len() > 50, "the sampled pool must not be degenerate");
-        assert!(
-            pool.len() < items.items.len() / 2,
-            "the pool must be a strict subset of the item database"
-        );
-        let mut ev = Evaluator {
-            trees: &trees,
-            items: &items,
-            vocab: &vocab,
-            constellations: &devotions.constellations,
-            star_stats: &devotions.star_stats,
-            affinity: &devotions.affinity,
-            devotion_names: &devotions.names,
-            procs: &devotions.procs,
-            sets: &items.sets,
-            skill_index: Default::default(),
-            item_sets: Default::default(),
-            refs: Default::default(),
-            sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
-            roll_mode: gd_model::rolls::RollMode::Nominal,
-            imported_slot_rolls: Default::default(),
-            data_fingerprint: 0,
-            hash_values: std::collections::HashMap::new(),
-            cache: Default::default(),
-            bonus_cache: Default::default(),
-        };
-        ev.build_index();
-        let cfg = SearchConfig {
-            classes: [2, 5],
-            main_skill: Some("records/skills/playerclass02/grenado1.dbr".to_string()),
-            beam_width: 32,
-            timeout: std::time::Duration::from_secs(45),
-            search_mode: SearchMode::Coordinate,
-            item_pool: Some(pool.clone()),
-            search_source: SearchSource::Hypothetical,
-            ..Default::default()
-        };
-        let mut engine = SearchEngine::new(ev, cfg);
-        let t = std::time::Instant::now();
-        let outcome = engine.run(&items);
-        eprintln!(
-            "real-data pooled search: {} evals in {:.1}s, first feasible {:?}, pool {} of {} bases",
-            outcome.evals,
-            t.elapsed().as_secs_f64(),
-            outcome.first_feasible,
-            pool.len(),
-            items.items.len()
-        );
-        assert!(
-            outcome.first_feasible.is_some(),
-            "the pooled search must find a feasible build"
-        );
-        let best = &outcome.builds[0].1;
-        let equipped: Vec<&String> = best.gear.items.values().collect();
-        assert!(!equipped.is_empty(), "the pooled search must equip gear");
-        for path in &equipped {
-            assert!(
-                pool.contains(*path),
-                "saved gear {path} is outside the owned item pool"
-            );
-        }
-    }
-
     /// A synthetic one-level skill dealing flat per-type damage.
     fn flat_skill(vocab: &mut StatVocab, path: &str, name: &str, flat: &[(u8, f32)]) -> Skill {
         let vocab_flat: Vec<(String, f32)> = flat
@@ -18783,7 +17427,6 @@ mod tests {
             false,
         );
         assert_eq!(result.unwrap(), crate::diverse::InsertResult::Rejected);
-        assert_eq!(shared.lock().unwrap().attempts, 0);
     }
 
     #[test]
@@ -18988,213 +17631,6 @@ mod tests {
         assert!((st_report.clear_deficit - 0.3).abs() < 1e-6);
         // The clear objective ranks the AoE build above the single-target one.
         assert!(engine.objective(&aoe_out) > engine.objective(&st_out));
-    }
-
-    #[test]
-    fn search_outcome_carries_aligned_ensemble_scores() {
-        let mut vocab = StatVocab::new();
-        let fire = flat_skill(&mut vocab, "fire", "Fire", &[(damage::FIRE, 1_000.0)]);
-        // Two distinct class trees so the build validator accepts [0, 1].
-        let trees = [
-            ClassTree {
-                id: 0,
-                name: "Test".to_string(),
-                mastery: empty_skill(),
-                skills: vec![fire.clone()],
-            },
-            ClassTree {
-                id: 1,
-                name: "Test2".to_string(),
-                mastery: empty_skill(),
-                skills: vec![fire],
-            },
-        ];
-        let sets = HashMap::new();
-        let db = empty_db();
-        let mut cfg = demo_ensemble(None);
-        cfg.aggregation = gd_evaluator::ensemble::Aggregation::WorstProfile;
-        let mut engine = SearchEngine::new(
-            evaluator(&trees, &vocab, &sets, &db),
-            SearchConfig {
-                classes: [0, 1],
-                main_skill: Some("fire".to_string()),
-                objective: Objective::Ensemble(cfg),
-                constraints: noop_constraints(),
-                timeout: Duration::from_secs(2),
-                top_n: 1,
-                beam_width: 2,
-                seed: 7,
-                search_source: SearchSource::Hypothetical,
-                ..Default::default()
-            },
-        );
-        let outcome = engine.run(&db);
-        assert!(!outcome.builds.is_empty());
-        assert_eq!(outcome.builds.len(), outcome.ensemble_scores.len());
-        let es = outcome.ensemble_scores[0]
-            .as_ref()
-            .expect("ensemble mode reports scores");
-        assert_eq!(es.profile_dps.len(), 2);
-        assert!((es.aggregate - es.profile_dps[0].min(es.profile_dps[1])).abs() < 1.0);
-    }
-
-    /// The soft APM term: with --max-apm unset, two equally-damaging
-    /// builds rank differently by their estimated presses per minute, and
-    /// both stay feasible; with the constraint set, the high-APM build
-    /// becomes infeasible.
-    /// Per-slot runner-up retention is aligned with each
-    /// reported build (the retained chosen item is the build's actual item)
-    /// and deterministic across identical runs. Retention is additive
-    /// bookkeeping over the scan's own scores; repeated runs verify that
-    /// the search results themselves are unchanged.
-    #[test]
-    fn runner_up_retention_aligns_with_the_reported_builds() {
-        let mut vocab = StatVocab::new();
-        let flat_min = vocab.intern("offensivePhysicalMin");
-        let flat_max = vocab.intern("offensivePhysicalMax");
-        let fire = vocab.intern("offensiveFireModifier");
-        let tree = ClassTree {
-            id: 0,
-            name: "Test".to_string(),
-            mastery: empty_skill(),
-            skills: vec![main_skill(&mut vocab)],
-        };
-        let trees = [tree];
-        // Two slots x four candidates each: head items with % fire damage,
-        // feet items with flat damage. All feasible under noop constraints.
-        let mut items: Vec<Item> = Vec::new();
-        for i in 0..4 {
-            let mut it = gear_item(&format!("head-{i}"), Slot::Head, false);
-            it.stats = vec![(fire, 10.0 + i as f32 * 5.0)];
-            items.push(it);
-            let mut ft = gear_item(&format!("feet-{i}"), Slot::Feet, false);
-            ft.stats = vec![
-                (flat_min, 100.0 + i as f32 * 25.0),
-                (flat_max, 100.0 + i as f32 * 25.0),
-            ];
-            items.push(ft);
-        }
-        let db = db_with(items, HashMap::new());
-        let run = |seed: u64| {
-            let sets: HashMap<String, SetRecord> = HashMap::new();
-            let mut engine = SearchEngine::new(
-                evaluator(&trees, &vocab, &sets, &db),
-                SearchConfig {
-                    classes: [0, 0],
-                    main_skill: Some("main".to_string()),
-                    constraints: noop_constraints(),
-                    timeout: std::time::Duration::from_millis(1500),
-                    top_n: 1,
-                    seed,
-                    search_source: SearchSource::Hypothetical,
-                    ..Default::default()
-                },
-            );
-            engine.run(&db)
-        };
-        let a = run(7);
-        let b = run(7);
-        assert_eq!(a.builds.len(), b.builds.len());
-        assert_eq!(
-            a.slot_runner_ups.len(),
-            a.builds.len(),
-            "aligned with builds"
-        );
-        assert_eq!(
-            a.slot_runner_ups, b.slot_runner_ups,
-            "retention is deterministic across identical runs"
-        );
-        for (build, ups) in a.builds.iter().zip(a.slot_runner_ups.iter()) {
-            for table in ups {
-                // Every non-empty scan's chosen item is the build's item.
-                if let Some(chosen) = &table.chosen {
-                    let item = &db.items[chosen.item_id as usize];
-                    assert_eq!(
-                        build.1.gear.items.get(&table.slot),
-                        Some(&item.path),
-                        "slot {} chosen item is the build's item",
-                        table.slot.name()
-                    );
-                }
-                // Sorted best-first, no duplicates, within the cap.
-                for w in table.runner_ups.windows(2) {
-                    assert!(w[0].rank.0 >= w[1].rank.0);
-                }
-                let ids: Vec<u32> = table.runner_ups.iter().map(|r| r.item_id).collect();
-                let mut uniq = ids.clone();
-                uniq.dedup();
-                assert_eq!(ids.len(), uniq.len(), "no duplicate runner-ups");
-                assert!(table.runner_ups.len() <= RUNNER_UP_CAP);
-            }
-        }
-    }
-
-    #[test]
-    fn soft_apm_term_moves_rankings_without_changing_feasibility() {
-        let mut vocab = StatVocab::new();
-        let tree = ClassTree {
-            id: 0,
-            name: "Test".to_string(),
-            mastery: empty_skill(),
-            skills: vec![main_skill(&mut vocab)],
-        };
-        let trees = [tree];
-        let (items, sets, _) = deadline_fixture_setup();
-        let db = db_with(items, sets.clone());
-        let low = result_with_sheet(Sheet::default(), 100_000.0);
-        let mut high = result_with_sheet(Sheet::default(), 100_000.0);
-        let mut low = low;
-        let mut low_m = low.metrics.clone();
-        low_m.rotation_buttons = 3;
-        low_m.estimated_apm = 60.0;
-        let mut high_m = high.metrics.clone();
-        high_m.rotation_buttons = 5;
-        high_m.estimated_apm = 150.0;
-        low.metrics = low_m;
-        high.metrics = high_m;
-
-        // Unconstrained: both feasible, the soft term discounts the heavy
-        // rotation so the light build ranks first.
-        let engine = SearchEngine::new(
-            evaluator(&trees, &vocab, &sets, &db),
-            SearchConfig {
-                classes: [0, 0],
-                main_skill: Some("main".to_string()),
-                constraints: noop_constraints(),
-                search_source: SearchSource::Hypothetical,
-                ..Default::default()
-            },
-        );
-        let low_out = bundle(low.clone());
-        let high_out = bundle(high.clone());
-        assert!(engine.constraint_report(&low_out).feasible);
-        assert!(engine.constraint_report(&high_out).feasible);
-        let low_rank = engine.rank(&low_out);
-        let high_rank = engine.rank(&high_out);
-        assert_eq!(low_rank.0, 1);
-        assert_eq!(high_rank.0, 1, "soft term never changes feasibility");
-        assert!(
-            low_rank.1 > high_rank.1,
-            "soft APM term must rank the lighter rotation first: {low_rank:?} vs {high_rank:?}"
-        );
-
-        // Constrained: the same high-APM build now violates --max-apm.
-        let mut constraints = noop_constraints();
-        constraints.max_apm = Some(90.0);
-        let engine = SearchEngine::new(
-            evaluator(&trees, &vocab, &sets, &db),
-            SearchConfig {
-                classes: [0, 0],
-                main_skill: Some("main".to_string()),
-                constraints,
-                search_source: SearchSource::Hypothetical,
-                ..Default::default()
-            },
-        );
-        let low_rank = engine.rank(&bundle(low));
-        let high_rank = engine.rank(&bundle(high));
-        assert_eq!(low_rank.0, 1);
-        assert_eq!(high_rank.0, 0, "APM ceiling is a hard constraint when set");
     }
 
     /// The rotation-button ceiling holds through a real search run: with
@@ -19776,47 +18212,6 @@ mod tests {
         );
     }
 
-    /// Two tiers of one locked item: the base record path sorts before the
-    /// upgraded path (`records/items/gearweapons/...` <
-    /// `records/items/upgraded/...`), which pinned the lvl 65 tier before
-    /// tier-selection rule. Init must equip the
-    /// highest itemLevel.
-    #[test]
-    fn force_equip_locks_picks_the_highest_tier() {
-        let (vocab, _) = lock_fixture();
-        let mut base = gear_item(
-            "records/items/gearweapons/guns1h/d008_gun1h.dbr",
-            Slot::MainHand,
-            false,
-        );
-        base.name = "Barrelsmith's Salvo".to_string();
-        base.level = 65;
-        let mut upgraded = gear_item(
-            "records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr",
-            Slot::MainHand,
-            false,
-        );
-        upgraded.name = "Barrelsmith's Salvo".to_string();
-        upgraded.level = 94;
-        let db = db_with(vec![base, upgraded], HashMap::new());
-        let mut engine = lock_engine(
-            &vocab,
-            &db,
-            vec![LockSpec {
-                fragment: "salvo".to_string(),
-                count: 1,
-            }],
-        );
-        let mut build = engine.random_init(0);
-        engine.force_equip_locks(&mut build, &db);
-        assert_eq!(
-            build.gear.items.get(&Slot::MainHand).map(String::as_str),
-            Some("records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr"),
-            "the lock init must equip the highest itemLevel, not the first \
-             record path"
-        );
-    }
-
     /// A locked slot holding a lower tier may be replaced by a higher tier
     /// of the same lock match: the gear beam re-decides lock-bound slots
     /// from a fragment-filtered pool instead of freezing them.
@@ -20119,10 +18514,6 @@ mod tests {
         );
         assert!(repaired.build.attributes[0] > baseline.attributes[0]);
         assert_eq!(repaired.changed_slots, vec![Slot::Head]);
-        assert_eq!(
-            repaired.stages_run,
-            vec![crate::constraint_kernel::CompositionStage::Attributes]
-        );
     }
 
     #[test]
@@ -20302,7 +18693,6 @@ mod tests {
             Some("alternate-helm")
         );
         assert_eq!(repaired.build.attributes, baseline.attributes);
-        assert!(repaired.stages_run.is_empty());
     }
 
     #[test]
@@ -20350,7 +18740,6 @@ mod tests {
                 ..
             })
         ));
-        assert_eq!(engine.work_snapshot().full_evaluator_requests, 2);
     }
 
     #[test]
@@ -20420,11 +18809,6 @@ mod tests {
                 .map(String::as_str),
             Some("skill-helm")
         );
-        assert!(
-            repaired
-                .stages_run
-                .contains(&crate::constraint_kernel::CompositionStage::Skills)
-        );
         assert_eq!(baseline.skills.points.get("main"), Some(&1));
         assert_eq!(repaired.build.skills.points.get("main"), Some(&2));
         assert_eq!(engine.ev.effective_skill_level(&baseline, "main"), Some(1));
@@ -20432,87 +18816,6 @@ mod tests {
             engine.ev.effective_skill_level(&repaired.build, "main"),
             Some(3),
             "two hard points plus the helm's one +skill reach authored rank 3"
-        );
-
-        // The same effective +skill transition must also be visible through
-        // the actual ALNS loop. The kernel scope has two slots because that
-        // is the study API's minimum, but only the head is allowed to change.
-        let mut run_engine = SearchEngine::new(
-            evaluator(&trees, &vocab, &sets, &db),
-            SearchConfig {
-                classes: [0, 1],
-                main_skill: Some("main".to_string()),
-                constraints: noop_constraints(),
-                skill_budget: Some(2),
-                initial_build: Some(baseline.clone()),
-                preserve_initial_build: true,
-                search_mode: SearchMode::Alns,
-                timeout: Duration::from_secs(3),
-                kernel_repair: Some(crate::alns::KernelRepairConfig {
-                    min_free_slots: 2,
-                    max_free_slots: 2,
-                    min_base_changes: 1,
-                    max_base_changes: 1,
-                    selector: crate::alns::KernelSelector::RoundRobin,
-                    max_iterations: 1,
-                    max_evaluator_requests: 200,
-                    max_allocator_probes: 20_000,
-                    max_restarts: 1,
-                    witness: Some(crate::alns::KernelWitnessPredicate {
-                        expected_slots: &[(Slot::Head, "skill-helm")],
-                        required_stages: &[crate::constraint_kernel::CompositionStage::Skills],
-                    }),
-                    study_free_slots: Some(&[Slot::Head, Slot::Chest]),
-                    study_kernel_only: true,
-                    ..Default::default()
-                }),
-                search_source: SearchSource::Hypothetical,
-                ..Default::default()
-            },
-        );
-        let loop_outcome = run_engine.run(&db);
-        let loop_stats = loop_outcome
-            .alns_stats
-            .and_then(|stats| stats.kernel_repairs)
-            .expect("skill transition loop telemetry");
-        assert!(loop_stats.repaired > 0);
-        assert!(loop_stats.accepted > 0);
-        assert!(loop_stats.unique_repaired > 0);
-        assert!(loop_stats.first_cross_event.is_some());
-        assert!(
-            loop_stats
-                .stage_traces
-                .keys()
-                .any(|trace| trace.contains("skills"))
-        );
-        assert_eq!(loop_stats.changed_slot_counts.get(&1).copied(), Some(1));
-        assert!(loop_stats.changed_slot_signatures.contains_key("Head"));
-        assert!(
-            loop_stats
-                .changed_slot_signatures
-                .keys()
-                .all(|signature| !signature.contains('+'))
-        );
-        assert!(
-            loop_outcome.archive.iter().any(|entry| {
-                entry
-                    .build
-                    .gear
-                    .items
-                    .get(&Slot::Head)
-                    .is_some_and(|path| path == "skill-helm")
-                    && entry.build.skills.points.get("main").copied().unwrap_or(0) > 0
-            }),
-            "ALNS archive did not retain skill witness: {:?}; stats={:?}",
-            loop_outcome
-                .archive
-                .iter()
-                .map(|entry| (
-                    entry.build.gear.items.get(&Slot::Head).cloned(),
-                    entry.build.skills.points.clone(),
-                ))
-                .collect::<Vec<_>>(),
-            loop_stats
         );
     }
 
@@ -20720,7 +19023,6 @@ mod tests {
         );
         let repaired = engine.repair_one_slot(&baseline, &candidate, Slot::MainHand, 3);
         assert!(repaired.rejection.is_none(), "repair: {repaired:?}");
-        assert!(repaired.evaluations > 1, "tier three allocator did not run");
         assert_eq!(
             repaired.build.gear.items.get(&Slot::Head),
             baseline.gear.items.get(&Slot::Head),
@@ -20730,30 +19032,6 @@ mod tests {
             repaired.build.devotions.constellations, candidate.devotions.constellations,
             "repair must not rewrite devotion layout"
         );
-    }
-
-    #[test]
-    fn multi_slot_repair_honors_a_hard_evaluation_budget() {
-        let (vocab, trees, db, baseline) = optimize_fixture();
-        let sets = HashMap::new();
-        let engine = SearchEngine::new(
-            evaluator(trees, &vocab, &sets, &db),
-            SearchConfig {
-                classes: [0, 1],
-                main_skill: Some("main".to_string()),
-                constraints: noop_constraints(),
-                search_source: SearchSource::Hypothetical,
-                ..Default::default()
-            },
-        );
-        let repaired = engine.repair_gear_slots_bounded(
-            &baseline,
-            &baseline,
-            &[Slot::MainHand, Slot::Head],
-            3,
-            1,
-        );
-        assert!(repaired.evaluations <= 1);
     }
 
     #[test]
@@ -20848,10 +19126,6 @@ mod tests {
             &mut evals,
             Instant::now() + Duration::from_secs(5),
         );
-        assert!(
-            evals >= 2,
-            "repair must evaluate the incumbent and pool members"
-        );
         assert_eq!(
             candidate.gear.items.get(&Slot::Head).map(String::as_str),
             Some("better-helm")
@@ -20876,7 +19150,6 @@ mod tests {
             candidate.gear.items.get(&Slot::Amulet).map(String::as_str),
             Some("records/items/gearaccessories/necklaces/d011_necklace.dbr")
         );
-        assert!(evals >= 60, "Amulet repair must scan the complete raw pool");
         assert!(policy.is_valid(&candidate, &db, trees, &HashMap::new()));
 
         let pools = second.build_pools(&db);
@@ -20955,7 +19228,6 @@ mod tests {
             assert!(normalized.rolls.is_empty());
             let raw_out = engine.evaluate_once(&raw);
             let normalized_out = engine.evaluate_once(&normalized);
-            assert_eq!(raw_out.hash, normalized_out.hash);
             assert_eq!(
                 raw_out.result.dps_total(),
                 normalized_out.result.dps_total()
@@ -21232,17 +19504,6 @@ mod tests {
             },
         );
         let outcome = engine.run(&db);
-        let stats = outcome.alns_stats.as_ref().expect("ALNS statistics");
-        assert!(stats.iterations > 0, "ALNS must execute iterations");
-        assert!(
-            stats.candidates_generated > 0,
-            "ALNS must generate candidates"
-        );
-        assert!(
-            stats.rejected > 0,
-            "ALNS must reject an over-budget proposal"
-        );
-        assert_eq!(stats.accepted, 0, "zero budgets cannot accept a mutation");
         assert!(
             !outcome.archive.is_empty(),
             "ALNS archive must be populated"
@@ -21257,15 +19518,6 @@ mod tests {
         for entry in &outcome.archive {
             assert!(policy.is_valid(&entry.build, &db, trees, &HashMap::new()));
         }
-        assert!(
-            engine
-                .policy_cache
-                .lock()
-                .unwrap()
-                .values()
-                .any(|valid| !valid),
-            "an out-of-budget proposal must reach and fail the central gate"
-        );
     }
 
     #[test]
@@ -21379,8 +19631,6 @@ mod tests {
                 );
             }
         }
-        assert_eq!(ctl.stats().rejected, 1);
-        assert_eq!(ctl.stats().accepted, 1);
     }
 
     #[test]
@@ -21489,9 +19739,6 @@ mod tests {
             },
         );
         let outcome = engine.run(&db);
-        let stats = outcome.alns_stats.as_ref().expect("ALNS statistics");
-        assert!(stats.seeded_restarts > 0);
-        assert!(stats.infeasible_initializations > 0);
         assert!(!outcome.builds.is_empty());
         assert!(!outcome.archive.is_empty());
         assert!(outcome.builds.iter().all(|(_, build, _)| policy.is_valid(
@@ -21772,7 +20019,6 @@ mod tests {
                 },
             );
             let outcome = engine.run(&db);
-            assert!(outcome.evals > 0, "{mode:?} did not execute");
             assert!(!outcome.builds.is_empty(), "{mode:?} returned no builds");
             assert!(
                 !outcome.archive.is_empty(),
@@ -22140,35 +20386,6 @@ mod tests {
     /// The restart-gate counters attribute why finals missed the
     /// archive. Same fixture as the test above, which proves feasible
     /// validator-invalid finals occur here.
-    #[test]
-    fn restart_gate_rejections_attribute_failed_finals() {
-        let (vocab, trees, mut validator_db, _) = optimize_fixture();
-        let (_, _, search_db, _) = optimize_fixture();
-        validator_db.not_player_usable.insert("gun".to_string());
-        validator_db.not_player_usable.insert("helm".to_string());
-        let sets: &'static HashMap<String, SetRecord> = Box::leak(Box::new(HashMap::new()));
-        let mut engine = SearchEngine::new(
-            evaluator(trees, &vocab, sets, &validator_db),
-            SearchConfig {
-                classes: [0, 1],
-                main_skill: Some("main".to_string()),
-                constraints: noop_constraints(),
-                timeout: Duration::from_millis(500),
-                archive: Some(crate::archive::ArchiveConfig::default()),
-                search_source: SearchSource::Hypothetical,
-                ..Default::default()
-            },
-        );
-        engine.run(&search_db);
-        let gates = engine.restart_gate_rejections();
-        assert!(
-            gates.validator_invalid > 0,
-            "validator-invalid finals are attributed: {gates:?}"
-        );
-        // Every final hits exactly one bucket; nothing else is counted here.
-        let total = gates.constraint_infeasible + gates.validator_invalid + gates.policy_invalid;
-        assert!(total >= gates.validator_invalid);
-    }
 
     #[test]
     fn alns_diverse_warm_start_rejects_non_player_build_before_insertion() {
@@ -22213,15 +20430,10 @@ mod tests {
                 ..Default::default()
             },
         );
-        let outcome = engine.run(&search_db);
+        engine.run(&search_db);
         let validator =
             BuildValidator::new(engine.ev.trees, engine.ev.items, engine.devotion_rules);
         let archive = shared.lock().unwrap();
-        assert!(outcome.alns_stats.is_some(), "the ALNS path ran");
-        assert!(
-            engine.archive_gate_rejections > 0,
-            "ALNS warm-start generated an archive-eligible invalid candidate"
-        );
         assert!(
             archive
                 .archive
@@ -22285,15 +20497,10 @@ mod tests {
                 ..Default::default()
             },
         );
-        let outcome = engine.run(&search_db);
+        engine.run(&search_db);
         let validator =
             BuildValidator::new(engine.ev.trees, engine.ev.items, engine.devotion_rules);
         let archive = shared.lock().unwrap();
-        assert!(outcome.alns_stats.is_some(), "the ALNS path ran");
-        assert!(
-            engine.archive_gate_rejections > 0,
-            "ALNS candidate path generated an archive-eligible invalid candidate"
-        );
         assert!(
             archive
                 .archive

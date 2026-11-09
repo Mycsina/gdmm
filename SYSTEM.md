@@ -2,7 +2,7 @@
 
 This document describes the stable architecture of gdmm.
 
-It intentionally does **not** contain milestone history, current test counts, current benchmark values, or the active roadmap. Those belong in `STATE.md`, `ROADMAP.md`, and evidence.
+It intentionally does **not** contain milestone history, current test counts, current benchmark values, or the active roadmap. Current work belongs in `STATE.md` and `ROADMAP.md`; durable research findings belong in the existing GD wiki at `../knowledge/`.
 
 The core design goal is semantic singularity:
 
@@ -166,7 +166,9 @@ The confidence model must fail closed when an unsupported headline mechanic mate
 
 Unknown mechanics are never silently treated as zero if doing so can make the build appear trusted.
 
-Repository evidence follows the same rule; see `docs/EPISTEMIC_PROTOCOL.md`.
+The existing GD wiki records research findings with the same honesty rule; see
+`docs/EPISTEMIC_PROTOCOL.md`. The owner replaced evidence-file retention with
+wiki consolidation on 2026-11-08.
 
 ## 4. Comparison layer
 
@@ -464,7 +466,7 @@ A session cache may improve lifetime/reuse but must preserve the same identity g
 - evaluator code does not depend on CLI;
 - search does not redefine game legality, policy, or mechanics;
 - CLI does not own numerical semantics;
-- evidence/control-plane files do not affect production behavior;
+- wiki and control-plane files do not affect production behavior;
 - session owns state lifetime, not mechanic meaning.
 
 Violating one of these rules requires an explicit architecture decision, not an incidental convenience change.

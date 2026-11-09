@@ -1,5 +1,10 @@
 # M45 — Import source-backed prefixunique affixes
 
+Storage update (2026-11-08): the owner removed the evidence collection after
+consolidation into the [existing GD wiki](../../knowledge/README.md). Original
+output paths inside historical command blocks are obsolete. Do not recreate
+them; update the relevant wiki topic instead.
+
 Status: IMPLEMENTED / FOCUSED-GATES-PASSED
 
 ## Preflight
@@ -21,7 +26,7 @@ Status: IMPLEMENTED / FOCUSED-GATES-PASSED
   four installed ARZ hashes retained in `target/belt-affix-rule/report.json`;
   exact current `player.gdc` SHA-256
   `37c1286a69f3de196afdaea07a63896db0dfa158d88981f920194fd1a0859d6e`;
-  `evidence/m38/live-import-blocker.md` and M43's source-backed table-family
+  [the GD wiki](../../knowledge/02-data-formats.md#item-applicability-corrections-steam-build-24825149) and M43's source-backed table-family
   evidence.
 - **Exact gap:** prefixunique leaves are not in the prefix lookup pool and
   polarity is inferred from the leaf path instead of the reachable table.
@@ -85,5 +90,5 @@ Status: IMPLEMENTED / FOCUSED-GATES-PASSED
 - No evaluator numbers/ranking, schemas, evaluator semantic identity, data
   fingerprint, or benchmark identity changed. Search can now reach the
   source-linked prefixunique leaves through their table families.
-- See `evidence/m45/prefixunique-affixes.md` for the artifact observation,
+- See [the GD wiki](../../knowledge/02-data-formats.md#item-applicability-corrections-steam-build-24825149) for the artifact observation,
   source interpretation, acceptance commands, and remaining limits.

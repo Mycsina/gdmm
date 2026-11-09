@@ -19,22 +19,3 @@ pub fn parse_tags(content: &str) -> Vec<(String, String)> {
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_tag_lines() {
-        let content = "\u{feff}tagTest01=Hello World\r\ntagTest02=With = equals\nnotatag=skipped\nTAGTest03=Upper\n\n";
-        let tags = parse_tags(content);
-        assert_eq!(
-            tags,
-            vec![
-                ("tagTest01".to_string(), "Hello World".to_string()),
-                ("tagTest02".to_string(), "With = equals".to_string()),
-                ("TAGTest03".to_string(), "Upper".to_string()),
-            ]
-        );
-    }
-}

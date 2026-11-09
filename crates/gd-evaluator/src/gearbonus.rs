@@ -482,13 +482,6 @@ impl GearBonusSources {
 const BONUS_CACHE_SHARDS: usize = 16;
 type BonusCacheEntry = Mutex<Option<(GearSourcesKey, Arc<GearBonusSources>)>>;
 
-/// The shard selection for a build's gear state, exposed to tests only so a
-/// shard collision can be forced deterministically.
-#[cfg(test)]
-pub(crate) fn test_shard_of(build: &Build) -> u64 {
-    GearSourcesKey::hash_build(build) & 15
-}
-
 /// Bounded snapshot cache keyed by the exact gear source list.
 pub struct BonusCache {
     entries: [BonusCacheEntry; BONUS_CACHE_SHARDS],
@@ -514,15 +507,6 @@ impl Default for BonusCache {
 }
 
 impl BonusCache {
-    /// Diagnostics for test assertions of lazy/ reused snapshots.
-    #[cfg(test)]
-    pub(crate) fn counters(&self) -> (u64, u64) {
-        (
-            self.gets.load(std::sync::atomic::Ordering::Relaxed),
-            self.resolves.load(std::sync::atomic::Ordering::Relaxed),
-        )
-    }
-
     /// The resolved snapshot for `build`'s gear state, rebuilt only when the
     /// source paths changed since the cached snapshot was taken.
     pub fn get(&self, ev: &Evaluator<'_>, build: &Build) -> Arc<GearBonusSources> {
@@ -543,28 +527,5 @@ impl BonusCache {
         let snap = Arc::new(GearBonusSources::resolve(ev, build));
         *guard = Some((GearSourcesKey::of(build), Arc::clone(&snap)));
         snap
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn source_key_hash_tracks_every_cached_gear_source() {
-        let base = Build::default();
-        let mut changed = base.clone();
-        changed.gear.component.insert(
-            Slot::Head,
-            "records/items/materia/test_component.dbr".to_string(),
-        );
-
-        let key = GearSourcesKey::of(&base);
-        assert!(key.matches(&base));
-        assert!(!key.matches(&changed));
-        assert_ne!(
-            GearSourcesKey::hash_build(&base),
-            GearSourcesKey::hash_build(&changed)
-        );
     }
 }

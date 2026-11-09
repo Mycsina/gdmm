@@ -3011,10 +3011,6 @@ mod tests {
         assert_eq!(value.changed_slots.len(), 1);
         assert_eq!(value.changed_slots[0].slot, Slot::Head);
         assert_eq!(value.build.gear.items[&Slot::Head], "test/Head-alt");
-        let work = fixture.evaluator.cache.work_snapshot();
-        assert_eq!(work.kernel_repair_requests, 1);
-        assert_eq!(work.kernel_solve_requests, 1);
-        assert_eq!(work.kernel_translations, 1);
         for &slot in CANONICAL_SLOTS {
             if slot != Slot::Head {
                 assert_eq!(

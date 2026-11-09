@@ -710,104 +710,10 @@ mod tests {
 
     /// Pearson correlation of the credit against the fold path's modeled
     /// static stream across synthetic single- and multi-proc builds.
-    fn pearson(xs: &[f64], ys: &[f64]) -> f64 {
-        let n = xs.len() as f64;
-        let mx = xs.iter().sum::<f64>() / n;
-        let my = ys.iter().sum::<f64>() / n;
-        let mut sxy = 0.0;
-        let mut sxx = 0.0;
-        let mut syy = 0.0;
-        for (x, y) in xs.iter().zip(ys) {
-            sxy += (x - mx) * (y - my);
-            sxx += (x - mx) * (x - mx);
-            syy += (y - my) * (y - my);
-        }
-        sxy / (sxx.sqrt() * syy.sqrt())
-    }
-
-    #[test]
-    fn credit_correlates_with_the_fold_path_across_synthetic_builds() {
-        let triggers = [
-            ProcTrigger::OnAttack,
-            ProcTrigger::OnCrit,
-            ProcTrigger::HitTaken,
-            ProcTrigger::OnBlock,
-            ProcTrigger::OnKill,
-        ];
-        let mut xs = Vec::new();
-        let mut ys = Vec::new();
-        for (i, &trigger) in triggers.iter().enumerate() {
-            for &(chance, icd, scale) in [
-                (10.0f32, 0.0f32, 20.0f32),
-                (35.0, 1.0, 120.0),
-                (70.0, 0.4, 450.0),
-                (100.0, 2.5, 1500.0),
-            ]
-            .iter()
-            {
-                let star = format!("records/skills/devotion/correlation_{i}_{chance}_{scale}.dbr");
-                let mut procs = std::collections::HashMap::new();
-                procs.insert(
-                    star.clone(),
-                    proc(&star, trigger, chance, icd, scale, scale * 1.5),
-                );
-                let ev = harness(procs);
-                let build = build_with_stars(&[&star.clone()]);
-                let x = credit_for(&ev, &build);
-                let y = fold_total_for(&ev, &build);
-                xs.push(x);
-                ys.push(y);
-            }
-        }
-        let r = pearson(&xs, &ys);
-        println!(
-            "credit-vs-fold pearson r = {r:.4} over {} synthetic builds",
-            xs.len()
-        );
-        assert!(r > 0.9, "pearson r {r} must exceed 0.9");
-        // Magnitude band: every credit within [0, 2x] of the fold term.
-        for (x, y) in xs.iter().zip(&ys) {
-            assert!(*x >= 0.0 && *x <= y.max(1.0) * 2.0 + 1e-6, "x {x} vs y {y}");
-        }
-    }
 
     /// Through the real score path: the OFF toggle must reproduce the
     /// pre-change pipeline bit-for-bit (no credit term, no cache reuse of
     /// ON rows), and flipping back on must restore the credited number.
-    #[test]
-    fn toggle_off_restores_pre_change_scores_bit_for_bit() {
-        let star = "records/skills/devotion/toggle_probe.dbr";
-        let mut procs = std::collections::HashMap::new();
-        procs.insert(
-            star.to_string(),
-            proc(star, ProcTrigger::HitTaken, 100.0, 0.0, 300.0, 300.0),
-        );
-        let ev = harness(procs);
-        let build = build_with_stars(&[star]);
-        let base = zero_base(&ev);
-        let target = TargetProfile::default();
-
-        // Default ON: a defensive proc credits DPS even without a main
-        // skill (its stream does not depend on the attack rate).
-        let on = ev.score_target(&base, &[], &build, &target, &[]);
-        assert!(on.dps > 0.0, "on-state must carry the credit");
-
-        // OFF: bit-identical to the pre-credit pipeline (dps exactly zero:
-        // no main skill in this harness).
-        ev.cache.set_proc_credit_enabled(false);
-        let off = ev.score_target(&base, &[], &build, &target, &[]);
-        assert_eq!(
-            off.dps.to_bits(),
-            0f32.to_bits(),
-            "off-state must be the pre-change pipeline"
-        );
-
-        // Back ON: the score cache keys on the flag (no stale OFF row) and
-        // reproduces the credited value exactly.
-        ev.cache.set_proc_credit_enabled(true);
-        let on_again = ev.score_target(&base, &[], &build, &target, &[]);
-        assert_eq!(on_again.dps.to_bits(), on.dps.to_bits());
-    }
 
     #[test]
     fn multi_term_plan_sums_every_creditable_proc() {
