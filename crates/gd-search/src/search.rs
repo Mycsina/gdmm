@@ -5135,6 +5135,8 @@ impl<'a> SearchEngine<'a> {
             outcome.feasible_restarts = 0;
             if outcome.optimize.is_some() {
                 outcome.optimize = None;
+            }
+            if outcome.archive.is_empty() && outcome.rejection.is_none() {
                 outcome.rejection = rejected_reason;
             }
         }
@@ -10072,17 +10074,38 @@ impl<'a> SearchEngine<'a> {
         // Split mastery ~50/50 (budget 100 total for both at level 100; the
         // configured instances scope the budget instead).
         let total = self.skill_budget();
+        let selected_tree_skill = self.cfg.main_skill.as_deref().and_then(|path| {
+            let class = self.tree_index_of(path)?;
+            let skill = self.ev.find_skill(path)?;
+            (skill.max_level > 0).then_some((class, u16::from(skill.mastery_req)))
+        });
+        // Reserve a hard rank and its authored mastery requirement if the
+        // selected tree skill can be learned with this character's budget.
+        // Gear-granted actions have no tree reservation here.
+        let learnable = selected_tree_skill
+            .filter(|(_, required)| u32::from(*required) + 1 <= total && *required <= 50);
         let mut budget = total as i32;
+        if let Some((class, required)) = learnable {
+            build.mastery[class] = required;
+            budget -= i32::from(required) + 1;
+        }
         for i in 0..2 {
-            let m = self.rng.gen_range(35..=50).min(budget.max(0) as u16);
-            build.mastery[i] = m;
-            budget -= m as i32;
+            let desired = self.rng.gen_range(35..=50);
+            let extra = desired
+                .saturating_sub(build.mastery[i])
+                .min(budget.max(0) as u16);
+            build.mastery[i] += extra;
+            budget -= i32::from(extra);
+        }
+        if learnable.is_some() {
+            budget += 1;
         }
         // Max out the main skill and its tree modifiers first, then sprinkle
         // the rest.
         let mut exclusive_planted = false;
         if let Some(ms) = &self.cfg.main_skill
             && let Some(skill) = self.ev.find_skill(ms)
+            && learnable.is_some()
         {
             let mut targets: Vec<&str> = vec![ms.as_str()];
             targets.extend(skill.modifiers.iter().map(|s| s.as_str()));
@@ -10090,7 +10113,11 @@ impl<'a> SearchEngine<'a> {
                 let cap = self
                     .ev
                     .find_skill(t)
-                    .map(|s| s.max_level.min(budget as u8))
+                    .and_then(|s| {
+                        let class = self.tree_index_of(t)?;
+                        (build.mastery[class] >= u16::from(s.mastery_req))
+                            .then_some(s.max_level.min(budget.max(0) as u8))
+                    })
                     .unwrap_or(0);
                 if cap > 0 {
                     let pts = if t == ms.as_str() {
@@ -10120,6 +10147,9 @@ impl<'a> SearchEngine<'a> {
         for (i, class) in self.cfg.classes.iter().enumerate() {
             let tree = self.ev.tree(*class);
             for skill in &tree.skills {
+                if build.skills.points.contains_key(&skill.path) {
+                    continue;
+                }
                 if budget <= 0 {
                     break;
                 }
@@ -18407,6 +18437,70 @@ mod tests {
             Some("salvo_pistol"),
             "the beam must keep the lock satisfied"
         );
+    }
+
+    #[test]
+    fn low_budget_initializer_learns_selected_skill_only_when_prerequisites_fit() {
+        use gd_model::build_spec::PointBudgets;
+        let mut vocab = StatVocab::new();
+        let mut action = main_skill(&mut vocab);
+        action.mastery_req = 3;
+        let trees = vec![
+            ClassTree {
+                id: 1,
+                name: "one".into(),
+                mastery: empty_skill(),
+                skills: vec![],
+            },
+            ClassTree {
+                id: 2,
+                name: "two".into(),
+                mastery: empty_skill(),
+                skills: vec![action],
+            },
+        ];
+        let items = empty_db();
+        let sets = HashMap::new();
+        let caps = PointBudgets {
+            skills: 4,
+            attributes: 0,
+            devotions: 0,
+        };
+        let mut engine = SearchEngine::new(
+            evaluator(&trees, &vocab, &sets, &items),
+            SearchConfig {
+                classes: [1, 2],
+                main_skill: Some("main".into()),
+                point_budgets: Some(caps),
+                skill_budget: Some(250),
+                ..Default::default()
+            },
+        );
+        let build = engine.random_init(0);
+        assert_eq!(build.point_budgets, Some(caps));
+        assert_eq!(build.mastery, [0, 3]);
+        assert_eq!(build.skills.points.get("main"), Some(&1));
+        let validator =
+            BuildValidator::new(engine.ev.trees, engine.ev.items, engine.devotion_rules);
+        assert!(validator.is_valid(&build));
+        assert!(engine.main_action_error(&build).is_none());
+
+        engine.cfg.point_budgets = Some(PointBudgets { skills: 3, ..caps });
+        let insufficient = engine.random_init(0);
+        assert!(insufficient.skills.points.get("main").copied().unwrap_or(0) == 0);
+        let spent = insufficient
+            .mastery
+            .iter()
+            .map(|&n| u32::from(n))
+            .sum::<u32>()
+            + insufficient
+                .skills
+                .points
+                .values()
+                .map(|&n| u32::from(n))
+                .sum::<u32>();
+        assert!(spent <= 3);
+        assert!(engine.main_action_error(&insufficient).is_some());
     }
 
     /// A locked slot holding a lower tier may be replaced by a higher tier
