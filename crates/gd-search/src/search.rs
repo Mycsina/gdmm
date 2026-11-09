@@ -20861,6 +20861,10 @@ mod tests {
             .gear
             .items
             .insert(Slot::Relic, "records/items/gearrelic/d008_relic.dbr".into());
+        build.gear.items.insert(
+            Slot::Legs,
+            "records/items/upgraded/gearlegs/d012_legs.dbr".into(),
+        );
         build.gear.component.insert(
             Slot::MainHand,
             "records/items/materia/compa_sealcorruption.dbr".into(),
