@@ -2711,7 +2711,16 @@ pub fn build_spec_json(build: &Build, target: &TargetProfile) -> serde_json::Val
 pub fn build_from_spec_json(value: &serde_json::Value) -> Option<Build> {
     let obj = value.as_object()?;
     let point_budgets = match obj.get("point_budgets") {
-        None => None,
+        None => {
+            if obj
+                .get("source")
+                .and_then(|source| source.get("import_save"))
+                .is_some()
+            {
+                return None;
+            }
+            None
+        }
         Some(value) => {
             let obj = value.as_object()?;
             let field = |key: &str| -> Option<u32> { obj.get(key)?.as_u64()?.try_into().ok() };
@@ -2722,6 +2731,15 @@ pub fn build_from_spec_json(value: &serde_json::Value) -> Option<Build> {
             })
         }
     };
+    let level: u32 = obj
+        .get("level")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0)
+        .try_into()
+        .ok()?;
+    if let Some(budgets) = point_budgets {
+        budgets.validate_for_level(level).ok()?;
+    }
     let arr =
         |key: &str| -> Option<Vec<serde_json::Value>> { Some(obj.get(key)?.as_array()?.clone()) };
     let classes = arr("classes")?;
@@ -2801,7 +2819,7 @@ pub fn build_from_spec_json(value: &serde_json::Value) -> Option<Build> {
     Some(Build {
         point_budgets,
         rolls,
-        level: obj.get("level").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+        level,
         classes: [
             classes.first()?.as_u64()? as u8,
             classes.get(1)?.as_u64()? as u8,
@@ -2843,6 +2861,23 @@ mod tests {
 
     fn point(v: [f32; 8]) -> ArchivePoint {
         ArchivePoint::new(v)
+    }
+
+    #[test]
+    fn archived_legacy_import_cannot_gain_unearned_points() {
+        let build = Build {
+            level: 42,
+            ..Default::default()
+        };
+        let mut spec = build_spec_json(&build, &TargetProfile::default());
+        assert!(build_from_spec_json(&spec).is_some());
+        spec["source"] = serde_json::json!({"import_save": "legacy"});
+        assert!(build_from_spec_json(&spec).is_none());
+        spec["point_budgets"] =
+            serde_json::json!({"skills": 31, "attributes": 17, "devotions": 56});
+        assert!(build_from_spec_json(&spec).is_none());
+        spec["point_budgets"]["devotions"] = serde_json::json!(12);
+        assert!(build_from_spec_json(&spec).is_some());
     }
 
     #[test]
