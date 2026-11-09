@@ -419,6 +419,16 @@ pub fn build_signature_with(lookup: PathLookup<'_>, build: &Build) -> BuildSig {
     if let Some(ms) = &build.main_skill {
         components.push(path_value_with(lookup, ms));
     }
+    // Preserve legacy hypothetical identities while distinguishing explicit
+    // ceilings, including an explicit maximum, in whole-build identity.
+    if let Some(budgets) = build.point_budgets {
+        components.extend([
+            0x504f_494e_5453_0001,
+            u64::from(budgets.skills),
+            u64::from(budgets.attributes),
+            u64::from(budgets.devotions),
+        ]);
+    }
     components.shrink_to_fit();
     BuildSig { components }
 }

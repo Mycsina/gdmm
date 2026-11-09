@@ -56,9 +56,47 @@ pub struct SlotRollSeeds {
     pub affix_rerolls: u32,
 }
 
+/// Character-specific total point ceilings, including spent and unspent points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PointBudgets {
+    pub skills: u32,
+    pub attributes: u32,
+    pub devotions: u32,
+}
+
+impl PointBudgets {
+    /// Hypothetical maximum, assuming all permanent quest rewards are earned.
+    pub fn maximum(level: u32) -> Self {
+        Self {
+            skills: crate::charsheet::skill_points_total(level),
+            attributes: crate::charsheet::attribute_points_total(level),
+            devotions: crate::devotions::DEVOTION_POINT_BUDGET,
+        }
+    }
+
+    /// Reject ceilings that exceed the modeled game maximum at this level.
+    pub fn validate_for_level(self, level: u32) -> Result<(), String> {
+        let maximum = Self::maximum(level);
+        for (name, value, limit) in [
+            ("skill", self.skills, maximum.skills),
+            ("attribute", self.attributes, maximum.attributes),
+            ("devotion", self.devotions, maximum.devotions),
+        ] {
+            if value > limit {
+                return Err(format!(
+                    "{name} point budget {value} exceeds maximum {limit} at level {level}"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Build {
     pub level: u32,
+    /// None assumes the hypothetical maximum, including all quest rewards.
+    pub point_budgets: Option<PointBudgets>,
     pub classes: [u8; 2],
     pub mastery: [u16; 2],
     pub attributes: [u16; 3], // physique, cunning, spirit
@@ -70,6 +108,22 @@ pub struct Build {
     /// Roll seeds per slot (keyed by slot name, e.g. `"Chest"`), present on
     /// imported builds.
     pub rolls: std::collections::BTreeMap<String, SlotRollSeeds>,
+}
+
+impl Build {
+    /// Resolve explicit ceilings against modeled maxima; validation separately
+    /// rejects invalid explicit metadata instead of silently accepting it.
+    pub fn resolved_point_budgets(&self) -> PointBudgets {
+        let maximum = PointBudgets::maximum(self.level);
+        match self.point_budgets {
+            Some(budget) => PointBudgets {
+                skills: budget.skills.min(maximum.skills),
+                attributes: budget.attributes.min(maximum.attributes),
+                devotions: budget.devotions.min(maximum.devotions),
+            },
+            None => maximum,
+        }
+    }
 }
 
 /// A complete search candidate: the canonical build plus the physical rows

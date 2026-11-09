@@ -12,9 +12,9 @@
 //!   distinct.
 //! - **Mastery**: each mastery bar is capped at [`MASTERY_CAP`] (50).
 //! - **Skill points**: the sum of mastery + invested skill points must fit
-//!   [`charsheet::skill_points_total`] for the build's level.
+//!   [`crate::charsheet::skill_points_total`] for the build's level.
 //! - **Attributes**: the sum of invested attribute points must fit
-//!   [`charsheet::attribute_points_total`] for the build's level.
+//!   [`crate::charsheet::attribute_points_total`] for the build's level.
 //! - **Skills**: every invested (`> 0`) skill path must be a known skill of a
 //!   *selected* class, must respect its hard cap (`max_level`), and must meet
 //!   its mastery prerequisite (`mastery_req`) in that class's bar. Zero-point
@@ -60,7 +60,6 @@
 use std::collections::HashMap;
 
 use crate::build_spec::Build;
-use crate::charsheet;
 #[cfg(test)]
 use crate::clear::ClearMeta;
 use crate::items::{self, Item, ItemDb, Slot};
@@ -92,6 +91,8 @@ pub enum ViolationCode {
     DuplicateClass,
     /// A mastery bar exceeds [`MASTERY_CAP`].
     MasteryOverCap,
+    /// Declared point ceilings exceed the modeled maxima.
+    InvalidPointBudgets,
     /// Mastery + skill points exceed the level's skill-point budget.
     SkillBudgetExceeded,
     /// Attribute points exceed the level's attribute budget.
@@ -249,6 +250,15 @@ impl<'a> BuildValidator<'a> {
     /// main skill). Never panics.
     pub fn validate(&self, build: &Build) -> Vec<BuildViolation> {
         let mut out = Vec::new();
+        if let Some(budgets) = build.point_budgets
+            && let Err(message) = budgets.validate_for_level(build.level)
+        {
+            out.push(violation(
+                Severity::Error,
+                ViolationCode::InvalidPointBudgets,
+                message,
+            ));
+        }
         out.extend(self.validate_classes(build));
         out.extend(self.validate_mastery(build));
         out.extend(self.validate_skills(build));
@@ -321,7 +331,7 @@ impl<'a> BuildValidator<'a> {
     pub fn validate_skills(&self, build: &Build) -> Vec<BuildViolation> {
         let mut out = Vec::new();
 
-        let budget = charsheet::skill_points_total(build.level);
+        let budget = build.resolved_point_budgets().skills;
         let spent: u32 = build.mastery.iter().map(|&m| u32::from(m)).sum::<u32>()
             + build
                 .skills
@@ -421,7 +431,7 @@ impl<'a> BuildValidator<'a> {
     /// Invested attribute points must fit the level's attribute budget.
     pub fn validate_attributes(&self, build: &Build) -> Vec<BuildViolation> {
         let mut out = Vec::new();
-        let budget = charsheet::attribute_points_total(build.level);
+        let budget = build.resolved_point_budgets().attributes;
         let spent: u32 = build.attributes.iter().map(|&a| u32::from(a)).sum();
         if spent > budget {
             out.push(violation(
@@ -496,25 +506,24 @@ impl<'a> BuildValidator<'a> {
             // one point. Do not let stale/imported metadata under-report the
             // actual selection and bypass the budget.
             star_cost
-        } else if build.devotions.points_spent > 0 {
-            build.devotions.points_spent
         } else {
-            star_cost
+            build.devotions.points_spent.max(star_cost)
         };
-        if cost > DEVOTION_POINT_BUDGET {
+        let budget = build
+            .resolved_point_budgets()
+            .devotions
+            .min(self.devotion_rules.budget);
+        if cost > budget {
             out.push(violation(
                 Severity::Error,
                 ViolationCode::DevotionBudgetExceeded,
-                format!(
-                    "devotions cost {cost} points, above the {DEVOTION_POINT_BUDGET}-point budget"
-                ),
+                format!("devotions cost {cost} points, above the {budget}-point budget"),
             ));
         }
         if build.devotions.stars.is_empty() {
-            for v in self
-                .devotion_rules
-                .violations(&build.devotions.constellations)
-            {
+            let mut rules = self.devotion_rules;
+            rules.budget = budget;
+            for v in rules.violations(&build.devotions.constellations) {
                 out.push(match v {
                     crate::devotions::DevotionViolation::Unknown(path) => violation(
                         Severity::Error,
@@ -1309,6 +1318,99 @@ mod tests {
     }
 
     #[test]
+    fn character_budgets_limit_spending_and_allow_redistribution() {
+        use crate::build_spec::PointBudgets;
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+        let mut build = clean_build();
+        build.point_budgets = Some(PointBudgets {
+            skills: 110,
+            attributes: 40,
+            devotions: 5,
+        });
+        assert!(!codes(&build, &val).contains(&ViolationCode::SkillBudgetExceeded));
+        assert!(!codes(&build, &val).contains(&ViolationCode::AttributeBudgetExceeded));
+        build.mastery[0] += 1;
+        build.attributes[0] += 1;
+        assert!(codes(&build, &val).contains(&ViolationCode::SkillBudgetExceeded));
+        assert!(codes(&build, &val).contains(&ViolationCode::AttributeBudgetExceeded));
+        build.mastery[1] -= 1;
+        build.attributes[1] -= 1;
+        assert!(!codes(&build, &val).contains(&ViolationCode::SkillBudgetExceeded));
+        assert!(!codes(&build, &val).contains(&ViolationCode::AttributeBudgetExceeded));
+    }
+
+    #[test]
+    fn invalid_declared_ceilings_fail_even_without_overspending() {
+        use crate::build_spec::PointBudgets;
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+        let mut build = clean_build();
+        let maximum = PointBudgets::maximum(build.level);
+        for invalid in [
+            PointBudgets {
+                skills: maximum.skills + 1,
+                ..maximum
+            },
+            PointBudgets {
+                attributes: maximum.attributes + 1,
+                ..maximum
+            },
+            PointBudgets {
+                devotions: maximum.devotions + 1,
+                ..maximum
+            },
+        ] {
+            build.point_budgets = Some(invalid);
+            assert!(codes(&build, &val).contains(&ViolationCode::InvalidPointBudgets));
+        }
+        build.point_budgets = Some(PointBudgets {
+            skills: 0,
+            attributes: 0,
+            devotions: 0,
+        });
+        assert!(!codes(&build, &val).contains(&ViolationCode::InvalidPointBudgets));
+        assert!(codes(&build, &val).contains(&ViolationCode::SkillBudgetExceeded));
+        assert!(codes(&build, &val).contains(&ViolationCode::AttributeBudgetExceeded));
+    }
+
+    #[test]
+    fn devotion_limits_count_actual_selections_and_tighter_rules() {
+        use crate::build_spec::PointBudgets;
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+        let mut build = clean_build();
+        build.point_budgets = Some(PointBudgets {
+            skills: 110,
+            attributes: 40,
+            devotions: 2,
+        });
+        build
+            .devotions
+            .constellations
+            .push("records/devo_a".to_string());
+        build.devotions.points_spent = 1;
+        assert!(codes(&build, &val).contains(&ViolationCode::DevotionBudgetExceeded));
+        build.devotions.constellations.clear();
+        build.devotions.stars = vec!["star/a1".into(), "star/a2".into(), "star/a3".into()];
+        assert!(codes(&build, &val).contains(&ViolationCode::DevotionBudgetExceeded));
+        build.point_budgets.as_mut().unwrap().devotions = 3;
+        assert!(!codes(&build, &val).contains(&ViolationCode::DevotionBudgetExceeded));
+        let affinity = HashMap::new();
+        let names = HashMap::new();
+        let mut rules = crate::devotions::DevotionRules::new(&cons, &affinity, &names);
+        rules.budget = 2;
+        let stricter = BuildValidator::new(&trees, &db, rules);
+        assert!(codes(&build, &stricter).contains(&ViolationCode::DevotionBudgetExceeded));
+    }
+
+    #[test]
     fn base_item_level_requirement_is_checked_at_character_level() {
         let trees = base_trees();
         let mut db = base_db();
@@ -1585,7 +1687,7 @@ mod tests {
             vec!["records/devo_a".to_string(), "records/devo_b".to_string()];
         assert!(!codes(&b, &val).contains(&ViolationCode::DevotionBudgetExceeded));
 
-        // A nonzero points_spent overrides the star count.
+        // An explicit higher points_spent is also enforced.
         let mut b = clean_build();
         b.devotions.points_spent = DEVOTION_POINT_BUDGET + 1;
         assert!(codes(&b, &val).contains(&ViolationCode::DevotionBudgetExceeded));
