@@ -10090,7 +10090,7 @@ impl<'a> SearchEngine<'a> {
             budget -= i32::from(required) + 1;
         }
         for i in 0..2 {
-            let desired = self.rng.gen_range(35..=50);
+            let desired: u16 = self.rng.gen_range(35..=50);
             let extra = desired
                 .saturating_sub(build.mastery[i])
                 .min(budget.max(0) as u16);
