@@ -13259,6 +13259,7 @@ mod tests {
             ),
         ));
         let mut build = Build {
+            level: 100,
             classes: [1, 2],
             main_skill: Some(path.clone()),
             ..Build::default()
@@ -13348,6 +13349,7 @@ mod tests {
             classes: [1, 2],
             main_skill: Some(path.into()),
             initial_build: Some(Build {
+                level: 100,
                 classes: [1, 2],
                 ..Build::default()
             }),
@@ -13423,6 +13425,7 @@ mod tests {
             .insert("rank-bonus-prefix".into(), (0, 0));
         let sets = HashMap::new();
         let mut initial_build = Build {
+            level: 100,
             classes: [1, 2],
             ..Build::default()
         };
@@ -13479,6 +13482,7 @@ mod tests {
         ];
         let sets = HashMap::new();
         let mut equipped = Build {
+            level: 100,
             classes: [1, 2],
             ..Build::default()
         };
@@ -13502,6 +13506,7 @@ mod tests {
         let cfg = SearchConfig {
             main_skill: Some(grant_path),
             initial_build: Some(Build {
+                level: 100,
                 classes: [1, 2],
                 ..Build::default()
             }),
@@ -13558,6 +13563,7 @@ mod tests {
             main_skill: Some(gd_model::items::NATIVE_DEFAULT_ATTACK_PATH.into()),
             initial_build: Some({
                 Build {
+                    level: 100,
                     classes: [1, 2],
                     ..Build::default()
                 }
@@ -13571,6 +13577,7 @@ mod tests {
         assert!(error.contains("compatible main-hand weapon"), "{error}");
 
         let mut equipped = Build {
+            level: 100,
             classes: [1, 2],
             ..Build::default()
         };
@@ -17517,6 +17524,7 @@ mod tests {
             inst.evaluator(),
             SearchConfig {
                 classes: inst.classes,
+                level: inst.level,
                 main_skill: Some(inst.main_skill.clone()),
                 constraints: noop_constraints(),
                 diverse: Some(DiverseSink {
@@ -17536,6 +17544,7 @@ mod tests {
         .expect("product search engine");
         let build = Build {
             classes: inst.classes,
+            level: inst.level,
             main_skill: Some(inst.main_skill.clone()),
             ..Default::default()
         };
@@ -18470,10 +18479,22 @@ mod tests {
 
         // Pin the lvl 65 tier (as the pre-fix init did), then let the beam
         // re-decide the lock-bound slot.
-        let mut build = engine.random_init(0);
+        let mut build = Build {
+            level: 100,
+            classes: [0, 1],
+            main_skill: Some("main".into()),
+            ..Build::default()
+        };
+        build.skills.points.insert("main".into(), 1);
         build.gear.items.insert(
             Slot::MainHand,
             "records/items/gearweapons/guns1h/d008_gun1h.dbr".to_string(),
+        );
+        let validator =
+            BuildValidator::new(engine.ev.trees, engine.ev.items, engine.devotion_rules);
+        assert!(
+            validator.is_valid(&build),
+            "gear-repair input must be legal"
         );
         let pools = engine.build_pools(&db);
         // The bounded ALNS repair must retain the lock's replacement channel:
