@@ -11,6 +11,11 @@ Grim Dawn is the only supported game.
 
 ## Current restructuring
 
+M52 is active at `tasks/M52-SAVE-POINT-BUDGETS.md`: preserve save-derived point
+ceilings through validation, search, persistence and UI counters. A broader UI
+redesign remains a priority after this semantic boundary is integrated; its
+current gap assessment is in the existing GD wiki.
+
 M51 is complete at `tasks/M51-CONSTRAINED-IMPROVEMENT-RESTRUCTURE.md`.
 Its three Luna 6 High audits cover behavioral tests, implicit state machines,
 and assumptions without confirmation. The shared improvement boundary separates

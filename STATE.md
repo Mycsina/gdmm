@@ -5,7 +5,22 @@ contracts and evidence limits that must survive cleanup of iteration history.
 Historical study detail is disposable after the accepted facts below are
 preserved in current fixtures and the existing GD wiki at `../knowledge/`.
 
-## Current checkpoint — M51 constrained improvement restructuring
+## Active work — M52 save-derived point budgets
+
+The owner authorized save-derived budget integration and scoped Terra High
+workers. Cleanup is integrated in `9807ed7`, with the reviewed ledger correction
+separate in `45f4af4`. The active task is
+[`M52`](tasks/M52-SAVE-POINT-BUDGETS.md).
+
+Canonical point budgets, import conservation checks, archive propagation,
+source-bounded search/session paths, and UI counters are implemented. Fresh
+imports carry explicit limits; legacy save-derived specs without them require
+reimport. Source-neutral hypothetical builds retain the named maximum-point
+assumption. The focused gate passed 56 cases; the full release gate is running.
+Numerical evaluator formulas and ranking remain unchanged; character legality
+and resource-bearing identity change intentionally.
+
+## Completed checkpoint — M51 constrained improvement restructuring
 
 The owner confirmed that Grim Dawn is the only supported game. The primary
 product searches for improvements to an existing or edited build under explicit

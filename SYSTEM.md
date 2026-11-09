@@ -93,6 +93,13 @@ The complete canonical build state consumed by validators/evaluators/search.
 
 Build identity is structural and target-independent.
 
+A Build may carry explicit character point budgets for skills (including
+masteries), attributes and devotions. Import derives these ceilings from saved
+allocations and point counters. Redistributing points does not increase them.
+Absence means the documented hypothetical maximum assumption. Central legality
+and every search operator honor the same ceilings; narrower search caps may
+restrict spending further without changing the source resource identity.
+
 Equipped gear keeps its base item, ordinary prefix and suffix, dedicated GDX3
 Ascended bonus, components, augments, relic completion bonus, and imported roll
 identity as separate canonical fields. The transfer-stash-only second

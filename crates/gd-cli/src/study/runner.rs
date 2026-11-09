@@ -601,6 +601,7 @@ fn build_search_config(
     let constraints = honest_celestial_constraints(difficulty);
     let main_skill = resolve_main_skill(&model.trees, &instance.main_skill)?;
     Ok(SearchConfig {
+        point_budgets: None,
         classes,
         main_skill,
         budget_evals: None,

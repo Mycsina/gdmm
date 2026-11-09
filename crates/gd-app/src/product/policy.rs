@@ -268,6 +268,7 @@ pub(super) fn product_config(
         SearchSource::Hypothetical => None,
     };
     Ok(SearchConfig {
+        point_budgets: request.build.point_budgets,
         classes: request.build.classes,
         main_skill: Some(main_skill.to_string()),
         budget_evals: request.budget_evals,

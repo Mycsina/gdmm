@@ -364,6 +364,7 @@ pub(crate) fn run_swap_with_repair_beam(
     let frontier_schema = super::frontier_schema_from_args(&[])?;
     let frontier_cost_weights = super::change_cost_weights_from_spec(raw, &[])?;
     let cfg = gd_search::search::SearchConfig {
+        point_budgets: build.point_budgets,
         classes: build.classes,
         main_skill: Some(main_skill.clone()),
         budget_evals: None,
@@ -1821,6 +1822,7 @@ pub(crate) fn run_owner_pair_oracle(
     let frontier_schema = super::frontier_schema_from_args(&[])?;
     let frontier_cost_weights = super::change_cost_weights_from_spec(&raw, &[])?;
     let cfg = gd_search::search::SearchConfig {
+        point_budgets: build.point_budgets,
         classes: build.classes,
         main_skill: Some(main_skill),
         budget_evals: None,

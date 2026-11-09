@@ -2835,9 +2835,14 @@ impl Gui {
             ui.add(egui::DragValue::new(&mut draft.build.level).range(1..=100));
             ui.label(format!(
                 "{} skill/mastery points · {} attribute points",
-                gd_model::charsheet::skill_points_total(draft.build.level),
-                gd_model::charsheet::attribute_points_total(draft.build.level)
+                draft.build.resolved_point_budgets().skills,
+                draft.build.resolved_point_budgets().attributes
             ));
+        });
+        ui.small(if draft.build.point_budgets.is_some() {
+            "Explicit point limits are retained when you redistribute points."
+        } else {
+            "Maximum point limits assume all permanent quest rewards."
         });
         if let Some(source_level) = self
             .source_metadata
@@ -2987,7 +2992,7 @@ impl Gui {
             .show(ui, |ui| {
                 ui.strong("Attributes");
                 let names = ["Physique", "Cunning", "Spirit"];
-                let budget = gd_model::charsheet::attribute_points_total(draft.build.level);
+                let budget = draft.build.resolved_point_budgets().attributes;
                 let spent = draft.build.attributes.iter().map(|value| u32::from(*value)).sum::<u32>();
                 ui.label(format!("{spent}/{budget} points allocated"));
                 ui.horizontal_wrapped(|ui| {
@@ -2999,12 +3004,16 @@ impl Gui {
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.strong("Devotion stars");
-                    let devotion_points = if draft.build.devotions.points_spent > 0 {
-                        draft.build.devotions.points_spent
-                    } else {
+                    let devotion_points = if !draft.build.devotions.stars.is_empty() {
                         draft.build.devotions.stars.len() as u32
+                    } else {
+                        draft.build.devotions.constellations.iter()
+                            .filter_map(|path| model.devotions.constellations.get(path))
+                            .map(|stars| stars.len() as u32)
+                            .sum::<u32>()
+                            .max(draft.build.devotions.points_spent)
                     };
-                    ui.label(format!("{devotion_points}/{} points", gd_model::devotions::DEVOTION_POINT_BUDGET));
+                    ui.label(format!("{devotion_points}/{} points", draft.build.resolved_point_budgets().devotions));
                     ui.text_edit_singleline(&mut draft.devotion_filter);
                 });
                 if !draft.build.devotions.constellations.is_empty() {

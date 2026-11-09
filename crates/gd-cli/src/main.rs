@@ -68,6 +68,7 @@ pub(crate) fn search_config_for_skeleton(
     rotation: gd_rotation::RotationConfig,
 ) -> gd_search::search::SearchConfig {
     gd_search::search::SearchConfig {
+        point_budgets: None,
         classes,
         main_skill: Some(main_skill.to_string()),
         budget_evals: Some(budget_evals),
@@ -1671,56 +1672,7 @@ pub(crate) fn session_assumptions_json(
 fn projection_search_config(
     cfg: &gd_search::search::SearchConfig,
 ) -> Result<gd_search::search::SearchConfig> {
-    if cfg.diverse.is_some() {
-        bail!("frontier projection cannot clone a live diverse-search sink");
-    }
-    Ok(gd_search::search::SearchConfig {
-        classes: cfg.classes,
-        main_skill: cfg.main_skill.clone(),
-        budget_evals: cfg.budget_evals,
-        objective: cfg.objective.clone(),
-        baseline: cfg.baseline,
-        constraints: cfg.constraints.clone(),
-        level: cfg.level,
-        enemy_resist: cfg.enemy_resist,
-        enemy_da: cfg.enemy_da,
-        enemy_armor: cfg.enemy_armor,
-        enemy_absorption: cfg.enemy_absorption,
-        enemy_freeze_eligible: cfg.enemy_freeze_eligible,
-        enemy_pack_size: cfg.enemy_pack_size,
-        enemy_pack_radius: cfg.enemy_pack_radius,
-        beam_width: cfg.beam_width,
-        timeout: cfg.timeout,
-        top_n: cfg.top_n,
-        seed: cfg.seed,
-        roll_mode: cfg.roll_mode,
-        skill_budget: cfg.skill_budget,
-        attribute_budget: cfg.attribute_budget,
-        devotion_budget: cfg.devotion_budget,
-        rotation: cfg.rotation.clone(),
-        execution_profiles: cfg.execution_profiles.clone(),
-        execution_aggregation: cfg.execution_aggregation,
-        execution_primary_target: cfg.execution_primary_target.clone(),
-        execution_primary: cfg.execution_primary.clone(),
-        execution_floor: cfg.execution_floor,
-        search_mode: cfg.search_mode,
-        kernel_repair: cfg.kernel_repair.clone(),
-        archive: cfg.archive.clone(),
-        frontier_schema: cfg.frontier_schema,
-        frontier_cost_weights: cfg.frontier_cost_weights.clone(),
-        frontier_baseline: cfg.frontier_baseline.clone(),
-        diverse: None,
-        initial_build: cfg.initial_build.clone(),
-        initial_candidate: cfg.initial_candidate.clone(),
-        preserve_initial_build: cfg.preserve_initial_build,
-        init_budget_seconds: cfg.init_budget_seconds,
-        locked_items: cfg.locked_items.clone(),
-        item_pool: cfg.item_pool.clone(),
-        policy: cfg.policy.clone(),
-        improve_subsystems: cfg.improve_subsystems.clone(),
-        optimize_replacements_only: cfg.optimize_replacements_only,
-        search_source: cfg.search_source.clone(),
-    })
+    cfg.fork_without_live_sink().map_err(anyhow::Error::msg)
 }
 
 /// Render shared assumptions together with the actual confidence report for
@@ -4512,6 +4464,7 @@ fn optimize(
         baseline_result.dps_total()
     };
     let cfg = SearchConfig {
+        point_budgets: build.point_budgets,
         classes: build.classes,
         main_skill: main_skill.clone(),
         budget_evals: None,
@@ -5623,6 +5576,7 @@ fn run_improve_with_profile(
         .transpose()?;
     let search_rotation = rotation.clone();
     let cfg = SearchConfig {
+        point_budgets: build.point_budgets,
         classes: build.classes,
         main_skill: Some(main_skill.clone()),
         budget_evals,
@@ -7140,6 +7094,7 @@ fn search(
         ..Default::default()
     };
     let cfg = SearchConfig {
+        point_budgets: initial_build.as_ref().and_then(|build| build.point_budgets),
         classes: [c1, c2],
         main_skill: main_skill.clone(),
         budget_evals: None,
