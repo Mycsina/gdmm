@@ -10083,7 +10083,7 @@ impl<'a> SearchEngine<'a> {
         // selected tree skill can be learned with this character's budget.
         // Gear-granted actions have no tree reservation here.
         let learnable = selected_tree_skill
-            .filter(|(_, required)| u32::from(*required) + 1 <= total && *required <= 50);
+            .filter(|(_, required)| u32::from(*required) < total && *required <= 50);
         let mut budget = total as i32;
         if let Some((class, required)) = learnable {
             build.mastery[class] = required;
