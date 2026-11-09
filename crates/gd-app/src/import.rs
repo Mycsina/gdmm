@@ -90,10 +90,17 @@ pub fn character_spec(
 
     // Attributes: the save stores final values; allocated points are
     // (value - 50) / 8.
+    const ATTRIBUTE_BASE: f32 = 50.0;
+    const ATTRIBUTE_PER_POINT: f32 = 8.0;
     let attr = |v: f32| -> Result<u16> {
-        let points = ((v - 50.0) / 8.0).round();
-        if !points.is_finite() || points < 0.0 || points > u16::MAX as f32 {
+        let points = ((v - ATTRIBUTE_BASE) / ATTRIBUTE_PER_POINT).round();
+        if !v.is_finite() || points < 0.0 || points > u16::MAX as f32 {
             bail!("invalid saved attribute value {v}");
+        }
+        let represented = ATTRIBUTE_BASE + ATTRIBUTE_PER_POINT * points;
+        let tolerance = f32::EPSILON * v.abs().max(ATTRIBUTE_BASE) * 4.0;
+        if (v - represented).abs() > tolerance {
+            bail!("saved attribute value {v} does not represent a whole allocation");
         }
         Ok(points as u16)
     };
@@ -367,6 +374,9 @@ mod point_budget_tests {
         assert_eq!(spec["point_budgets"]["attributes"], 17);
         assert_eq!(spec["point_budgets"]["devotions"], 12);
         assert_eq!(spec["devotion_points_spent"], 9);
+        let mut c = character();
+        c.physique = f32::from_bits(130.0_f32.to_bits() + 1);
+        assert!(character_spec(&c, &Default::default(), Path::new("save"), "", "").is_ok());
     }
 
     #[test]
@@ -380,5 +390,10 @@ mod point_budget_tests {
         c = character();
         c.skills[0].level = 51;
         assert!(character_spec(&c, &Default::default(), Path::new("save"), "", "").is_err());
+        for value in [49.9, 58.1, 50.0 + 8.0 * 65536.0, f32::NAN, f32::INFINITY] {
+            c = character();
+            c.physique = value;
+            assert!(character_spec(&c, &Default::default(), Path::new("save"), "", "").is_err());
+        }
     }
 }
