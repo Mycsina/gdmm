@@ -98,6 +98,62 @@ fn parse_build_level(spec: &serde_json::Value) -> Result<u32> {
     Ok(level as u32)
 }
 
+fn parse_point_budgets(
+    spec: &serde_json::Value,
+    level: u32,
+) -> Result<Option<gd_model::build_spec::PointBudgets>> {
+    let Some(value) = spec.get("point_budgets") else {
+        if spec
+            .get("source")
+            .and_then(|source| source.get("import_save"))
+            .is_some()
+        {
+            bail!("saved build lacks character point budgets; re-import the save");
+        }
+        return Ok(None);
+    };
+    let obj = value
+        .as_object()
+        .ok_or_else(|| anyhow::anyhow!("point_budgets must be an object"))?;
+    let field = |name: &str| -> Result<u32> {
+        obj.get(name)
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| {
+                anyhow::anyhow!("point_budgets.{name} must be a non-negative 32-bit integer")
+            })
+    };
+    let budgets = gd_model::build_spec::PointBudgets {
+        skills: field("skills")?,
+        attributes: field("attributes")?,
+        devotions: field("devotions")?,
+    };
+    budgets
+        .validate_for_level(level)
+        .map_err(anyhow::Error::msg)?;
+    Ok(Some(budgets))
+}
+
+fn validate_imported_devotion_spend(
+    spec: &serde_json::Value,
+    selected: usize,
+    spent: u32,
+) -> Result<()> {
+    let imported = spec
+        .get("source")
+        .and_then(|source| source.get("import_save"))
+        .is_some();
+    if imported && spec.get("devotion_points_spent").is_none() {
+        bail!("saved build lacks devotion spending metadata; re-import the save");
+    }
+    if imported && selected != spent as usize {
+        bail!(
+            "saved devotion spending does not match mapped devotion stars; re-import cannot faithfully represent this save"
+        );
+    }
+    Ok(())
+}
+
 pub fn parse_attributes(spec: &serde_json::Value) -> Result<[u16; 3]> {
     let level = parse_build_level(spec)?;
     if spec.get("attributes").is_none() {
@@ -121,10 +177,17 @@ pub fn parse_attributes(spec: &serde_json::Value) -> Result<[u16; 3]> {
         if n.fract() != 0.0 || n < 0.0 {
             bail!("attributes[{i}] = {n} must be a non-negative integer");
         }
+        if n > u16::MAX as f64 {
+            bail!("attributes[{i}] exceeds the representable limit");
+        }
         out[i] = n as u16;
         total += n as u64;
     }
-    let budget = gd_model::charsheet::attribute_points_total(level) as u64;
+    let budget = u64::from(
+        parse_point_budgets(spec, level)?
+            .unwrap_or_else(|| gd_model::build_spec::PointBudgets::maximum(level))
+            .attributes,
+    );
     if total > budget {
         bail!(
             "build spec \"attributes\" sum {total} exceeds the {budget} attribute points available at level {}",
@@ -243,6 +306,7 @@ pub fn parse_build_spec(
     let [c1, c2] = parse_classes(spec, store)?;
     let mastery = parse_mastery(spec)?;
     let level = parse_build_level(spec)?;
+    let point_budgets = parse_point_budgets(spec, level)?;
     let attributes = parse_attributes(spec)?;
 
     let mut build = Build {
@@ -250,6 +314,7 @@ pub fn parse_build_spec(
         classes: [c1, c2],
         mastery,
         attributes,
+        point_budgets,
         ..Default::default()
     };
 
@@ -323,7 +388,7 @@ pub fn parse_build_spec(
             .values()
             .map(|&points| u32::from(points))
             .sum::<u32>();
-    let skill_budget = gd_model::charsheet::skill_points_total(build.level);
+    let skill_budget = build.resolved_point_budgets().skills;
     if skill_spend > skill_budget {
         bail!("build spends {skill_spend} skill points, above the {skill_budget}-point budget");
     }
@@ -351,8 +416,9 @@ pub fn parse_build_spec(
             .filter_map(|path| devotions.constellations.get(path))
             .map(Vec::len)
             .sum();
-        if devotion_spend > 55 {
-            bail!("build spends {devotion_spend} devotion points, above the 55-point budget");
+        let budget = build.resolved_point_budgets().devotions;
+        if devotion_spend > budget as usize {
+            bail!("build spends {devotion_spend} devotion points, above the {budget}-point budget");
         }
     }
 
@@ -390,16 +456,29 @@ pub fn parse_build_spec(
         let points = value
             .as_u64()
             .ok_or_else(|| anyhow::anyhow!("devotion_points_spent must be an integer"))?;
-        if points > u64::from(gd_model::validation::DEVOTION_POINT_BUDGET) {
+        let budget = build.resolved_point_budgets().devotions;
+        if points > u64::from(budget) {
             bail!(
                 "build spends {points} devotion points, above the {}-point budget",
-                gd_model::validation::DEVOTION_POINT_BUDGET
+                budget
             );
         }
         build.devotions.points_spent = points as u32;
     } else if !build.devotions.stars.is_empty() {
         build.devotions.points_spent = build.devotions.stars.len() as u32;
     }
+    let budget = build.resolved_point_budgets().devotions;
+    if build.devotions.stars.len() > budget as usize {
+        bail!(
+            "build spends {} devotion points, above the {budget}-point budget",
+            build.devotions.stars.len()
+        );
+    }
+    validate_imported_devotion_spend(
+        spec,
+        build.devotions.stars.len(),
+        build.devotions.points_spent,
+    )?;
 
     if let Some(gear_value) = spec.get("gear") {
         let gear = gear_value
@@ -663,4 +742,34 @@ pub fn parse_build_spec(
     }
     let main_skill = build.main_skill.clone();
     Ok((build, main_skill, target, char_cfg))
+}
+
+#[cfg(test)]
+mod point_budget_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn earned_attributes_allow_redistribution_but_not_unearned_points() {
+        let mut spec = json!({"level": 42, "point_budgets": {"skills": 31, "attributes": 17, "devotions": 12}, "attributes": [10, 3, 4]});
+        assert_eq!(parse_attributes(&spec).unwrap(), [10, 3, 4]);
+        spec["attributes"] = json!([0, 17, 0]);
+        assert_eq!(parse_attributes(&spec).unwrap(), [0, 17, 0]);
+        spec["attributes"] = json!([0, 18, 0]);
+        assert!(parse_attributes(&spec).is_err());
+    }
+
+    #[test]
+    fn imported_devotion_counters_must_match_allocated_stars() {
+        let spec = json!({"source": {"import_save": "save"}, "devotion_points_spent": 9});
+        assert!(validate_imported_devotion_spend(&spec, 9, 9).is_ok());
+        assert!(validate_imported_devotion_spend(&spec, 12, 9).is_err());
+        assert!(validate_imported_devotion_spend(&spec, 8, 9).is_err());
+    }
+
+    #[test]
+    fn legacy_import_requires_reimport_but_hypothetical_uses_maximum() {
+        assert!(parse_point_budgets(&json!({"source": {"import_save": "old"}}), 42).is_err());
+        assert!(parse_point_budgets(&json!({}), 42).unwrap().is_none());
+    }
 }

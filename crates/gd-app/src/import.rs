@@ -33,6 +33,7 @@ pub fn character_spec(
     }
 
     let mut mastery = [0u16; 2];
+    let mut mastery_seen = [false; 2];
     let mut skills = serde_json::Map::new();
     let mut devotion_stars: Vec<serde_json::Value> = Vec::new();
     for skill in &character.skills {
@@ -52,16 +53,20 @@ pub fn character_spec(
             && let Ok(class_id) = digits.parse::<u8>()
             && skill.name.contains("_classtraining_")
         {
-            if class_id == class_a {
-                mastery[0] = skill
-                    .level
-                    .min(u32::from(gd_model::validation::MASTERY_CAP))
-                    as u16;
+            let index = if class_id == class_a {
+                Some(0)
             } else if class_id == class_b {
-                mastery[1] = skill
-                    .level
-                    .min(u32::from(gd_model::validation::MASTERY_CAP))
-                    as u16;
+                Some(1)
+            } else {
+                None
+            };
+            if let Some(index) = index {
+                if mastery_seen[index] || skill.level > u32::from(gd_model::validation::MASTERY_CAP)
+                {
+                    bail!("invalid or duplicate mastery allocation {:?}", skill.name);
+                }
+                mastery_seen[index] = true;
+                mastery[index] = skill.level as u16;
             }
             continue;
         }
@@ -74,18 +79,55 @@ pub fn character_spec(
             // from the gear.
             && !skill.name.starts_with("records/skills/itemskills")
         {
-            skills.insert(skill.name.clone(), serde_json::Value::from(skill.level));
+            if skills
+                .insert(skill.name.clone(), serde_json::Value::from(skill.level))
+                .is_some()
+            {
+                bail!("duplicate skill allocation {:?}", skill.name);
+            }
         }
     }
 
     // Attributes: the save stores final values; allocated points are
     // (value - 50) / 8.
-    let attr = |v: f32| -> u16 { ((v - 50.0) / 8.0).round().max(0.0) as u16 };
+    let attr = |v: f32| -> Result<u16> {
+        let points = ((v - 50.0) / 8.0).round();
+        if !points.is_finite() || points < 0.0 || points > u16::MAX as f32 {
+            bail!("invalid saved attribute value {v}");
+        }
+        Ok(points as u16)
+    };
     let attributes = [
-        attr(character.physique),
-        attr(character.cunning),
-        attr(character.spirit),
+        attr(character.physique)?,
+        attr(character.cunning)?,
+        attr(character.spirit)?,
     ];
+    let skill_spend = skills
+        .values()
+        .try_fold(
+            mastery.iter().map(|&p| u32::from(p)).sum::<u32>(),
+            |sum, value| sum.checked_add(value.as_u64().and_then(|n| u32::try_from(n).ok())?),
+        )
+        .ok_or_else(|| anyhow::anyhow!("saved skill allocation overflows"))?;
+    let skill_budget = skill_spend
+        .checked_add(character.skill_points_unspent)
+        .ok_or_else(|| anyhow::anyhow!("saved skill budget overflows"))?;
+    let attribute_spend = attributes.iter().map(|&p| u32::from(p)).sum::<u32>();
+    let attribute_budget = attribute_spend
+        .checked_add(character.attribute_points_unspent)
+        .ok_or_else(|| anyhow::anyhow!("saved attribute budget overflows"))?;
+    let devotion_spend = character
+        .devotion_points_unlocked
+        .checked_sub(character.devotion_points_unspent)
+        .ok_or_else(|| anyhow::anyhow!("saved unspent devotion points exceed unlocked points"))?;
+    let budgets = gd_model::build_spec::PointBudgets {
+        skills: skill_budget,
+        attributes: attribute_budget,
+        devotions: character.devotion_points_unlocked,
+    };
+    budgets
+        .validate_for_level(character.level)
+        .map_err(anyhow::Error::msg)?;
 
     let mut gear = serde_json::Map::new();
     for (slot, entry) in gd_model::save::SAVE_SLOT_ORDER
@@ -126,7 +168,8 @@ pub fn character_spec(
         "attributes": attributes,
         "skills": skills,
         "devotion_stars": devotion_stars,
-        "devotion_points_spent": character.devotion_points_unlocked.min(55),
+        "devotion_points_spent": devotion_spend,
+        "point_budgets": {"skills": skill_budget, "attributes": attribute_budget, "devotions": character.devotion_points_unlocked},
         "gear": gear,
         "rolls": gear_rolls(character),
     }))
@@ -258,22 +301,84 @@ pub fn import_save_spec(
         spec.as_object_mut()
             .expect("character_spec returns an object")
             .insert("main_skill".into(), serde_json::Value::from(path));
-        let mut vocab = model.vocab.clone();
-        let mut trees = model.trees.clone();
-        crate::parse_build_spec(
-            &spec,
-            &model.store,
-            &mut vocab,
-            &mut trees,
-            &model.items,
-            &model.devotions,
-        )
-        .context("validating imported main action")?;
     }
+    let mut vocab = model.vocab.clone();
+    let mut trees = model.trees.clone();
+    crate::parse_build_spec(
+        &spec,
+        &model.store,
+        &mut vocab,
+        &mut trees,
+        &model.items,
+        &model.devotions,
+    )
+    .context("validating imported character")?;
     Ok(SaveImport {
         character,
         spec,
         data_fingerprint: fingerprint,
         game_version: model.store.provenance.game_version.clone(),
     })
+}
+
+#[cfg(test)]
+mod point_budget_tests {
+    use super::*;
+    use gd_model::save::{SaveCharacter, SaveSkill};
+
+    fn skill(name: &str, level: u32) -> SaveSkill {
+        SaveSkill {
+            name: name.into(),
+            level,
+            enabled: true,
+            locked: false,
+            devotion_level: 0,
+            active: 0,
+        }
+    }
+
+    fn character() -> SaveCharacter {
+        SaveCharacter {
+            class_info: "tagSkillClassName0205".into(),
+            level: 42,
+            physique: 130.0,
+            cunning: 74.0,
+            spirit: 50.0,
+            attribute_points_unspent: 4,
+            skill_points_unspent: 7,
+            devotion_points_unlocked: 12,
+            devotion_points_unspent: 3,
+            skills: vec![
+                skill(
+                    "records/skills/playerclass02/_classtraining_class02.dbr",
+                    20,
+                ),
+                skill("records/skills/playerclass02/example.dbr", 4),
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn save_resources_include_allocations_and_unspent_banks() {
+        let spec =
+            character_spec(&character(), &Default::default(), Path::new("save"), "", "").unwrap();
+        assert_eq!(spec["point_budgets"]["skills"], 31);
+        assert_eq!(spec["point_budgets"]["attributes"], 17);
+        assert_eq!(spec["point_budgets"]["devotions"], 12);
+        assert_eq!(spec["devotion_points_spent"], 9);
+    }
+
+    #[test]
+    fn inconsistent_or_overflowing_save_counters_are_rejected() {
+        let mut c = character();
+        c.devotion_points_unspent = 13;
+        assert!(character_spec(&c, &Default::default(), Path::new("save"), "", "").is_err());
+        c = character();
+        c.skill_points_unspent = u32::MAX;
+        assert!(character_spec(&c, &Default::default(), Path::new("save"), "", "").is_err());
+        c = character();
+        c.skills[0].level = 51;
+        assert!(character_spec(&c, &Default::default(), Path::new("save"), "", "").is_err());
+    }
 }

@@ -2677,7 +2677,7 @@ pub fn build_spec_json(build: &Build, target: &TargetProfile) -> serde_json::Val
         }
         gear.insert(slot.name().to_string(), serde_json::Value::Object(choice));
     }
-    serde_json::json!({
+    let mut spec = serde_json::json!({
         "level": build.level,
         "classes": build.classes,
         "mastery": build.mastery,
@@ -2693,7 +2693,15 @@ pub fn build_spec_json(build: &Build, target: &TargetProfile) -> serde_json::Val
         "enemy_da": target.da,
         "enemy_armor": target.armor,
         "enemy_absorption": target.absorption,
-    })
+    });
+    if let Some(budgets) = &build.point_budgets {
+        spec["point_budgets"] = serde_json::json!({
+            "skills": budgets.skills,
+            "attributes": budgets.attributes,
+            "devotions": budgets.devotions,
+        });
+    }
+    spec
 }
 
 /// The inverse of [`build_spec_json`]: parse the opaque build-spec JSON back
@@ -2702,6 +2710,18 @@ pub fn build_spec_json(build: &Build, target: &TargetProfile) -> serde_json::Val
 /// value is not a spec `build_spec_json` would produce.
 pub fn build_from_spec_json(value: &serde_json::Value) -> Option<Build> {
     let obj = value.as_object()?;
+    let point_budgets = match obj.get("point_budgets") {
+        None => None,
+        Some(value) => {
+            let obj = value.as_object()?;
+            let field = |key: &str| -> Option<u32> { obj.get(key)?.as_u64()?.try_into().ok() };
+            Some(gd_model::build_spec::PointBudgets {
+                skills: field("skills")?,
+                attributes: field("attributes")?,
+                devotions: field("devotions")?,
+            })
+        }
+    };
     let arr =
         |key: &str| -> Option<Vec<serde_json::Value>> { Some(obj.get(key)?.as_array()?.clone()) };
     let classes = arr("classes")?;
@@ -2779,6 +2799,7 @@ pub fn build_from_spec_json(value: &serde_json::Value) -> Option<Build> {
         }
     };
     Some(Build {
+        point_budgets,
         rolls,
         level: obj.get("level").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
         classes: [
