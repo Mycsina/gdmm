@@ -20865,6 +20865,16 @@ mod tests {
             Slot::Legs,
             "records/items/upgraded/gearlegs/d012_legs.dbr".into(),
         );
+        build.gear.items.insert(
+            Slot::Amulet,
+            "records/items/gearaccessories/necklaces/a08_necklace02.dbr".into(),
+        );
+        // The original gear witness gets Lightning Orb from its of Squalls
+        // suffix, rather than from the weapon, relic or component.
+        build.gear.suffix.insert(
+            Slot::Amulet,
+            "records/items/lootaffixes/suffix/b_ar040_ar_f.dbr".into(),
+        );
         build.gear.component.insert(
             Slot::MainHand,
             "records/items/materia/compa_sealcorruption.dbr".into(),
