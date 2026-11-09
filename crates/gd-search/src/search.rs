@@ -627,6 +627,61 @@ impl Default for SearchConfig {
 }
 
 impl SearchConfig {
+    /// Copy an operation configuration without duplicating ownership of a live sink.
+    pub fn fork_without_live_sink(&self) -> Result<Self, String> {
+        if self.diverse.is_some() {
+            return Err("cannot fork a configuration with a live diverse-search sink".into());
+        }
+        Ok(Self {
+            classes: self.classes,
+            main_skill: self.main_skill.clone(),
+            budget_evals: self.budget_evals,
+            objective: self.objective.clone(),
+            baseline: self.baseline,
+            constraints: self.constraints.clone(),
+            level: self.level,
+            enemy_resist: self.enemy_resist,
+            enemy_da: self.enemy_da,
+            enemy_armor: self.enemy_armor,
+            enemy_absorption: self.enemy_absorption,
+            enemy_freeze_eligible: self.enemy_freeze_eligible,
+            enemy_pack_size: self.enemy_pack_size,
+            enemy_pack_radius: self.enemy_pack_radius,
+            beam_width: self.beam_width,
+            timeout: self.timeout,
+            top_n: self.top_n,
+            seed: self.seed,
+            roll_mode: self.roll_mode,
+            point_budgets: self.point_budgets,
+            skill_budget: self.skill_budget,
+            attribute_budget: self.attribute_budget,
+            devotion_budget: self.devotion_budget,
+            rotation: self.rotation.clone(),
+            execution_profiles: self.execution_profiles.clone(),
+            execution_aggregation: self.execution_aggregation,
+            execution_primary_target: self.execution_primary_target.clone(),
+            execution_primary: self.execution_primary.clone(),
+            execution_floor: self.execution_floor,
+            search_mode: self.search_mode,
+            kernel_repair: self.kernel_repair.clone(),
+            archive: self.archive.clone(),
+            frontier_schema: self.frontier_schema,
+            frontier_cost_weights: self.frontier_cost_weights.clone(),
+            frontier_baseline: self.frontier_baseline.clone(),
+            diverse: None,
+            initial_build: self.initial_build.clone(),
+            initial_candidate: self.initial_candidate.clone(),
+            preserve_initial_build: self.preserve_initial_build,
+            init_budget_seconds: self.init_budget_seconds,
+            locked_items: self.locked_items.clone(),
+            item_pool: self.item_pool.clone(),
+            policy: self.policy.clone(),
+            improve_subsystems: self.improve_subsystems.clone(),
+            optimize_replacements_only: self.optimize_replacements_only,
+            search_source: self.search_source.clone(),
+        })
+    }
+
     fn source_budgets(&self) -> Option<gd_model::build_spec::PointBudgets> {
         self.initial_build
             .as_ref()

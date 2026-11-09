@@ -1796,7 +1796,9 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         let policy_override = (config.policy.is_none())
             .then_some(self.policy.as_ref())
             .flatten();
-        let mut config = config.clone();
+        let mut config = config
+            .fork_without_live_sink()
+            .map_err(SessionError::Evaluator)?;
         config.point_budgets = self.baseline.point_budgets;
         let outcome = gd_search::diverse::run_diverse_search_with_policy(
             &config,
@@ -1861,7 +1863,9 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         let policy_override = (config.policy.is_none())
             .then_some(self.policy.as_ref())
             .flatten();
-        let mut config = config.clone();
+        let mut config = config
+            .fork_without_live_sink()
+            .map_err(SessionError::Evaluator)?;
         config.point_budgets = self.baseline.point_budgets;
         let outcome =
             gd_search::diverse::run_diverse_search_with_policy_and_chains_and_stop_progress(
