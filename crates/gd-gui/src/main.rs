@@ -18,8 +18,13 @@ use gd_model::items::{Item, SLOTS, Slot};
 use gd_model::rolls::RollMode;
 use gd_survival::{SurvivalConfig, default_scenarios};
 
+mod item_picker_state;
+mod recommendations;
 mod settings;
+mod workspace;
+use item_picker_state::{ItemPickerState, ItemPickerView};
 use settings::Settings;
+use workspace::{DetectedCharacter, WorkspaceIntake};
 
 const WIDE_BREAKPOINT: f32 = 1050.0;
 const PAPERDOLL_LEFT: [Slot; 7] = [
@@ -113,10 +118,10 @@ enum RunState {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Page {
     #[default]
-    Configuration,
-    Build,
+    Character,
+    Changes,
     Search,
-    Results,
+    Compare,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -325,29 +330,6 @@ struct ItemPickerLocator {
     index: u32,
 }
 
-struct ItemPickerTask {
-    model: Arc<gd_app::LoadedModel>,
-    build: Build,
-    slot: Slot,
-    layer: ItemLayer,
-    receiver: Receiver<Result<Vec<ItemPickerLocator>, ()>>,
-}
-
-struct ItemPickerCache {
-    model: Arc<gd_app::LoadedModel>,
-    build: Build,
-    slot: Slot,
-    layer: ItemLayer,
-    choices: Vec<ItemPickerLocator>,
-}
-
-struct ItemPickerFailure {
-    model: Arc<gd_app::LoadedModel>,
-    build: Build,
-    slot: Slot,
-    layer: ItemLayer,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MainSkillChoice {
     path: String,
@@ -543,6 +525,8 @@ struct LoadedGameData {
 
 struct Gui {
     page: Page,
+    detected_characters: Vec<DetectedCharacter>,
+    workspace_intake: WorkspaceIntake,
     app: Option<Application>,
     ui_archives: Vec<Arc<Mutex<gd_data::arc::ArcIndex>>>,
     item_archives: Vec<Arc<Mutex<gd_data::arc::ArcIndex>>>,
@@ -567,9 +551,7 @@ struct Gui {
     character_name: String,
     build: Option<Build>,
     draft: Option<BuildDraft>,
-    item_picker_task: Option<ItemPickerTask>,
-    item_picker_cache: Option<ItemPickerCache>,
-    item_picker_failure: Option<ItemPickerFailure>,
+    item_picker: ItemPickerState,
     selected_equipment_slot: Option<Slot>,
     manual_build: bool,
     imported_save_fingerprint: String,
@@ -649,7 +631,9 @@ impl Default for Gui {
 impl Gui {
     fn empty() -> Self {
         Self {
-            page: Page::Configuration,
+            page: Page::Character,
+            detected_characters: Vec::new(),
+            workspace_intake: WorkspaceIntake::Idle,
             app: None,
             ui_archives: Vec::new(),
             item_archives: Vec::new(),
@@ -674,9 +658,7 @@ impl Gui {
             character_name: String::new(),
             build: None,
             draft: None,
-            item_picker_task: None,
-            item_picker_cache: None,
-            item_picker_failure: None,
+            item_picker: ItemPickerState::default(),
             selected_equipment_slot: None,
             manual_build: false,
             imported_save_fingerprint: String::new(),
@@ -742,6 +724,7 @@ impl Gui {
             ..Self::default()
         };
         gui.sync_selector_from_scope();
+        gui.initialize_workspace();
         gui
     }
 
@@ -788,7 +771,7 @@ impl Gui {
 
     fn search_disabled_reason(&self) -> Option<String> {
         if self.app.is_none() {
-            return Some("Load Grim Dawn data in Configuration first.".into());
+            return Some("Load Grim Dawn data in Character first.".into());
         }
         if self.loaded_game_dir.as_deref() != Some(self.game_dir.trim()) {
             return Some("The game-data path changed. Load game data again.".into());
@@ -797,9 +780,7 @@ impl Gui {
             return Some(reason.clone());
         }
         if self.build.is_none() {
-            return Some(
-                "Import a character or create a blank build in Configuration first.".into(),
-            );
+            return Some("Import a character or create a blank build in Character first.".into());
         }
         if self
             .draft
@@ -812,19 +793,19 @@ impl Gui {
             && (self.import_identity.is_none()
                 || self.import_identity.as_ref() != Some(&self.current_import_identity()))
         {
-            return Some("The character, save, chosen skill, or game-data path changed. Review the save in Configuration and import it again.".into());
+            return Some("The character, save, chosen skill, or game-data path changed. Review the save in Character and import it again.".into());
         }
         let build = self.build.as_ref()?;
         if let Some(errors) = self.build_validation_errors(build)
             && !errors.is_empty()
         {
             return Some(format!(
-                "Fix {} build validation issue(s) in Build first.",
+                "Fix {} build validation issue(s) in Allowed changes first.",
                 errors.len()
             ));
         }
         if build.main_skill.as_deref() != Some(self.main_skill.trim()) {
-            return Some("Choose a valid main attack in Build first.".into());
+            return Some("Choose a valid main attack in Allowed changes first.".into());
         }
         None
     }
@@ -947,7 +928,7 @@ impl Gui {
         self.error_revision = self.error_revision.wrapping_add(1);
         self.status = reason;
         self.state = RunState::Error;
-        self.page = Page::Configuration;
+        self.page = Page::Character;
     }
 
     fn refresh_import_staleness(&mut self) {
@@ -1138,7 +1119,7 @@ impl Gui {
     ) {
         if key.import.is_some() && result.player_save_error.is_some() {
             self.invalidate_import_for_save(
-                "The imported player save could not be read. Check the save path, inspect it in Configuration, then import again.".into(),
+                "The imported player save could not be read. Check the save path, inspect it in Character, then import again.".into(),
             );
             return;
         }
@@ -1147,7 +1128,7 @@ impl Gui {
         {
             if player_fingerprint != import.save_fingerprint {
                 self.invalidate_import_for_save(
-                    "Your player save changed after import. Open Configuration, inspect the updated save, choose a main skill, and import again.".into(),
+                    "Your player save changed after import. Choose character, inspect the updated save, choose a main skill, and import again.".into(),
                 );
                 return;
             }
@@ -1156,7 +1137,7 @@ impl Gui {
             && result.source_error.is_none()
         {
             self.invalidate_import_for_save(
-                "The imported player save could not be read. Check the save path, inspect it in Configuration, then import again.".into(),
+                "The imported player save could not be read. Check the save path, inspect it in Character, then import again.".into(),
             );
             return;
         }
@@ -1166,7 +1147,7 @@ impl Gui {
         }
         if key.import.is_some() && result.player_save_fingerprint.is_none() {
             self.invalidate_import_for_save(
-                "The imported player save could not be read. Check the save path, inspect it in Configuration, then import again.".into(),
+                "The imported player save could not be read. Check the save path, inspect it in Character, then import again.".into(),
             );
             return;
         }
@@ -1752,7 +1733,7 @@ impl Gui {
         self.state = RunState::Ready;
         self.error = None;
         self.status = format!("{} is ready to improve.", self.character_name);
-        self.page = Page::Build;
+        self.page = Page::Changes;
     }
 
     fn start_blank_build(&mut self) {
@@ -1790,7 +1771,7 @@ impl Gui {
         self.scope = ScopeMatrix::preset(ScopePreset::Everything);
         self.locked_slots.clear();
         self.sync_selector_from_scope();
-        self.page = Page::Build;
+        self.page = Page::Changes;
         self.status =
             "Blank build created. Choose masteries, allocate skills, then apply it.".into();
         self.error = None;
@@ -1930,7 +1911,7 @@ impl Gui {
         }
         let build = self.build.clone().context("import a player save first")?;
         if build.main_skill.is_none() || self.main_skill.trim().is_empty() {
-            bail!("choose a main attack skill in Build first");
+            bail!("choose a main attack skill in Allowed changes first");
         }
         if let Some(errors) = self.build_validation_errors(&build)
             && !errors.is_empty()
@@ -2208,7 +2189,7 @@ impl Gui {
                             })
                         })
                         .or_else(|| (!result.alternatives().is_empty()).then_some(0));
-                    self.page = Page::Results;
+                    self.page = Page::Compare;
                     self.completed_snapshot = Some(snapshot);
                     self.last_request_metadata = Some(metadata);
                     self.result = Some(result);
@@ -2249,7 +2230,7 @@ impl Gui {
                         } else {
                             "Search canceled. The previous completed result is retained.".into()
                         };
-                        self.page = Page::Results;
+                        self.page = Page::Compare;
                     }
                 }
             }
@@ -2448,59 +2429,7 @@ impl Gui {
     }
 
     fn draw_navigation(&mut self, ui: &mut egui::Ui) {
-        let previous_page = self.page;
-        let search_reason = self.search_disabled_reason();
-        ui.horizontal(|ui| {
-            ui.heading("gdmm");
-            ui.add_space(16.0);
-            ui.selectable_value(&mut self.page, Page::Configuration, "Configuration");
-            ui.add_enabled_ui(self.app.is_some(), |ui| {
-                ui.selectable_value(&mut self.page, Page::Build, "Build");
-            });
-            let search = ui.add_enabled(
-                search_reason.is_none(),
-                egui::SelectableLabel::new(self.page == Page::Search, "Search"),
-            );
-            if search.clicked() {
-                self.navigate_to(Page::Search);
-            }
-            if let Some(reason) = &search_reason {
-                search.on_disabled_hover_text(reason);
-            }
-            let results = ui.add_enabled(
-                self.result.is_some(),
-                egui::SelectableLabel::new(self.page == Page::Results, "Results"),
-            );
-            if results.clicked() {
-                self.navigate_to(Page::Results);
-            }
-            if self.result.is_none() {
-                results.on_disabled_hover_text("Run an improvement search first.");
-            }
-            if self.background.is_some()
-                || self.pending_improvement.is_some()
-                || self.source_check.is_some()
-            {
-                ui.add_space(12.0);
-                ui.spinner();
-                ui.label(if self.pending_improvement.is_some() {
-                    "Running"
-                } else if self.source_check.is_some() {
-                    "Checking"
-                } else {
-                    "Loading"
-                });
-            }
-        });
-        if let Some(reason) = search_reason {
-            ui.small(format!("Search unavailable: {reason}"));
-        }
-        if self.result.is_none() {
-            ui.small("Results unavailable: run an improvement search first.");
-        }
-        if previous_page != self.page && self.allow_navigation_dismissal {
-            self.clear_error();
-        }
+        self.draw_workspace_navigation(ui);
     }
 
     fn path_row(
@@ -2623,7 +2552,7 @@ impl Gui {
                 })
             });
             if ui
-                .add_enabled(ready, egui::Button::new("Import character"))
+                .add_enabled(ready, egui::Button::new("Use this character"))
                 .clicked()
             {
                 self.import_character();
@@ -2655,126 +2584,7 @@ impl Gui {
     }
 
     fn draw_configuration(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        ui.heading("Configuration");
-        ui.label(
-            "Set up local game, character, and inventory paths. These paths are saved on this Mac.",
-        );
-        ui.add_space(8.0);
-        let idle = self.pending_improvement.is_none() && self.background.is_none();
-        ui.add_enabled_ui(idle, |ui| {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.heading("Grim Dawn data");
-                self.settings_dirty |= Self::path_row(ui, "Game data folder", &mut self.game_dir, true, "");
-                ui.horizontal(|ui| {
-                    if ui.button("Load data").clicked() {
-                        self.load_model();
-                    }
-                    ui.label(
-                        if self.app.is_some()
-                            && self.loaded_game_dir.as_deref() == Some(self.game_dir.trim())
-                        {
-                            "Loaded"
-                        } else if self.app.is_some() {
-                            "Path changed — load again"
-                        } else {
-                            "Not loaded"
-                        },
-                    );
-                });
-                if ui
-                    .add_enabled(
-                        self.app.is_some()
-                            && self.loaded_game_dir.as_deref() == Some(self.game_dir.trim()),
-                        egui::Button::new("Start blank build"),
-                    )
-                    .clicked()
-                {
-                    self.start_blank_build();
-                }
-            });
-            ui.add_space(8.0);
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.heading("Character");
-                let save_changed = Self::path_row(ui, "Character save (player.gdc)", &mut self.save_path, false, "gdc");
-                self.settings_dirty |= save_changed;
-                if save_changed {
-                    self.inspection = None;
-                    self.selected_main_skill = None;
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("Inspect save").clicked() {
-                        self.inspect_save();
-                    }
-                    if self.background.is_some() {
-                        ui.spinner();
-                    }
-                });
-                if let Some(reason) = &self.import_stale_reason {
-                    ui.colored_label(egui::Color32::YELLOW, reason);
-                    ui.small("Choose Inspect save to read the updated character, then choose its main skill and import again.");
-                }
-                self.draw_main_skill_picker(ui);
-                if !self.character_name.is_empty() {
-                    ui.colored_label(egui::Color32::LIGHT_GREEN, format!("Ready to improve: {}", self.character_name));
-                }
-            });
-            ui.add_space(8.0);
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.heading("Inventory used for recommendations");
-                ui.label("Item source");
-                ui.horizontal_wrapped(|ui| {
-                    if ui.radio_value(&mut self.owned_sources, false, "Any legal item").changed() {
-                        self.imported_rolls = false;
-                        self.settings_dirty = true;
-                    }
-                    if ui.radio_value(&mut self.owned_sources, true, "Items I own").changed() {
-                        self.imported_rolls = true;
-                        self.settings_dirty = true;
-                    }
-                });
-                ui.small(if self.owned_sources {
-                    "Uses exact imported rolls from every configured physical source."
-                } else {
-                    "Uses hypothetical legal items with nominal rolls."
-                });
-                if self.owned_sources {
-                    self.settings_dirty |= Self::path_row(ui, "Transfer stash", &mut self.transfer_path, false, "gst");
-                    self.settings_dirty |= Self::path_row(ui, "GD Item Assistant export", &mut self.gdia_path, false, "json");
-                    self.settings_dirty |= Self::path_row(ui, "Inventory envelope", &mut self.envelope_path, false, "json");
-                }
-            });
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui.add_enabled(self.settings_dirty, egui::Button::new("Save settings")).clicked() {
-                    if let Some(storage) = frame.storage_mut() {
-                        self.settings().store(storage);
-                        self.settings_dirty = false;
-                        self.status = "Settings saved.".into();
-                    } else {
-                        self.set_error("Native settings storage is unavailable.".into());
-                    }
-                }
-                ui.label(if self.settings_dirty { "Unsaved changes" } else { "Saved" });
-            });
-        });
-        if !idle {
-            ui.small("Configuration is locked until the current background operation finishes.");
-        }
-        if self.error.is_some() {
-            self.draw_error(ui);
-        } else if !self.status.is_empty() {
-            ui.label(&self.status);
-        }
-        if let Some(source) = &self.source_metadata {
-            egui::CollapsingHeader::new("Technical details")
-                .default_open(false)
-                .show(ui, |ui| {
-                    ui.monospace(serde_json::to_string_pretty(source).unwrap_or_default())
-                });
-        }
+        self.draw_character_workspace(ui, frame);
     }
 
     fn apply_preset(&mut self, preset: ScopePreset) {
@@ -2795,11 +2605,11 @@ impl Gui {
     fn draw_build_editor(&mut self, ui: &mut egui::Ui, wide: bool) {
         let Some(model) = self.app.as_ref().map(Application::model_handle) else {
             ui.heading("Build");
-            ui.label("Load Grim Dawn data in Configuration first.");
+            ui.label("Load Grim Dawn data in Character first.");
             return;
         };
-        ui.heading("Build editor");
-        ui.label("Edit a draft, then apply it as the baseline used by Search.");
+        ui.heading("What may change?");
+        ui.label("Set limits for the search, then review your current equipment. Build edits must be applied before searching.");
         if self.draft.is_none()
             && let Some(build) = self.build.clone()
         {
@@ -2813,7 +2623,7 @@ impl Gui {
             });
         }
         let Some(mut draft) = self.draft.take() else {
-            ui.label("Start a blank build or import a character in Configuration.");
+            ui.label("Start a blank build or import a character in Character.");
             return;
         };
         if self.pending_improvement.is_some() {
@@ -2822,11 +2632,22 @@ impl Gui {
             return;
         }
 
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            self.draw_manual_equipment(ui, &mut draft, &model, wide);
-        });
-        ui.add_space(12.0);
-        self.draw_scope(ui);
+        if wide {
+            ui.columns(2, |columns| {
+                self.draw_manual_equipment(&mut columns[0], &mut draft, &model, false);
+                self.draw_scope(&mut columns[1]);
+                columns[1].add_space(12.0);
+                self.draw_inventory_source(&mut columns[1]);
+                columns[1].add_space(12.0);
+                self.draw_change_limits(&mut columns[1]);
+            });
+        } else {
+            self.draw_scope(ui);
+            self.draw_inventory_source(ui);
+            self.draw_change_limits(ui);
+            ui.add_space(12.0);
+            self.draw_manual_equipment(ui, &mut draft, &model, false);
+        }
         egui::CollapsingHeader::new("Skills, masteries, attributes and devotions")
             .default_open(false)
             .show(ui, |ui| {
@@ -3115,7 +2936,7 @@ impl Gui {
                     .clicked();
                 discard = ui.button("Discard draft").clicked();
                 if self.build.is_some() {
-                    open_search = ui.button("Open Search").clicked();
+                    open_search = ui.button("Continue to search").clicked();
                 }
             });
         });
@@ -3501,34 +3322,20 @@ impl Gui {
         draft: &mut BuildDraft,
         model: &Arc<gd_app::LoadedModel>,
     ) {
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            draft.picker = None;
+            return;
+        }
         let Some((slot, layer)) = draft.picker else {
             return;
         };
-        let choices = self.ensure_item_picker_candidates(model, &draft.build, slot, layer);
-        let failed = self.item_picker_failure.as_ref().is_some_and(|failure| {
-            picker_context_matches(
-                &failure.model,
-                &failure.build,
-                failure.slot,
-                failure.layer,
-                model,
-                &draft.build,
-                slot,
-                layer,
-            )
-        });
-        let waiting_for_previous_scan = self.item_picker_task.as_ref().is_some_and(|task| {
-            !picker_context_matches(
-                &task.model,
-                &task.build,
-                task.slot,
-                task.layer,
-                model,
-                &draft.build,
-                slot,
-                layer,
-            )
-        });
+        let view = self.item_picker.ensure(model, &draft.build, slot, layer);
+        let failed = matches!(view, ItemPickerView::Failed);
+        let waiting_for_previous_scan = matches!(view, ItemPickerView::WaitingForPreviousScan);
+        let choices = match view {
+            ItemPickerView::Ready(choices) => Some(choices),
+            _ => None,
+        };
         let mut open = true;
         let mut close_picker = false;
         let mut retry_picker = false;
@@ -3540,7 +3347,10 @@ impl Gui {
             .resizable(true)
             .default_size(egui::vec2(680.0, 520.0))
             .show(ctx, |ui| {
-                ui.label("Search by item name, stat, or record path");
+                ui.horizontal(|ui| {
+                    ui.label("Search by item name, stat, or record path");
+                    if ui.button("Close picker").clicked() { close_picker = true; }
+                });
                 ui.small(format!(
                     "Target: {} · {}. Candidates are checked against this slot and its equipped base item.",
                     pretty_slot(slot.name()),
@@ -3654,7 +3464,7 @@ impl Gui {
             draft.picker = None;
         }
         if retry_picker {
-            self.item_picker_failure = None;
+            self.item_picker.retry();
         }
         if let Some(value) = selected {
             set_build_layer(&mut draft.build, slot, layer, value.as_deref());
@@ -3662,125 +3472,13 @@ impl Gui {
         }
     }
 
-    fn ensure_item_picker_candidates(
-        &mut self,
-        model: &Arc<gd_app::LoadedModel>,
-        build: &Build,
-        slot: Slot,
-        layer: ItemLayer,
-    ) -> Option<Vec<ItemPickerLocator>> {
-        if self.item_picker_failure.as_ref().is_some_and(|failure| {
-            !picker_context_matches(
-                &failure.model,
-                &failure.build,
-                failure.slot,
-                failure.layer,
-                model,
-                build,
-                slot,
-                layer,
-            )
-        }) {
-            self.item_picker_failure = None;
-        }
-        if self.item_picker_failure.as_ref().is_some_and(|failure| {
-            picker_context_matches(
-                &failure.model,
-                &failure.build,
-                failure.slot,
-                failure.layer,
-                model,
-                build,
-                slot,
-                layer,
-            )
-        }) {
-            return None;
-        }
-        if let Some(cache) = &self.item_picker_cache
-            && picker_context_matches(
-                &cache.model,
-                &cache.build,
-                cache.slot,
-                cache.layer,
-                model,
-                build,
-                slot,
-                layer,
-            )
-        {
-            return Some(cache.choices.clone());
-        }
-        if self.item_picker_task.is_none() {
-            let model = Arc::clone(model);
-            let build = build.clone();
-            let worker_model = Arc::clone(&model);
-            let worker_build = build.clone();
-            let (sender, receiver) = mpsc::channel();
-            std::thread::spawn(move || {
-                let choices = item_picker_candidates(&worker_model, &worker_build, slot, layer);
-                let _ = sender.send(Ok(choices));
-            });
-            self.item_picker_task = Some(ItemPickerTask {
-                model,
-                build,
-                slot,
-                layer,
-                receiver,
-            });
-        }
-        None
-    }
-
     fn poll_item_picker_candidates(&mut self) {
-        let Some(task) = self.item_picker_task.as_ref() else {
-            return;
-        };
-        let received = match task.receiver.try_recv() {
-            Ok(choices) => Some(choices),
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => None,
-        };
-        let Some(task) = self.item_picker_task.take() else {
-            return;
-        };
-        let current_model = self.app.as_ref().map(Application::model_handle);
-        let current_context = self.draft.as_ref().and_then(|draft| {
+        let model = self.app.as_ref().map(Application::model_handle);
+        let context = self.draft.as_ref().and_then(|draft| {
             let (slot, layer) = draft.picker?;
-            let model = current_model.as_ref()?;
-            Some((model, &draft.build, slot, layer))
+            Some((model.as_ref()?, &draft.build, slot, layer))
         });
-        let context_is_current = current_context.is_some_and(|(model, build, slot, layer)| {
-            picker_context_matches(
-                &task.model,
-                &task.build,
-                task.slot,
-                task.layer,
-                model,
-                build,
-                slot,
-                layer,
-            )
-        });
-        if context_is_current {
-            if let Some(Ok(choices)) = received {
-                self.item_picker_failure = None;
-                self.item_picker_cache = Some(ItemPickerCache {
-                    model: task.model,
-                    build: task.build,
-                    slot: task.slot,
-                    layer: task.layer,
-                    choices,
-                });
-            } else {
-                self.item_picker_failure = Some(ItemPickerFailure {
-                    model: task.model,
-                    build: task.build,
-                    slot: task.slot,
-                    layer: task.layer,
-                });
-            }
-        }
+        self.item_picker.poll(context);
     }
 
     fn draw_item_icon(
@@ -3953,7 +3651,8 @@ impl Gui {
     fn draw_scope(&mut self, ui: &mut egui::Ui) {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.heading("Search locks and allowed changes");
+            ui.heading("Allowed changes");
+            ui.small("Unchecked systems and locked equipment stay fixed.");
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Lock all").clicked() {
                     self.lock_all_search_changes();
@@ -4316,6 +4015,22 @@ impl Gui {
             for line in self.scope.summary(&self.locked_slots, &item_locks) {
                 ui.label(line);
             }
+            for (label, value) in [
+                ("Equipment replacements", &self.budget_gear),
+                ("Ascended bonuses", &self.budget_ascended),
+                ("Skill points moved", &self.budget_skills),
+                ("Attribute points moved", &self.budget_attributes),
+                ("Components changed", &self.budget_components),
+                ("Augments changed", &self.budget_augments),
+                ("Devotion points moved", &self.budget_devotions),
+                ("Constellations changed", &self.budget_constellations),
+                ("Buttons changed", &self.budget_buttons),
+            ] {
+                if !value.trim().is_empty() {
+                    ui.small(format!("{label}: at most {}", value.trim()));
+                }
+            }
+
             if let Some(error) = &item_lock_error {
                 ui.colored_label(
                     egui::Color32::LIGHT_RED,
@@ -4391,12 +4106,12 @@ impl Gui {
         if let Some(reason) = self.search_disabled_reason() {
             ui.heading("Search");
             ui.label(reason);
-            if self.app.is_some() && ui.button("Open Build").clicked() {
-                self.navigate_to(Page::Build);
+            if self.app.is_some() && ui.button("Review allowed changes").clicked() {
+                self.navigate_to(Page::Changes);
                 return;
             }
-            if ui.button("Open Configuration").clicked() {
-                self.navigate_to(Page::Configuration);
+            if ui.button("Choose character").clicked() {
+                self.navigate_to(Page::Character);
             }
             return;
         }
@@ -4411,11 +4126,11 @@ impl Gui {
                     "hypothetical items"
                 }
             ));
-            if ui.button("Configuration…").clicked() {
-                self.navigate_to(Page::Configuration);
+            if ui.button("Change character").clicked() {
+                self.navigate_to(Page::Character);
             }
-            if ui.button("Edit build and locks").clicked() {
-                self.navigate_to(Page::Build);
+            if ui.button("Edit allowed changes").clicked() {
+                self.navigate_to(Page::Changes);
             }
         });
         ui.add_space(8.0);
@@ -4427,9 +4142,7 @@ impl Gui {
                     ui.add_space(8.0);
                     self.draw_advanced_search(ui);
                 });
-                columns[1].add_enabled_ui(idle, |ui| {
-                    self.draw_search_summary(ui);
-                });
+                self.draw_search_summary(&mut columns[1]);
             });
         } else {
             ui.add_enabled_ui(idle, |ui| {
@@ -4798,14 +4511,14 @@ impl Gui {
         if self.result.is_none() {
             ui.heading("Results");
             ui.label("Run an improvement search to compare alternatives.");
-            if ui.button("Open Search").clicked() {
+            if ui.button("Continue to search").clicked() {
                 self.navigate_to(Page::Search);
             }
             return;
         }
         let result_configuration_matches = self.result_configuration_matches();
         ui.horizontal(|ui| {
-            ui.heading("Damage–survival alternatives");
+            ui.heading("Compare your options");
             if ui
                 .add_enabled(
                     self.selected.is_some()
@@ -4887,16 +4600,20 @@ impl Gui {
         }
         self.draw_recommendations(ui);
         ui.add_space(8.0);
-        if wide {
-            ui.columns(2, |columns| {
-                self.draw_plot_and_choices(&mut columns[0]);
-                self.draw_inspection(&mut columns[1]);
-            });
-        } else {
-            self.draw_plot_and_choices(ui);
-            ui.separator();
-            self.draw_inspection(ui);
-        }
+        self.draw_decision_summary(ui);
+        ui.add_space(12.0);
+        egui::CollapsingHeader::new("Explore the full front and build details").show(ui, |ui| {
+            if wide {
+                ui.columns(2, |columns| {
+                    self.draw_plot_and_choices(&mut columns[0]);
+                    self.draw_inspection(&mut columns[1]);
+                });
+            } else {
+                self.draw_plot_and_choices(ui);
+                ui.separator();
+                self.draw_inspection(ui);
+            }
+        });
     }
 
     fn result_configuration_matches(&self) -> bool {
@@ -5177,6 +4894,7 @@ impl eframe::App for Gui {
         let operation_was_running = self.pending_improvement.is_some();
         let error_revision_before_update = self.error_revision;
         self.poll_background();
+        self.poll_workspace_intake();
         self.poll_operation();
         self.poll_source_check();
         self.poll_owned_catalog();
@@ -5195,7 +4913,7 @@ impl eframe::App for Gui {
                 .id_salt("page_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| match self.page {
-                    Page::Configuration => {
+                    Page::Character => {
                         let margin = ((ui.available_width() - 900.0) / 2.0).max(0.0);
                         ui.horizontal_top(|ui| {
                             ui.add_space(margin);
@@ -5205,14 +4923,14 @@ impl eframe::App for Gui {
                             });
                         });
                     }
-                    Page::Build => self.draw_build_editor(ui, wide),
+                    Page::Changes => self.draw_build_editor(ui, wide),
                     Page::Search => self.draw_search(ui, wide),
-                    Page::Results => self.draw_results(ui, wide),
+                    Page::Compare => self.draw_results(ui, wide),
                 });
         });
         self.sync_owned_catalog();
-        if self.page == Page::Results
-            && (page_before_update != Page::Results
+        if self.page == Page::Compare
+            && (page_before_update != Page::Compare
                 || (operation_was_running
                     && self.pending_improvement.is_none()
                     && self.result.is_some()))
@@ -5232,7 +4950,7 @@ impl eframe::App for Gui {
             || self.source_check.is_some()
             || self.owned_catalog_task.is_some()
             || self.owned_catalog_check_task.is_some()
-            || self.item_picker_task.is_some()
+            || self.item_picker.is_loading()
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
@@ -6463,23 +6181,6 @@ fn item_picker_item(model: &gd_app::LoadedModel, locator: ItemPickerLocator) -> 
     }
 }
 
-fn picker_context_matches(
-    cached_model: &Arc<gd_app::LoadedModel>,
-    cached_build: &Build,
-    cached_slot: Slot,
-    cached_layer: ItemLayer,
-    model: &Arc<gd_app::LoadedModel>,
-    build: &Build,
-    slot: Slot,
-    layer: ItemLayer,
-) -> bool {
-    Arc::ptr_eq(cached_model, model)
-        && cached_build == build
-        && cached_slot == slot
-        && cached_layer == layer
-}
-
-/// Visits candidates selected by the shared item predicates; `false` stops the scan.
 fn visit_item_picker_candidates<'a>(
     model: &'a gd_app::LoadedModel,
     build: &Build,
@@ -6998,14 +6699,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 820.0])
-            .with_min_inner_size([960.0, 640.0]),
+            .with_min_inner_size([760.0, 600.0]),
         persistence_path,
         ..Default::default()
     };
     eframe::run_native(
         "gdmm improve",
         options,
-        Box::new(|cc| Ok(Box::new(Gui::from_settings(Settings::load(cc.storage))))),
+        Box::new(|cc| {
+            workspace::configure_style(&cc.egui_ctx);
+            Ok(Box::new(Gui::from_settings(Settings::load(cc.storage))))
+        }),
     )?;
     Ok(())
 }

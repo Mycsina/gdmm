@@ -69,3 +69,29 @@ Use isolated worktrees and compact handoffs with commit, files, impact,
 invariants, actual checks and limitations. Only root schedules compilation and
 long tests. Store durable findings in the existing GD wiki. Retain numerical
 v14 unless a reviewed identity change is required by confidence persistence.
+
+## Integration progress
+
+The four Terra scopes are integrated. Focused main-checkout gates pass:
+recommendation facts 3/3; combined confidence, allocation and quality gate 31/31.
+The quality follow-up reproduced a valid rank-1 improvement lost when the
+unrestricted rank-2 allocation exceeded a one-point respec limit. The allocator
+now checks the existing central skill-change budget while exploring candidates
+and retains final complete-build admission. Its two bounded fixture cases pass;
+lock/ownership exclusions are independently scored, without claiming that this
+skill-only route traverses the gear universe.
+
+Relative numeric uncertainty is retained on both sides of comparison. Explicit
+display-only diagnostics remain excluded. The unproven Grenado charge capture
+claim is removed. The existing evaluator identity covers reports as well as
+numbers, so root advances it to `gd-evaluator-semantics-2026-11-10-v15` to
+invalidate reuse of old trust reports. Numerical formulas and ranking are
+unchanged. No historical capture or fixture value is repinned.
+
+The native debug app shows discovered Cloud characters, saved limits, main
+attack selection, equipment/constraints together, a prepared compatible picker
+and the search step. A cancel request is visible in the wide layout. Worker
+drain in that debug experiment was slow; the app was closed normally before
+release verification. This is not a release latency claim. Root added explicit
+picker Close/Escape handling and a review list of active change limits. Release
+workflow inspection and final integration gates remain pending.

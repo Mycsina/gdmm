@@ -386,8 +386,10 @@ The session delegates numerical evaluation to the existing evaluator and
 incremental `BuildDelta`/full paths. It delegates improve and discover to the
 existing search operations. Nominal-roll improve is supported and must retain
 existing improve semantics. Imported static evaluation and comparisons are
-supported, but imported-roll improve is a typed deferred operation: candidate
-local roll identity is not yet preserved across the search boundary.
+supported. Imported improve requires a complete exact-owned physical source
+and candidate-local roll identity across search and archive admission. An
+unresolved source fails closed before search; it does not fall back to nominal
+rolls.
 
 EvaluationSession must not become a new evaluator and must not use PoB-style uncontrolled global mutable calculator state.
 
