@@ -8,6 +8,8 @@ pub(super) struct DetectedCharacter {
     path: PathBuf,
     name: String,
     steam_account: String,
+    folder: String,
+    level: Option<u32>,
 }
 
 #[derive(Default)]
@@ -64,10 +66,22 @@ fn discover_characters(game_dir: &Path) -> Vec<DetectedCharacter> {
                     let path = entry.path().join("player.gdc");
                     if path.is_file() {
                         let folder = entry.file_name().to_string_lossy().to_string();
+                        let parsed = std::fs::read(&path)
+                            .ok()
+                            .and_then(|bytes| gd_model::save::parse_save(&bytes).ok());
+                        let name = parsed
+                            .as_ref()
+                            .map(|save| save.name.clone())
+                            .unwrap_or_else(|| {
+                                folder.strip_prefix('_').unwrap_or(&folder).to_string()
+                            });
+                        let level = parsed.as_ref().map(|save| save.level);
                         characters.push(DetectedCharacter {
                             path,
-                            name: folder.trim_start_matches('_').to_string(),
+                            name,
                             steam_account: account.file_name().to_string_lossy().to_string(),
+                            folder,
+                            level,
                         });
                     }
                 }
@@ -240,9 +254,11 @@ impl Gui {
                 ui.horizontal_wrapped(|ui| {
                     for character in &self.detected_characters {
                         let selected = Path::new(self.save_path.trim()) == character.path;
-                        let label = if self.detected_characters.iter().filter(|other| other.name == character.name).count() > 1 {
-                            format!("{} · Steam {}", character.name, character.steam_account)
-                        } else { character.name.clone() };
+                        let mut label = character.name.clone();
+                        if let Some(level) = character.level { label.push_str(&format!(" · {level}")); }
+                        if self.detected_characters.iter().filter(|other| other.name == character.name).count() > 1 {
+                            label.push_str(&format!(" · {} · Steam {}", character.folder, character.steam_account));
+                        }
                         if ui.selectable_label(selected, label).on_hover_text(character.path.display().to_string()).clicked() { chosen = Some(character.path.clone()); }
                     }
                 });
