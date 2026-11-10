@@ -351,7 +351,7 @@ impl Gui {
                         let selected = Path::new(self.save_path.trim()) == character.path;
                         let mut label = character.name.clone();
                         if let Some(level) = character.level { label.push_str(&format!(" · {level}")); }
-                        if self.detected_characters.iter().filter(|other| other.name == character.name).count() > 1 {
+                        if self.detected_characters.iter().filter(|other| other.name == character.name && other.level == character.level).count() > 1 {
                             label.push_str(&format!(" · {} · Steam {}", character.folder, character.steam_account));
                         }
                         let button = egui::Button::new(egui::RichText::new(label).strong())

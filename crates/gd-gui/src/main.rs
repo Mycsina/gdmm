@@ -2457,11 +2457,7 @@ impl Gui {
             return;
         }
         ui.separator();
-        ui.label("Choose a main action for evaluation");
-        ui.small(format!(
-            "{} · level {}",
-            inspection.character_name, inspection.build.level
-        ));
+        ui.strong("Choose your main attack");
         let available = inspection
             .main_skills
             .iter()
@@ -2497,10 +2493,11 @@ impl Gui {
                         let selected =
                             self.selected_main_skill.as_deref() == Some(choice.path.as_str());
                         let label = format!(
-                            "{} · hard {} · effective {}/{}",
-                            choice.name, choice.hard_rank, choice.effective_rank, choice.hard_max
+                            "{} · rank {}",
+                            choice.name, choice.effective_rank
                         );
-                        if ui.selectable_label(selected, label).clicked() {
+                        if ui.selectable_label(selected, label)
+                            .on_hover_text(format!("{} allocated points; effective rank {} with equipment (hard-rank limit {}).", choice.hard_rank, choice.effective_rank, choice.hard_max)).clicked() {
                             self.selected_main_skill = Some(choice.path.clone());
                         }
                     }
@@ -3522,7 +3519,7 @@ impl Gui {
                         }
                     });
                 ui.small(format!(
-                    "{}. The results plot shows the selected encounter individually: {}.",
+                    "{} The results plot shows the selected encounter individually: {}.",
                     aggregation_description(self.aggregation),
                     pretty_scenario(&self.encounter)
                 ));
@@ -5021,7 +5018,7 @@ fn allocated_main_skills(
         choices.push(MainSkillChoice {
             path: skill.path.clone(),
             name: skill.name.clone(),
-            mastery: "Native default stream".into(),
+            mastery: "Weapon attacks".into(),
             hard_rank: 0,
             effective_rank: evaluator
                 .effective_skill_level(build, &skill.path)
