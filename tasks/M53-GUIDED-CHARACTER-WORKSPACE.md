@@ -29,7 +29,7 @@ constrained-search quality and internal lifecycle ownership.
   worker owns new business fixtures/tests and one test-module declaration.
   Lifecycle worker owns a new picker state module; root wires it into the GUI.
   Shared hot files remain serialized. Workers may not write wiki/control files.
-- Impact: INTERACTION, CONFIDENCE, EVIDENCE. Confidence changes may alter trusted
+- Impact: INTERACTION, CONFIDENCE, RANKING, EVIDENCE. Confidence changes may alter trusted
   admission/coverage, so SEARCH_COVERAGE is declared. Any necessary persisted
   confidence identity change is PERSISTENCE and requires root disposition.
 - Proof: focused business tests for decision facts, conservative trust and
@@ -95,3 +95,20 @@ drain in that debug experiment was slow; the app was closed normally before
 release verification. This is not a release latency claim. Root added explicit
 picker Close/Escape handling and a review list of active change limits. Release
 workflow inspection and final integration gates remain pending.
+
+## Reviewed archive follow-up
+
+Root approved RANKING/SEARCH_COVERAGE after the v15 real-build witness exposed
+baseline-cell rejection of a strict raw survival gain. Product fronts now may
+retain a projected candidate within the baseline cell only when it is no worse
+on every selected axis and strictly better on one. Candidate-cell compression
+prefers raw dominance before its existing primary/hash tie break, so a strictly
+better survival result is not lost to a hash tie. Legacy unprojected behavior,
+exact duplicates, floors, directions, provenance and all feasibility gates stay
+unchanged. Epsilons are not repinned. The CCarlos witness remains infeasible
+under the selected Ascendant requirements; this change alone cannot admit it.
+The Terra worker hit its quota after diagnosis; root owns this follow-up.
+
+The owner additionally requested visual polish. Root is replacing oversized
+inventory artwork with compact equipment controls and refining surfaces,
+typography, spacing, step navigation and result hierarchy.

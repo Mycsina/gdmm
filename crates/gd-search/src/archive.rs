@@ -494,6 +494,36 @@ impl ArchivePoint {
         }
     }
 
+    /// Raw Pareto dominance on the selected, compatible projection. Epsilon
+    /// cells compress candidates; they do not make a strict gain a tie.
+    fn raw_projection_dominates(&self, other: &Self) -> bool {
+        let (Some(a), Some(b)) = (self.frontier, other.frontier) else {
+            return false;
+        };
+        if a.schema != b.schema {
+            return false;
+        }
+        let mut better = false;
+        for (index, axis) in a.schema.axes().iter().enumerate() {
+            let (new, old) = (a.values[index], b.values[index]);
+            if !new.is_finite() || !old.is_finite() {
+                return false;
+            }
+            if axis.maximize {
+                if new < old {
+                    return false;
+                }
+                better |= new > old;
+            } else {
+                if new > old {
+                    return false;
+                }
+                better |= new < old;
+            }
+        }
+        better
+    }
+
     /// All values finite (a NaN/inf build never enters the archive).
     pub fn is_finite(&self) -> bool {
         self.values.iter().all(|v| v.is_finite())
@@ -839,7 +869,10 @@ impl ImprovementFront {
                 ArchiveRejection::SchemaMismatch,
             ));
         }
-        if self.archive.cell_for(point) == self.archive.cell_for(&self.baseline.point) {
+        if self.archive.cell_for(point) == self.archive.cell_for(&self.baseline.point)
+            && (self.retain_primary_epsilon
+                || !point.raw_projection_dominates(&self.baseline.point))
+        {
             return Err(ImprovementRejection::BaselineCell);
         }
         if self
@@ -1062,6 +1095,12 @@ impl Archive {
         new_hash: u64,
         cur_hash: u64,
     ) -> bool {
+        if new.raw_projection_dominates(cur) {
+            return true;
+        }
+        if cur.raw_projection_dominates(new) {
+            return false;
+        }
         new.better_primary_than(cur)
             || (new.primary_value() == cur.primary_value() && new_hash < cur_hash)
     }
@@ -3435,6 +3474,104 @@ mod tests {
             .insert(near)
             .expect("a tradeoff inside the dps epsilon is not a regression");
         assert_eq!(front.len(), 1);
+    }
+
+    fn small_gain_entry(hash: u64, dps: f32, survival: f32) -> ArchiveEntry {
+        let schema = FrontierSchema::new(vec![
+            FrontierAxis::new(FrontierMetric::PracticalDps, true, 500.0).unwrap(),
+            FrontierAxis::new(FrontierMetric::Survival, true, 3.0).unwrap(),
+        ])
+        .unwrap();
+        ArchiveEntry {
+            hash,
+            build: Build::default(),
+            point: point([dps, 0.0, survival, 0.0, 0.0, 0.0, 0.0, 0.0]).with_projection(
+                FrontierProjection {
+                    schema,
+                    values: [dps, survival, 0.0, 0.0],
+                },
+            ),
+        }
+    }
+
+    #[test]
+    fn product_front_retains_small_strict_gains_without_losing_baseline() {
+        let baseline = small_gain_entry(99, 1204.0, 2.0);
+        let mut front = ImprovementFront::new_product(ArchiveConfig::default(), baseline.clone());
+        let first = small_gain_entry(10, 1204.0, 2.1);
+        front
+            .insert_candidate(first.hash, CandidateBuild::new(first.build), first.point)
+            .expect("strict survival gain is useful even inside one epsilon cell");
+        let better = small_gain_entry(100, 1204.0, 2.2);
+        front
+            .insert_candidate(better.hash, CandidateBuild::new(better.build), better.point)
+            .expect("a strictly better cell representative beats a lower hash");
+        assert_eq!(
+            front.len(),
+            1,
+            "candidate compression remains one representative per cell"
+        );
+        assert_eq!(front.candidates()[0].hash, 100);
+        assert_eq!(front.baseline.hash, 99);
+        assert_eq!(front.baseline.point.frontier.unwrap().values[1], 2.0);
+        let worse = small_gain_entry(1, 1204.0, 2.05);
+        assert!(
+            front.insert(worse).is_err(),
+            "lower hash must not evict the better survival result"
+        );
+        assert_eq!(front.candidates()[0].hash, 100);
+    }
+
+    #[test]
+    fn product_front_small_gains_still_obey_raw_improvement_and_floors() {
+        let baseline = small_gain_entry(1, 1204.0, 2.0);
+        let mut front = ImprovementFront::new_product(ArchiveConfig::default(), baseline.clone());
+        for candidate in [
+            small_gain_entry(2, 1204.0, 2.0),
+            small_gain_entry(3, 1204.0, 1.9),
+            small_gain_entry(4, 1203.0, 2.1),
+        ] {
+            assert_eq!(
+                front.insert(candidate),
+                Err(ImprovementRejection::BaselineCell)
+            );
+        }
+        let mut floored = ImprovementFront::new_with_practical_dps_floor(
+            ArchiveConfig::default(),
+            baseline,
+            Some(1300.0),
+        );
+        assert_eq!(
+            floored.insert(small_gain_entry(5, 1204.0, 2.1)),
+            Err(ImprovementRejection::PrimaryRegression)
+        );
+    }
+
+    #[test]
+    fn small_gain_dominance_respects_minimized_axes() {
+        let schema = FrontierSchema::new(vec![
+            FrontierAxis::new(FrontierMetric::PracticalDps, true, 500.0).unwrap(),
+            FrontierAxis::new(FrontierMetric::Buttons, false, 5.0).unwrap(),
+        ])
+        .unwrap();
+        let entry = |hash, buttons| ArchiveEntry {
+            hash,
+            build: Build::default(),
+            point: point([100.0, 0.0, 0.0, 0.0, 0.0, buttons, 0.0, 0.0]).with_projection(
+                FrontierProjection {
+                    schema,
+                    values: [100.0, buttons, 0.0, 0.0],
+                },
+            ),
+        };
+        let mut front = ImprovementFront::new_product(ArchiveConfig::default(), entry(1, 3.0));
+        front
+            .insert(entry(2, 2.0))
+            .expect("fewer buttons at the same damage is an improvement");
+        assert!(
+            front.insert(entry(3, 4.0)).is_err(),
+            "more buttons is not a minimized-axis improvement"
+        );
     }
 
     #[test]
