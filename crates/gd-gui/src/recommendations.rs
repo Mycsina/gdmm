@@ -6,6 +6,21 @@ use gd_app::product::{PhysicalAvailability, RecommendationSummary};
 impl Gui {
     pub(super) fn draw_decision_summary(&self, ui: &mut egui::Ui) {
         let Some(result) = &self.result else { return };
+        if result.completed().is_none() {
+            ui.heading("Search canceled");
+            ui.label("The baseline is retained. Partial recommendations cannot be saved. Review the search settings and try again.");
+            return;
+        }
+        if result.alternatives().is_empty() {
+            ui.heading("No accepted improvement in this run");
+            ui.label("The bounded search did not retain a better option under these limits. This does not establish that your build is optimal.");
+            ui.small("Review allowed changes, item sources and the encounter, or increase search effort.");
+            let (confidence, reason) = self.confidence_player_summary(&result.baseline.confidence);
+            ui.strong(confidence);
+            ui.label(reason);
+            return;
+        }
+
         let Some(alternative) = self
             .selected
             .and_then(|index| result.alternatives().get(index))
@@ -56,7 +71,8 @@ impl Gui {
             ];
             for (label, entries) in changed {
                 if !entries.is_empty() {
-                    ui.collapsing(format!("{label} · {} changes", entries.len()), |ui| {
+                    egui::CollapsingHeader::new(format!("{label} · {} changes", entries.len()))
+                        .default_open(entries.len() <= 3).show(ui, |ui| {
                         for change in entries {
                             let name = change.path.split_once('.').map_or(change.path.as_str(), |(_, path)| path);
                             let name = self.localized_effect_name(name).unwrap_or_else(|| name.to_string());

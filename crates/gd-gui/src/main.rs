@@ -4601,6 +4601,20 @@ impl Gui {
         self.draw_recommendations(ui);
         ui.add_space(8.0);
         self.draw_decision_summary(ui);
+        if self
+            .result
+            .as_ref()
+            .is_some_and(|result| result.alternatives().is_empty())
+        {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Review allowed changes").clicked() {
+                    self.navigate_to(Page::Changes);
+                }
+                if ui.button("Review search settings").clicked() {
+                    self.navigate_to(Page::Search);
+                }
+            });
+        }
         ui.add_space(12.0);
         egui::CollapsingHeader::new("Explore the full front and build details").show(ui, |ui| {
             if wide {
