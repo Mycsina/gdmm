@@ -15,6 +15,48 @@ impl Gui {
             ui.heading("No accepted improvement in this run");
             ui.label("The bounded search did not retain a better option under these limits. This does not establish that your build is optimal.");
             ui.small("Review allowed changes, item sources and the encounter, or increase search effort.");
+            let constraint = &result.baseline.constraint;
+            if !constraint.feasible {
+                ui.colored_label(
+                    egui::Color32::from_rgb(230, 177, 93),
+                    format!(
+                        "Your baseline misses {} selected requirements for {:?}.",
+                        constraint.violation_count, result.product_assumptions.difficulty
+                    ),
+                );
+                ui.label("Search only returns builds that meet these requirements. Allowed changes may be too narrow to repair the deficits.");
+                let mut needs = Vec::new();
+                let resistance_gaps = constraint
+                    .resistance_deficits
+                    .iter()
+                    .filter(|gap| **gap > 0.0)
+                    .count();
+                if resistance_gaps > 0 {
+                    needs.push(format!(
+                        "resistance requirements in {resistance_gaps} damage types"
+                    ));
+                }
+                for (gap, label) in [
+                    (constraint.life_deficit, "life"),
+                    (constraint.da_deficit, "defensive ability"),
+                    (constraint.armor_deficit, "armor"),
+                    (constraint.absorption_deficit, "armor absorption"),
+                    (constraint.energy_deficit, "energy sustain"),
+                    (constraint.burst_deficit, "burst energy"),
+                    (constraint.recovery_deficit, "energy recovery"),
+                    (constraint.reserved_deficit, "reserved energy"),
+                    (constraint.rotation_buttons_deficit, "action limits"),
+                    (constraint.survival_floor_deficit, "survival floor"),
+                ] {
+                    if gap > 0.0 {
+                        needs.push(label.to_string());
+                    }
+                }
+                if !needs.is_empty() {
+                    ui.label(format!("Needs attention: {}.", needs.join(", ")));
+                }
+            }
+
             let (confidence, reason) = self.confidence_player_summary(&result.baseline.confidence);
             ui.strong(confidence);
             ui.label(reason);
@@ -35,7 +77,7 @@ impl Gui {
         );
         let baseline = &result.baseline.metrics;
         let candidate = &alternative.inspection.metrics;
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        workspace::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.heading("Is this change worth making?");
             ui.horizontal_wrapped(|ui| {

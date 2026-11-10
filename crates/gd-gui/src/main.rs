@@ -45,22 +45,6 @@ const PAPERDOLL_RIGHT: [Slot; 7] = [
     Slot::Ring2,
     Slot::Relic,
 ];
-const PAPERDOLL_FRAME_SLOTS: [(Slot, [f32; 4]); 14] = [
-    (Slot::MainHand, [27.0, 18.0, 99.0, 152.0]),
-    (Slot::Chest, [27.0, 166.0, 99.0, 270.0]),
-    (Slot::Legs, [27.0, 283.0, 99.0, 387.0]),
-    (Slot::Ring1, [111.0, 13.0, 150.0, 52.0]),
-    (Slot::Ring2, [111.0, 54.0, 150.0, 91.0]),
-    (Slot::Head, [162.0, 13.0, 236.0, 86.0]),
-    (Slot::Amulet, [250.0, 13.0, 289.0, 52.0]),
-    (Slot::Medal, [250.0, 54.0, 289.0, 91.0]),
-    (Slot::OffHand, [299.0, 18.0, 372.0, 152.0]),
-    (Slot::Shoulders, [299.0, 158.0, 372.0, 230.0]),
-    (Slot::Hands, [299.0, 237.0, 372.0, 309.0]),
-    (Slot::Feet, [299.0, 315.0, 372.0, 387.0]),
-    (Slot::Relic, [111.0, 373.0, 152.0, 412.0]),
-    (Slot::Waist, [162.0, 373.0, 236.0, 412.0]),
-];
 const PARTS: [MutablePart; 7] = [
     MutablePart::Base,
     MutablePart::Prefix,
@@ -530,8 +514,6 @@ struct Gui {
     app: Option<Application>,
     ui_archives: Vec<Arc<Mutex<gd_data::arc::ArcIndex>>>,
     item_archives: Vec<Arc<Mutex<gd_data::arc::ArcIndex>>>,
-    paperdoll_frame: Option<egui::TextureHandle>,
-    paperdoll_frame_loaded: bool,
     item_catalog: Vec<ItemSuggestion>,
     owned_item_catalog: Vec<ItemSuggestion>,
     owned_catalog_status: OwnedCatalogStatus,
@@ -637,8 +619,6 @@ impl Gui {
             app: None,
             ui_archives: Vec::new(),
             item_archives: Vec::new(),
-            paperdoll_frame: None,
-            paperdoll_frame_loaded: false,
             item_catalog: Vec::new(),
             owned_item_catalog: Vec::new(),
             owned_catalog_status: OwnedCatalogStatus::Unchecked,
@@ -1620,8 +1600,6 @@ impl Gui {
         self.app = None;
         self.ui_archives.clear();
         self.item_archives.clear();
-        self.paperdoll_frame = None;
-        self.paperdoll_frame_loaded = false;
         self.item_catalog.clear();
         self.owned_item_catalog.clear();
         self.owned_catalog_task = None;
@@ -2552,7 +2530,7 @@ impl Gui {
                 })
             });
             if ui
-                .add_enabled(ready, egui::Button::new("Use this character"))
+                .add_enabled(ready, workspace::primary_button("Use this character"))
                 .clicked()
             {
                 self.import_character();
@@ -2608,6 +2586,11 @@ impl Gui {
             ui.label("Load Grim Dawn data in Character first.");
             return;
         };
+        ui.label(
+            egui::RichText::new("MAKE IT YOURS")
+                .size(11.0)
+                .color(egui::Color32::from_rgb(230, 177, 93)),
+        );
         ui.heading("What may change?");
         ui.label("Set limits for the search, then review your current equipment. Build edits must be applied before searching.");
         if self.draft.is_none()
@@ -2928,15 +2911,23 @@ impl Gui {
         let mut apply = false;
         let mut discard = false;
         let mut open_search = false;
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        workspace::card_frame().show(ui, |ui| {
             ui.heading("Draft actions");
             ui.horizontal_wrapped(|ui| {
                 apply = ui
-                    .add_enabled(can_apply, egui::Button::new("Apply as search baseline"))
+                    .add_enabled(
+                        can_apply && self.build.as_ref() != Some(&draft.build),
+                        workspace::primary_button("Apply build edits"),
+                    )
                     .clicked();
                 discard = ui.button("Discard draft").clicked();
                 if self.build.is_some() {
-                    open_search = ui.button("Continue to search").clicked();
+                    open_search = ui
+                        .add_enabled(
+                            self.search_disabled_reason().is_none(),
+                            workspace::primary_button("Continue to search →"),
+                        )
+                        .clicked();
                 }
             });
         });
@@ -2972,138 +2963,88 @@ impl Gui {
         ui: &mut egui::Ui,
         draft: &mut BuildDraft,
         model: &gd_app::LoadedModel,
-        wide: bool,
+        _wide: bool,
     ) {
-        ui.heading("Equipment");
-        ui.small("Select a slot to inspect its item and edit its layers.");
-        let selected_slot = *self.selected_equipment_slot.get_or_insert(Slot::Head);
-        if let Some(frame) = self.paperdoll_frame_texture(ui.ctx()) {
-            self.draw_framed_paperdoll(ui, draft, model, selected_slot, frame);
-        } else {
-            let doll_width = ui.available_width() * if wide { 0.48 } else { 1.0 };
-            if wide {
+        workspace::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.strong("CURRENT EQUIPMENT");
+            ui.small("Select a slot to review its item and allowed changes.");
+            ui.add_space(6.0);
+            let selected_slot = *self.selected_equipment_slot.get_or_insert(Slot::Head);
+            let columns = if ui.available_width() >= 470.0 { 7 } else { 4 };
+            let tile_width =
+                ((ui.available_width() - (columns - 1) as f32 * 6.0) / columns as f32).max(56.0);
+            for row in SLOTS.chunks(columns) {
                 ui.horizontal_top(|ui| {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(doll_width, 450.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| self.draw_paperdoll(ui, &draft.build, model, selected_slot),
-                    );
-                    ui.separator();
-                    ui.vertical(|ui| {
-                        self.draw_selected_equipment(ui, draft, model, selected_slot);
-                    });
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for &slot in row {
+                        let item = slot_base_item(model, &draft.build, slot);
+                        let name = item
+                            .map(|item| item_display_name(item, &item.path).0)
+                            .unwrap_or_else(|| "Empty".into());
+                        let selected = selected_slot == slot;
+                        let response = egui::Frame::none()
+                            .fill(if selected {
+                                egui::Color32::from_rgb(61, 47, 31)
+                            } else {
+                                egui::Color32::from_rgb(17, 24, 33)
+                            })
+                            .stroke(egui::Stroke::new(
+                                1.0,
+                                if selected {
+                                    egui::Color32::from_rgb(230, 177, 93)
+                                } else {
+                                    workspace::BORDER
+                                },
+                            ))
+                            .rounding(7.0)
+                            .inner_margin(6.0)
+                            .show(ui, |ui| {
+                                ui.set_width((tile_width - 12.0).max(40.0));
+                                ui.vertical_centered(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(pretty_slot(slot.name()))
+                                            .size(10.0)
+                                            .color(workspace::MUTED),
+                                    );
+                                    if let Some(item) = item {
+                                        self.draw_item_icon(ui, model, item, 34.0);
+                                    } else {
+                                        self.draw_slot_placeholder(ui, slot, 34.0);
+                                    }
+                                    ui.add(
+                                        egui::Label::new(egui::RichText::new(&name).size(10.0))
+                                            .truncate(),
+                                    );
+                                });
+                            })
+                            .response
+                            .interact(egui::Sense::click());
+                        response.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::Button,
+                                ui.is_enabled(),
+                                selected,
+                                format!("{} slot: {name}", pretty_slot(slot.name())),
+                            )
+                        });
+                        if response.clicked() {
+                            self.selected_equipment_slot = Some(slot);
+                        }
+                        response.on_hover_text(format!("{}: {name}", pretty_slot(slot.name())));
+                    }
                 });
-            } else {
-                self.draw_paperdoll(ui, &draft.build, model, selected_slot);
-                ui.separator();
-                self.draw_selected_equipment(ui, draft, model, selected_slot);
             }
-        }
+            ui.add_space(10.0);
+            ui.separator();
+            self.draw_selected_equipment(ui, draft, model, selected_slot);
+            egui::CollapsingHeader::new("Paper-doll layout").show(ui, |ui| {
+                self.draw_paperdoll(ui, &draft.build, model, selected_slot)
+            });
+        });
         if self.scope.canonical().unwrap_or_default() != self.selector_text.trim() {
             self.sync_selector_from_scope();
         }
-    }
-
-    fn paperdoll_frame_texture(&mut self, ctx: &egui::Context) -> Option<egui::TextureId> {
-        if !self.paperdoll_frame_loaded {
-            self.paperdoll_frame_loaded = true;
-            self.paperdoll_frame = load_equipment_frame(&self.ui_archives).ok().map(|frame| {
-                ctx.load_texture(
-                    "manual-equipment-frame",
-                    egui::ColorImage::from_rgba_unmultiplied(
-                        [frame.width, frame.height],
-                        &frame.rgba,
-                    ),
-                    egui::TextureOptions::LINEAR,
-                )
-            });
-        }
-        self.paperdoll_frame.as_ref().map(egui::TextureHandle::id)
-    }
-
-    fn draw_framed_paperdoll(
-        &mut self,
-        ui: &mut egui::Ui,
-        draft: &mut BuildDraft,
-        model: &gd_app::LoadedModel,
-        selected_slot: Slot,
-        frame: egui::TextureId,
-    ) {
-        const FRAME_WIDTH: f32 = 664.0;
-        const FRAME_HEIGHT: f32 = 428.0;
-        let width = ui.available_width().min(960.0);
-        let scale = width / FRAME_WIDTH;
-        let size = egui::vec2(width, FRAME_HEIGHT * scale);
-        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        ui.painter().image(
-            frame,
-            rect,
-            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-            egui::Color32::WHITE,
-        );
-        for (slot, [left, top, right, bottom]) in PAPERDOLL_FRAME_SLOTS {
-            let slot_rect = egui::Rect::from_min_max(
-                rect.min + egui::vec2(left * scale, top * scale),
-                rect.min + egui::vec2(right * scale, bottom * scale),
-            );
-            ui.push_id(("paperdoll_slot", slot.name()), |ui| {
-                let item = slot_base_item(model, &draft.build, slot);
-                let response = ui.put(
-                    slot_rect,
-                    egui::Button::new("")
-                        .fill(egui::Color32::TRANSPARENT)
-                        .stroke(egui::Stroke::new(
-                            if selected_slot == slot { 3.0 } else { 2.0 },
-                            item.map(|item| classification_color(item.classification))
-                                .unwrap_or(egui::Color32::GRAY),
-                        )),
-                );
-                let item_name = item
-                    .map(|item| item_display_name(item, &item.path).0)
-                    .unwrap_or_else(|| "Empty".into());
-                response.widget_info(|| {
-                    egui::WidgetInfo::selected(
-                        egui::WidgetType::Button,
-                        ui.is_enabled(),
-                        selected_slot == slot,
-                        format!("{} slot: {item_name}", pretty_slot(slot.name())),
-                    )
-                });
-                let clicked = response.clicked();
-                response.on_hover_text(format!("{} slot: {item_name}", pretty_slot(slot.name())));
-                if clicked {
-                    self.selected_equipment_slot = Some(slot);
-                }
-                let icon_size = slot_rect.width().min(slot_rect.height()) * 0.58;
-                let icon_rect = egui::Rect::from_center_size(
-                    slot_rect.center(),
-                    egui::vec2(icon_size, icon_size),
-                );
-                if let Some(item) = item {
-                    self.paint_item_icon(ui.ctx(), ui.painter(), model, item, icon_rect);
-                } else {
-                    self.paint_slot_placeholder(ui.ctx(), ui.painter(), slot, icon_rect);
-                }
-            });
-        }
-        let details_rect = egui::Rect::from_min_max(
-            rect.min + egui::vec2(396.0 * scale, 44.0 * scale),
-            rect.min + egui::vec2(643.0 * scale, 416.0 * scale),
-        );
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(details_rect)
-                .layout(egui::Layout::top_down(egui::Align::Min)),
-            |ui| {
-                ui.set_width(details_rect.width());
-                egui::ScrollArea::vertical()
-                    .id_salt(("paperdoll_details", selected_slot.name()))
-                    .max_height(details_rect.height())
-                    .show(ui, |ui| {
-                        self.draw_selected_equipment(ui, draft, model, selected_slot);
-                    });
-            },
-        );
     }
 
     fn draw_paperdoll(
@@ -3146,7 +3087,7 @@ impl Gui {
                 .map(|item| classification_color(item.classification))
                 .unwrap_or(egui::Color32::DARK_GRAY);
             let selected = selected_slot == slot;
-            egui::Frame::group(ui.style())
+            workspace::card_frame()
                 .stroke(egui::Stroke::new(if selected { 2.0 } else { 1.0 }, color))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
@@ -3530,67 +3471,8 @@ impl Gui {
         });
     }
 
-    fn paint_item_icon(
-        &mut self,
-        ctx: &egui::Context,
-        painter: &egui::Painter,
-        model: &gd_app::LoadedModel,
-        item: &Item,
-        rect: egui::Rect,
-    ) {
-        let texture = item_bitmap(model, item).and_then(|bitmap| {
-            cached_icon_texture_id(
-                &mut self.icons,
-                ctx,
-                &self.item_archives,
-                &bitmap,
-                "item-icon",
-                load_item_icon,
-            )
-        });
-        if let Some(texture) = texture {
-            painter.image(
-                texture,
-                rect,
-                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                egui::Color32::WHITE,
-            );
-        } else {
-            self.paint_slot_placeholder(ctx, painter, item.slot, rect);
-        }
-    }
-
-    fn paint_slot_placeholder(
-        &mut self,
-        ctx: &egui::Context,
-        painter: &egui::Painter,
-        slot: Slot,
-        rect: egui::Rect,
-    ) {
-        let texture = slot_placeholder_bitmap(slot).and_then(|bitmap| {
-            cached_icon_texture_id(
-                &mut self.icons,
-                ctx,
-                &self.ui_archives,
-                bitmap,
-                "slot-icon",
-                load_skill_icon,
-            )
-        });
-        if let Some(texture) = texture {
-            painter.image(
-                texture,
-                rect,
-                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                egui::Color32::WHITE,
-            );
-        } else {
-            paint_missing_icon(painter, rect, "+");
-        }
-    }
-
     fn draw_encounter(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        workspace::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.heading("Encounter");
             self.ensure_scenario();
@@ -3610,7 +3492,8 @@ impl Gui {
                 });
             ui.label("Minimum survival (seconds, optional)");
             ui.text_edit_singleline(&mut self.floor);
-            ui.label("Difficulty");
+            ui.label("Difficulty requirements");
+            ui.small("Recommendations must meet the resistance and build requirements for this difficulty.");
             egui::ComboBox::from_id_salt("difficulty")
                 .selected_text(["Ascendant", "Ultimate", "Elite", "Normal"][self.difficulty.min(3)])
                 .show_ui(ui, |ui| {
@@ -3649,7 +3532,7 @@ impl Gui {
     }
 
     fn draw_scope(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        workspace::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.heading("Allowed changes");
             ui.small("Unchecked systems and locked equipment stay fixed.");
@@ -3997,7 +3880,7 @@ impl Gui {
     }
 
     fn draw_search_summary(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        workspace::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.heading("Search summary");
             ui.label(format!("Character: {}", self.character_name));
@@ -4061,7 +3944,7 @@ impl Gui {
             } else if ui
                 .add_enabled(
                     self.can_start_search(),
-                    egui::Button::new("Run improvement search"),
+                    workspace::primary_button("Find improvements"),
                 )
                 .clicked()
             {
@@ -4091,7 +3974,10 @@ impl Gui {
                         progress.phase, progress.search_evals
                     ),
                 };
-                ui.label(label);
+                ui.label("Exploring damage and survival options…");
+                ui.collapsing("Search diagnostics", |ui| {
+                    ui.small(label);
+                });
             }
             if self.error.is_some() {
                 self.draw_error(ui);
@@ -4140,7 +4026,9 @@ impl Gui {
                 columns[0].add_enabled_ui(idle, |ui| {
                     self.draw_encounter(ui);
                     ui.add_space(8.0);
-                    self.draw_advanced_search(ui);
+                    ui.collapsing("Advanced search settings", |ui| {
+                        self.draw_advanced_search(ui)
+                    });
                 });
                 self.draw_search_summary(&mut columns[1]);
             });
@@ -4148,7 +4036,9 @@ impl Gui {
             ui.add_enabled_ui(idle, |ui| {
                 self.draw_encounter(ui);
                 ui.add_space(8.0);
-                self.draw_advanced_search(ui);
+                ui.collapsing("Advanced search settings", |ui| {
+                    self.draw_advanced_search(ui)
+                });
             });
             ui.add_space(8.0);
             self.draw_search_summary(ui);
@@ -4917,30 +4807,41 @@ impl eframe::App for Gui {
         self.refresh_import_staleness();
         self.allow_navigation_dismissal = self.error_revision == error_revision_before_update;
         egui::TopBottomPanel::top("navigation").show(ctx, |ui| {
-            ui.add_space(6.0);
-            self.draw_navigation(ui);
-            ui.add_space(6.0);
+            let width = ui.available_width().min(1220.0);
+            let margin = ((ui.available_width() - width) / 2.0).max(0.0);
+            ui.add_space(12.0);
+            ui.horizontal_top(|ui| {
+                ui.add_space(margin);
+                ui.vertical(|ui| {
+                    ui.set_width(width);
+                    self.draw_navigation(ui);
+                });
+            });
+            ui.add_space(12.0);
         });
         egui::CentralPanel::default().show(ctx, |ui| {
-            let wide = ui.available_width() >= WIDE_BREAKPOINT;
-            egui::ScrollArea::vertical()
-                .id_salt("page_scroll")
-                .auto_shrink([false, false])
-                .show(ui, |ui| match self.page {
-                    Page::Character => {
-                        let margin = ((ui.available_width() - 900.0) / 2.0).max(0.0);
-                        ui.horizontal_top(|ui| {
-                            ui.add_space(margin);
-                            ui.vertical(|ui| {
-                                ui.set_width(ui.available_width().min(900.0));
-                                self.draw_configuration(ui, frame);
-                            });
+            let width = (ui.available_width() - 32.0).min(1220.0).max(300.0);
+            let margin = ((ui.available_width() - width) / 2.0).max(0.0);
+            ui.horizontal_top(|ui| {
+                ui.add_space(margin);
+                ui.vertical(|ui| {
+                    ui.set_width(width);
+                    let wide = width >= WIDE_BREAKPOINT;
+                    egui::ScrollArea::vertical()
+                        .id_salt("page_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.add_space(18.0);
+                            match self.page {
+                                Page::Character => self.draw_configuration(ui, frame),
+                                Page::Changes => self.draw_build_editor(ui, wide),
+                                Page::Search => self.draw_search(ui, wide),
+                                Page::Compare => self.draw_results(ui, wide),
+                            }
+                            ui.add_space(24.0);
                         });
-                    }
-                    Page::Changes => self.draw_build_editor(ui, wide),
-                    Page::Search => self.draw_search(ui, wide),
-                    Page::Compare => self.draw_results(ui, wide),
                 });
+            });
         });
         self.sync_owned_catalog();
         if self.page == Page::Compare
@@ -5194,27 +5095,6 @@ fn load_archive_icon(
         })
         .ok_or_else(|| format!("not available in the installed {archive_description} archives"))?;
     decode_tex_v2_ddsr(&bytes)
-}
-
-fn load_equipment_frame(
-    archives: &[Arc<Mutex<gd_data::arc::ArcIndex>>],
-) -> Result<DecodedIcon, String> {
-    const ENTRY: &str = "character/inspectcharacterimage.tex";
-    let bytes = archives
-        .iter()
-        .find_map(|archive| {
-            let index = archive.lock().ok()?;
-            index
-                .contains(ENTRY)
-                .then(|| index.get(ENTRY).ok())
-                .flatten()
-        })
-        .ok_or_else(|| "paper-doll frame is missing from the installed UI archives".to_string())?;
-    let image = decode_tex_v2_ddsr_with_dimension_limit(&bytes, 664)?;
-    if (image.width, image.height) != (664, 428) {
-        return Err("paper-doll frame dimensions do not match the verified asset".into());
-    }
-    Ok(image)
 }
 
 fn cached_icon_texture_id(
@@ -5967,7 +5847,7 @@ fn pretty_recommendation(value: &str) -> String {
 }
 
 fn metric_card(ui: &mut egui::Ui, label: &str, value: f32, delta: Option<f32>, unit: &str) {
-    egui::Frame::group(ui.style()).show(ui, |ui| {
+    workspace::card_frame().show(ui, |ui| {
         ui.label(label);
         ui.strong(format!("{value:.1}{unit}"));
         if let Some(delta) = delta {
@@ -5979,7 +5859,7 @@ fn metric_card(ui: &mut egui::Ui, label: &str, value: f32, delta: Option<f32>, u
 }
 
 fn metric_survival_card(ui: &mut egui::Ui, value: f32, delta: Option<f32>) {
-    egui::Frame::group(ui.style()).show(ui, |ui| {
+    workspace::card_frame().show(ui, |ui| {
         ui.label("Survival");
         ui.strong(format_survival_seconds(value));
         if let Some(delta) = delta {

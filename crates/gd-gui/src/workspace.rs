@@ -19,25 +19,66 @@ pub(super) enum WorkspaceIntake {
     InspectAfterLoad(PathBuf),
 }
 
+pub(super) const SURFACE: egui::Color32 = egui::Color32::from_rgb(23, 30, 40);
+pub(super) const BORDER: egui::Color32 = egui::Color32::from_rgb(45, 57, 72);
+pub(super) const TEXT: egui::Color32 = egui::Color32::from_rgb(225, 232, 241);
+pub(super) const MUTED: egui::Color32 = egui::Color32::from_rgb(151, 165, 184);
+
+pub(super) fn card_frame() -> egui::Frame {
+    egui::Frame::none()
+        .fill(SURFACE)
+        .stroke(egui::Stroke::new(1.0, BORDER))
+        .rounding(10.0)
+        .inner_margin(16.0)
+}
+
+pub(super) fn primary_button(label: &str) -> egui::Button<'static> {
+    egui::Button::new(
+        egui::RichText::new(label.to_string())
+            .strong()
+            .color(egui::Color32::from_rgb(20, 24, 30)),
+    )
+    .fill(ACCENT)
+    .stroke(egui::Stroke::NONE)
+    .min_size(egui::vec2(160.0, 38.0))
+}
+
 pub(super) fn configure_style(ctx: &egui::Context) {
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = egui::vec2(10.0, 9.0);
-    style.spacing.button_padding = egui::vec2(14.0, 8.0);
+    style.spacing.button_padding = egui::vec2(14.0, 9.0);
     style.spacing.window_margin = egui::Margin::same(18.0);
-    style
-        .text_styles
-        .insert(egui::TextStyle::Heading, egui::FontId::proportional(26.0));
-    style
-        .text_styles
-        .insert(egui::TextStyle::Body, egui::FontId::proportional(15.0));
+    for (text, size) in [
+        (egui::TextStyle::Heading, 23.0),
+        (egui::TextStyle::Body, 14.0),
+        (egui::TextStyle::Button, 14.0),
+        (egui::TextStyle::Small, 12.0),
+    ] {
+        style
+            .text_styles
+            .insert(text, egui::FontId::proportional(size));
+    }
     style.visuals = egui::Visuals::dark();
-    style.visuals.panel_fill = egui::Color32::from_rgb(19, 24, 30);
-    style.visuals.window_fill = egui::Color32::from_rgb(25, 32, 39);
-    style.visuals.faint_bg_color = egui::Color32::from_rgb(31, 40, 48);
-    style.visuals.extreme_bg_color = egui::Color32::from_rgb(14, 19, 24);
-    style.visuals.selection.bg_fill = egui::Color32::from_rgb(91, 67, 35);
+    style.visuals.panel_fill = egui::Color32::from_rgb(14, 19, 27);
+    style.visuals.window_fill = SURFACE;
+    style.visuals.faint_bg_color = SURFACE;
+    style.visuals.extreme_bg_color = egui::Color32::from_rgb(11, 16, 23);
+    style.visuals.override_text_color = Some(TEXT);
+    style.visuals.window_stroke = egui::Stroke::new(1.0, BORDER);
+    style.visuals.selection.bg_fill = egui::Color32::from_rgb(100, 72, 33);
     style.visuals.selection.stroke = egui::Stroke::new(1.0, ACCENT);
-    style.visuals.widgets.active.bg_fill = egui::Color32::from_rgb(112, 82, 39);
+    for widget in [
+        &mut style.visuals.widgets.inactive,
+        &mut style.visuals.widgets.hovered,
+        &mut style.visuals.widgets.active,
+    ] {
+        widget.rounding = egui::Rounding::same(7.0);
+        widget.fg_stroke = egui::Stroke::new(1.0, TEXT);
+        widget.bg_stroke = egui::Stroke::new(1.0, BORDER);
+    }
+    style.visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(34, 44, 58);
+    style.visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(47, 60, 77);
+    style.visuals.widgets.active.bg_fill = egui::Color32::from_rgb(100, 72, 33);
     style.visuals.hyperlink_color = ACCENT;
     ctx.set_style(style);
 }
@@ -147,13 +188,14 @@ impl Gui {
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new("gdmm")
-                    .size(23.0)
+                    .size(25.0)
                     .strong()
                     .color(ACCENT),
             );
             ui.label(
-                egui::RichText::new("Grim Dawn build workbench")
-                    .color(ui.visuals().weak_text_color()),
+                egui::RichText::new("GRIM DAWN  /  BUILD WORKBENCH")
+                    .size(11.0)
+                    .color(MUTED),
             );
             if self.pending_improvement.is_some()
                 || self.background.is_some()
@@ -166,25 +208,60 @@ impl Gui {
                     "Preparing character"
                 });
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let compact = ui.ctx().screen_rect().width() < WIDE_BREAKPOINT;
+                if ui
+                    .small_button(if compact {
+                        "Expand window"
+                    } else {
+                        "Compact window"
+                    })
+                    .clicked()
+                {
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::InnerSize(if compact {
+                            egui::vec2(1280.0, 820.0)
+                        } else {
+                            egui::vec2(900.0, 760.0)
+                        }));
+                }
+            });
         });
-        ui.add_space(4.0);
+        ui.add_space(10.0);
         let search_reason = self.search_disabled_reason();
+        let step_width = ((ui.available_width() - 30.0) / 4.0).clamp(135.0, 290.0);
         ui.horizontal_wrapped(|ui| {
             for (page, label, enabled) in [
-                (Page::Character, "1  Character", true),
-                (Page::Changes, "2  Allowed changes", self.build.is_some()),
+                (Page::Character, "01   Character", true),
+                (Page::Changes, "02   Allowed changes", self.build.is_some()),
                 (
                     Page::Search,
-                    "3  Search",
+                    "03   Search",
                     search_reason.is_none() || self.pending_improvement.is_some(),
                 ),
-                (Page::Compare, "4  Compare", self.result.is_some()),
+                (Page::Compare, "04   Compare", self.result.is_some()),
             ] {
-                let response = ui.add_enabled(
-                    enabled,
-                    egui::SelectableLabel::new(self.page == page, label),
-                );
-                if response.clicked() {
+                let selected = self.page == page;
+                let button = egui::Button::new(egui::RichText::new(label).color(if selected {
+                    ACCENT
+                } else {
+                    MUTED
+                }))
+                .min_size(egui::vec2(step_width, 42.0))
+                .fill(if selected {
+                    egui::Color32::from_rgb(61, 47, 31)
+                } else {
+                    SURFACE
+                })
+                .stroke(egui::Stroke::new(
+                    1.0,
+                    if selected { ACCENT } else { BORDER },
+                ));
+                if ui.add_enabled(enabled, button).clicked() {
                     self.navigate_to(page);
                 }
             }
@@ -194,18 +271,27 @@ impl Gui {
                 .localized_effect_name(self.main_skill.trim())
                 .unwrap_or_else(|| "Choose a main attack".into());
             let caps = build.resolved_point_budgets();
+            ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
-                ui.strong(format!("{} · level {}", self.character_name, build.level));
-                ui.label(skill);
-                ui.small(if self.owned_sources {
-                    "Exact owned items"
-                } else {
-                    "Hypothetical items · nominal rolls"
-                });
-                ui.small(format!(
-                    "Point limits: {} skills · {} attributes · {} devotions",
-                    caps.skills, caps.attributes, caps.devotions
-                ));
+                ui.strong(format!("{} · {}", self.character_name, build.level));
+                ui.label(egui::RichText::new(skill).color(MUTED));
+                ui.label(
+                    egui::RichText::new(if self.owned_sources {
+                        "EXACT OWNED"
+                    } else {
+                        "HYPOTHETICAL"
+                    })
+                    .size(10.0)
+                    .color(ACCENT),
+                );
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} skill  /  {} attribute  /  {} devotion points",
+                        caps.skills, caps.attributes, caps.devotions
+                    ))
+                    .size(12.0)
+                    .color(MUTED),
+                );
             });
         }
         if previous != self.page && self.allow_navigation_dismissal {
@@ -218,7 +304,16 @@ impl Gui {
         ui: &mut egui::Ui,
         frame: &mut eframe::Frame,
     ) {
-        ui.heading("Start with your character");
+        ui.label(
+            egui::RichText::new("YOUR STARTING POINT")
+                .size(11.0)
+                .color(ACCENT),
+        );
+        ui.label(
+            egui::RichText::new("Choose your character")
+                .size(30.0)
+                .strong(),
+        );
         ui.label(
             "Choose a saved character and its main attack. Then decide what the search may change.",
         );
@@ -239,7 +334,7 @@ impl Gui {
             }
         }
         ui.add_enabled_ui(idle, |ui| {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
+            card_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.strong("Your Steam Cloud characters");
@@ -259,7 +354,11 @@ impl Gui {
                         if self.detected_characters.iter().filter(|other| other.name == character.name).count() > 1 {
                             label.push_str(&format!(" · {} · Steam {}", character.folder, character.steam_account));
                         }
-                        if ui.selectable_label(selected, label).on_hover_text(character.path.display().to_string()).clicked() { chosen = Some(character.path.clone()); }
+                        let button = egui::Button::new(egui::RichText::new(label).strong())
+                            .min_size(egui::vec2(190.0, 52.0))
+                            .fill(if selected { egui::Color32::from_rgb(61, 47, 31) } else { egui::Color32::from_rgb(29, 38, 51) })
+                            .stroke(egui::Stroke::new(1.0, if selected { ACCENT } else { BORDER }));
+                        if ui.add(button).on_hover_text(character.path.display().to_string()).clicked() { chosen = Some(character.path.clone()); }
                     }
                 });
                 if let Some(path) = chosen { self.open_character(path); }
@@ -281,12 +380,12 @@ impl Gui {
             }
             self.draw_main_skill_picker(ui);
             if self.build.is_some() {
-                egui::Frame::group(ui.style()).show(ui, |ui| {
+                card_frame().show(ui, |ui| {
                     ui.strong(format!("{} is loaded", self.character_name));
                     if let Some(reason) = &self.import_stale_reason {
                         ui.colored_label(egui::Color32::YELLOW, reason);
                         ui.small("Read the updated save and choose its main attack again.");
-                    } else if ui.button("Continue to allowed changes →").clicked() {
+                    } else if ui.add(primary_button("Continue to allowed changes →")).clicked() {
                         self.navigate_to(Page::Changes);
                     }
                 });
@@ -319,7 +418,7 @@ impl Gui {
     }
 
     pub(super) fn draw_inventory_source(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        card_frame().show(ui, |ui| {
             ui.strong("Which items may the search use?");
             if ui.radio_value(&mut self.owned_sources, false, "Any legal item · hypothetical rolls").changed() {
                 self.imported_rolls = false; self.settings_dirty = true;
@@ -339,7 +438,7 @@ impl Gui {
     }
 
     pub(super) fn draw_change_limits(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        card_frame().show(ui, |ui| {
             ui.strong("How much may change?");
             ui.small("Leave a limit empty to allow any amount within the character's point ceilings. Zero freezes that change type.");
             egui::Grid::new("change_limits").num_columns(2).show(ui, |ui| {
