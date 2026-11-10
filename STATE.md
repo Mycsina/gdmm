@@ -5,6 +5,15 @@ contracts and evidence limits that must survive cleanup of iteration history.
 Historical study detail is disposable after the accepted facts below are
 preserved in current fixtures and the existing GD wiki at `../knowledge/`.
 
+## Active work — M53 guided character workspace
+
+The owner assigned the UI journey to root and requested scoped Terra High
+workers for recommendation summaries, confidence boundaries, constrained-search
+quality and explicit internal lifecycles. The active task is
+[`M53`](tasks/M53-GUIDED-CHARACTER-WORKSPACE.md). Root owns the GUI integration;
+worker write sets and compute scheduling are separate. Numerical mechanics and
+original game/save files remain unchanged by this scope.
+
 ## Completed checkpoint — M52 save-derived point budgets
 
 The owner authorized save-derived budget integration and scoped Terra High
