@@ -1,7 +1,8 @@
 # M53 — guided character improvement workspace
 
-Status: ACTIVE (2026-11-10). The owner assigned the guided UI journey to root
-and requested scoped Terra High workers for recommendations, trust boundaries,
+Status: COMPLETE (2026-11-10), with the limits recorded below. The owner
+assigned the guided UI journey to root and requested scoped Terra High workers
+for recommendations, trust boundaries,
 constrained-search quality and internal lifecycle ownership.
 
 ## Preflight
@@ -85,8 +86,9 @@ Relative numeric uncertainty is retained on both sides of comparison. Explicit
 display-only diagnostics remain excluded. The unproven Grenado charge capture
 claim is removed. The existing evaluator identity covers reports as well as
 numbers, so root advances it to `gd-evaluator-semantics-2026-11-10-v15` to
-invalidate reuse of old trust reports. Numerical formulas and ranking are
-unchanged. No historical capture or fixture value is repinned.
+invalidate reuse of old trust reports. Numerical formulas are unchanged; the
+separate archive ranking change is reviewed below. No historical capture or
+fixture value is repinned.
 
 The native debug app shows discovered Cloud characters, saved limits, main
 attack selection, equipment/constraints together, a prepared compatible picker
@@ -94,7 +96,8 @@ and the search step. A cancel request is visible in the wide layout. Worker
 drain in that debug experiment was slow; the app was closed normally before
 release verification. This is not a release latency claim. Root added explicit
 picker Close/Escape handling and a review list of active change limits. Release
-workflow inspection and final integration gates remain pending.
+workflow inspection subsequently verified compact/wide layouts and the
+component limit; final gate results are recorded below.
 
 ## Reviewed archive follow-up
 
@@ -109,6 +112,57 @@ unchanged. Epsilons are not repinned. The CCarlos witness remains infeasible
 under the selected Ascendant requirements; this change alone cannot admit it.
 The Terra worker hit its quota after diagnosis; root owns this follow-up.
 
-The owner additionally requested visual polish. Root is replacing oversized
-inventory artwork with compact equipment controls and refining surfaces,
-typography, spacing, step navigation and result hierarchy.
+The owner additionally requested visual polish. Root replaced oversized
+inventory artwork with compact equipment controls and refined surfaces,
+typography, spacing, step navigation and result hierarchy. Native release
+inspection verified 900×760 and 1280×820 layouts, character/attack intake,
+compatible picker choices, Escape closing and a typed component limit of one.
+
+## Packaging preflight and verification
+
+The running preview previously shared the generated bundle executable with the
+packager's direct copy. Root changes only the packaging script to stage and
+atomically replace that generated executable, preserving an existing process's
+mapped image until normal restart. Impact: INTERACTION/build artifact only;
+no model, policy, evaluator, ranking or persistent build-schema change. Files:
+`scripts/package-gui-macos.sh`. Proof: shell syntax, actual release packaging
+and byte equality with the compiled binary. Release packaging passed; both
+executables have SHA-256
+`c474c6f8ac74c052f9eebd494cc88440ccb18bf69aebdc2ddddc9ba26b0ee8f2`.
+The idle preview was closed normally and the final packaged app reopened.
+Non-goals: automatic process killing, preference rewriting, system
+configuration or save writes. Stop on build or
+packaging failure. This does not require implementation-shape tests.
+
+## Final handoff
+
+- Recommendation facts: worker `201acc6`, integrated `0db694f`.
+- Conservative confidence: worker `5767a16`, integrated `7e56d76`.
+- Picker lifecycle: worker `1fee1a1`, integrated `37e482b`.
+- Constrained quality and allocator: workers `d3572e4`/`adeb609`, integrated
+  `804f5bc`/`0b720d3`. Root completed the archive correction in `468fb8a`
+  after the quality worker exhausted its quota.
+- Root GUI integration and visual refinement are integrated through `1f867de`.
+  Source/test head for the accepted gate: `1f867de`.
+- Full serial release gate: 674/674 passed, zero skipped, 186.061 seconds.
+  Python adapters: 3/3. Formatting, diff checks, Clippy and workspace doc checks
+  pass; Clippy has warnings, and there are no runnable documentation examples.
+  Focused business checks: recommendations 3/3, trust/allocation/quality 31/31,
+  archive 24/24. No wall-clock or widget-structure tests were added.
+- Impact: INTERACTION, CONFIDENCE, RANKING, SEARCH_COVERAGE, PERSISTENCE
+  (evaluator/report identity) and EVIDENCE. Invariants remain those listed in
+  the preflight. Numbers, legal universe and permitted policy are unchanged;
+  reachable/admitted candidates and trust metadata change intentionally.
+  Evaluator/report identity is v15. No new baseline timing or capture repin.
+- Durable findings are consolidated in the existing GD wiki 09/10; no evidence
+  tree was recreated. All nine original Cloud player save hashes are unchanged.
+- Limits: two real GUI runs produced baseline-only and unsupported-Thermite-Mine
+  outcomes. Positive recommendation inspection, changed exact-owned replay,
+  every historical viewport size, live calibration, full-game constrained quality
+  and release cancellation latency are not established by this checkpoint.
+  A temporary `cgWindowNotFound` interruption cleared when the owner restored
+  the window. After normal restart, the final packaged release was inspected
+  again at 900×760 and 1280×820, including the latest intake/attack labels.
+  Draft navigation guards pass compile/gate checks; this final visual pass
+  did not introduce another edited draft.
+- Recommendation: MERGE for this scope, retaining the named evidence debt.

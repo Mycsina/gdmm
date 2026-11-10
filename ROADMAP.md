@@ -11,11 +11,18 @@ Grim Dawn is the only supported game.
 
 ## Current restructuring
 
+M53 is complete at `tasks/M53-GUIDED-CHARACTER-WORKSPACE.md`. The native
+Character → Allowed changes → Search → Compare journey, visual refinement,
+recommendation decision facts, conservative trust and explicit picker lifecycle
+are integrated. Bounded quality checks exposed and fixed change-budget allocation
+and same-cell strict-improvement admission failures. The full release gate passed
+674 cases on 2026-11-10; three Python cases pass. Native 900×760 and 1280×820
+layouts were inspected. This does not establish full-game search adequacy,
+positive recommendation acceptance or missing mechanics calibration.
+
 M52 is complete at `tasks/M52-SAVE-POINT-BUDGETS.md`: save-derived point
-ceilings now survive validation, search, persistence and UI counters. The full
-release gate passed 667 cases on 2026-11-10. A guided character workspace,
-constraints near the build and clear recommendation comparison are the next
-product priority. The current gap assessment is in the existing GD wiki.
+ceilings survive validation, search, persistence and UI counters. The existing
+GD wiki records current findings and remaining proof obligations.
 
 M51 is complete at `tasks/M51-CONSTRAINED-IMPROVEMENT-RESTRUCTURE.md`.
 Its three Luna 6 High audits cover behavioral tests, implicit state machines,
@@ -84,16 +91,13 @@ The M46 follow-up to the manual editor closes a base-item level-requirement gap 
 central legality. Scope and proof obligations are indexed in
 `tasks/M46-BASE-ITEM-LEVEL-LEGALITY.md`.
 
-M44's native manual Build editor is integrated. M48 provides current live
-paper-doll observations at 1280x852: equipment/control overlap, incorrect picker
-context, and Results-axis overlap are confirmed. A modified diagnostic draft
-reached baseline-only Results; genuine alternative selection/inspection, hover,
-owned GUI search, and narrow-window acceptance remain unverified. Status is
-`IMPLEMENTED / PARTIAL LIVE ACCEPTANCE / VISUAL FIXES REQUIRED`. Current evidence
-is [the GD wiki](../knowledge/09-gdmm-architecture.md#dated-gui-and-cli-acceptance-limits-m37m48); prior
-M44 evidence remains historical. M49 F/I require actual screenshots and workflow
-checks at 1280x852, 1225x768, 960x768 and 960x640. Build/lint success does not close
-those visual or recommendation-quality gaps.
+M44's editor and M48's failed paper-doll layout are historical. M53 replaces
+the default with compact equipment tiles and a responsive guided workbench.
+Native inspection covers compact 900×760 and expanded 1280×820 layouts,
+compatible picker context, closing and typed change limits. Exact legacy
+viewport sizes, positive alternatives, transitions among distinct alternatives,
+all layer hovers and changed exact-owned replay remain unverified. Current
+limits are in [the GD wiki](../knowledge/09-gdmm-architecture.md#guided-workbench-and-trustquality-follow-up-2026-11-10).
 
 ## Confidence admission
 
@@ -219,18 +223,20 @@ semantic regression. The current Arcane Missile path is
 
 ## Next work and evidence debt
 
-1. Continue M38 acceptance on a supported save (`tasks/M38-GUI-REDESIGN.md`):
-   M42 verified an alternative and Head preview, plus both JSON saves and
-   settings restart. Exact 960x640, transitions among distinct alternatives,
-   and other item-layer live hovers remain open. Exact-owned inventory remains
-   separate; M45 accepted exact-current-save import/legality.
-2. Complete M44 manual-editor visual acceptance at 1225x768, 960x768, and
-   960x640, manually or after Sky control recovers
-   (`tasks/M44-MANUAL-BUILD-EDITOR.md`).
-3. Implement narrow Bloody Pox finalization-path correctness after M38.
-4. Obtain the exact three-state live-sheet capture for sheet reconciliation.
-5. Revisit global improve topology only with genuine A/B inputs and a realistic,
-   affordable work budget.
+1. Exercise a supported real build with an independently justified improvement,
+   then verify positive recommendation selection, inspection and changed-build
+   replay under explicit source and change constraints. Do not weaken feasibility
+   to turn the current infeasible Dense Fur witness into acceptance.
+2. Extend the bounded quality proofs to representative real constrained searches
+   with affordable budgets and independently established alternatives. Retain
+   exact-owned provenance and distinguish unknown availability from purchases.
+3. Resolve unsupported mechanic families blocking real builds, including the
+   inspected Thermite Mine path, through the existing semantic review process.
+4. Complete live display calibration and the outstanding exact three-state
+   sheet capture. Existing wiki findings do not supply missing runtime values.
+5. Finish unreached small-window and positive-result UI checks, and measure
+   release cancellation behavior. Continue M49's remaining fidelity work without
+   treating M53's visual redesign as mechanics validation.
 
 Owner tooltip and roll captures are absent. Do not infer their values from
 installed data or synthetic captures. These evidence gaps do not block

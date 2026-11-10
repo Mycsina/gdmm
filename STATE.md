@@ -5,14 +5,46 @@ contracts and evidence limits that must survive cleanup of iteration history.
 Historical study detail is disposable after the accepted facts below are
 preserved in current fixtures and the existing GD wiki at `../knowledge/`.
 
-## Active work — M53 guided character workspace
+## Completed checkpoint — M53 guided character workspace
 
-The owner assigned the UI journey to root and requested scoped Terra High
-workers for recommendation summaries, confidence boundaries, constrained-search
-quality and explicit internal lifecycles. The active task is
-[`M53`](tasks/M53-GUIDED-CHARACTER-WORKSPACE.md). Root owns the GUI integration;
-worker write sets and compute scheduling are separate. Numerical mechanics and
-original game/save files remain unchanged by this scope.
+The owner assigned the UI journey to root and four scoped Terra High workers
+to recommendation facts, conservative confidence, constrained-search quality
+and picker lifecycle ownership. All scopes are integrated. The completed task
+is [`M53`](tasks/M53-GUIDED-CHARACTER-WORKSPACE.md).
+
+Character → Allowed changes → Search → Compare now guides the native app.
+CrossOver Steam Cloud discovery, saved names/levels, visible source ceilings,
+compact equipment tiles, consistent cards/typography and explicit primary
+actions replace the earlier fragmented layout. Native release inspection
+verified compact 900×760 and expanded 1280×820 layouts, main-attack intake,
+compatible picker choices, Escape closing and a typed component-change limit.
+Recommendation summaries expose benefits, required changes, physical ownership,
+confidence and unknown cost. Empty, canceled and unsupported outcomes have
+explicit explanations. The picker owns its request and completion lifecycle.
+
+Constrained quality checks exposed an allocator that discarded an affordable
+rank-1 improvement after choosing an over-budget rank-2 allocation. Search now
+checks the existing central change budget during allocation. A separate archive
+correction preserves strict raw improvements inside a projected baseline cell
+and prefers raw dominance among cell representatives. These change ranking and
+reachable candidates; legality, user policy and numerical formulas are unchanged.
+Confidence no longer treats matching labels as proof of numerical cancellation.
+Unverified Grenado capture claims are removed. Evaluator/report identity is v15
+to invalidate old cached trust reports; no historical capture is repinned.
+
+On 2026-11-10 the serial full release gate passed all 674 Rust cases with zero
+skips (186.061 seconds). All three Python cases, formatting, Clippy and workspace
+documentation checks pass. Clippy retains warnings; documentation has no runnable
+examples. Focused business gates passed recommendation facts 3/3, combined trust,
+allocation and quality 31/31, and archive admission 24/24. All nine original
+Steam Cloud player files remain byte-identical. Findings and limits are in
+[the existing wiki](../knowledge/09-gdmm-architecture.md#guided-workbench-and-trustquality-follow-up-2026-11-10).
+
+The level-42 real GUI run completed baseline-only. The level-100 build stopped
+on unsupported Thermite Mine damage. A positive recommendation was not visually
+exercised in these runs. Full-game constrained quality, live display calibration,
+unsupported mechanic families and release cancellation latency remain open;
+small bounded proofs and a polished UI do not establish those claims.
 
 ## Completed checkpoint — M52 save-derived point budgets
 
@@ -35,9 +67,8 @@ legality, reachable starts and resource-bearing identity change intentionally.
 The accepted scope and earlier fixture failures are recorded in
 [the existing wiki](../knowledge/09-gdmm-architecture.md#save-derived-budget-integration-2026-11-09).
 
-The next product priority is a guided character workspace, constraint editing
-and useful recommendation comparison. Budget counters are updated; the broader
-UI redesign and fresh visual acceptance remain open.
+M53 subsequently implements the guided workspace and visual redesign. Its
+bounded native checks and remaining acceptance limits are recorded above.
 
 ## Completed checkpoint — M51 constrained improvement restructuring
 

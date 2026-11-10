@@ -27,7 +27,13 @@ if [[ ! -x "$binary" ]]; then
 fi
 
 mkdir -p "$contents/MacOS"
-cp "$binary" "$contents/MacOS/gd-gui"
+# Replace the generated executable atomically. A running preview keeps its
+# original mapped image until restart instead of observing a truncated copy.
+binary_stage="$(mktemp "$contents/MacOS/.gd-gui.XXXXXX")"
+trap 'rm -f "$binary_stage"' EXIT
+cp "$binary" "$binary_stage"
+chmod 755 "$binary_stage"
+mv -f "$binary_stage" "$contents/MacOS/gd-gui"
 cat > "$contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

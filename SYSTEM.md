@@ -411,6 +411,21 @@ The GUI keeps each worker with its original snapshot, request metadata, and
 previous selection. Input invalidation cancels the worker and withholds obsolete
 completion. The CLI handles cancellation before output writes.
 
+The native workspace follows Character → Allowed changes → Search → Compare.
+Character discovery reads CrossOver Steam Cloud saves; source identity, point
+ceilings and hypothetical assumptions stay visible. Equipment controls and
+change constraints compose existing legality and policy, rather than defining
+another game model. Recommendation summaries derive benefits, complete changes,
+physical ownership, confidence and unknown cost from accepted product facts.
+The item picker owns one typed idle/loading/ready/failed lifecycle and checks
+model/build/slot/layer identity before publishing a scan result.
+
+Relative numerical confidence does not cancel on matching labels alone. Reports
+retain the uncertainty of both builds unless contribution evidence justifies
+exclusion; empty numerical evidence is not capture validation. Evaluator semantic
+identity covers reports and numbers, so a trust correction invalidates cached
+results even when numerical formulas are unchanged.
+
 CLI commands are presets/views over the same semantic and interaction contracts.
 
 Long term, the user-facing mental model should be smaller than the command count:
