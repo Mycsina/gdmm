@@ -18,3 +18,6 @@ pub(crate) fn real_data_tests_enabled() -> bool {
     std::env::var_os("GDMM_REAL_TEST").is_some()
         || std::env::var_os("NEXTEST_PROFILE").as_deref() == Some(std::ffi::OsStr::new("full"))
 }
+
+#[cfg(test)]
+mod constrained_quality_tests;
