@@ -5,20 +5,30 @@ contracts and evidence limits that must survive cleanup of iteration history.
 Historical study detail is disposable after the accepted facts below are
 preserved in current fixtures and the existing GD wiki at `../knowledge/`.
 
-## Active work — M52 save-derived point budgets
+## Completed checkpoint — M52 save-derived point budgets
 
 The owner authorized save-derived budget integration and scoped Terra High
 workers. Cleanup is integrated in `9807ed7`, with the reviewed ledger correction
-separate in `45f4af4`. The active task is
+separate in `45f4af4`. The completed task is
 [`M52`](tasks/M52-SAVE-POINT-BUDGETS.md).
 
 Canonical point budgets, import conservation checks, archive propagation,
 source-bounded search/session paths, and UI counters are implemented. Fresh
 imports carry explicit limits; legacy save-derived specs without them require
 reimport. Source-neutral hypothetical builds retain the named maximum-point
-assumption. The focused gate passed 56 cases; the full release gate is running.
-Numerical evaluator formulas and ranking remain unchanged; character legality
-and resource-bearing identity change intentionally.
+assumption. Low-budget initialization preserves an affordable learned main attack.
+On 2026-11-10 the full release gate passed all 667 Rust cases with zero skips
+(185.239 seconds). All three Python cases, formatting, Clippy and workspace
+documentation checks pass. Clippy reports warnings; documentation has no runnable
+examples. A real level-42 Cloud save imported without changing its original hash.
+Numerical evaluator formulas and ranking remain unchanged at v14; character
+legality, reachable starts and resource-bearing identity change intentionally.
+The accepted scope and earlier fixture failures are recorded in
+[the existing wiki](../knowledge/09-gdmm-architecture.md#save-derived-budget-integration-2026-11-09).
+
+The next product priority is a guided character workspace, constraint editing
+and useful recommendation comparison. Budget counters are updated; the broader
+UI redesign and fresh visual acceptance remain open.
 
 ## Completed checkpoint — M51 constrained improvement restructuring
 
@@ -38,8 +48,8 @@ entire evidence collection after wiki consolidation. All 487 evidence files
 are removed. Important findings, including negative results and unresolved
 questions, are retained in the existing GD wiki.
 
-On 2026-11-09, the retained source inventory is 656 Rust tests and three Python
-tests. The full release gate passed all 656 Rust cases with no skips; it includes
+At the M51 cleanup checkpoint on 2026-11-09, the retained source inventory was
+656 Rust tests and three Python tests. The full release gate passed all 656 Rust cases with no skips; it includes
 the nine application policy cases. All three Python checks pass. Formatting,
 diff checks, Clippy, and workspace documentation checks pass; Clippy retains
 warnings, and there are no runnable documentation examples. Exact scope and the
