@@ -11694,6 +11694,9 @@ impl<'a> SearchEngine<'a> {
         if self.telemetry_enabled {
             allocator.telemetry = Some(self.telemetry.clone());
         }
+        allocator.skill_change_policy = self
+            .effective_policy()
+            .filter(|policy| policy.change_budgets.max_skill_points_moved.is_some());
         if self.pass_index > 0 {
             // Later coordinate passes refine the first pass's allocation
             // with a narrower scan (gear +skill bonuses may have raised

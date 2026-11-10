@@ -124,6 +124,8 @@ pub struct SkillAllocator<'a> {
     /// Optional hard cap used by deterministic gear-repair callers.
     pub eval_limit: Option<u64>,
     pub telemetry: Option<std::sync::Arc<std::sync::Mutex<crate::search::SearchTelemetry>>>,
+    /// Enforce the baseline-relative skill move budget while exploring states.
+    pub skill_change_policy: Option<&'a gd_model::build_policy::CompiledBuildPolicy>,
 }
 
 impl<'a> SkillAllocator<'a> {
@@ -157,6 +159,7 @@ impl<'a> SkillAllocator<'a> {
             refine: false,
             eval_limit: None,
             telemetry: None,
+            skill_change_policy: None,
         }
     }
 
@@ -203,6 +206,10 @@ impl<'a> SkillAllocator<'a> {
         let base_const = self.base_const(start);
         let mut scratch = EvalScratch::new(self.ev.vocab.len());
         let mut beam = self.initial_states(start, &table);
+        beam.retain(|state| self.skill_change_allowed(&self.state_build(start, state, &table)));
+        if beam.is_empty() {
+            return start.clone();
+        }
         if let Some(telemetry) = &self.telemetry {
             crate::search::record_shared_initializer_pool(
                 telemetry,
@@ -978,6 +985,18 @@ impl<'a> SkillAllocator<'a> {
         changed
     }
 
+    fn skill_change_allowed(&self, build: &Build) -> bool {
+        let Some(policy) = self.skill_change_policy else {
+            return true;
+        };
+        let Some(max) = policy.change_budgets.max_skill_points_moved else {
+            return true;
+        };
+        policy
+            .change_counts(build, self.ev.trees, self.ev.constellations)
+            .is_some_and(|counts| counts.skill_points_moved <= max)
+    }
+
     fn rank_state(
         &self,
         table: &[AllocSkill],
@@ -987,6 +1006,9 @@ impl<'a> SkillAllocator<'a> {
         scratch: &mut EvalScratch,
         evals: &mut u64,
     ) -> RankKey {
+        if !self.skill_change_allowed(cand) {
+            return (0, f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        }
         if !self.main_action_admitted(cand) {
             return (0, -1_000_000.0, -1.0, f32::NEG_INFINITY);
         }
@@ -1218,6 +1240,13 @@ impl<'a> SkillAllocator<'a> {
                 .into_iter()
                 .filter(|mv| move_spends_points(&table, &s, mv))
             {
+                if self.skill_change_policy.is_some() {
+                    let mut candidate = build.clone();
+                    apply_move_to_build(&mut candidate, &table, &mv);
+                    if !self.skill_change_allowed(&candidate) {
+                        continue;
+                    }
+                }
                 let r = self.eval_move(&table, &base_const, &s, &mv, build, &mut scratch, evals);
                 if best.as_ref().is_none_or(|(_, br)| r > *br) {
                     best = Some((mv, r));
