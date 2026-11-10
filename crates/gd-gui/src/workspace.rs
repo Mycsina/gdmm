@@ -273,7 +273,12 @@ impl Gui {
             let caps = build.resolved_point_budgets();
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
-                ui.strong(format!("{} · {}", self.character_name, build.level));
+                ui.strong(format!(
+                    "{}{} · {}",
+                    if self.manual_build { "Edited · " } else { "" },
+                    self.character_name,
+                    build.level
+                ));
                 ui.label(egui::RichText::new(skill).color(MUTED));
                 ui.label(
                     egui::RichText::new(if self.owned_sources {
@@ -385,7 +390,7 @@ impl Gui {
                     if let Some(reason) = &self.import_stale_reason {
                         ui.colored_label(egui::Color32::YELLOW, reason);
                         ui.small("Read the updated save and choose its main attack again.");
-                    } else if ui.add(primary_button("Continue to allowed changes →")).clicked() {
+                    } else if ui.add(primary_button("Continue to allowed changes")).clicked() {
                         self.navigate_to(Page::Changes);
                     }
                 });

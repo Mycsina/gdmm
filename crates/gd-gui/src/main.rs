@@ -2921,8 +2921,8 @@ impl Gui {
                 if self.build.is_some() {
                     open_search = ui
                         .add_enabled(
-                            self.search_disabled_reason().is_none(),
-                            workspace::primary_button("Continue to search →"),
+                            can_apply && self.build.as_ref() == Some(&draft.build),
+                            workspace::primary_button("Continue to search"),
                         )
                         .clicked();
                 }
