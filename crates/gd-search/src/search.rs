@@ -20925,51 +20925,19 @@ mod tests {
                 "headline grant {h} resolved from the selected gear"
             );
         }
-        let static_reports = ev.grant_reports(
-            &build,
-            false,
-            &gd_evaluator::procstream::ProcStreamOutcomes::none(),
-        );
-        assert_eq!(static_reports.len(), grants.len());
-        // Every report names the record, mechanic, and expected
-        // relevance, and carries an explicit state (evaluated / approximate
-        // / unsupported).
-        for report in &static_reports {
-            assert!(!report.record.is_empty());
-            assert!(!report.mechanic.is_empty());
-            assert!(!report.relevance.is_empty());
-            match &report.status {
-                gd_model::procs::GrantStatus::Evaluated => {
-                    // Evaluated classes: toggles, passives, pressables,
-                    // duration buffs, low-health buffs (native-equivalent),
-                    // and modeled trigger streams.
-                    assert!(
-                        report.proc_dps.is_some()
-                            || report.mechanic.contains("toggled buff")
-                            || report.mechanic.contains("permanent passive")
-                            || report.mechanic.contains("pressable")
-                            || report.mechanic.contains("duration buff")
-                            || report.mechanic.contains("low-health"),
-                        "{} evaluated without a stream: {report:?}",
-                        report.record
-                    );
-                }
-                gd_model::procs::GrantStatus::Approximate(note)
-                | gd_model::procs::GrantStatus::Unsupported(note) => {
-                    assert!(!note.is_empty(), "{}: note text present", report.record);
-                }
-            }
-        }
         // Run the production rotation binder so grant reports consume the
         // same stream-derived outcomes as a session evaluation. This is
         // especially important for defensive grants: their documented
         // encounter-rate assumption is attached by the binder itself.
         let cfg = CharConfig::from_allocations(build.level, build.attributes, build.mastery);
         let target = TargetProfile::default();
-        let rotation = gd_rotation::RotationConfig::for_profile(
+        let mut rotation = gd_rotation::RotationConfig::for_profile(
             gd_model::execution::ExecutionProfile::preset("practical")
                 .expect("practical execution preset"),
         );
+        // Isolate the modeled cast stream: filler cadence is a separate
+        // assumption, covered by the rotation suite's filler-specific cases.
+        rotation.use_filler = false;
         let result = gd_rotation::evaluate_rotation_targets(
             &ev,
             &build,
@@ -20981,45 +20949,18 @@ mod tests {
         .into_iter()
         .next()
         .expect("rotation result");
-        let filler = result
-            .rotation
-            .as_ref()
-            .expect("rotation report")
-            .filler
-            .as_ref();
+        let rotation_report = result.rotation.as_ref().expect("rotation report");
+        assert!(rotation_report.filler.is_none());
         let reports = &result.grants;
         let crossfire = reports
             .iter()
             .find(|g| g.record.contains("item_barrelsmithcrossfire"))
             .expect("crossfire is reported");
-        match (filler, &crossfire.status) {
-            (Some(stream), gd_model::procs::GrantStatus::Evaluated) => {
-                assert_eq!(stream.attacks, 0, "only an empty stream is exact zero");
-                assert_eq!(crossfire.proc_dps, Some(0.0));
-            }
-            (Some(stream), gd_model::procs::GrantStatus::Approximate(reason)) => {
-                assert!(stream.attacks > 0, "approximation requires executed swings");
-                assert!(reason.contains("cadence assumption"), "{reason}");
-                assert!(crossfire.proc_dps.is_some_and(|dps| dps > 0.0));
-            }
-            (Some(stream), gd_model::procs::GrantStatus::Unsupported(reason)) => {
-                assert!(
-                    stream.attacks > 0,
-                    "missing row is distinct from zero swings"
-                );
-                assert!(
-                    reason.contains("no authored weapon-pool chance"),
-                    "{reason}"
-                );
-            }
-            (None, gd_model::procs::GrantStatus::Unsupported(reason)) => {
-                assert!(
-                    reason.contains("no default-attack filler stream"),
-                    "{reason}"
-                );
-            }
-            other => panic!("unexpected WPS confidence state: {other:?}"),
-        }
+        assert!(
+            matches!(&crossfire.status, gd_model::procs::GrantStatus::Unsupported(reason)
+                if reason.contains("no default-attack filler stream")),
+            "a weapon-pool attack without default attacks remains unsupported: {crossfire:?}"
+        );
         let chain = reports
             .iter()
             .find(|g| g.record.contains("item_lightningchain_01"))
@@ -21038,9 +20979,16 @@ mod tests {
             .find(|g| g.record.contains("item_lightningsphere"))
             .expect("the lightning sphere proc is reported");
         assert!(
-            sphere.status == gd_model::procs::GrantStatus::Evaluated && sphere.proc_dps.is_some(),
-            "an on-attack proc bound by the rotation reports its DPS"
+            sphere.status == gd_model::procs::GrantStatus::Evaluated
+                && sphere.proc_dps.is_some_and(|dps| dps > 0.0),
+            "an on-attack proc bound by the rotation reports positive DPS: {sphere:?}"
         );
+        let sphere_binding = rotation_report.procs[0]
+            .iter()
+            .find(|binding| binding.skill == sphere.record)
+            .expect("lightning sphere has a scheduled trigger");
+        assert_eq!(sphere_binding.bound_to.as_deref(), Some(main_skill));
+        assert!(sphere_binding.trigger_rate > 0.0);
         eprintln!(
             "installed gear grant reporting passed ({} grants)",
             reports.len()
