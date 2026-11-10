@@ -24,6 +24,7 @@ mod inspection;
 mod operation;
 mod outcome;
 mod policy;
+mod recommendation;
 mod request;
 mod sources;
 #[cfg(test)]
@@ -37,6 +38,9 @@ pub use outcome::{
     ProductWork, UnsupportedBaselineEffect,
 };
 use policy::{compile_product_policy, product_config};
+pub use recommendation::{
+    CurrencyCost, PhysicalAvailability, PhysicalRequirement, RecommendationSummary,
+};
 pub use request::ProductImproveRequest;
 use sources::resolved_source_metadata;
 pub use sources::{OwnedSources, resolve_owned_baseline_candidate};
