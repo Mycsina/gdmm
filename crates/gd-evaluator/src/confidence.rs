@@ -11,12 +11,9 @@
 //! all components, so a candidate can never be more trustworthy than
 //! its weakest mechanism.
 //!
-//! The baseline-relative confidence implements the cancel-out
-//! semantics: a term that is identical in the baseline and the
-//! candidate cancels in a relative comparison, so it must not drag the
-//! relative confidence down. An imperfect absolute DPS multiplier with
-//! a devotion-only delta is the canonical example: the imperfect term
-//! cancels and the delta can still be highly reliable.
+//! Relative confidence retains numeric uncertainty from both builds unless a
+//! contribution witness establishes cancellation. Display-only components are
+//! excluded because they do not contribute to the reported numeric delta.
 
 /// How trustworthy one evaluation component is.
 ///
@@ -39,7 +36,7 @@ pub enum Confidence {
     /// record/tooltip tests; no in-game capture pins this exact term.
     RuleValidated,
     /// Pinned by external capture or direct observation (for example
-    /// the 160,642 sheet-DPS anchor or the Ulzuin charge breakpoints).
+    /// an applicable owner sheet capture).
     CaptureValidated,
 }
 
@@ -105,11 +102,9 @@ impl Relevance {
 /// exercises, how relevant the mechanism is to the claim, and the
 /// confidence level with the reason for it.
 ///
-/// `cancels_in_relative` marks a term that is identical between the
-/// baseline and the candidate, so it cancels in a relative comparison
-/// and must not drag the relative confidence down. The term stays in
-/// the report for transparency; only the relative computation ignores
-/// it.
+/// `cancels_in_relative` marks a component that does not contribute to the
+/// numeric comparison (currently display-only diagnostics). It remains in the
+/// absolute report for transparency.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComponentConfidence {
     /// Record path or name (item, skill, devotion, target, ...).
@@ -123,8 +118,7 @@ pub struct ComponentConfidence {
     pub reason: String,
     /// The confidence level.
     pub confidence: Confidence,
-    /// True when the term is shared verbatim by the baseline and the
-    /// candidate and therefore cancels in a relative comparison.
+    /// True when the component is explicitly irrelevant to the numeric delta.
     pub cancels_in_relative: bool,
 }
 
@@ -146,7 +140,7 @@ impl ComponentConfidence {
         }
     }
 
-    /// Mark this term as cancelling in a relative comparison.
+    /// Exclude a non-numeric component from the relative comparison.
     pub fn cancels(mut self) -> Self {
         self.cancels_in_relative = true;
         self
@@ -157,11 +151,8 @@ impl ComponentConfidence {
 ///
 /// - `absolute` is the worst level over ALL components: a candidate
 ///   cannot be more trustworthy than its weakest mechanism.
-/// - `relative` (relative to the baseline) is the worst level over the
-///   components that do NOT cancel in the baseline comparison. A term
-///   identical in baseline and candidate (for example an imperfect
-///   absolute DPS multiplier under a devotion-only delta) cancels and
-///   does not drag the delta down.
+/// - `relative` is the worst level among components relevant to the numeric
+///   comparison. Shared classification labels do not establish cancellation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfidenceReport {
     components: Vec<ComponentConfidence>,
@@ -198,8 +189,7 @@ impl ConfidenceReport {
 
     /// The candidate's baseline-relative confidence: the worst level
     /// over the components that do not cancel in the baseline
-    /// comparison. Every component cancelling yields
-    /// `CaptureValidated`; an empty report stays `Unsupported`.
+    /// comparison. If no numeric component remains, confidence is `Unsupported`.
     pub fn relative(&self) -> Confidence {
         self.relative
     }
@@ -294,17 +284,11 @@ impl ConfidenceReport {
     }
 }
 
-/// The baseline-relative confidence: the worst level over the
-/// non-cancelling components. When every component cancels, the
-/// relative comparison is fully trustworthy (`CaptureValidated`);
-/// when there are no components at all, nothing is known
-/// (`Unsupported`).
+/// The worst confidence over numeric components. If none remain, there is no
+/// evidence for a numeric relative claim.
 fn relative_confidence(components: &[ComponentConfidence]) -> Confidence {
-    match Confidence::worst_of(components.iter().filter(|c| !c.cancels_in_relative)) {
-        Some(worst) => worst,
-        None if components.is_empty() => Confidence::Unsupported,
-        None => Confidence::CaptureValidated,
-    }
+    Confidence::worst_of(components.iter().filter(|c| !c.cancels_in_relative))
+        .unwrap_or(Confidence::Unsupported)
 }
 
 /// The extension point for classification: every major evaluation
@@ -660,45 +644,6 @@ fn tempest_star_allocated(
         .then(|| constellation_path.clone())
 }
 
-/// Whether the main skill's charge count sits on the captured
-/// Grenado/Ulzuin breakpoint curve: the main skill is Grenado and every
-/// dependency contributor that adds charges has an effective level of 15
-/// or less (the observation covers ranks 0 to 15; ranks above 15 are not
-/// inferred from it).
-
-fn charge_breakpoint_pinned_prepared(
-    prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
-    ev: &crate::build::Evaluator,
-
-    main_skill_path: &str,
-) -> bool {
-    let build = prepared.build();
-    if !main_skill_path.ends_with("grenado1.dbr") {
-        return false;
-    }
-    for tree in ev.trees {
-        for contributor in &tree.skills {
-            let declares = contributor
-                .links
-                .iter()
-                .any(|(field, target)| field == "skillDependancy" && target == main_skill_path);
-            if declares {
-                let level = build
-                    .skills
-                    .points
-                    .get(&contributor.path)
-                    .copied()
-                    .unwrap_or(0)
-                    + prepared.skill_bonus(&contributor.path);
-                if level > 15 {
-                    return false;
-                }
-            }
-        }
-    }
-    true
-}
-
 /// Classify the major evaluation components of one evaluated build.
 ///
 /// Every component carries a level and a reason based on model behavior and
@@ -707,9 +652,8 @@ fn charge_breakpoint_pinned_prepared(
 /// - the damage pool terms (the skill-side bonus term, the Tempest star
 ///   exclusion) are [`Confidence::Approximate`] with the open capture
 ///   requests as pending checks;
-/// - the captured charge breakpoints are [`Confidence::CaptureValidated`],
-///   the generic per-level charge/rate machinery is
-///   [`Confidence::RuleValidated`] / [`Confidence::Modeled`];
+/// - the per-level charge/rate machinery is [`Confidence::RuleValidated`] /
+///   [`Confidence::Modeled`]; owner charge captures remain unverified;
 /// - granted skills use the grant report: every explicitly unsupported
 ///   grant becomes an [`Confidence::Unsupported`] component with its
 ///   reason; evaluated grants are [`Confidence::Modeled`] /
@@ -780,20 +724,6 @@ fn build_confidence_components_prepared(
                 reason,
             ));
         }
-        let pinned = charge_breakpoint_pinned_prepared(prepared, ev, &skill.path);
-        let (level, reason) = if pinned {
-            (
-                Confidence::CaptureValidated,
-                "Owner capture pins the Grenado charge curve: 1, 2, 2, 2, 3 charges \
-                 at Ulzuin ranks 0, 1 to 14, and 15.",
-            )
-        } else {
-            (
-                Confidence::RuleValidated,
-                "The data-driven additive charge rule with per-level arrays; record \
-                 and tooltip tests pin the authored breakpoints.",
-            )
-        };
         components.push(ComponentConfidence::new(
             skill.path.clone(),
             "cooldown charges (main skill)",
@@ -802,8 +732,9 @@ fn build_confidence_components_prepared(
             } else {
                 Relevance::Minor
             },
-            level,
-            reason,
+            Confidence::RuleValidated,
+            "The data-driven additive charge rule uses per-level arrays; owner \
+             charge captures remain unverified.",
         ));
         components.push(ComponentConfidence::new(
             skill.path.clone(),
@@ -1520,80 +1451,26 @@ fn is_provisional_speed_tag(tag: &str) -> bool {
     tag.ends_with("VeryFast") || tag.ends_with("VerySlow")
 }
 
-/// The baseline-relative confidence of one candidate delta: pair the
-/// baseline's classified components with the candidate's. A component
-/// with the same classification (record, mechanic, relevance, level) in
-/// both reports is a term shared verbatim by the two states, so it
-/// cancels in the delta and does not drag the relative confidence down.
-/// Components present in only one of the two reports do not cancel: the
-/// delta depends on them. When every classified term cancels, the delta
-/// is fully trustworthy (`CaptureValidated`); two empty reports stay
-/// `Unsupported` (nothing is known).
+/// Confidence for a numeric delta. Matching labels, reasons, or records do not
+/// establish equal contributions or equal uncertainty, so retain both sides.
 pub fn relative_confidence_for_delta(
     base: &[ComponentConfidence],
     candidate: &[ComponentConfidence],
 ) -> Confidence {
-    let remaining = relative_components_for_delta(base, candidate);
-    match remaining.is_empty() {
-        false => ConfidenceReport::new(remaining).relative(),
-        true if base.is_empty() && candidate.is_empty() => Confidence::Unsupported,
-        true => Confidence::CaptureValidated,
-    }
+    ConfidenceReport::new(relative_components_for_delta(base, candidate)).relative()
 }
 
-/// Return the classified terms that do not cancel in a baseline-relative
-/// comparison. The report layer owns the verdict and policy wording; this
-/// helper only exposes the existing cancellation rule to other reports.
+/// Numeric components relevant to a baseline-relative comparison. Explicitly
+/// display-only components do not affect the numeric claim.
 pub fn relative_components_for_delta(
     base: &[ComponentConfidence],
     candidate: &[ComponentConfidence],
 ) -> Vec<ComponentConfidence> {
-    let base_keys: std::collections::HashSet<(&str, &str, Relevance, Confidence)> = base
-        .iter()
-        .map(|c| {
-            (
-                c.record.as_str(),
-                c.mechanic.as_str(),
-                c.relevance,
-                c.confidence,
-            )
-        })
-        .collect();
-    let candidate_keys: std::collections::HashSet<(&str, &str, Relevance, Confidence)> = candidate
-        .iter()
-        .map(|c| {
-            (
-                c.record.as_str(),
-                c.mechanic.as_str(),
-                c.relevance,
-                c.confidence,
-            )
-        })
-        .collect();
-    let mut remaining = Vec::new();
-    for c in base {
-        let key = (
-            c.record.as_str(),
-            c.mechanic.as_str(),
-            c.relevance,
-            c.confidence,
-        );
-        if !candidate_keys.contains(&key) {
-            remaining.push(c.clone());
-        }
-    }
-    for c in candidate {
-        let key = (
-            c.record.as_str(),
-            c.mechanic.as_str(),
-            c.relevance,
-            c.confidence,
-        );
-        if !base_keys.contains(&key) {
-            remaining.push(c.clone());
-        }
-    }
-    remaining
+    base.iter()
+        .chain(candidate)
+        .filter(|component| !component.cancels_in_relative)
+        .cloned()
+        .collect()
 }
 
 fn active_unmodeled_pet_spawns<'a>(
@@ -2082,72 +1959,38 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_approximate_term_keeps_relative_confidence_high() {
-        let report = ConfidenceReport::new(vec![
-            comp(
-                "pet summon uptime",
-                Relevance::Headline,
-                Confidence::Approximate,
-            )
-            .cancels(),
-            comp(
-                "devotion proc damage",
-                Relevance::Headline,
-                Confidence::RuleValidated,
-            ),
-        ]);
-        assert_eq!(report.absolute(), Confidence::Approximate);
-        assert_eq!(report.relative(), Confidence::RuleValidated);
-        assert!(report.relative() > report.absolute());
-    }
-
-    #[test]
-    fn devotion_only_delta_cancels_the_absolute_imperfection() {
-        let report = ConfidenceReport::new(vec![
-            comp(
-                "pet summon uptime",
-                Relevance::Headline,
-                Confidence::Approximate,
-            )
-            .cancels(),
-            comp(
-                "devotion proc damage",
-                Relevance::Headline,
-                Confidence::CaptureValidated,
-            )
-            .cancels(),
-        ]);
-        assert_eq!(report.absolute(), Confidence::Approximate);
-        assert_eq!(report.relative(), Confidence::CaptureValidated);
-    }
-
-    #[test]
-    fn non_cancelling_approximate_term_drags_relative_down() {
-        let report = ConfidenceReport::new(vec![
-            comp(
-                "pet summon uptime",
-                Relevance::Headline,
-                Confidence::Approximate,
-            )
-            .cancels(),
-            comp(
-                "energy stream",
-                Relevance::Headline,
-                Confidence::Approximate,
-            ),
-        ]);
-        assert_eq!(report.absolute(), Confidence::Approximate);
-        assert_eq!(report.relative(), Confidence::Approximate);
-    }
-
-    #[test]
-    fn all_cancelling_yields_capture_validated_relative_but_empty_does_not() {
-        let all_cancel = ConfidenceReport::new(vec![
-            comp("a", Relevance::Headline, Confidence::Modeled).cancels(),
-        ]);
-        assert_eq!(all_cancel.relative(), Confidence::CaptureValidated);
+    fn matching_labels_and_reasons_do_not_erase_numeric_uncertainty() {
+        let term = comp("pet uptime", Relevance::Headline, Confidence::Approximate);
+        let remaining = relative_components_for_delta(&[term.clone()], &[term]);
+        assert_eq!(remaining.len(), 2);
         assert_eq!(
-            ConfidenceReport::new(vec![]).relative(),
+            ConfidenceReport::new(remaining).relative(),
+            Confidence::Approximate
+        );
+    }
+
+    #[test]
+    fn changed_relevant_terms_remain_on_both_sides() {
+        let base = comp("energy", Relevance::Supporting, Confidence::Approximate);
+        let candidate = comp("pet", Relevance::Headline, Confidence::Unsupported);
+        let remaining = relative_components_for_delta(&[base.clone()], &[candidate.clone()]);
+        assert_eq!(remaining, vec![base, candidate]);
+        assert_eq!(
+            relative_confidence_for_delta(&remaining[..1], &remaining[1..]),
+            Confidence::Unsupported
+        );
+    }
+
+    #[test]
+    fn display_only_components_do_not_affect_numeric_delta() {
+        let display = comp("sheet display", Relevance::Minor, Confidence::Approximate).cancels();
+        let numeric = comp("damage", Relevance::Headline, Confidence::RuleValidated);
+        assert_eq!(
+            relative_components_for_delta(&[display.clone()], &[numeric.clone()]),
+            vec![numeric]
+        );
+        assert_eq!(
+            relative_confidence_for_delta(&[display], &[]),
             Confidence::Unsupported
         );
     }

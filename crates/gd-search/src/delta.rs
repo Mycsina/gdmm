@@ -8,8 +8,8 @@ use std::path::Path;
 
 use gd_evaluator::build::{BuildResult, Evaluator};
 use gd_evaluator::confidence::{
-    ComponentConfidence, Confidence, ConfidenceReport, build_confidence_components,
-    relative_components_for_delta,
+    ComponentConfidence, ConfidenceReport, build_confidence_components,
+    relative_components_for_delta, relative_confidence_for_delta,
 };
 use gd_model::build_policy::ChangeCounts;
 use gd_model::build_spec::Build;
@@ -410,12 +410,9 @@ fn confidence_delta(
     let relative_report = ConfidenceReport::new(relative_components.clone());
     let absolute = candidate_report.absolute().label().to_string();
     let baseline_absolute = baseline_report.absolute().label().to_string();
-    let relative =
-        if relative_components.is_empty() && (!current.is_empty() || !candidate.is_empty()) {
-            Confidence::CaptureValidated.label().to_string()
-        } else {
-            relative_report.relative().label().to_string()
-        };
+    let relative = relative_confidence_for_delta(current, candidate)
+        .label()
+        .to_string();
     let mut flags = Vec::new();
     for (side, components) in [("current", current), ("candidate", candidate)] {
         for component in components.iter().filter(|c| c.confidence.is_flagged()) {
@@ -437,13 +434,7 @@ fn confidence_delta(
         flags,
         baseline_verdicts: baseline_report.policy_flags(),
         candidate_verdicts: candidate_report.policy_flags(),
-        relative_verdicts: if relative_components.is_empty()
-            && (!current.is_empty() || !candidate.is_empty())
-        {
-            Vec::new()
-        } else {
-            relative_report.policy_flags()
-        },
+        relative_verdicts: relative_report.policy_flags(),
     }
 }
 
