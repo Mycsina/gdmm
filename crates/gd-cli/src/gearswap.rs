@@ -52,6 +52,7 @@ impl OwnershipScope {
                 InventorySource::SaveStash { .. }
                     | InventorySource::SharedTransfer { .. }
                     | InventorySource::Gdia { .. }
+                    | InventorySource::Vault { .. }
             ),
             Self::AllOwned => !matches!(source, InventorySource::LegacyPool { .. }),
         }
@@ -2195,6 +2196,7 @@ fn source_kind(source: &InventorySource) -> &'static str {
         InventorySource::SaveInventory { .. } => "SaveInventory",
         InventorySource::SharedTransfer { .. } => "SharedTransfer",
         InventorySource::Gdia { .. } => "Gdia",
+        InventorySource::Vault { .. } => "Vault",
         InventorySource::LegacyPool { .. } => "LegacyPool",
     }
 }

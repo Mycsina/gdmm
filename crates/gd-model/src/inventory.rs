@@ -41,6 +41,11 @@ pub enum InventorySource {
         db_sha256: String,
         gdia_id: i64,
     },
+    /// Native gd-stash SQLite vault item with a stable physical UUID.
+    Vault {
+        vault_id: String,
+        item_id: String,
+    },
     /// A legacy path-only pool entry, not an exact physical owned copy.
     LegacyPool {
         pool_id: String,
@@ -83,6 +88,7 @@ impl InventorySource {
                 format!("transfer:{transfer_sha256}:{file_kind}:{tab}:{index}")
             }
             Self::Gdia { db_sha256, gdia_id } => format!("gdia:{db_sha256}:{gdia_id}"),
+            Self::Vault { vault_id, item_id } => format!("vault:{vault_id}:{item_id}"),
             Self::LegacyPool { pool_id, index } => format!("legacy:{pool_id}:{index}"),
         }
     }
@@ -97,6 +103,7 @@ impl InventorySource {
             }
             Self::SharedTransfer { file_kind, .. } => file_kind,
             Self::Gdia { .. } => "gdia",
+            Self::Vault { .. } => "vault",
             Self::LegacyPool { .. } => "legacy",
         }
     }
@@ -111,6 +118,7 @@ impl InventorySource {
                 transfer_sha256, ..
             } => transfer_sha256,
             Self::Gdia { db_sha256, .. } => db_sha256,
+            Self::Vault { vault_id, .. } => vault_id,
             Self::LegacyPool { pool_id, .. } => pool_id,
         }
     }
