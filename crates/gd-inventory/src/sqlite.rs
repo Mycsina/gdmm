@@ -1,7 +1,7 @@
 //! Persistent, read-only observer of a single GDIA database lineage.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs::{self, Metadata},
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
@@ -11,7 +11,10 @@ use anyhow::{Context, Result, bail, ensure};
 use gd_model::inventory::{
     InventorySnapshot, InventorySource, OwnedItemInstance, UnresolvedItem, normalize_mod_label,
 };
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, types::Type};
+use rusqlite::{
+    Connection, OptionalExtension, Row, TransactionBehavior,
+    types::{Type, ValueRef},
+};
 
 use crate::{
     fingerprint::{self, normalize_seed},
@@ -198,6 +201,24 @@ impl GdiaLiveSnapshot {
     }
 }
 
+/// Migration-only evidence read in the same SQLite transaction as the live rows.
+#[derive(Debug)]
+pub struct GdiaMigrationSnapshot {
+    pub snapshot: GdiaLiveSnapshot,
+    pub player_records: BTreeMap<i64, serde_json::Value>,
+    pub orphan_replica_lines: Vec<serde_json::Value>,
+    pub legacy_tables: BTreeMap<String, Vec<serde_json::Value>>,
+    pub schema_objects: Vec<serde_json::Value>,
+}
+
+#[derive(Default)]
+struct MigrationEvidence {
+    player_records: BTreeMap<i64, serde_json::Value>,
+    orphan_replica_lines: Vec<serde_json::Value>,
+    legacy_tables: BTreeMap<String, Vec<serde_json::Value>>,
+    schema_objects: Vec<serde_json::Value>,
+}
+
 pub struct GdiaSqliteReader {
     connection: Connection,
     path: PathBuf,
@@ -268,6 +289,29 @@ impl GdiaSqliteReader {
         source_id: &str,
         after_physical_rows: impl FnOnce(),
     ) -> Result<GdiaLiveSnapshot> {
+        self.read_snapshot_internal(source_id, after_physical_rows, None)
+    }
+
+    /// Retain the original storage values and quarantine unrepresentable
+    /// integers. The normal live observer continues to reject these values.
+    pub fn read_migration_snapshot(&mut self, source_id: &str) -> Result<GdiaMigrationSnapshot> {
+        let mut evidence = MigrationEvidence::default();
+        let snapshot = self.read_snapshot_internal(source_id, || {}, Some(&mut evidence))?;
+        Ok(GdiaMigrationSnapshot {
+            snapshot,
+            player_records: evidence.player_records,
+            orphan_replica_lines: evidence.orphan_replica_lines,
+            legacy_tables: evidence.legacy_tables,
+            schema_objects: evidence.schema_objects,
+        })
+    }
+
+    fn read_snapshot_internal(
+        &mut self,
+        source_id: &str,
+        after_physical_rows: impl FnOnce(),
+        migration: Option<&mut MigrationEvidence>,
+    ) -> Result<GdiaLiveSnapshot> {
         ensure!(!source_id.trim().is_empty(), "GDIA source ID is empty");
         ensure!(
             self.source_id
@@ -284,7 +328,7 @@ impl GdiaSqliteReader {
         let mut rows = {
             let mut statement = transaction.prepare(&(schema.player_query() + " ORDER BY p.Id"))?;
             statement
-                .query_map([], |row| read_player_row(row, &schema))?
+                .query_map([], |row| read_player_row(row, &schema, migration.is_some()))?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
         ensure!(
@@ -293,7 +337,9 @@ impl GdiaSqliteReader {
             "GDIA physical projection contains duplicate row IDs"
         );
         after_physical_rows();
-        if schema.has_replica_lines {
+        if let Some(evidence) = migration {
+            read_migration_evidence(&transaction, &schema, &mut rows, evidence)?;
+        } else if schema.has_replica_lines {
             read_replicas(&transaction, &mut rows)?;
         }
         let deleted_cloud_ids = if schema.has_deleted_markers {
@@ -358,7 +404,7 @@ impl GdiaSqliteReader {
             .query_row(
                 &(schema.player_query() + " WHERE p.Id = ?1"),
                 [item_id],
-                |row| read_player_row(row, &schema),
+                |row| read_player_row(row, &schema, false),
             )
             .optional()?;
         transaction.commit()?;
@@ -405,7 +451,27 @@ fn check_schema(schema: &GdiaSchema) -> Result<()> {
     Ok(())
 }
 
-fn read_player_row(row: &Row<'_>, schema: &GdiaSchema) -> rusqlite::Result<GdiaRow> {
+fn read_player_row(
+    row: &Row<'_>,
+    schema: &GdiaSchema,
+    migration: bool,
+) -> rusqlite::Result<GdiaRow> {
+    let seed = |column, raw: Option<i64>| {
+        if migration {
+            Ok(raw.and_then(normalize_seed))
+        } else {
+            read_seed(row, column, raw)
+        }
+    };
+    let count = |column| {
+        if migration {
+            Ok(row
+                .get::<_, Option<i64>>(column)?
+                .and_then(|n| u32::try_from(n).ok()))
+        } else {
+            read_count(row, column)
+        }
+    };
     let raw_seeds = RawSeeds {
         item: row.get("seed")?,
         component: row.get("relicseed")?,
@@ -427,24 +493,46 @@ fn read_player_row(row: &Row<'_>, schema: &GdiaSchema) -> rusqlite::Result<GdiaR
         suffix: row.get("suffixrecord")?,
         modifier: row.get("modifierrecord")?,
         transmute: row.get("transmuterecord")?,
-        item_seed: read_seed(row, "seed", raw_seeds.item)?,
+        item_seed: seed("seed", raw_seeds.item)?,
         component: row.get("materiarecord")?,
         completion_bonus: row.get("reliccompletionbonusrecord")?,
-        component_seed: read_seed(row, "relicseed", raw_seeds.component)?,
+        component_seed: seed("relicseed", raw_seeds.component)?,
         augment: row.get("enchantmentrecord")?,
-        augment_seed: read_seed(row, "enchantmentseed", raw_seeds.augment)?,
+        augment_seed: seed("enchantmentseed", raw_seeds.augment)?,
         materia_combines: row.get("materiacombines")?,
         unknown: row.get("unknown")?,
-        stack_count: read_count(row, "stackcount")?,
+        stack_count: count("stackcount")?,
         ascendant: row.get("ascendantaffixnamerecord")?,
         ascendant_2h: row.get("ascendantaffix2hnamerecord")?,
-        seed_rerolls: read_count(row, "rerollsused")?,
-        affix_rerolls: read_count(row, "affixrerollsused")?,
+        seed_rerolls: count("rerollsused")?,
+        affix_rerolls: count("affixrerollsused")?,
         field_availability: schema.field_availability.clone(),
     };
     let database_item_id = read_optional_id(row, "id_databaseitem")?;
     let has_record = |record: Option<&str>| record.is_some_and(|record| !record.trim().is_empty());
-    let unresolved_reason = if !has_record(state.base.as_deref()) {
+    let invalid_seed = [raw_seeds.item, raw_seeds.component, raw_seeds.augment]
+        .into_iter()
+        .flatten()
+        .any(|seed| normalize_seed(seed).is_none());
+    let invalid_count = migration
+        && [
+            (state.stack_count, row.get::<_, Option<i64>>("stackcount")?),
+            (
+                state.seed_rerolls,
+                row.get::<_, Option<i64>>("rerollsused")?,
+            ),
+            (
+                state.affix_rerolls,
+                row.get::<_, Option<i64>>("affixrerollsused")?,
+            ),
+        ]
+        .into_iter()
+        .any(|(normalized, raw)| normalized.is_none() && raw.is_some());
+    let unresolved_reason = if invalid_seed {
+        Some("out-of-range GDIA roll seed")
+    } else if invalid_count {
+        Some("out-of-range GDIA stack count or reroll counter")
+    } else if !has_record(state.base.as_deref()) {
         Some("empty GDIA base record")
     } else if database_item_id.is_none() {
         Some("unresolved in GDIA DatabaseItem_v2")
@@ -554,4 +642,136 @@ fn read_replicas(connection: &Connection, rows: &mut [GdiaRow]) -> Result<()> {
         });
     }
     Ok(())
+}
+
+fn read_migration_evidence(
+    connection: &Connection,
+    schema: &GdiaSchema,
+    rows: &mut [GdiaRow],
+    evidence: &mut MigrationEvidence,
+) -> Result<()> {
+    let mut statement = connection.prepare("SELECT * FROM main.PlayerItem ORDER BY Id")?;
+    let mut raw = statement.query([])?;
+    while let Some(row) = raw.next()? {
+        let id = row.get("Id")?;
+        ensure!(
+            evidence
+                .player_records
+                .insert(id, raw_record(row)?)
+                .is_none(),
+            "duplicate physical GDIA row ID {id}"
+        );
+    }
+    ensure!(
+        evidence.player_records.len() == rows.len(),
+        "GDIA projection lost physical rows"
+    );
+
+    let mut statement = connection
+        .prepare("SELECT type, name, tbl_name, sql FROM main.sqlite_schema ORDER BY type, name")?;
+    evidence.schema_objects = statement
+        .query_map([], raw_record)?
+        .collect::<rusqlite::Result<_>>()?;
+
+    for table in [
+        "PlayerItemRecord",
+        "ReplicaItem2",
+        "ComputedItemStat",
+        "DatabaseItem_v2",
+        "DatabaseItemStat_v2",
+        "deletedplayeritem_v3",
+        "buddyitems_v6",
+        "BuddySubscription",
+    ] {
+        if evidence.schema_objects.iter().any(|entry| {
+            entry["type"] == "table"
+                && entry["name"]
+                    .as_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(table))
+        }) {
+            // Fixed list of tables owned by the legacy schema.
+            let mut statement = connection.prepare(&format!("SELECT * FROM main.{table}"))?;
+            let mut records = statement
+                .query_map([], raw_record)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            records.sort_by_cached_key(serde_json::Value::to_string);
+            evidence.legacy_tables.insert(table.into(), records);
+        }
+    }
+
+    let replica_table = evidence.schema_objects.iter().any(|entry| {
+        entry["type"] == "table"
+            && entry["name"]
+                .as_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case("ReplicaItemRow"))
+    });
+    if schema.has_replica_lines {
+        let mut statement = connection.prepare(
+            "SELECT x.*, r.playeritemid AS migration_player_id, r.Id AS migration_replica_id
+             FROM main.ReplicaItemRow AS x
+             LEFT JOIN main.ReplicaItem2 AS r ON x.replicaitemid = r.Id
+             ORDER BY x.Id",
+        )?;
+        let mut lines = statement.query([])?;
+        while let Some(line) = lines.next()? {
+            let item_index = line
+                .get::<_, i64>("migration_player_id")
+                .ok()
+                .and_then(|id| rows.binary_search_by_key(&id, |row| row.state.row_id).ok());
+            let parsed = || -> rusqlite::Result<ReplicaLine> {
+                Ok(ReplicaLine {
+                    replica_id: read_id(line, "migration_replica_id")?,
+                    line_id: read_id(line, "Id")?,
+                    kind: line.get("Type")?,
+                    text: line.get("Text")?,
+                })
+            };
+            if let (Some(index), Ok(parsed)) = (item_index, parsed()) {
+                rows[index].replica_lines.push(parsed);
+            } else {
+                evidence.orphan_replica_lines.push(raw_record(line)?);
+            }
+        }
+        let count: usize =
+            connection.query_row("SELECT count(*) FROM main.ReplicaItemRow", [], |row| {
+                row.get(0)
+            })?;
+        ensure!(
+            count
+                == evidence.orphan_replica_lines.len()
+                    + rows
+                        .iter()
+                        .map(|row| row.replica_lines.len())
+                        .sum::<usize>(),
+            "GDIA replica projection changed line multiplicity"
+        );
+    } else if replica_table {
+        let mut statement = connection.prepare("SELECT * FROM main.ReplicaItemRow")?;
+        evidence.orphan_replica_lines = statement
+            .query_map([], raw_record)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        evidence
+            .orphan_replica_lines
+            .sort_by_cached_key(serde_json::Value::to_string);
+    }
+    Ok(())
+}
+
+fn raw_record(row: &Row<'_>) -> rusqlite::Result<serde_json::Value> {
+    use serde_json::{Value, json};
+    let mut record = serde_json::Map::new();
+    for index in 0..row.as_ref().column_count() {
+        let value = match row.get_ref(index)? {
+            ValueRef::Null => Value::Null,
+            ValueRef::Integer(value) => json!(value),
+            ValueRef::Real(value) => json!({"real_bits": format!("{:016x}", value.to_bits())}),
+            ValueRef::Text(value) => match std::str::from_utf8(value) {
+                Ok(value) => json!(value),
+                Err(_) => json!({"text_bytes": value}),
+            },
+            ValueRef::Blob(value) => json!({"blob_bytes": value}),
+        };
+        record.insert(row.as_ref().column_name(index)?.to_ascii_lowercase(), value);
+    }
+    Ok(Value::Object(record))
 }

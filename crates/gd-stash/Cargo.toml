@@ -7,7 +7,7 @@ edition.workspace = true
 anyhow.workspace = true
 gd-inventory = { path = "../gd-inventory" }
 gd-model = { path = "../gd-model" }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled", "backup"] }
 serde.workspace = true
 serde_json = "1"
 sha2.workspace = true
