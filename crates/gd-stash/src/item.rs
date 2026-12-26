@@ -163,7 +163,7 @@ impl PhysicalDescriptor {
         .then_some("source omits physical roll fields")
     }
 
-    pub(crate) fn normalized_mod(&self) -> String {
+    pub fn normalized_mod(&self) -> String {
         normalize_mod_label(self.mod_name.as_deref()).to_ascii_lowercase()
     }
 

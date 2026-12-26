@@ -13,6 +13,7 @@ gd-data = { path = "../gd-data" }
 gd-evaluator = { path = "../gd-evaluator" }
 gd-model = { path = "../gd-model" }
 gd-search = { path = "../gd-search" }
+gd-stash = { path = "../gd-stash" }
 gd-survival = { path = "../gd-survival" }
 rfd = "0.15"
 serde = { workspace = true }

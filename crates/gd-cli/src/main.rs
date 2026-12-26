@@ -25,6 +25,7 @@ pub(crate) mod funnel;
 mod gearswap;
 mod inventory_build;
 pub(crate) mod portfolio;
+mod vault_cmd;
 mod workbench_cmd;
 
 /// Evaluator over an already-loaded model, for harnesses that drive the
@@ -147,6 +148,8 @@ enum Command {
     Upgrades(workbench_cmd::UpgradesArgs),
     /// Preview the impact and legality of a single build change.
     Preview(workbench_cmd::PreviewArgs),
+    /// Manage the native SQLite stash vault (status, GDIA migration, search, backup).
+    Vault(vault_cmd::VaultArgs),
     /// Evaluate an arbitrary build from a JSON spec file.
     Build {
         /// Path to a JSON build spec (see --help/README).
@@ -2609,7 +2612,7 @@ fn main() -> Result<()> {
                     ..
                 },
         } => cli.game_dir.clone().unwrap_or_default(),
-        Command::Completions { .. } | Command::Guide { .. } => {
+        Command::Completions { .. } | Command::Guide { .. } | Command::Vault(_) => {
             cli.game_dir.clone().unwrap_or_default()
         }
         Command::InventoryBuild { gdia: None, .. } => PathBuf::new(),
@@ -2627,6 +2630,10 @@ fn main() -> Result<()> {
         Command::Diagnose(args) => workbench_cmd::diagnose(&game_dir, args)?,
         Command::Upgrades(args) => workbench_cmd::upgrades(&game_dir, args)?,
         Command::Preview(args) => workbench_cmd::preview(&game_dir, args)?,
+        Command::Vault(args) => {
+            let dir = (!game_dir.as_os_str().is_empty()).then_some(game_dir.as_path());
+            vault_cmd::run(dir, args)?
+        }
         Command::Completions { shell } => {
             let mut cmd = Cli::command();
             let mut buf: Vec<u8> = Vec::new();

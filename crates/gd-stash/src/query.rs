@@ -227,10 +227,12 @@ pub fn discover_crossover_gdia_db() -> Result<Vec<PathBuf>> {
     for drive in crossover_drives()? {
         for user in children(&drive.join("users"))? {
             for location in ["AppData/Local", "Local Settings/Application Data"] {
-                add_if_file(
-                    &user.join(location).join("EvilSoft/IAGD/userdata.db"),
-                    &mut result,
-                )?;
+                for relative in [
+                    "EvilSoft/IAGD/data/userdata.db",
+                    "EvilSoft/IAGD/userdata.db",
+                ] {
+                    add_if_file(&user.join(location).join(relative), &mut result)?;
+                }
             }
         }
     }

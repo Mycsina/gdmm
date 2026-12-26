@@ -21,6 +21,7 @@ use gd_survival::{SurvivalConfig, default_scenarios};
 mod item_picker_state;
 mod recommendations;
 mod settings;
+mod vault_panel;
 mod workbench_panel;
 mod workspace;
 use item_picker_state::{ItemPickerState, ItemPickerView};
@@ -107,6 +108,7 @@ enum Page {
     #[default]
     Character,
     Workbench,
+    Vault,
     Changes,
     Search,
     Compare,
@@ -526,6 +528,7 @@ struct Gui {
     workspace_intake: WorkspaceIntake,
     app: Option<Arc<Application>>,
     workbench: workbench_panel::DiagnosticsLifecycle,
+    vault: vault_panel::VaultPanelState,
     ui_archives: Vec<Arc<Mutex<gd_data::arc::ArcIndex>>>,
     item_archives: Vec<Arc<Mutex<gd_data::arc::ArcIndex>>>,
     item_catalog: Vec<ItemSuggestion>,
@@ -633,6 +636,7 @@ impl Gui {
             workspace_intake: WorkspaceIntake::Idle,
             app: None,
             workbench: workbench_panel::DiagnosticsLifecycle::default(),
+            vault: vault_panel::VaultPanelState::default(),
             ui_archives: Vec::new(),
             item_archives: Vec::new(),
             item_catalog: Vec::new(),
@@ -4820,6 +4824,16 @@ fn load_owned_inventory(
             .try_extend(&physical.into_inventory_snapshot())
             .map_err(|error| anyhow::anyhow!("merging owned inventory sources: {error}"))?;
     }
+    if let Ok(vault_path) = gd_stash::default_vault_path()
+        && vault_path.is_file()
+        && let Ok(vault) = gd_stash::Vault::open(&vault_path)
+        && let Ok(vault_snap) = vault.to_inventory_snapshot(&model.items, None, None)
+        && !vault_snap.items.is_empty()
+    {
+        snapshot
+            .try_extend(&vault_snap)
+            .map_err(anyhow::Error::msg)?;
+    }
     if snapshot.items.is_empty() {
         bail!("selected inventory sources contain no owned items");
     }
@@ -4867,6 +4881,7 @@ impl eframe::App for Gui {
         self.poll_owned_catalog();
         self.poll_owned_catalog_check();
         self.poll_item_picker_candidates();
+        self.poll_vault(ctx);
         self.refresh_import_staleness();
         self.refresh_workbench(ctx);
         self.allow_navigation_dismissal = self.error_revision == error_revision_before_update;
@@ -4905,6 +4920,7 @@ impl eframe::App for Gui {
                             Page::Search => self.draw_search(ui, wide),
                             Page::Compare => self.draw_results(ui, wide),
                             Page::Workbench => self.draw_workbench(ui),
+                            Page::Vault => self.draw_vault(ui, wide),
                         }
                         ui.add_space(24.0);
                     });
@@ -4936,6 +4952,7 @@ impl eframe::App for Gui {
             || self.owned_catalog_check_task.is_some()
             || self.item_picker.is_loading()
             || self.workbench.is_busy()
+            || self.vault.is_busy()
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }

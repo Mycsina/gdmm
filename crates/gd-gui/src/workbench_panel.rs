@@ -259,14 +259,15 @@ impl Gui {
 
     fn workbench_inventory(&self) -> Option<OwnedCatalogKey> {
         let inventory = self.current_owned_catalog_key();
-        let configured = [
-            &inventory.player_path,
-            &inventory.transfer_path,
-            &inventory.gdia_path,
-            &inventory.envelope_path,
-        ]
-        .into_iter()
-        .any(|path| !path.is_empty());
+        let configured = self.vault.has_available_items()
+            || [
+                &inventory.player_path,
+                &inventory.transfer_path,
+                &inventory.gdia_path,
+                &inventory.envelope_path,
+            ]
+            .into_iter()
+            .any(|path| !path.is_empty());
         configured.then_some(inventory)
     }
 

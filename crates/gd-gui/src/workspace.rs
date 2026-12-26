@@ -262,7 +262,7 @@ impl Gui {
         let search_reason = self.search_disabled_reason();
         let has_build = self.build.is_some();
         let load_character = "Load a character in 01 Character first.";
-        let step_width = ((ui.available_width() - 40.0) / 5.0).clamp(115.0, 230.0);
+        let step_width = ((ui.available_width() - 50.0) / 6.0).clamp(100.0, 195.0);
         ui.horizontal_wrapped(|ui| {
             for (page, label, disabled_reason) in [
                 (Page::Character, "01   Character", None),
@@ -271,24 +271,25 @@ impl Gui {
                     "02   Lab & Calcs",
                     (!(has_build || self.workbench_save().is_some())).then_some(load_character),
                 ),
+                (Page::Vault, "03   Vault", None),
                 (
                     Page::Changes,
-                    "03   Gear & Changes",
+                    "04   Gear & Changes",
                     (!has_build).then_some(load_character),
                 ),
                 (
                     Page::Search,
-                    "04   Search",
+                    "05   Search",
                     search_reason
                         .as_deref()
                         .filter(|_| self.pending_improvement.is_none()),
                 ),
                 (
                     Page::Compare,
-                    "05   Compare",
+                    "06   Compare",
                     self.result
                         .is_none()
-                        .then_some("Run a search in 04 Search to compare builds."),
+                        .then_some("Run a search in 05 Search to compare builds."),
                 ),
             ] {
                 let selected = self.page == page;
@@ -521,6 +522,12 @@ Single mastery"),
             self.imported_rolls = self.owned_sources;
             self.settings_dirty = true;
         }
+        ui.horizontal_wrapped(|ui| {
+            ui.small(self.vault.summary_badge());
+            if !self.vault.has_available_items() && ui.small_button("Open 03 Vault").clicked() {
+                self.navigate_to(Page::Vault);
+            }
+        });
     }
 
     pub(super) fn draw_inventory_source(&mut self, ui: &mut egui::Ui) {

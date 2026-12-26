@@ -65,7 +65,7 @@ impl Vault {
         let snapshot = &migration.snapshot;
         let journal = read_journal(journal_directory, &mut reader, &snapshot.rows)?;
         ensure!(
-            !snapshot.changed_during_read && reader.data_version()? == snapshot.data_version_after,
+            !snapshot.changed_during_read && reader.is_unchanged_since_last_read()?,
             "GDIA source changed during migration capture"
         );
         let manifest_body = json!({

@@ -13,7 +13,7 @@ use crate::{
     identity::{allocated_id, hex},
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct BackupReport {
     pub path: PathBuf,
     pub logical_hash: String,

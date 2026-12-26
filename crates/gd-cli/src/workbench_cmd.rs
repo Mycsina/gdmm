@@ -84,7 +84,7 @@ pub(crate) struct DiagnoseArgs {
 
 #[derive(Args)]
 #[command(group(ArgGroup::new("inventory").required(true).multiple(true)
-    .args(["item_pool", "player", "transfer", "gdia", "addons"])))]
+    .args(["item_pool", "player", "transfer", "gdia", "vault", "addons"])))]
 pub(crate) struct UpgradesArgs {
     #[command(flatten)]
     build: BuildArgs,
@@ -92,7 +92,7 @@ pub(crate) struct UpgradesArgs {
     #[arg(long, value_parser = parse_slot)]
     slot: Slot,
     /// Physical item-pool JSON or inventory envelope.
-    #[arg(long, conflicts_with_all = ["player", "transfer", "gdia"])]
+    #[arg(long, conflicts_with_all = ["player", "transfer", "gdia", "vault"])]
     item_pool: Option<PathBuf>,
     /// Read owned items from a player.gdc save.
     #[arg(long)]
@@ -103,8 +103,11 @@ pub(crate) struct UpgradesArgs {
     /// Read owned items from a GDIA JSON export.
     #[arg(long)]
     gdia: Option<PathBuf>,
+    /// Read owned items directly from the native SQLite vault (default path if no value given).
+    #[arg(long, num_args = 0..=1, default_missing_value = "")]
+    vault: Option<PathBuf>,
     /// Scan components and augments from the game catalog.
-    #[arg(long, conflicts_with_all = ["item_pool", "player", "transfer", "gdia"])]
+    #[arg(long, conflicts_with_all = ["item_pool", "player", "transfer", "gdia", "vault"])]
     addons: bool,
     /// Maximum ranked rows to return (0 returns all rows).
     #[arg(long, default_value_t = 10)]
@@ -369,14 +372,14 @@ pub(crate) fn upgrades(game_dir: &Path, args: UpgradesArgs) -> Result<()> {
 
 impl UpgradesArgs {
     fn inventory(&self, items: &ItemDb) -> Result<InventorySnapshot> {
-        let snapshot = if let Some(path) = self.item_pool.as_deref() {
+        let mut snapshot = if let Some(path) = self.item_pool.as_deref() {
             let raw = std::fs::read_to_string(path)
                 .with_context(|| format!("reading item pool {}", path.display()))?;
             gd_search::item_pool::resolve_physical_pool(&raw, items)
                 .map_err(anyhow::Error::msg)
                 .with_context(|| format!("resolving item pool {}", path.display()))?
                 .into_inventory_snapshot()
-        } else {
+        } else if self.player.is_some() || !self.transfer.is_empty() || self.gdia.is_some() {
             gd_app::collect_inventory(
                 self.player.as_deref(),
                 &self.transfer,
@@ -384,10 +387,24 @@ impl UpgradesArgs {
                 Some(items),
             )?
             .0
+        } else {
+            InventorySnapshot::default()
         };
+        if let Some(vault_arg) = self.vault.as_deref() {
+            let vault_path = if vault_arg.as_os_str().is_empty() {
+                gd_stash::default_vault_path()?
+            } else {
+                vault_arg.to_path_buf()
+            };
+            let vault = gd_stash::Vault::open(&vault_path)?;
+            let vault_snap = vault.to_inventory_snapshot(items, None, None)?;
+            snapshot
+                .try_extend(&vault_snap)
+                .map_err(anyhow::Error::msg)?;
+        }
         if snapshot.items.iter().any(|item| !item.is_exact_physical()) {
             bail!(
-                "upgrades requires physical inventory with per-copy IDs; supply an inventory envelope, a GDIA export with item IDs, or a save"
+                "upgrades requires physical inventory with per-copy IDs; supply an inventory envelope, native --vault, GDIA export with item IDs, or a save"
             );
         }
         Ok(snapshot)

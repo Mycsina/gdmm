@@ -219,12 +219,29 @@ struct MigrationEvidence {
     schema_objects: Vec<serde_json::Value>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileChangeStamp {
+    main_len: u64,
+    main_modified: Option<SystemTime>,
+    main_change_counter: [u8; 4],
+    wal: Option<WalStamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WalStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    head: Vec<u8>,
+    tail: Vec<u8>,
+}
+
 pub struct GdiaSqliteReader {
     connection: Connection,
     path: PathBuf,
     file: Metadata,
     source_id: Option<String>,
     revision: u64,
+    last_stamp: Option<FileChangeStamp>,
     observed_rows: HashMap<i64, ObservedRow>,
 }
 
@@ -251,6 +268,7 @@ impl GdiaSqliteReader {
             file,
             source_id: None,
             revision: 0,
+            last_stamp: None,
             observed_rows: HashMap::new(),
         };
         reader.check_file()?;
@@ -306,6 +324,63 @@ impl GdiaSqliteReader {
         })
     }
 
+    /// Check that the underlying database and WAL files are still on the same
+    /// file lineage and have not changed on disk since the last snapshot read.
+    pub fn is_unchanged_since_last_read(&self) -> Result<bool> {
+        self.check_file()?;
+        let Some(last) = &self.last_stamp else {
+            return Ok(true);
+        };
+        Ok(self.file_change_stamp()? == *last)
+    }
+
+    fn file_change_stamp(&self) -> Result<FileChangeStamp> {
+        use std::io::{Read, Seek, SeekFrom};
+
+        let meta = fs::metadata(&self.path).context("stat GDIA database")?;
+        let mut main_change_counter = [0u8; 4];
+        if meta.len() >= 28 {
+            let mut f = fs::File::open(&self.path).context("read GDIA database header")?;
+            f.seek(SeekFrom::Start(24))?;
+            f.read_exact(&mut main_change_counter)?;
+        }
+        let mut wal_os = self.path.as_os_str().to_os_string();
+        wal_os.push("-wal");
+        let wal_path = PathBuf::from(wal_os);
+        let wal = match fs::metadata(&wal_path) {
+            Ok(wmeta) if wmeta.is_file() => {
+                let len = wmeta.len();
+                let mut head = Vec::new();
+                let mut tail = Vec::new();
+                if len > 0 {
+                    let mut wf = fs::File::open(&wal_path).context("read GDIA WAL header")?;
+                    let head_len = len.min(4096) as usize;
+                    head.resize(head_len, 0);
+                    wf.read_exact(&mut head)?;
+                    if len > 4096 {
+                        let tail_len = len.min(4096) as usize;
+                        tail.resize(tail_len, 0);
+                        wf.seek(SeekFrom::Start(len - tail_len as u64))?;
+                        wf.read_exact(&mut tail)?;
+                    }
+                }
+                Some(WalStamp {
+                    len,
+                    modified: wmeta.modified().ok(),
+                    head,
+                    tail,
+                })
+            }
+            _ => None,
+        };
+        Ok(FileChangeStamp {
+            main_len: meta.len(),
+            main_modified: meta.modified().ok(),
+            main_change_counter,
+            wal,
+        })
+    }
+
     fn read_snapshot_internal(
         &mut self,
         source_id: &str,
@@ -319,6 +394,7 @@ impl GdiaSqliteReader {
                 .is_none_or(|previous| previous == source_id),
             "GDIA observer already belongs to a different source generation"
         );
+        let stamp_before = self.file_change_stamp()?;
         let data_version_before = self.data_version()?;
         let transaction = self
             .connection
@@ -353,6 +429,10 @@ impl GdiaSqliteReader {
         };
         transaction.commit()?;
         let data_version_after = self.data_version()?;
+        let stamp_after = self.file_change_stamp()?;
+        let changed_during_read =
+            data_version_before != data_version_after && stamp_before != stamp_after;
+        self.last_stamp = Some(stamp_after);
         let captured_at = SystemTime::now();
         self.source_id.get_or_insert_with(|| source_id.to_owned());
         let revision = self.revision + 1;
@@ -389,7 +469,7 @@ impl GdiaSqliteReader {
             deleted_cloud_ids,
             data_version_before,
             data_version_after,
-            changed_during_read: data_version_before != data_version_after,
+            changed_during_read,
         })
     }
 
