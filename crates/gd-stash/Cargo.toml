@@ -1,0 +1,16 @@
+[package]
+name = "gd-stash"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+gd-inventory = { path = "../gd-inventory" }
+gd-model = { path = "../gd-model" }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde.workspace = true
+serde_json = "1"
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

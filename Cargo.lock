@@ -1642,6 +1642,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "gd-stash"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gd-inventory",
+ "gd-model",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "gd-survival"
 version = "0.1.0"
 dependencies = [
