@@ -1836,11 +1836,17 @@ fn run_chain(
             }
         })
     });
-    let outcome = rayon::ThreadPoolBuilder::new()
-        .num_threads(1)
-        .build()
-        .expect("chain pool")
-        .install(|| engine.run(items));
+    let outcome = if confidence_gate {
+        // Product chains run in order, leaving the CPU budget available
+        // for independent candidate batches inside each chain.
+        engine.run(items)
+    } else {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("chain pool")
+            .install(|| engine.run(items))
+    };
     let candidate_evals = engine.evals_used();
     monitor_done.store(true, std::sync::atomic::Ordering::Release);
     if let Some(monitor) = monitor {

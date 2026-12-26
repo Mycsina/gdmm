@@ -1113,30 +1113,23 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
     let mut implementation = rec;
     let mut chain = vec![rec];
     let mut seen = std::collections::HashSet::from([rec.path.as_str()]);
-    while let Some(target) = string_values(implementation, "buffSkillName").first()
+    // Pet modifiers can lead to another buff wrapper (Blood Pact, for
+    // example). Follow both link types until we reach the authored payload.
+    while let Some(target) = string_values(
+        implementation,
+        if implementation.type_name == "SkillSecondary_PetModifier" {
+            "petSkillName"
+        } else {
+            "buffSkillName"
+        },
+    )
+    .first()
         && seen.insert(target)
         && let Some(next) = store.get(target)
     {
         implementation = next;
         chain.push(next);
     }
-    // `SkillSecondary_PetModifier` tree nodes are pure link records: the
-    // allocatable stat arrays live on the pet-side skill the node modifies
-    // (`petSkillName`, e.g. summon_hellhound2_petmodifier ->
-    // petskill_hellhound_fireclaw). Resolve that
-    // record as the implementation exactly like the buff wrappers above;
-    // the node's own type name stays the public identity so audit
-    // classification is unchanged. The petSkillName link itself is kept in
-    // `links`: the pet model matches nodes to summons through it.
-    if implementation.type_name == "SkillSecondary_PetModifier"
-        && let Some(target) = string_values(implementation, "petSkillName").first()
-        && seen.insert(target)
-        && let Some(next) = store.get(target)
-    {
-        implementation = next;
-        chain.push(next);
-    }
-
     let metadata = |name| {
         chain
             .iter()
@@ -1388,6 +1381,29 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
         has_defensive_fields: btn.has_defensive_fields,
         is_charge_skill: false,
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DualWieldGrant {
+    pub melee: bool,
+    pub ranged: bool,
+}
+
+pub(crate) fn dual_wield_grant(rec: &Record) -> Option<DualWieldGrant> {
+    // These class nodes use general-purpose templates. Their authored
+    // descriptions distinguish grants from mere dual-wield restrictions.
+    let (melee, ranged) = match (rec.type_name.as_str(), rec.path.as_str()) {
+        ("Skill_Passive", "records/skills/playerclass04/wpattack0.dbr") => (true, false),
+        ("Skill_Passive", "records/skills/playerclass07/passive01.dbr") => (false, true),
+        ("Skill_Passive", "records/skills/playerclass10/passive01.dbr")
+        | ("Skill_Transmuter", "records/skills/playerclass10/rallyingcry1b.dbr")
+        | ("Skill_PassiveDualWieldWeapon", _) => (
+            float_of(rec, "dualWieldOnly") != 0.0,
+            float_of(rec, "dualRangedOnly") != 0.0,
+        ),
+        _ => return None,
+    };
+    Some(DualWieldGrant { melee, ranged })
 }
 
 /// Clear/AoE metadata from the skill chain: per field, the maximum
@@ -2135,6 +2151,54 @@ mod tests {
             &mut vocab,
         );
         assert_eq!(no_data.cast_time_seconds, 0.0);
+    }
+
+    #[test]
+    fn pet_modifier_resolves_ranks_through_pet_skill_buff() {
+        let wrapper = record(
+            "modifier.dbr",
+            "SkillSecondary_PetModifier",
+            vec![field(
+                "petSkillName",
+                vec![FieldValue::Str("toggle.dbr".into())],
+            )],
+        );
+        let toggle = record(
+            "toggle.dbr",
+            "Skill_BuffRadiusToggled",
+            vec![field(
+                "buffSkillName",
+                vec![FieldValue::Str("buff.dbr".into())],
+            )],
+        );
+        let payload = record(
+            "buff.dbr",
+            "SkillBuff_Passive",
+            vec![
+                field("skillMaxLevel", vec![FieldValue::UInt(12)]),
+                field("skillUltimateLevel", vec![FieldValue::UInt(22)]),
+                field("offensiveLifeModifier", vec![FieldValue::Float(16.0); 22]),
+            ],
+        );
+        let store = Store {
+            records: [toggle, payload]
+                .into_iter()
+                .map(|record| (record.path.clone(), record))
+                .collect(),
+            tags: HashMap::new(),
+            anim_durations: HashMap::new(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let mut vocab = StatVocab::new();
+        let skill = parse_skill(&wrapper, &store, &mut vocab);
+        assert_eq!((skill.max_level, skill.ultimate), (12, 22));
+        assert_eq!(skill.links, [("petSkillName".into(), "toggle.dbr".into())]);
+        assert_eq!(
+            skill.level_stats[21],
+            [(vocab.get("offensiveLifeModifier").unwrap(), 16.0)]
+        );
     }
 
     #[test]

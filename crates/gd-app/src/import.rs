@@ -57,12 +57,22 @@ pub fn character_spec(
         );
     };
 
+    // The save also records the attacks granted by a learned shapeshift.
+    // Their ranks come from the form and cost no separate hard points.
+    let granted_skills: std::collections::HashSet<&str> = character
+        .skills
+        .iter()
+        .filter(|skill| skill.level > 0 && !skill.locked)
+        .filter_map(|skill| items.grants.shapeshift_attacks.get(&skill.name))
+        .flatten()
+        .map(String::as_str)
+        .collect();
     let mut mastery = [0u16; 2];
     let mut mastery_seen = [false; 2];
     let mut skills = serde_json::Map::new();
     let mut devotion_stars: Vec<serde_json::Value> = Vec::new();
     for skill in &character.skills {
-        if skill.level == 0 {
+        if skill.level == 0 || granted_skills.contains(&skill.name.as_str()) {
             continue;
         }
         // Locked skills (skills block v8, e.g. potion modifiers) are not
@@ -431,6 +441,23 @@ mod point_budget_tests {
         let mut c = character();
         c.physique = f32::from_bits(130.0_f32.to_bits() + 1);
         assert!(character_spec(&c, &Default::default(), Path::new("save"), "", "").is_ok());
+    }
+
+    #[test]
+    fn shapeshift_attacks_do_not_spend_points() {
+        let mut c = character();
+        let form = "records/skills/playerclass02/example.dbr";
+        let claw = "records/skills/playerclass02/form_claw.dbr";
+        let charge = "records/skills/playerclass02/form_charge.dbr";
+        c.skills.extend([skill(claw, 4), skill(charge, 4)]);
+        let mut db = gd_model::items::ItemDb::default();
+        db.grants
+            .shapeshift_attacks
+            .insert(form.into(), vec![claw.into(), charge.into()]);
+
+        let spec = character_spec(&c, &db, Path::new("save"), "", "").unwrap();
+        assert_eq!(spec["point_budgets"]["skills"], 31);
+        assert_eq!(spec["skills"], serde_json::json!({ (form): 4 }));
     }
 
     #[test]

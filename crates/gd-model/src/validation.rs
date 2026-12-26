@@ -702,7 +702,28 @@ impl<'a> BuildValidator<'a> {
                 ));
             }
         }
-        if !items::loadout_legal(self.items, &build.gear.items) {
+        if !items::loadout_legal_with_grant(self.items, &build.gear.items, |kind| {
+            build.skills.points.iter().any(|(path, &rank)| {
+                rank > 0
+                    && self
+                        .items
+                        .grants
+                        .dual_wield_skills
+                        .get(path)
+                        .is_some_and(|grant| match kind {
+                            items::OneHandWeaponKind::Melee => grant.melee,
+                            items::OneHandWeaponKind::Ranged => grant.ranged,
+                        })
+                    && self.skill_index.get(path).is_some_and(|&(ti, si)| {
+                        let tree = &self.trees[ti];
+                        let skill = &tree.skills[si];
+                        rank <= skill.max_level
+                            && build.classes.iter().enumerate().any(|(ci, &id)| {
+                                id == tree.id && build.mastery[ci] >= u16::from(skill.mastery_req)
+                            })
+                    })
+            })
+        }) {
             out.push(violation(
                 Severity::Error,
                 ViolationCode::TwoHandWithOffhand,
@@ -1088,10 +1109,8 @@ impl<'a> BuildValidator<'a> {
         }
     }
 
-    /// A prefix/suffix may only sit on a base item whose slot/type family has
-    /// a `LootRandomizerTable` pool that reaches the affix. This is the
-    /// game's affix-reachability rule: the records define which affix pairs
-    /// can actually roll, and the optimizer must never invent the rest.
+    /// Validate the slot/type family against current loot tables or the
+    /// authored family of a supported legacy suffix.
     fn check_affix_reachability(&self, out: &mut Vec<BuildViolation>, build: &Build) {
         for (label, is_prefix, selections, db) in [
             ("prefix", true, &build.gear.prefix, &self.items.prefixes),
@@ -1115,13 +1134,12 @@ impl<'a> BuildValidator<'a> {
                 else {
                     continue; // UnknownItem is emitted by validate_gear.
                 };
-                if !items::affix_reachable(self.items, path, is_prefix, base) {
+                if !items::affix_equip_compatible(self.items, path, is_prefix, base) {
                     out.push(violation(
                         Severity::Error,
                         ViolationCode::AffixInapplicable,
                         format!(
-                            "{label} {} cannot roll on {} ({}) in {}: no \
-                             LootRandomizerTable family reaches this affix",
+                            "{label} {} is incompatible with {} ({}) in {}",
                             path,
                             base.name,
                             base.type_name,
@@ -2021,6 +2039,53 @@ mod tests {
         b.gear.items.insert(Slot::MainHand, "sword".to_string());
         b.gear.items.insert(Slot::OffHand, "shield".to_string());
         assert!(!codes(&b, &val).contains(&ViolationCode::TwoHandWithOffhand));
+    }
+
+    #[test]
+    fn allocated_class_passive_enables_only_the_matching_dual_wield_family() {
+        let trees = base_trees();
+        let mut db = base_db();
+        for (path, type_name) in [
+            ("sword", "WeaponMelee_Sword"),
+            ("pistol", "WeaponHunting_Ranged1h"),
+        ] {
+            let mut item = gear_item(path, Slot::MainHand, false);
+            item.id = db.items.len() as u32;
+            item.type_name = type_name.into();
+            db.by_path.insert(path.into(), item.id);
+            db.items.push(item);
+        }
+        db.grants.dual_wield_skills.insert(
+            "soldier/a".into(),
+            crate::skills::DualWieldGrant {
+                melee: true,
+                ranged: false,
+            },
+        );
+        db.grants.dual_wield_skills.insert(
+            "soldier/b".into(),
+            crate::skills::DualWieldGrant {
+                melee: false,
+                ranged: true,
+            },
+        );
+        let cons = base_constellations();
+        let validator = validator(&trees, &db, &cons);
+        let mut build = clean_build();
+        build.skills.points.clear();
+        for (weapon, grant) in [("sword", "soldier/a"), ("pistol", "soldier/b")] {
+            build.gear.items.insert(Slot::MainHand, weapon.into());
+            build.gear.items.insert(Slot::OffHand, weapon.into());
+            assert!(!items::loadout_legal(&db, &build.gear.items));
+            assert!(!validator.validate_gear(&build).is_empty());
+            build.skills.points.insert(grant.into(), 1);
+            assert!(validator.validate_gear(&build).is_empty());
+            build.skills.points.clear();
+        }
+        build.skills.points.insert("soldier/a".into(), 1);
+        assert!(!validator.validate_gear(&build).is_empty());
+        build.gear.items.insert(Slot::MainHand, "sword".into());
+        assert!(!validator.validate_gear(&build).is_empty());
     }
 
     #[test]

@@ -311,6 +311,39 @@ pub fn affix_reachable(db: &ItemDb, affix_path: &str, is_prefix: bool, item: &It
     })
 }
 
+/// Equip compatibility includes legacy suffixes whose original rolls
+/// survive even though the current loot pools no longer generate them.
+pub fn affix_equip_compatible(db: &ItemDb, path: &str, is_prefix: bool, item: &Item) -> bool {
+    if let Some(KnownNonGearKind::RetiredSuffix(family)) = db.known_non_gear_kind(path) {
+        return !is_prefix && affix_families_for_item(item).contains(&family);
+    }
+    affix_reachable(db, path, is_prefix, item)
+}
+
+fn retired_suffix_family(record: &Record) -> Option<AffixFamily> {
+    let filename = record.path.rsplit('/').next()?.strip_suffix(".dbr")?;
+    let tag = str_first(record, "lootRandomizerName")?;
+    // The energy regeneration magic suffixes stopped dropping in 1.2.0.0.
+    // The saved Meditation ring uses the higher-magnitude a047b family.
+    if tag == "tagSuffixA047" && filename.starts_with("a047b_ch_energy_energyregen_") {
+        return Some(AffixFamily::Jewelry);
+    }
+    // Crate removed Spellweaving (tagSuffixA060) from loot pools in 1.1.7.0
+    // and preserved existing rolls. The retained DBRs encode their equipment
+    // families in the final filename token.
+    if tag != "tagSuffixA060" {
+        return None;
+    }
+    match filename.rsplit_once('_')?.1 {
+        "ar" => Some(AffixFamily::Armor),
+        "je" => Some(AffixFamily::Jewelry),
+        "we" => Some(AffixFamily::Weapon1h),
+        "we2h" => Some(AffixFamily::Weapon2h),
+        "fo" => Some(AffixFamily::Focus),
+        _ => None,
+    }
+}
+
 /// The equipment slot(s) a slot-applicability flag covers. Weapon flags all
 /// cover the main-hand slot; per-subtype applicability is resolved against the
 /// equipped item by [`flag_applies_to_item`]. Ring flags cover *both* ring
@@ -597,6 +630,7 @@ pub enum KnownNonGearKind {
     Component,
     Augment,
     Affix,
+    RetiredSuffix(AffixFamily),
     RelicBonus,
     OneShotScroll,
     QuestItem,
@@ -1639,6 +1673,14 @@ pub fn relic_bonus_matches_item(db: &ItemDb, bonus_path: &str, base: &Item) -> b
 /// "Also enables the ability to dual wield ranged weapons", so mixed-tier
 /// pairs are legal in-game without the same-set 2-piece tier).
 pub fn loadout_legal(db: &ItemDb, gear: &std::collections::HashMap<Slot, String>) -> bool {
+    loadout_legal_with_grant(db, gear, |_| false)
+}
+
+pub(crate) fn loadout_legal_with_grant(
+    db: &ItemDb,
+    gear: &std::collections::HashMap<Slot, String>,
+    has_grant: impl FnOnce(OneHandWeaponKind) -> bool,
+) -> bool {
     let Some(main) = gear
         .get(&Slot::MainHand)
         .and_then(|path| db.by_path.get(path))
@@ -1663,6 +1705,9 @@ pub fn loadout_legal(db: &ItemDb, gear: &std::collections::HashMap<Slot, String>
     };
     if one_hand_weapon_kind(main) != Some(off_kind) {
         return false;
+    }
+    if has_grant(off_kind) {
+        return true;
     }
 
     let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
@@ -1934,6 +1979,10 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 // prefixes; table edges retain the equipment-family rule.
                 db.prefixes.push(item);
             } else if rec.path.contains("/suffix/") {
+                if let Some(family) = retired_suffix_family(rec) {
+                    db.known_non_gear_by_path
+                        .insert(rec.path.clone(), KnownNonGearKind::RetiredSuffix(family));
+                }
                 db.suffixes.push(item);
             } else if rec.path.contains("/lootaffixes/ascended/") {
                 // Keep Ascended records in the shared lookup pools for now;
@@ -2178,6 +2227,20 @@ const NATIVE_DEFAULT_ATTACK_TEMPLATE: &str = "database/templates/skill_weaponpoo
 /// devotion stars, and the evaluator classifies/folds the rest.
 pub fn build_grant_db(store: &Store, vocab: &mut StatVocab, db: &ItemDb) -> crate::procs::GrantDb {
     let mut grants = crate::procs::GrantDb::default();
+    for record in store.records.values() {
+        if record.type_name == "Skill_Shapeshift" {
+            grants.shapeshift_attacks.insert(
+                record.path.clone(),
+                crate::skills::string_values(record, "grantedSkills")
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
+            );
+        }
+        if let Some(kind) = crate::skills::dual_wield_grant(record) {
+            grants.dual_wield_skills.insert(record.path.clone(), kind);
+        }
+    }
     let mut pending: Vec<&ItemGrant> = Vec::new();
     for item in db
         .items
@@ -3114,6 +3177,38 @@ mod tests {
         );
         let relic = gear_item("relic", "ItemArtifact", Slot::Relic, false);
         assert!(affix_families_for_item(&relic).is_empty());
+    }
+
+    #[test]
+    fn retired_suffixes_keep_their_equip_family_without_a_current_drop_table() {
+        let jewelry = "records/items/lootaffixes/suffix/test_je.dbr";
+        let armor = "records/items/lootaffixes/suffix/test_ar.dbr";
+        let orphan = "records/items/lootaffixes/suffix/orphan_je.dbr";
+        let store = store_with(vec![
+            record(
+                jewelry,
+                "LootRandomizer",
+                vec![string_field("lootRandomizerName", "tagSuffixA060")],
+            ),
+            record(
+                armor,
+                "LootRandomizer",
+                vec![string_field("lootRandomizerName", "tagSuffixA060")],
+            ),
+            record(orphan, "LootRandomizer", vec![]),
+        ]);
+        let db = build_item_db(&store, &mut StatVocab::new());
+        let ring = gear_item("ring", "ArmorJewelry_Ring", Slot::Ring1, false);
+        let belt = gear_item("belt", "ArmorProtective_Waist", Slot::Waist, false);
+        let head = gear_item("head", "ArmorProtective_Head", Slot::Head, false);
+        assert!(affix_equip_compatible(&db, jewelry, false, &ring));
+        assert!(affix_equip_compatible(&db, jewelry, false, &belt));
+        assert!(affix_equip_compatible(&db, armor, false, &head));
+        assert!(!affix_equip_compatible(&db, jewelry, false, &head));
+        assert!(!affix_equip_compatible(&db, armor, false, &ring));
+        assert!(!affix_equip_compatible(&db, jewelry, true, &ring));
+        assert!(!affix_equip_compatible(&db, orphan, false, &ring));
+        assert!(!affix_reachable(&db, jewelry, false, &ring));
     }
 
     #[test]

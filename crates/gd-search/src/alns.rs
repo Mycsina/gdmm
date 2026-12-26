@@ -1835,6 +1835,7 @@ impl DirectionBias {
             }
             FrontierMetric::Da | FrontierMetric::Armor => [0.0, 0.0, 0.7, 0.0, 0.0, 0.0, 0.3, 0.0],
             FrontierMetric::ChangeCost => [0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0, 0.8],
+            FrontierMetric::ResistanceDeficit => [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             FrontierMetric::Clear => [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             FrontierMetric::Buttons | FrontierMetric::Apm => {
                 [0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.0]

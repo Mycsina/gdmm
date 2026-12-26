@@ -823,10 +823,13 @@ pub fn grant_relevance(skill: &Skill, level: u8, vocab: &StatVocab) -> String {
     tags.join(", ")
 }
 
-/// The parsed granted-skill database: every skill record reachable through
-/// an item/set grant, plus every auto-cast controller the grants reference.
+/// Parsed equipment and mastery grants.
 #[derive(Debug, Default)]
 pub struct GrantDb {
+    /// Learned shapeshift record -> attacks granted at the form's rank.
+    pub shapeshift_attacks: HashMap<String, Vec<String>>,
+    /// Learned skill -> the one-handed weapon families it enables.
+    pub(crate) dual_wield_skills: HashMap<String, crate::skills::DualWieldGrant>,
     /// Granted skill record path -> parsed skill (full level arrays).
     pub skills: HashMap<String, Skill>,
     /// Controller path -> (trigger, chance), parsed from the controller

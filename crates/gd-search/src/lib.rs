@@ -7,9 +7,13 @@ pub mod constraint_kernel;
 pub mod delta;
 pub mod diverse;
 pub mod durable_io;
+mod evaluation_cache;
 pub mod item_pool;
 pub mod journal;
 pub mod oracle;
+pub mod parallel;
+mod persistent_evaluation;
+pub use persistent_evaluation::flush as flush_evaluation_cache;
 pub mod portfolio;
 pub mod search;
 

@@ -4002,6 +4002,84 @@ impl<'a> SearchEngine<'a> {
         }
         let build_hash = self.observe_proposal_hash(build);
         self.policy_is_valid_hash(build, build_hash);
+        let mut outcome = if self.can_share_evaluations() {
+            crate::evaluation_cache::evaluate(
+                crate::evaluation_cache::EvaluationKey {
+                    hash: build_hash,
+                    identity: self.ev.eval_identity(),
+                    build,
+                    context: self.evaluation_context(build),
+                },
+                || self.eval_numeric(build, build_hash),
+            )
+        } else {
+            self.eval_numeric(build, build_hash)
+        };
+        outcome.lock_violations = self.lock_violations_for(&build.gear.items);
+        outcome
+    }
+
+    fn can_share_evaluations(&self) -> bool {
+        crate::evaluation_cache::has_data_identity(self.ev.data_fingerprint)
+            && self.ev.cache.is_enabled()
+            && self.joint_work_cap.is_none()
+    }
+
+    fn evaluation_context(&self, build: &Build) -> crate::evaluation_cache::EvaluationContext {
+        use crate::evaluation_cache::{EvaluationContext, EvaluationMode};
+
+        let mode = match &self.cfg.objective {
+            Objective::Diverse(sc) => EvaluationMode::Diverse {
+                clear: sc.uses_clear(),
+                survival: sc.uses_survival().then(|| {
+                    sc.survival_config
+                        .as_ref()
+                        .map(Into::into)
+                        .unwrap_or_else(|| (&gd_survival::SurvivalConfig::default()).into())
+                }),
+            },
+            Objective::Survival(config) => EvaluationMode::Survival(config.into()),
+            Objective::Clear(config) | Objective::Ensemble(config) => EvaluationMode::Ensemble {
+                clear: matches!(self.cfg.objective, Objective::Clear(_)),
+                profiles: config.profiles.clone(),
+                aggregation: config.aggregation,
+                primary: config.primary.clone(),
+                floor: config.floor,
+                min_profile_dps: config.min_profile_dps.clone(),
+                min_clear: config.min_clear,
+            },
+            Objective::Dps | Objective::Balanced { .. } => EvaluationMode::Standard,
+        };
+        EvaluationContext {
+            level: self.cfg.level,
+            main_skill: build
+                .main_skill
+                .clone()
+                .or_else(|| self.cfg.main_skill.clone()),
+            target: self.target(),
+            difficulty: self.cfg.constraints.difficulty,
+            rotation: self.cfg.rotation.clone(),
+            execution_profiles: self.cfg.execution_profiles.clone(),
+            execution_aggregation: self.cfg.execution_aggregation,
+            execution_primary_target: self.cfg.execution_primary_target.clone(),
+            execution_primary: self.cfg.execution_primary.clone(),
+            execution_floor: self.cfg.execution_floor,
+            static_dps: self.static_frontier_axis(),
+            proc_credit: self.ev.cache.proc_credit_enabled(),
+            mode,
+        }
+    }
+
+    fn static_frontier_axis(&self) -> bool {
+        self.cfg.frontier_schema.is_some_and(|schema| {
+            schema
+                .axes()
+                .iter()
+                .any(|axis| axis.metric == crate::archive::FrontierMetric::StaticDps)
+        })
+    }
+
+    fn eval_numeric(&self, build: &Build, build_hash: u64) -> EvalOutcome {
         let cfg = self.char_config(build);
         // The build's own main-skill selection wins (random_init plants it);
         // the configured skill is the fallback. This mirrors the fast path's
@@ -4010,16 +4088,10 @@ impl<'a> SearchEngine<'a> {
             .main_skill
             .as_deref()
             .or(self.cfg.main_skill.as_deref());
-        let static_dps = self.cfg.frontier_schema.and_then(|schema| {
-            schema
-                .axes()
-                .iter()
-                .any(|axis| axis.metric == crate::archive::FrontierMetric::StaticDps)
-                .then(|| {
-                    self.ev
-                        .evaluate_target(build, main_skill, &self.target(), &cfg)
-                        .dps_total()
-                })
+        let static_dps = self.static_frontier_axis().then(|| {
+            self.ev
+                .evaluate_target(build, main_skill, &self.target(), &cfg)
+                .dps_total()
         });
         if let Objective::Survival(scfg) = &self.cfg.objective {
             let report = gd_survival::evaluate_survival(
@@ -4048,7 +4120,7 @@ impl<'a> SearchEngine<'a> {
                 survival: Some(report.scores),
                 farm: Some(crate::archive::farmability_score(&self.ev, build)),
                 hash: Some(build_hash),
-                lock_violations: self.lock_violations_for(&build.gear.items),
+                lock_violations: Vec::new(),
             };
         }
         // The scalarized chain's whole-build evaluation. The primary
@@ -4104,7 +4176,7 @@ impl<'a> SearchEngine<'a> {
                 survival,
                 farm: Some(crate::archive::farmability_score(&self.ev, build)),
                 hash: Some(build_hash),
-                lock_violations: self.lock_violations_for(&build.gear.items),
+                lock_violations: Vec::new(),
             };
         }
         let targets = self.ensemble_targets();
@@ -4114,13 +4186,10 @@ impl<'a> SearchEngine<'a> {
             ),
             None => self.ev.evaluate_targets(build, main_skill, &targets, &cfg),
         };
-        let mut outcome = self.bundle_results(
-            results,
-            Some(self.ev.build_hash(build)),
-            &build.gear.items,
-            Some(build),
-        );
+        let mut outcome =
+            self.bundle_results(results, Some(build_hash), &build.gear.items, Some(build));
         outcome.static_dps = static_dps;
+        outcome.lock_violations.clear();
         outcome
     }
 
@@ -4276,31 +4345,49 @@ impl<'a> SearchEngine<'a> {
             matrix_cfg.validate().is_ok(),
             "execution matrix validation must happen before search"
         );
-        let executions: Vec<_> = matrix_cfg
-            .executions
-            .iter()
-            .map(|spec| spec.profile.clone())
-            .collect();
-        let results = gd_rotation::evaluate_rotation_execution_matrix(
-            &self.ev,
-            build,
-            main_skill,
-            &matrix_cfg
-                .targets
+        let clear = matches!(self.cfg.objective, Objective::Clear(_));
+        let compute = || {
+            let executions: Vec<_> = matrix_cfg
+                .executions
                 .iter()
-                .map(|profile| profile.target)
-                .collect::<Vec<_>>(),
-            &executions,
-            cfg,
-            rotation,
-        );
-        let values: Vec<f32> = if matches!(self.cfg.objective, Objective::Clear(_)) {
-            results.iter().map(|result| result.clear.score).collect()
-        } else {
-            results.iter().map(BuildResult::dps_total).collect()
+                .map(|spec| spec.profile.clone())
+                .collect();
+            let results = gd_rotation::evaluate_rotation_execution_matrix(
+                &self.ev,
+                build,
+                main_skill,
+                &matrix_cfg
+                    .targets
+                    .iter()
+                    .map(|profile| profile.target)
+                    .collect::<Vec<_>>(),
+                &executions,
+                cfg,
+                rotation,
+            );
+            let values: Vec<f32> = if clear {
+                results.iter().map(|result| result.clear.score).collect()
+            } else {
+                results.iter().map(BuildResult::dps_total).collect()
+            };
+            let scores =
+                gd_evaluator::ensemble::EvaluationMatrixScores::compute(&matrix_cfg, &values);
+            (scores.aggregate, scores.floor_deficit)
         };
-        let scores = gd_evaluator::ensemble::EvaluationMatrixScores::compute(&matrix_cfg, &values);
-        Some((scores.aggregate, scores.floor_deficit))
+        Some(if self.can_share_evaluations() {
+            crate::persistent_evaluation::execution_scores(
+                &self.ev,
+                build,
+                self.cfg.level,
+                main_skill,
+                &matrix_cfg,
+                rotation,
+                clear,
+                compute,
+            )
+        } else {
+            compute()
+        })
     }
 
     /// Survivability ratio vs the baseline: geometric mean of the life,
@@ -4505,6 +4592,20 @@ impl<'a> SearchEngine<'a> {
         } else {
             None
         };
+        let resistance_deficit = schema
+            .axes()
+            .iter()
+            .any(|axis| axis.metric == crate::archive::FrontierMetric::ResistanceDeficit)
+            .then(|| {
+                gd_evaluator::quality::BuildConstraints {
+                    difficulty: self.cfg.constraints.difficulty,
+                    ..Default::default()
+                }
+                .evaluate(&out.result)
+                .resistance_deficits
+                .iter()
+                .sum()
+            });
         let metrics = crate::archive::FrontierMetrics {
             practical_dps: out.execution_aggregate,
             static_dps: out.static_dps,
@@ -4512,6 +4613,7 @@ impl<'a> SearchEngine<'a> {
             da: Some(out.result.sheet.da),
             armor: Some(out.result.sheet.armor),
             change_cost,
+            resistance_deficit,
         };
         schema
             .project(&point, metrics)
@@ -4689,14 +4791,17 @@ impl<'a> SearchEngine<'a> {
     /// build hash — the eval cache guarantees one exact outcome per hash).
     pub fn constraint_report(&self, out: &EvalOutcome) -> ConstraintReport {
         self.ev.cache.record_constraint_check();
-        if let Some(hash) = out.hash
+        let hash = out
+            .hash
+            .filter(|_| self.cfg.roll_mode != gd_model::rolls::RollMode::Imported);
+        if let Some(hash) = hash
             && let Some(report) = self.constraint_cache.lock().unwrap().get(&hash)
         {
             self.ev.cache.record_constraint_cache_hit();
             return report.clone();
         }
         let report = self.constraint_report_uncached(out);
-        if let Some(hash) = out.hash {
+        if let Some(hash) = hash {
             self.constraint_cache
                 .lock()
                 .unwrap()
@@ -5027,6 +5132,37 @@ impl<'a> SearchEngine<'a> {
         self.restart_gate_rejections
     }
 
+    fn score_candidate_batch<R: Send>(
+        &self,
+        candidates: &[Build],
+        deadline: Instant,
+        workers: usize,
+        score: impl Fn(&EvalOutcome) -> R + Sync,
+    ) -> Vec<Option<R>> {
+        let remaining = self
+            .cfg
+            .budget_evals
+            .map_or(u64::MAX, |budget| budget.saturating_sub(self.evals_used()));
+        let count = candidates
+            .len()
+            .min(usize::try_from(remaining).unwrap_or(usize::MAX));
+        crate::parallel::map_ordered(
+            &candidates[..count],
+            workers,
+            || Ok(()),
+            |_, build| {
+                let canceled = self
+                    .stop
+                    .as_ref()
+                    .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire));
+                Ok::<_, std::convert::Infallible>(
+                    (!canceled && Instant::now() < deadline).then(|| score(&self.eval(build))),
+                )
+            },
+        )
+        .unwrap()
+    }
+
     /// True when `budget_evals` is set and reached. Wall-clock deadlines
     /// stay independent; both limits apply.
     fn out_of_budget(&self) -> bool {
@@ -5084,6 +5220,7 @@ impl<'a> SearchEngine<'a> {
         };
         self.filter_rejected_main_actions(&mut outcome);
         self.attach_candidate_provenance(&mut outcome);
+        crate::flush_evaluation_cache();
         outcome
     }
 
@@ -6813,6 +6950,31 @@ impl<'a> SearchEngine<'a> {
                     break 'restarts;
                 }
             }
+            // Visit isolated add-on changes once, before stochastic repair.
+            // This also reaches empty sockets when the base item is frozen.
+            if let Some(shared) = &diverse
+                && restart == 0
+                && chain == 0
+                && self
+                    .cfg
+                    .diverse
+                    .as_ref()
+                    .is_some_and(|sink| sink.confidence_gate)
+                && matches!(self.cfg.search_source, SearchSource::Hypothetical)
+                && warm_valid
+                && warm_policy_valid
+                && self
+                    .submit_product_addon_neighbors(
+                        &incumbent, &pools, &validator, shared, chain, deadline, &mut evals,
+                    )
+                    .is_err()
+            {
+                diverse_stop
+                    .as_ref()
+                    .expect("diverse archive has stop signal")
+                    .store(true, std::sync::atomic::Ordering::Release);
+                break 'restarts;
+            }
             let mut ctl = AlnsController::new(
                 self.cfg.seed ^ (restart as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
                 incumbent_f,
@@ -6848,9 +7010,10 @@ impl<'a> SearchEngine<'a> {
                         .any(|axis| axis.metric == crate::archive::FrontierMetric::Farm)
                 });
                 for &name in repair_operators {
-                    let enabled = Self::repair_operator_enabled(
-                        name, gear, skills, devotions, attributes, farm_axis,
-                    );
+                    let enabled = (name == "constraint_first" && addons)
+                        || Self::repair_operator_enabled(
+                            name, gear, skills, devotions, attributes, farm_axis,
+                        );
                     ctl.set_operator_availability(name, enabled);
                 }
             }
@@ -9047,6 +9210,7 @@ impl<'a> SearchEngine<'a> {
             }
         };
 
+        let mut candidates = Vec::new();
         for (item_id, owned_row) in choices {
             if Instant::now() >= deadline || self.out_of_budget() {
                 break;
@@ -9079,10 +9243,29 @@ impl<'a> SearchEngine<'a> {
                 self.record_pre_evaluation_rejection("loadout_illegal");
                 continue;
             }
+            if self.joint_work_cap.is_none() {
+                candidates.push(candidate);
+                continue;
+            }
             let out = self.eval(&candidate);
             *evals += 1;
             self.ev.cache.record_allocator_probe();
             let rank = self.rank(&out);
+            if rank > best_rank {
+                best_rank = rank;
+                best = candidate;
+            }
+        }
+        let ranks = self.score_candidate_batch(
+            &candidates,
+            deadline,
+            crate::parallel::available_workers(),
+            |out| self.rank(out),
+        );
+        for (rank, candidate) in ranks.into_iter().zip(candidates) {
+            let Some(rank) = rank else { continue };
+            *evals += 1;
+            self.ev.cache.record_allocator_probe();
             if rank > best_rank {
                 best_rank = rank;
                 best = candidate;
@@ -9331,6 +9514,106 @@ impl<'a> SearchEngine<'a> {
         changed
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn submit_product_addon_neighbors(
+        &self,
+        baseline: &Build,
+        pools: &Pools,
+        validator: &BuildValidator<'_>,
+        shared: &std::sync::Arc<std::sync::Mutex<crate::diverse::SharedArchive>>,
+        chain: usize,
+        deadline: Instant,
+        evals: &mut u64,
+    ) -> Result<(), String> {
+        let mut candidates = Vec::new();
+        for (index, &slot) in SLOTS.iter().enumerate() {
+            if Instant::now() >= deadline || self.out_of_budget() {
+                break;
+            }
+            let Some(item) = baseline
+                .gear
+                .items
+                .get(&slot)
+                .and_then(|path| self.ev.items.by_path.get(path))
+                .map(|&id| &self.ev.items.items[id as usize])
+            else {
+                continue;
+            };
+            for (component, catalog, pool, equipped) in [
+                (
+                    true,
+                    &self.ev.items.components,
+                    &pools.components[index],
+                    &baseline.gear.component,
+                ),
+                (
+                    false,
+                    &self.ev.items.augments,
+                    &pools.augments[index],
+                    &baseline.gear.augment,
+                ),
+            ] {
+                if self.effective_policy().is_some_and(|policy| {
+                    let layers = if component {
+                        &policy.components
+                    } else {
+                        &policy.augments
+                    };
+                    layers.frozen.contains_key(&slot)
+                }) {
+                    continue;
+                }
+                for id in applicable_addon_ids(pool, catalog, item, self.cfg.level) {
+                    let addon = &catalog[id as usize].path;
+                    if equipped.get(&slot) == Some(addon) {
+                        continue;
+                    }
+                    let mut candidate = baseline.clone();
+                    let layers = if component {
+                        &mut candidate.gear.component
+                    } else {
+                        &mut candidate.gear.augment
+                    };
+                    layers.insert(slot, addon.clone());
+                    if self.policy_is_valid(&candidate)
+                        && self.validator_is_valid(validator, &candidate)
+                        && self.gear_requirements_met(&candidate)
+                        && loadout_legal(self.ev.items, &candidate.gear.items)
+                    {
+                        candidates.push(candidate);
+                    }
+                }
+            }
+        }
+        let outcomes = self.score_candidate_batch(
+            &candidates,
+            deadline,
+            crate::parallel::available_workers(),
+            Clone::clone,
+        );
+        for (outcome, candidate) in outcomes.into_iter().zip(candidates) {
+            if self
+                .stop
+                .as_ref()
+                .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
+            {
+                break;
+            }
+            let Some(outcome) = outcome else { continue };
+            *evals += 1;
+            if !self.constraint_report(&outcome).feasible {
+                continue;
+            }
+            let point = self.archive_point_for(&candidate, &outcome)?;
+            let confidence = self.confidence_supported_for_product(&candidate, &outcome.result);
+            let hash = outcome
+                .hash
+                .expect("whole-build evaluation has an identity");
+            self.submit_shared_candidate(shared, chain, hash, candidate, point, confidence)?;
+        }
+        Ok(())
+    }
+
     /// Constraint-first repair: on the slots contributing least to the
     /// current resistance deficits, re-pick affixes and components/augments
     /// with the per-slot best-rank scans (the same machinery the coordinate
@@ -9345,12 +9628,29 @@ impl<'a> SearchEngine<'a> {
         deadline: Instant,
         mut addon_stage: Option<&mut crate::alns::ActionStageTelemetry>,
     ) {
-        if Instant::now() >= deadline || self.out_of_budget() {
+        if Instant::now() >= deadline
+            || self.out_of_budget()
+            || matches!(self.cfg.search_source, SearchSource::Owned { .. })
+        {
             return;
         }
         let out = self.eval(build);
         let report = self.constraint_report(&out);
-        let deficits = report.resistance_deficits;
+        let product = self
+            .cfg
+            .diverse
+            .as_ref()
+            .is_some_and(|sink| sink.confidence_gate);
+        let deficits = if product {
+            gd_evaluator::quality::BuildConstraints {
+                difficulty: self.cfg.constraints.difficulty,
+                ..Default::default()
+            }
+            .evaluate(&out.result)
+            .resistance_deficits
+        } else {
+            report.resistance_deficits
+        };
         let slots: Vec<Slot> = SLOTS
             .iter()
             .copied()
@@ -9359,11 +9659,11 @@ impl<'a> SearchEngine<'a> {
                 let component_free = !policy.is_some_and(|p| p.components.frozen.contains_key(s));
                 let augment_free = !policy.is_some_and(|p| p.augments.frozen.contains_key(s));
                 build.gear.items.contains_key(s)
-                    && !self.slot_gear_fixed(build, *s)
+                    && (product || !self.slot_gear_fixed(build, *s))
                     && (component_free || augment_free)
             })
             .collect();
-        if slots.is_empty() || deficits.iter().all(|d| *d <= 1e-3) {
+        if slots.is_empty() || (!product && deficits.iter().all(|d| *d <= 1e-3)) {
             return;
         }
         let mut scored: Vec<(f32, Slot)> = slots
@@ -9401,16 +9701,18 @@ impl<'a> SearchEngine<'a> {
                 break;
             }
             let original = self.effective_policy().map(|_| build.clone());
-            let (prefix, suffix) = self.pick_affix_best(*s, build, &eval_count, deadline);
-            if let Some(path) = prefix {
-                build.gear.prefix.insert(*s, path);
-            } else {
-                build.gear.prefix.remove(s);
-            }
-            if let Some(path) = suffix {
-                build.gear.suffix.insert(*s, path);
-            } else {
-                build.gear.suffix.remove(s);
+            if !self.slot_gear_fixed(build, *s) {
+                let (prefix, suffix) = self.pick_affix_best(*s, build, &eval_count, deadline);
+                if let Some(path) = prefix {
+                    build.gear.prefix.insert(*s, path);
+                } else {
+                    build.gear.prefix.remove(s);
+                }
+                if let Some(path) = suffix {
+                    build.gear.suffix.insert(*s, path);
+                } else {
+                    build.gear.suffix.remove(s);
+                }
             }
             let slot_idx = *s as usize;
             // Constraint-first mixes affix and addon work. Attribute only
@@ -9504,6 +9806,7 @@ impl<'a> SearchEngine<'a> {
                 break;
             }
             let mut cands: Vec<(RankKey, Build)> = Vec::new();
+            let mut pending = Vec::new();
             'candidate_scan: for (ci, &class) in self.cfg.classes.iter().enumerate() {
                 let Some(tree) = self.ev.try_tree(class) else {
                     continue;
@@ -9521,8 +9824,12 @@ impl<'a> SearchEngine<'a> {
                     if self.joint_work_cap.is_some() && self.out_of_budget() {
                         break 'candidate_scan;
                     }
-                    let out = self.eval(&c);
-                    cands.push((self.rank(&out), c));
+                    if self.joint_work_cap.is_some() {
+                        let out = self.eval(&c);
+                        cands.push((self.rank(&out), c));
+                    } else {
+                        pending.push(c);
+                    }
                 }
                 for skill in &tree.skills {
                     let cur = build.skills.points.get(&skill.path).copied().unwrap_or(0);
@@ -9559,11 +9866,27 @@ impl<'a> SearchEngine<'a> {
                             self.record_pre_evaluation_rejection("skill_policy");
                             continue;
                         }
-                        let out = self.eval(&c);
-                        cands.push((self.rank(&out), c));
+                        if self.joint_work_cap.is_some() {
+                            let out = self.eval(&c);
+                            cands.push((self.rank(&out), c));
+                        } else {
+                            pending.push(c);
+                        }
                     }
                 }
             }
+            let ranks = self.score_candidate_batch(
+                &pending,
+                deadline,
+                crate::parallel::available_workers(),
+                |out| self.rank(out),
+            );
+            cands.extend(
+                ranks
+                    .into_iter()
+                    .zip(pending)
+                    .filter_map(|(rank, build)| rank.map(|rank| (rank, build))),
+            );
             if cands.is_empty() {
                 break;
             }
@@ -10275,6 +10598,7 @@ impl<'a> SearchEngine<'a> {
             let mut best = original.clone();
             let mut best_rank = self.optimize_rank(&self.eval(&best));
             let pool = pools.items[items::slot_index(slot)].clone();
+            let mut candidates = Vec::new();
             for item_id in pool {
                 if Instant::now() >= deadline || self.out_of_budget() {
                     break;
@@ -10295,8 +10619,17 @@ impl<'a> SearchEngine<'a> {
                     self.record_pre_evaluation_rejection("optimize_gear_local_illegal");
                     continue;
                 }
+                candidates.push(candidate);
+            }
+            let ranks = self.score_candidate_batch(
+                &candidates,
+                deadline,
+                crate::parallel::available_workers(),
+                |out| self.optimize_rank(out),
+            );
+            for (rank, candidate) in ranks.into_iter().zip(candidates) {
+                let Some(rank) = rank else { continue };
                 *evals += 1;
-                let rank = self.optimize_rank(&self.eval(&candidate));
                 if rank > best_rank {
                     best_rank = rank;
                     best = candidate;
@@ -11297,6 +11630,80 @@ impl<'a> SearchEngine<'a> {
                 .chain([None])
                 .collect()
         };
+        let workers = crate::parallel::available_workers();
+        if self
+            .cfg
+            .diverse
+            .as_ref()
+            .is_some_and(|sink| sink.confidence_gate)
+            && self.joint_work_cap.is_none()
+            && limit.is_none()
+            && rayon::current_thread_index().is_none()
+        {
+            let deadline = deadline.unwrap_or_else(|| Instant::now() + self.cfg.timeout);
+            let remaining = self
+                .cfg
+                .budget_evals
+                .map_or(u64::MAX, |budget| budget.saturating_sub(self.evals_used()));
+            let mut candidates = Vec::new();
+            let mut addons = Vec::new();
+            'candidates: for &augment in &aug_choices {
+                for &component in &comp_choices {
+                    if candidates.len() as u64 >= remaining
+                        || Instant::now() >= deadline
+                        || self.out_of_budget()
+                    {
+                        break 'candidates;
+                    }
+                    let mut candidate = base.clone();
+                    if let Some(id) = augment {
+                        candidate
+                            .gear
+                            .augment
+                            .insert(slot, self.ev.items.augments[id].path.clone());
+                    }
+                    if let Some(id) = component {
+                        candidate
+                            .gear
+                            .component
+                            .insert(slot, self.ev.items.components[id].path.clone());
+                    }
+                    self.ev.cache.record_allocator_probe();
+                    if !self.policy_is_valid(&candidate) {
+                        self.record_pre_evaluation_rejection("addon_policy");
+                        continue;
+                    }
+                    candidates.push(candidate);
+                    addons.push((augment, component));
+                }
+            }
+            let ranks = self.score_candidate_batch(&candidates, deadline, workers, |out| {
+                self.optimize_rank(out)
+            });
+            let mut best = None;
+            for (rank, (augment, component)) in ranks.into_iter().zip(addons) {
+                if let Some(rank) = rank {
+                    evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if best.as_ref().is_none_or(|(current, _, _)| rank > *current) {
+                        best = Some((rank, augment, component));
+                    }
+                }
+            }
+            let (augment, component) =
+                best.map_or((None, None), |(_, augment, component)| (augment, component));
+            return (
+                if augment_frozen {
+                    fixed_augment
+                } else {
+                    augment.map(|id| self.ev.items.augments[id].path.clone())
+                },
+                if component_frozen {
+                    fixed_component
+                } else {
+                    component.map(|id| self.ev.items.components[id].path.clone())
+                },
+            );
+        }
         // The aug×comp grid scans as index-ordered chunks, with one scratch
         // candidate and one local best per chunk. The merge uses task order
         // (i-major, j-minor) and preserves first-strictly-better acceptance.

@@ -529,7 +529,7 @@ impl Application {
         let build = &baseline.build;
         let headroom = compute_point_headroom(build, &self.model.devotions);
         let points_remaining = headroom.skills_remaining;
-        let mut candidates = Vec::new();
+        let mut pending = Vec::new();
         let extra_budget = (headroom.skills_spent == headroom.skills_budget).then(|| {
             let mut budget = build.resolved_point_budgets();
             budget.skills += 1;
@@ -582,20 +582,26 @@ impl Application {
             if let Some(budget) = extra_budget {
                 mutated.point_budgets = Some(budget);
             }
-            let after = evaluation.inspect(mutated, request.roll_mode)?;
-            let preview =
-                build_change_preview(&baseline, &after, request.survival.difficulty, Vec::new());
-            candidates.push(SkillPointUpgrade {
+            pending.push((mutated, (skill, current_points, next_points)));
+        }
+        let mut candidates = evaluation.scan_candidates(
+            self,
+            request,
+            request.roll_mode,
+            &baseline,
+            &pending,
+            gd_search::parallel::available_workers(),
+            |(skill, current_points, next_points), preview| SkillPointUpgrade {
                 skill_path: skill.path.clone(),
                 display_name: skill.name.clone(),
-                current_points,
-                next_points,
+                current_points: *current_points,
+                next_points: *next_points,
                 dps_delta: preview.practical_dps_delta,
                 dps_delta_pct: preview.practical_dps_delta_pct,
                 survival_delta: preview.survival_delta,
                 preview,
-            });
-        }
+            },
+        )?;
         candidates.sort_by(|a, b| {
             b.dps_delta
                 .total_cmp(&a.dps_delta)
@@ -651,6 +657,7 @@ impl Application {
             .with_context(|| format!("unknown equipped item {base_path:?} in {}", slot.name()))?;
         let validator = self.workbench_validator();
 
+        let mut pending = Vec::new();
         for (kind, catalog, equipped) in [
             (
                 "component",
@@ -697,30 +704,31 @@ impl Application {
                     continue;
                 }
                 scan.funnel.legal_candidates += 1;
-                let after = evaluation.inspect(mutated, request.roll_mode)?;
-                let preview = build_change_preview(
-                    &baseline,
-                    &after,
-                    request.survival.difficulty,
-                    Vec::new(),
-                );
-                let improves_dps = preview.practical_dps_delta > 1e-3;
-                let improves_survival = preview.survival_delta > 1e-3;
-                let fixes_resist_gap = preview.fixes_resist_gap;
-                if improves_dps || improves_survival || fixes_resist_gap {
-                    scan.funnel.positive_upgrades += 1;
-                } else {
-                    scan.funnel.reject("not_an_upgrade");
-                }
-                scan.candidates.push(AddonUpgradeCandidate {
-                    kind,
-                    record_path: addon.path.clone(),
-                    display_name: addon.name.clone(),
-                    improves_dps,
-                    improves_survival,
-                    fixes_resist_gap,
-                    preview,
-                });
+                pending.push((mutated, (kind, addon)));
+            }
+        }
+        scan.candidates = evaluation.scan_candidates(
+            self,
+            request,
+            request.roll_mode,
+            &baseline,
+            &pending,
+            gd_search::parallel::available_workers(),
+            |(kind, addon), preview| AddonUpgradeCandidate {
+                kind,
+                record_path: addon.path.clone(),
+                display_name: addon.name.clone(),
+                improves_dps: preview.practical_dps_delta > 1e-3,
+                improves_survival: preview.survival_delta > 1e-3,
+                fixes_resist_gap: preview.fixes_resist_gap,
+                preview,
+            },
+        )?;
+        for candidate in &scan.candidates {
+            if candidate.improves_dps || candidate.improves_survival || candidate.fixes_resist_gap {
+                scan.funnel.positive_upgrades += 1;
+            } else {
+                scan.funnel.reject("not_an_upgrade");
             }
         }
         scan.candidates.sort_by(|a, b| {
@@ -776,7 +784,7 @@ impl Application {
                 .or_insert(0) += excluded_scope;
         }
 
-        let mut candidates = Vec::new();
+        let mut pending = Vec::new();
         let validator = self.workbench_validator();
         for row in &compatible.items {
             let Some(&item_id) = self.model.items.by_path.get(&row.base_record) else {
@@ -796,7 +804,7 @@ impl Application {
                 slot,
                 item: row.clone(),
             };
-            let mut mutated_build = request.build.clone();
+            let mut mutated_build = baseline.build.clone();
             apply_mutation(&mut mutated_build, &mutation)?;
 
             if !validator.is_valid(&mutated_build) {
@@ -808,34 +816,34 @@ impl Application {
             }
             funnel.legal_candidates += 1;
 
-            let after = evaluation.inspect(mutated_build, RollMode::Imported)?;
-            let preview =
-                build_change_preview(&baseline, &after, request.survival.difficulty, Vec::new());
-
-            let improves_dps = preview.practical_dps_delta > 1e-3;
-            let improves_survival = preview.survival_delta > 1e-3;
-            let fixes_resist_gap = preview.fixes_resist_gap;
-            if improves_dps || improves_survival || fixes_resist_gap {
-                funnel.positive_upgrades += 1;
-            } else {
-                *funnel
-                    .rejection_reasons
-                    .entry("not_an_upgrade".to_string())
-                    .or_insert(0) += 1;
-            }
-
-            candidates.push(SlotUpgradeCandidate {
+            pending.push((mutated_build, (row, item)));
+        }
+        let mut candidates = evaluation.scan_candidates(
+            self,
+            request,
+            RollMode::Imported,
+            &baseline,
+            &pending,
+            gd_search::parallel::available_workers(),
+            |(row, item), preview| SlotUpgradeCandidate {
                 slot: slot.name().to_string(),
                 instance_id: row.instance_id.clone(),
                 source_kind: row.source.fingerprint_key().to_string(),
                 base_record: row.base_record.clone(),
                 display_name: item.name.clone(),
                 item_seed: row.item_seed,
-                improves_dps,
-                improves_survival,
-                fixes_resist_gap,
+                improves_dps: preview.practical_dps_delta > 1e-3,
+                improves_survival: preview.survival_delta > 1e-3,
+                fixes_resist_gap: preview.fixes_resist_gap,
                 preview,
-            });
+            },
+        )?;
+        for candidate in &candidates {
+            if candidate.improves_dps || candidate.improves_survival || candidate.fixes_resist_gap {
+                funnel.positive_upgrades += 1;
+            } else {
+                funnel.reject("not_an_upgrade");
+            }
         }
 
         candidates.sort_by(|a, b| {
@@ -1082,6 +1090,32 @@ impl<'a> ScanEvaluation<'a> {
         } else {
             self.inspect(request.build.clone(), request.roll_mode)
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scan_candidates<T: Sync, R: Send>(
+        &self,
+        app: &'a Application,
+        request: &ProductImproveRequest,
+        roll_mode: RollMode,
+        baseline: &ProductInspection,
+        candidates: &[(Build, T)],
+        workers: usize,
+        row: impl Fn(&T, ChangePreview) -> R + Sync,
+    ) -> Result<Vec<R>> {
+        let rows = gd_search::parallel::map_ordered(
+            candidates,
+            workers,
+            || Self::new(app, request),
+            |worker, (build, data)| {
+                let after = worker.inspect(build.clone(), roll_mode)?;
+                let preview =
+                    build_change_preview(baseline, &after, request.survival.difficulty, Vec::new());
+                Ok(row(data, preview))
+            },
+        );
+        gd_search::flush_evaluation_cache();
+        rows
     }
 
     fn inspect(&mut self, build: Build, roll_mode: RollMode) -> Result<ProductInspection> {

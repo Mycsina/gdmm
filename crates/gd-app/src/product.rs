@@ -118,6 +118,40 @@ fn inspect_unmodeled_action(
     }
 }
 
+/// Compare with the original targets even when search used an attainable
+/// set of floors. A baseline that already satisfies its constraints keeps
+/// the ordinary DPS/survival tradeoff.
+fn qualifies_for_improvement(baseline: &ProductInspection, candidate: &ProductInspection) -> bool {
+    if baseline.constraint.feasible {
+        return candidate.constraint.feasible;
+    }
+    let resistance_deltas = candidate
+        .constraint
+        .resistance_deficits
+        .iter()
+        .zip(baseline.constraint.resistance_deficits)
+        .map(|(after, before)| before - after);
+    let floor_deltas = candidate
+        .survival
+        .floor_deficits
+        .iter()
+        .zip(&baseline.survival.floor_deficits)
+        .map(|(after, before)| before - after);
+    let mut repaired = false;
+    for improvement in resistance_deltas.chain(floor_deltas) {
+        if improvement < 0.0 {
+            return false;
+        }
+        repaired |= improvement > 0.0;
+    }
+    let before = &baseline.metrics;
+    let after = &candidate.metrics;
+    repaired
+        || after.selected_encounter_survival > before.selected_encounter_survival
+        || (after.selected_encounter_survival == before.selected_encounter_survival
+            && after.practical_dps > before.practical_dps)
+}
+
 fn product_work(
     baseline: gd_evaluator::cache::WorkSnapshot,
     search: gd_evaluator::cache::WorkSnapshot,
@@ -480,6 +514,8 @@ impl Application {
             FrontierAxis::new(FrontierMetric::PracticalDps, true, 500.0)
                 .map_err(anyhow::Error::msg)?,
             FrontierAxis::new(FrontierMetric::Survival, true, 3.0).map_err(anyhow::Error::msg)?,
+            FrontierAxis::new(FrontierMetric::ResistanceDeficit, false, 0.01)
+                .map_err(anyhow::Error::msg)?,
         ])
         .map_err(anyhow::Error::msg)?;
         let target = request.context.target;
@@ -596,17 +632,17 @@ impl Application {
                 ProductError::BaselineUsesUnsupportedEffects { effects },
             ));
         }
-        for (scenario, floor) in &survival.floors {
-            let score = baseline
+        let mut search_survival = survival.clone();
+        let survival_score = |scenario: &str| {
+            baseline
                 .survival
                 .outcomes
                 .iter()
-                .find(|outcome| outcome.scenario == *scenario)
-                .map(|outcome| outcome.score)
-                .unwrap_or(0.0);
-            if score < *floor {
-                bail!("baseline violates --survival-floor {scenario}={floor}: {score:.3}");
-            }
+                .find(|outcome| outcome.scenario == scenario)
+                .map_or(0.0, |outcome| outcome.score)
+        };
+        for (scenario, floor) in &mut search_survival.floors {
+            *floor = floor.min(survival_score(scenario));
         }
         update("searching", 0, 0, 5);
         let archive_config = ArchiveConfig::default();
@@ -664,6 +700,19 @@ impl Application {
             target,
             ProductObjective::Dps,
         )?;
+        // A leveling baseline may start below the product's resistance
+        // targets. Use its attained values as the search admission floor,
+        // then compare every deficit against the original targets below.
+        for (minimum, effective) in run_cfg
+            .constraints
+            .min_resists
+            .iter_mut()
+            .zip(baseline.constraint.effective_resists)
+        {
+            if *minimum > 0.0 {
+                *minimum = minimum.min(effective);
+            }
+        }
         run_cfg.baseline = baseline_values;
         run_cfg.timeout = operation_deadline.saturating_duration_since(Instant::now());
         run_cfg.init_budget_seconds = Some((run_cfg.timeout.as_secs_f64() * 0.2).min(60.0));
@@ -672,7 +721,7 @@ impl Application {
         diverse.archive = archive_config.clone();
         diverse.init_budget_seconds = Some((run_cfg.timeout.as_secs_f64() * 0.2).min(60.0));
         let chains = gd_search::diverse::tradeoff_chains_with_scales(
-            survival.clone(),
+            search_survival,
             [dps_scale, survival_scale],
         );
         if request
@@ -798,15 +847,6 @@ impl Application {
             let evaluated = projection
                 .evaluate_candidate_once(&candidate)
                 .map_err(anyhow::Error::msg)?;
-            let point = projection
-                .archive_point_for_build(&evaluated.candidate.build, &evaluated.outcome)
-                .map_err(anyhow::Error::msg)?;
-            if front
-                .insert_candidate(evaluated.identity_hash, evaluated.candidate.clone(), point)
-                .is_err()
-            {
-                continue;
-            }
             let inspection = make_inspection(
                 &projection,
                 &evaluated.candidate,
@@ -816,6 +856,18 @@ impl Application {
                 practical.as_ref(),
                 &main_skill,
             )?;
+            if !qualifies_for_improvement(&baseline, &inspection) {
+                continue;
+            }
+            let point = projection
+                .archive_point_for_build(&evaluated.candidate.build, &evaluated.outcome)
+                .map_err(anyhow::Error::msg)?;
+            if front
+                .insert_candidate(evaluated.identity_hash, evaluated.candidate.clone(), point)
+                .is_err()
+            {
+                continue;
+            }
             let delta = projection.actionable_delta(
                 &baseline_eval.candidate.build,
                 &baseline_eval.outcome,

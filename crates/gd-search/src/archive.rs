@@ -88,6 +88,7 @@ pub enum FrontierMetric {
     Da,
     Armor,
     ChangeCost,
+    ResistanceDeficit,
 }
 
 impl FrontierMetric {
@@ -101,7 +102,9 @@ impl FrontierMetric {
             Self::Buttons => Some(Dimension::Buttons),
             Self::Apm => Some(Dimension::Apm),
             Self::Farm => Some(Dimension::Farm),
-            Self::Life | Self::Da | Self::Armor | Self::ChangeCost => None,
+            Self::Life | Self::Da | Self::Armor | Self::ChangeCost | Self::ResistanceDeficit => {
+                None
+            }
         }
     }
 
@@ -121,6 +124,7 @@ impl FrontierMetric {
             Self::Da => "da",
             Self::Armor => "armor",
             Self::ChangeCost => "change_cost",
+            Self::ResistanceDeficit => "resistance_deficit",
         }
     }
 
@@ -140,6 +144,7 @@ impl FrontierMetric {
             Self::Da,
             Self::Armor,
             Self::ChangeCost,
+            Self::ResistanceDeficit,
         ]
         .into_iter()
         .find(|metric| metric.name() == name.trim().to_ascii_lowercase())
@@ -148,7 +153,7 @@ impl FrontierMetric {
     pub fn maximize(self) -> bool {
         !matches!(
             self,
-            Self::Buttons | Self::Apm | Self::Farm | Self::ChangeCost
+            Self::Buttons | Self::Apm | Self::Farm | Self::ChangeCost | Self::ResistanceDeficit
         )
     }
 }
@@ -320,6 +325,7 @@ pub struct FrontierMetrics {
     pub da: Option<f32>,
     pub armor: Option<f32>,
     pub change_cost: Option<f32>,
+    pub resistance_deficit: Option<f32>,
 }
 
 impl FrontierMetrics {
@@ -339,6 +345,7 @@ impl FrontierMetrics {
             FrontierMetric::Da => self.da,
             FrontierMetric::Armor => self.armor,
             FrontierMetric::ChangeCost => self.change_cost,
+            FrontierMetric::ResistanceDeficit => self.resistance_deficit,
         }
     }
 }
