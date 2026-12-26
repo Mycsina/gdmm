@@ -1,12 +1,13 @@
 use super::{
     Application, Gui, OwnedCatalogKey, Page, ProductImproveRequest, RollMode, SLOTS, Slot, egui,
-    load_owned_inventory, owned_catalog_stamp, pretty_recommendation, pretty_scenario, workspace,
+    load_owned_inventory, owned_catalog_stamp, pretty_scenario, workspace,
 };
 use gd_app::workbench::{
-    AddonUpgradeScan, BuildDiagnostics, CalcsLine, DefensiveDiagnostics, ResistanceGap,
-    SkillPointScan, SlotUpgradeScan, StatWeightsReport, UpgradeFunnel,
+    AddonUpgradeScan, BuildDiagnostics, CalcsLine, ChangePreview, DefensiveDiagnostics,
+    ResistanceGap, SkillPointScan, SlotUpgradeScan, StatWeightsReport,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use gd_model::{damage, items::ItemDb};
+use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 type JobResult<T> = Result<T, String>;
@@ -130,6 +131,7 @@ enum ScanResult {
 
 struct LabReport {
     diagnostics: BuildDiagnostics,
+    physical_resistance: Option<f32>,
     weights: JobResult<StatWeightsReport>,
     skills: JobResult<SkillPointScan>,
 }
@@ -148,7 +150,7 @@ pub(super) struct DiagnosticsLifecycle {
     scan: RevisionJob<ScanKey, ScanResult>,
     slot: Slot,
     tab: Tab,
-    stage: Option<String>,
+    stage: Option<LedgerStage>,
     ledger_query: String,
 }
 
@@ -302,6 +304,14 @@ impl Gui {
         {
             self.workbench.diagnostics.start(ctx, move || {
                 let diagnostics = app.diagnose_build(&request, 25.0)?;
+                // Physical resistance is deliberately absent from the primary cap report.
+                let physical_resistance = app.inspect_build(&request).ok().map(|inspection| {
+                    request
+                        .survival
+                        .difficulty
+                        .sheet_resistances(&inspection.result.sheet)
+                        .displayed[damage::PHYS as usize]
+                });
                 let weights = app
                     .stat_weights(&request)
                     .map_err(|error| format!("{error:#}"));
@@ -310,6 +320,7 @@ impl Gui {
                     .map_err(|error| format!("{error:#}"));
                 Ok(LabReport {
                     diagnostics,
+                    physical_resistance,
                     weights,
                     skills,
                 })
@@ -385,13 +396,13 @@ impl Gui {
                         .find(|choice| choice.path == key.main_skill)
                         .map(|choice| choice.name.clone())
                 })
-                .unwrap_or_else(|| super::readable_identifier(&key.main_skill));
+                .filter(|name| !name.to_ascii_lowercase().contains(".dbr"))
+                .unwrap_or_else(|| "Main attack".into());
             Some(format!(
                 "{name} · lvl {level} · {}",
                 super::strip_game_markup(&skill)
             ))
         });
-        let search_reason = self.search_disabled_reason();
         ui.horizontal_wrapped(|ui| {
             ui.heading(title.as_deref().unwrap_or("Lab & Calcs"));
             ui.selectable_value(&mut self.workbench.tab, Tab::Lab, "Lab");
@@ -404,25 +415,8 @@ impl Gui {
                 ui.label("Encounter");
                 self.draw_encounter_choice(ui);
             });
-            let button = egui::Button::new("Configure Search >").min_size(egui::vec2(152.0, 0.0));
-            let draw_search = |ui: &mut egui::Ui, gui: &mut Gui| {
-                let enabled = search_reason.is_none() || gui.pending_improvement.is_some();
-                let response = ui.add_enabled(enabled, button);
-                let response = if let Some(reason) = search_reason.as_deref().filter(|_| !enabled) {
-                    response.on_disabled_hover_text(reason)
-                } else {
-                    response
-                };
-                if response.clicked() {
-                    gui.navigate_to(Page::Search);
-                }
-            };
-            if ui.available_width() >= 152.0 {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    draw_search(ui, self);
-                });
-            } else {
-                draw_search(ui, self);
+            if ui.button("Open Optimize").clicked() {
+                self.open_workspace_page(Page::Search);
             }
         });
         self.draw_inspected_action_choice(ui);
@@ -433,9 +427,9 @@ impl Gui {
             return;
         };
         let rolls = if key.roll_mode == RollMode::Imported {
-            "Imported item rolls"
+            "Using your saved item bonuses"
         } else {
-            "Nominal item rolls"
+            "Using default item bonuses"
         };
         let inventory = self.workbench_inventory();
         let Some(result) = &self.workbench.diagnostics.result else {
@@ -447,9 +441,12 @@ impl Gui {
         };
         let report = match result {
             Ok(report) => report,
-            Err(error) => {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-                if ui.button("Retry diagnostics").clicked() {
+            Err(_) => {
+                ui.colored_label(
+                    RED,
+                    "Couldn’t calculate this build. Check your main attack and gear.",
+                );
+                if ui.button("Try again").clicked() {
                     self.workbench.diagnostics.invalidate();
                 }
                 return;
@@ -462,11 +459,11 @@ impl Gui {
                 let encounter = pretty_scenario(&key.encounter);
                 ui.small(rolls);
                 draw_headline_metrics(ui, diagnostics);
-                draw_confidence(ui, diagnostics, |record| self.localized_effect_name(record));
+                draw_confidence(ui, diagnostics);
                 let wide = ui.available_width() >= 900.0;
                 let left = |ui: &mut egui::Ui| {
                     draw_resistances(ui, diagnostics);
-                    draw_defenses(ui, diagnostics, &encounter);
+                    draw_defenses(ui, diagnostics, report.physical_resistance, &encounter);
                     draw_budgets(ui, diagnostics);
                 };
                 let mut right = |ui: &mut egui::Ui| {
@@ -477,6 +474,7 @@ impl Gui {
                         &mut self.workbench.slot,
                         &mut self.workbench.scan,
                         inventory.is_some(),
+                        self.app.as_ref().map(|app| &app.model().items),
                     );
                 };
                 if wide {
@@ -491,22 +489,21 @@ impl Gui {
             }
             Tab::Calcs => {
                 ui.small(rolls);
-                draw_confidence(ui, diagnostics, |record| self.localized_effect_name(record));
+                draw_confidence(ui, diagnostics);
                 let mut names = BTreeMap::new();
                 // Resolve each distinct record once while rendering and filtering the ledger.
                 let mut display_name = |record: &str| {
                     names
                         .entry(record.to_string())
                         .or_insert_with(|| {
-                            let name = self
-                                .localized_effect_name(record)
-                                .unwrap_or_else(|| super::readable_identifier(record));
-                            super::strip_game_markup(&name)
+                            self.localized_effect_name(record)
+                                .filter(|name| !name.to_ascii_lowercase().contains(".dbr"))
+                                .map_or_else(String::new, |name| super::strip_game_markup(&name))
                         })
                         .clone()
                 };
                 // The ledger controls are the only mutable state during this render.
-                let mut stage = self.workbench.stage.clone();
+                let mut stage = self.workbench.stage;
                 let mut query = self.workbench.ledger_query.clone();
                 draw_calcs(ui, diagnostics, &mut stage, &mut query, &mut display_name);
                 self.workbench.stage = stage;
@@ -521,7 +518,7 @@ impl Gui {
                 }
             }
             Some(SlotScanAction::ScanAddons) => self.start_slot_scan(ui.ctx(), ScanSource::Addons),
-            Some(SlotScanAction::ConfigureSources) => self.navigate_to(Page::Changes),
+            Some(SlotScanAction::ConfigureSources) => self.open_workspace_page(Page::Changes),
             None => {}
         }
     }
@@ -568,9 +565,10 @@ fn draw_slot_scan(
     selected_slot: &mut Slot,
     scan: &mut RevisionJob<ScanKey, ScanResult>,
     inventory_configured: bool,
+    items: Option<&ItemDb>,
 ) -> Option<SlotScanAction> {
     let mut action = None;
-    card(ui, "Instant Slot Upgrades", |ui| {
+    card(ui, "Slot Upgrades", |ui| {
         let mut slot = *selected_slot;
         ui.horizontal_wrapped(|ui| {
             ui.label("Equipment slot");
@@ -600,7 +598,7 @@ fn draw_slot_scan(
                 .on_disabled_hover_text(if inventory_configured {
                     "Wait for the current scan to finish."
                 } else {
-                    "Configure an owned inventory source first."
+                    "Add your stash or character save first."
                 })
                 .clicked()
             {
@@ -615,11 +613,8 @@ fn draw_slot_scan(
             }
         });
         if !inventory_configured {
-            ui.small("Configure a character save, stash, or inventory export to scan your items.");
-            if ui
-                .link("Configure sources in 03 Gear & Changes >")
-                .clicked()
-            {
+            ui.small("Add a character save, stash, or inventory export to check your gear.");
+            if ui.link("Change item sources in Build & Gear >").clicked() {
                 action = Some(SlotScanAction::ConfigureSources);
             }
         }
@@ -628,20 +623,23 @@ fn draw_slot_scan(
                 ui.spinner();
                 ui.label(match scan.key.as_ref().map(|key| &key.source) {
                     Some(ScanSource::Addons) => "Evaluating components & augments…",
-                    _ => "Evaluating owned copies…",
+                    _ => "Checking your items…",
                 });
                 if ui.button("Cancel scan").clicked() {
                     scan.invalidate();
                 }
             });
         } else if scan.pending.is_some() {
-            ui.small("Finishing the previous scan. Its results will be discarded.");
+            ui.small("Finishing the previous scan…");
         }
         match &scan.result {
-            Some(Ok(ScanResult::Owned(result))) => draw_scan_result(ui, result),
+            Some(Ok(ScanResult::Owned(result))) => draw_scan_result(ui, result, items),
             Some(Ok(ScanResult::Addons(result))) => draw_addon_scan_result(ui, result),
-            Some(Err(error)) => {
-                ui.colored_label(ui.visuals().error_fg_color, error);
+            Some(Err(_)) => {
+                ui.colored_label(
+                    RED,
+                    "Couldn’t check upgrades. Check your item sources and try again.",
+                );
             }
             None => {}
         }
@@ -649,9 +647,9 @@ fn draw_slot_scan(
     action
 }
 
-const AMBER: egui::Color32 = egui::Color32::from_rgb(230, 177, 93);
-const RED: egui::Color32 = egui::Color32::from_rgb(245, 126, 126);
-const GREEN: egui::Color32 = egui::Color32::from_rgb(125, 211, 161);
+const AMBER: egui::Color32 = workspace::ACCENT;
+const RED: egui::Color32 = workspace::LOSS;
+const GREEN: egui::Color32 = workspace::GAIN;
 
 fn card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     workspace::card_frame().show(ui, |ui| {
@@ -666,10 +664,6 @@ fn card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
 fn draw_headline_metrics(ui: &mut egui::Ui, diagnostics: &BuildDiagnostics) {
     let defenses = &diagnostics.defenses;
     let blocked = diagnostics.confidence.blocks_dps_ranking;
-    let weakest = defenses.weakest_scenario.as_deref().map_or_else(
-        || "Weakest encounter unavailable".into(),
-        |name| format!("Weakest · {}", pretty_scenario(name)),
-    );
     let (resist_color, resist_value, resist_note) =
         resistance_summary(&diagnostics.resistance_gaps);
     let (energy_color, energy_value) = energy_status(defenses);
@@ -684,23 +678,6 @@ fn draw_headline_metrics(ui: &mut egui::Ui, diagnostics: &BuildDiagnostics) {
             },
             workspace::TEXT,
             if blocked { AMBER } else { workspace::MUTED },
-        ),
-        (
-            "Survival",
-            super::format_survival_seconds(diagnostics.selected_encounter_survival),
-            weakest,
-            workspace::TEXT,
-            workspace::MUTED,
-        ),
-        (
-            "Core Sheet",
-            format!(
-                "{:.0} · {:.0} · {:.0}",
-                defenses.life, defenses.oa, defenses.da
-            ),
-            "Life · OA · DA".into(),
-            workspace::TEXT,
-            workspace::MUTED,
         ),
         (
             "Resistances",
@@ -726,7 +703,7 @@ fn draw_headline_metrics(ui: &mut egui::Ui, diagnostics: &BuildDiagnostics) {
     ];
     ui.columns(cards.len(), |columns| {
         for (ui, (title, value, note, color, note_color)) in columns.iter_mut().zip(cards) {
-            workspace::card_frame().inner_margin(10.0).show(ui, |ui| {
+            workspace::card_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.set_min_height(76.0);
                 ui.spacing_mut().item_spacing.y = 3.0;
@@ -792,64 +769,27 @@ fn energy_status(defenses: &DefensiveDiagnostics) -> (egui::Color32, String) {
     }
 }
 
-fn draw_confidence(
-    ui: &mut egui::Ui,
-    diagnostics: &BuildDiagnostics,
-    effect_name: impl Fn(&str) -> Option<String>,
-) {
+fn draw_confidence(ui: &mut egui::Ui, diagnostics: &BuildDiagnostics) {
     let confidence = &diagnostics.confidence;
-    let status = format!(
-        "Model confidence: Absolute {} · Relative {}",
-        confidence.absolute_label, confidence.relative_label
-    );
-    if !confidence.blocks_dps_ranking
-        && diagnostics.legality_errors.is_empty()
-        && confidence.unsupported_effects.is_empty()
-    {
-        ui.small(status);
+    let incomplete = confidence.blocks_dps_ranking || !confidence.unsupported_effects.is_empty();
+    let estimated =
+        confidence.absolute_label == "approximate" || confidence.relative_label == "approximate";
+    let build_issues = diagnostics.legality_errors.len();
+    if !incomplete && !estimated && build_issues == 0 {
         return;
     }
-    workspace::card_frame()
-        .inner_margin(10.0)
-        .fill(workspace::SELECTED)
-        .stroke(egui::Stroke::new(1.0, AMBER))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.colored_label(AMBER, egui::RichText::new(status).strong());
-            if confidence.blocks_dps_ranking {
-                ui.label("Damage modeling is incomplete. Automated DPS ranking is unavailable.");
-            }
-            if !confidence.unsupported_effects.is_empty() {
-                ui.collapsing(
-                    format!(
-                        "Unsupported effects · {}",
-                        confidence.unsupported_effects.len()
-                    ),
-                    |ui| {
-                        for effect in &confidence.unsupported_effects {
-                            let name = effect_name(&effect.record)
-                                .unwrap_or_else(|| effect.mechanic.clone());
-                            ui.colored_label(AMBER, format!("{name} · {}", effect.relevance))
-                                .on_hover_text(&effect.record);
-                            ui.label(&effect.reason);
-                        }
-                    },
-                );
-            }
-            if !diagnostics.legality_errors.is_empty() {
-                ui.collapsing(
-                    format!(
-                        "Build legality issues · {}",
-                        diagnostics.legality_errors.len()
-                    ),
-                    |ui| {
-                        for issue in &diagnostics.legality_errors {
-                            ui.label(issue);
-                        }
-                    },
-                );
-            }
-        });
+    workspace::card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.colored_label(AMBER, egui::RichText::new("Build notes").strong());
+        if incomplete {
+            ui.label("The DPS shown leaves out some skill or item effects. DPS ranking is unavailable for this build.");
+        } else if estimated {
+            ui.label("DPS is an estimate. Some effects may behave differently in combat.");
+        }
+        if build_issues > 0 {
+            ui.label(format!("{build_issues} build issue(s). Check your gear requirements and spent points in Build & Gear."));
+        }
+    });
 }
 
 fn damage_label(field: &str) -> &str {
@@ -882,18 +822,36 @@ fn draw_resistances(ui: &mut egui::Ui, diagnostics: &BuildDiagnostics) {
             .spacing([6.0, 4.0])
             .striped(true)
             .show(ui, |ui| {
-                for header in ["Resistance", "Sheet", "Cap", "Overcap", "Status"] {
+                for header in ["Resistance", "Sheet", "To cap", "Overcap", "Status"] {
                     ui.strong(header);
                 }
                 ui.end_row();
                 for gap in &diagnostics.resistance_gaps {
                     let (color, status) = resistance_status(gap);
-                    ui.label(damage_label(&gap.damage_type));
-                    ui.label(format!("{:.1}%", gap.displayed));
-                    ui.label(format!("{:.1}%", gap.cap));
-                    ui.label(format!("{:+.1} pp", gap.overcap))
+                    let name = damage_label(&gap.damage_type);
+                    let type_color = workspace::damage_color(name);
+                    ui.colored_label(type_color, name);
+                    ui.colored_label(
+                        if gap.cap_deficit > 0.0 { RED } else { GREEN },
+                        format!("{:.1}%", gap.displayed),
+                    );
+                    ui.add(
+                        egui::ProgressBar::new((gap.displayed / gap.cap.max(1.0)).clamp(0.0, 1.0))
+                            .desired_width(54.0)
+                            .desired_height(5.0)
+                            .fill(type_color),
+                    )
+                    .on_hover_text(format!("{:.1}% cap", gap.cap));
+                    let overcap_color = if gap.overcap_deficit == 0.0 {
+                        GREEN
+                    } else if gap.overcap < 0.0 {
+                        RED
+                    } else {
+                        AMBER
+                    };
+                    ui.colored_label(overcap_color, format!("{:+.1}%", gap.overcap))
                         .on_hover_text(format!(
-                            "{:.1}% effective before capping",
+                            "{:.1}% resistance before capping",
                             gap.effective_uncapped
                         ));
                     ui.colored_label(color, status);
@@ -913,81 +871,140 @@ fn energy_time(seconds: f32, infinite_label: &str) -> String {
     }
 }
 
-fn draw_defenses(ui: &mut egui::Ui, diagnostics: &BuildDiagnostics, encounter: &str) {
+// Invert resistance followed by the game's flat armor coverage. The result
+// is the incoming damage that exactly exhausts life for this one damage type.
+fn one_shot_threshold(life: f32, resistance: f32, armor: f32, absorption: f32) -> f32 {
+    let taken = 1.0 - resistance / 100.0;
+    if taken <= 0.0 {
+        return f32::INFINITY;
+    }
+    let armor = armor.max(0.0);
+    let absorption = (absorption / 100.0).clamp(0.0, 1.0);
+    let taken_at_armor = armor * damage::armor_factor_post_resist(armor, absorption, armor);
+    let post_resistance_hit = if life <= taken_at_armor && absorption < 1.0 {
+        life / (1.0 - absorption)
+    } else {
+        life + armor * absorption
+    };
+    post_resistance_hit / taken
+}
+
+fn draw_defenses(
+    ui: &mut egui::Ui,
+    diagnostics: &BuildDiagnostics,
+    physical_resistance: Option<f32>,
+    encounter: &str,
+) {
     let defenses = &diagnostics.defenses;
-    card(ui, "Defensive & Energy Bottlenecks", |ui| {
+    card(ui, "Defenses", |ui| {
+        let (energy_color, energy) = energy_status(defenses);
         egui::Grid::new("workbench_defenses")
             .num_columns(2)
-            .min_col_width((ui.available_width() * 0.34).min(150.0))
-            .spacing([8.0, 4.0])
+            .spacing([16.0, 4.0])
             .striped(true)
             .show(ui, |ui| {
-                let weakest = defenses.weakest_scenario.as_deref().map_or_else(
-                    || "Unavailable".into(),
-                    |scenario| {
-                        format!(
-                            "{} · {}",
-                            pretty_scenario(scenario),
-                            super::format_survival_seconds(defenses.weakest_scenario_score)
-                        )
-                    },
-                );
-                let burst_failures = if defenses.burst_failures.is_empty() {
-                    "None".into()
-                } else {
-                    defenses
-                        .burst_failures
-                        .iter()
-                        .map(|name| pretty_scenario(name))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                };
-                for (label, value) in [
-                    ("Armor", format!("{:.0}", defenses.armor)),
+                for (label, value, color) in [
                     (
-                        "Armor absorption",
-                        format!(
-                            "{:.1}% · {:.1} pp to 100%",
-                            defenses.absorption, defenses.absorption_gap
-                        ),
+                        "Life",
+                        format!("{:.0}", defenses.life),
+                        workspace::damage_color("Vitality"),
                     ),
                     (
-                        "Selected encounter",
-                        format!(
-                            "{encounter} · {}",
-                            super::format_survival_seconds(diagnostics.selected_encounter_survival)
-                        ),
-                    ),
-                    ("Weakest encounter", weakest),
-                    ("Burst failures", burst_failures),
-                    (
-                        "Energy burst",
-                        energy_time(defenses.energy_burst_seconds, "Sustained"),
+                        "Offensive Ability (OA)",
+                        format!("{:.0}", defenses.oa),
+                        workspace::TEXT,
                     ),
                     (
-                        "Energy recovery",
-                        energy_time(defenses.energy_recovery_seconds, "No regeneration"),
+                        "Defensive Ability (DA)",
+                        format!("{:.0}", defenses.da),
+                        workspace::TEXT,
                     ),
+                    (
+                        "Armor & Absorption",
+                        format!("{:.0} · {:.0}%", defenses.armor, defenses.absorption),
+                        if defenses.absorption_gap > 0.0 {
+                            AMBER
+                        } else {
+                            GREEN
+                        },
+                    ),
+                    ("Energy Sustain", energy, energy_color),
                 ] {
                     ui.label(label);
-                    ui.label(value);
+                    ui.colored_label(color, value);
                     ui.end_row();
                 }
-                let (color, status) = energy_status(defenses);
-                ui.label("Sustained energy");
-                ui.colored_label(color, status);
-                ui.end_row();
             });
+        ui.separator();
+        ui.strong("Max Hit Taken");
+        ui.small("Estimated one-shot thresholds at full life, for one damage type at a time. Physical uses your average armor. Shields and temporary protection are excluded.");
+        egui::Grid::new("workbench_one_shot")
+            .num_columns(2)
+            .spacing([16.0, 4.0])
+            .striped(true)
+            .show(ui, |ui| {
+                let physical = physical_resistance.map(|resist| {
+                    one_shot_threshold(defenses.life, resist, defenses.armor, defenses.absorption)
+                });
+                let rows = std::iter::once(("Physical", physical)).chain(
+                    diagnostics.resistance_gaps.iter().map(|gap| {
+                        (damage_label(&gap.damage_type), Some(one_shot_threshold(defenses.life, gap.displayed, 0.0, 0.0)))
+                    }),
+                );
+                for (name, threshold) in rows {
+                    let color = workspace::damage_color(name);
+                    ui.colored_label(color, name);
+                    match threshold {
+                        Some(value) if value <= defenses.life => {
+                            ui.colored_label(RED, format!("{value:.0} · Low"))
+                                .on_hover_text("This damage type can one-shot you with a hit at or below your maximum life.");
+                        }
+                        Some(value) if value == f32::INFINITY => {
+                            ui.colored_label(color, "No damage at current resistance");
+                        }
+                        Some(value) => { ui.colored_label(color, format!("{value:.0}")); }
+                        None => { ui.colored_label(workspace::MUTED, "Unavailable"); }
+                    }
+                    ui.end_row();
+                }
+            });
+        ui.collapsing("Encounter survival breakdown", |ui| {
+            ui.label(format!(
+                "{encounter} · {}",
+                super::format_survival_seconds(diagnostics.selected_encounter_survival)
+            ));
+            if let Some(weakest) = &defenses.weakest_scenario {
+                ui.label(format!(
+                    "Toughest encounter · {} · {}",
+                    pretty_scenario(weakest),
+                    super::format_survival_seconds(defenses.weakest_scenario_score)
+                ));
+            }
+            if !defenses.burst_failures.is_empty() {
+                let failures = defenses
+                    .burst_failures
+                    .iter()
+                    .map(|name| pretty_scenario(name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                ui.colored_label(RED, format!("Couldn’t survive the burst in {failures}"));
+            }
+            ui.label(format!(
+                "Energy lasts {} · Recovers in {}",
+                energy_time(defenses.energy_burst_seconds, "indefinitely"),
+                energy_time(defenses.energy_recovery_seconds, "never")
+            ));
+        });
     });
 }
 
 fn draw_budgets(ui: &mut egui::Ui, diagnostics: &BuildDiagnostics) {
     let points = &diagnostics.point_headroom;
-    card(ui, "Point Budget Headroom", |ui| {
+    card(ui, "Available Points", |ui| {
         ui.small(if points.from_save_ceilings {
-            "Save-derived ceilings"
+            "Points earned by this character"
         } else {
-            "Hypothetical ceilings · maximum modeled quest rewards"
+            "Includes all quest reward points"
         });
         egui::Grid::new("workbench_points")
             .num_columns(4)
@@ -995,7 +1012,7 @@ fn draw_budgets(ui: &mut egui::Ui, diagnostics: &BuildDiagnostics) {
             .spacing([8.0, 4.0])
             .striped(true)
             .show(ui, |ui| {
-                for label in ["Points", "Spent", "Ceiling", "Remaining"] {
+                for label in ["Points", "Spent", "Total", "Remaining"] {
                     ui.strong(label);
                 }
                 ui.end_row();
@@ -1029,166 +1046,373 @@ fn draw_budgets(ui: &mut egui::Ui, diagnostics: &BuildDiagnostics) {
     });
 }
 
-fn ledger_matches(line: &CalcsLine, stage: Option<&str>, query: &str) -> bool {
-    stage.is_none_or(|stage| line.stage == stage)
-        && (query.is_empty()
-            || [
-                line.stage.as_str(),
-                line.damage_type
-                    .as_deref()
-                    .map(damage_label)
-                    .unwrap_or_default(),
-                &line.key,
-                &line.source,
-            ]
-            .into_iter()
-            .any(|value| value.to_ascii_lowercase().contains(query)))
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LedgerStage {
+    Base,
+    Conversions,
+    Multipliers,
+    CritSpeed,
+    Resistance,
+    Final,
 }
 
-fn localize_ledger_records(text: &str, display_name: &mut impl FnMut(&str) -> String) -> String {
-    let mut remaining = text;
-    let mut localized = String::new();
-    while let Some(start) = remaining.find("records/") {
-        let (prefix, path) = remaining.split_at(start);
-        let Some(end) = path.find(".dbr") else { break };
-        let (record, rest) = path.split_at(end + ".dbr".len());
-        localized.push_str(prefix);
-        localized.push_str(&display_name(record));
-        remaining = rest;
+impl LedgerStage {
+    const ALL: [Self; 6] = [
+        Self::Base,
+        Self::Conversions,
+        Self::Multipliers,
+        Self::CritSpeed,
+        Self::Resistance,
+        Self::Final,
+    ];
+
+    fn labels(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Base => ("Base", "Base Damage"),
+            Self::Conversions => ("Conversions", "Conversions"),
+            Self::Multipliers => ("Multipliers", "Damage Multipliers"),
+            Self::CritSpeed => ("Crit & Speed", "Crit & Speed"),
+            Self::Resistance => ("Resist Shred", "Resistance Shred"),
+            Self::Final => ("Final", "Final Output"),
+        }
     }
-    localized.push_str(remaining);
-    localized
+
+    fn includes(self, stage: &str) -> bool {
+        match self {
+            Self::Base => stage == "base",
+            Self::Conversions => stage == "conversion",
+            Self::Multipliers => stage == "pct",
+            Self::CritSpeed => matches!(stage, "crit" | "rate"),
+            Self::Resistance => stage == "resist",
+            Self::Final => matches!(stage, "hit" | "mix" | "dot" | "dps"),
+        }
+    }
+}
+
+fn read_record(text: &str) -> Option<&str> {
+    let start = text.find("records/")?;
+    let end = text[start..].find(".dbr")?;
+    Some(&text[start..start + end + 4])
+}
+
+fn ledger_source(line: &CalcsLine, display_name: &mut impl FnMut(&str) -> String) -> String {
+    if let Some(record) = read_record(&line.key).or_else(|| read_record(&line.source)) {
+        let name = display_name(record);
+        if !name.is_empty() && !name.to_ascii_lowercase().contains(".dbr") {
+            return name;
+        }
+    }
+    let key = line.key.as_str();
+    if let Some((_, name)) = key.split_once("mastery ") {
+        return name.split(" @").next().unwrap_or(name).into();
+    }
+    if key.contains("character base") {
+        return "Character".into();
+    }
+    let source = match line.stage.as_str() {
+        "base" if key.contains(":weapon:") => "Weapon",
+        "base" if key.contains(":itemmod:") => "Item bonus",
+        "base" if key.contains(":global:") => "Gear & bonuses",
+        "base" => "Main attack",
+        "conversion" if key.ends_with(":armorpiercing") => "Armor piercing",
+        "conversion" => "Conversion bonus",
+        "pct" => "Damage bonus",
+        "hit" => "Hit damage",
+        "resist" if key.ends_with(":effective") => "Enemy defenses",
+        "resist" => "Resistance reduction",
+        "crit" => "Critical hits",
+        "rate" if key.ends_with(":cooldown") => "Cooldown",
+        "rate" => "Attack / cast speed",
+        "mix" => "Weapon attack",
+        "dot" => "Damage over time",
+        "dps" if key.starts_with("trigger-stream:") => "Triggered effect",
+        "dps" => "Main attack total",
+        _ => "Other effect",
+    };
+    source.into()
+}
+
+fn ledger_contribution(line: &CalcsLine) -> String {
+    let value = line.value;
+    let key = line.key.as_str();
+    match line.stage.as_str() {
+        "crit" => format!("×{value:.3}"),
+        "pct" => format!("{value:+.1}%"),
+        "rate" if key.ends_with(":cooldown") => format!("{value:.2} s"),
+        "rate" => format!("{value:.2}/s"),
+        "dot" | "dps" => format!("{value:.1} DPS"),
+        "resist" if key.starts_with("resist:stack:") || key.starts_with("resist:flat:") => {
+            format!("{:+.1} pp", -value)
+        }
+        "resist" if key.starts_with("resist:reduced:") => format!("{value:.1}%"),
+        "base" | "conversion" => format!("{value:+.1}"),
+        _ => format!("{value:.1}"),
+    }
+}
+
+fn ledger_breakdown(line: &CalcsLine) -> String {
+    let key = line.key.as_str();
+    let note = match line.stage.as_str() {
+        "base" if key.contains(":weapon:") => "Base weapon damage per hit",
+        "base" if line.source.contains("1/3 each") => "One third of a flat elemental bonus",
+        "base" => "Flat damage added per hit",
+        "conversion" => {
+            let from = line
+                .damage_type
+                .as_deref()
+                .map(damage_label)
+                .unwrap_or("damage");
+            let to = key
+                .split(':')
+                .nth(2)
+                .and_then(|part| part.parse::<usize>().ok())
+                .and_then(|index| damage::TYPE_NAMES.get(index))
+                .map_or("another type", |name| damage_label(name));
+            let percent = line.source.split_whitespace().find_map(|part| {
+                part.strip_suffix('%')
+                    .and_then(|part| part.parse::<f32>().ok())
+            });
+            return match percent {
+                Some(percent) => format!("{percent:.1}% of {from} becomes {to}"),
+                None => format!("{from} becomes {to}"),
+            };
+        }
+        "pct" if key.contains(":chance") => "Average bonus from an effect with a chance to trigger",
+        "pct" if key.contains(":elemental:") => "Elemental damage bonus",
+        "pct" => "Added to the total percent damage bonus",
+        "crit" => "Average damage factor including critical hits",
+        "rate" if key.ends_with(":cooldown") => "Time between uses after cooldown reduction",
+        "rate" => "Effective uses per second",
+        "resist" if key.ends_with(":effective") => "Damage per hit after enemy defenses",
+        "resist" if key.starts_with("resist:stack:") => "Stacks with other resistance reductions",
+        "resist" if key.starts_with("resist:reduced:") => "Strongest relative resistance reduction",
+        "resist" => "Strongest flat resistance reduction",
+        "hit" => "Damage per hit after conversion and bonuses",
+        "mix" => "Average contribution from this weapon attack",
+        "dot" => "Sustained damage after resistance, before crits",
+        "dps" if key.starts_with("trigger-stream:") => "Average DPS from this triggered effect",
+        "dps" => "Hit damage and damage over time after crits and speed",
+        _ => "Changes damage dealt",
+    };
+    note.into()
+}
+
+fn draw_damage_split(ui: &mut egui::Ui, calcs: &gd_app::workbench::CalcsBreakdown) {
+    let mut damage_by_type: BTreeMap<&str, f32> = calcs
+        .final_by_type
+        .iter()
+        .map(|(name, hit)| (damage_label(name), hit * calcs.rate * calcs.crit_mult))
+        .collect();
+    for line in &calcs.lines {
+        if line.stage == "dot"
+            && let Some(name) = line.damage_type.as_deref()
+        {
+            *damage_by_type.entry(damage_label(name)).or_default() += line.value * calcs.crit_mult;
+        }
+        if line.key.starts_with("trigger-stream:") {
+            *damage_by_type.entry("Triggered effects").or_default() += line.value;
+        }
+    }
+    let mut rows: Vec<_> = damage_by_type
+        .into_iter()
+        .filter(|(_, dps)| *dps > 0.0)
+        .collect();
+    rows.sort_by(|a, b| b.1.total_cmp(&a.1));
+    ui.strong("Damage Split by Type");
+    ui.small("Shares for this attack and its triggered effects.");
+    if rows.is_empty() || calcs.dps <= 0.0 {
+        ui.small("No damage to split.");
+        return;
+    }
+    let bar_width = (ui.available_width() - 310.0).clamp(50.0, 420.0);
+    egui::Grid::new("workbench_damage_split")
+        .spacing([14.0, 4.0])
+        .show(ui, |ui| {
+            for (name, dps) in rows {
+                let color = workspace::damage_color(name);
+                let share = dps / calcs.dps;
+                ui.colored_label(color, name);
+                ui.add(
+                    egui::ProgressBar::new(share)
+                        .desired_width(bar_width)
+                        .desired_height(8.0)
+                        .fill(color),
+                );
+                ui.label(format!("{dps:.1} DPS · {:.1}%", share * 100.0));
+                ui.end_row();
+            }
+        });
+}
+
+fn ledger_cell(ui: &mut egui::Ui, width: f32, text: egui::RichText, right: bool) {
+    let align = if right {
+        egui::Align::Max
+    } else {
+        egui::Align::Min
+    };
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, 0.0),
+        egui::Layout::top_down(align),
+        |ui| {
+            ui.set_width(width);
+            ui.add(egui::Label::new(text).wrap());
+        },
+    );
 }
 
 fn draw_calcs(
     ui: &mut egui::Ui,
     diagnostics: &BuildDiagnostics,
-    stage: &mut Option<String>,
+    stage: &mut Option<LedgerStage>,
     query: &mut String,
     display_name: &mut impl FnMut(&str) -> String,
 ) {
     card(ui, "Damage calculations", |ui| {
-        let dps_label = if diagnostics.confidence.blocks_dps_ranking {
-            "Modeled portion of practical DPS"
-        } else {
-            "Practical DPS"
-        };
-        ui.strong(format!("{dps_label} · {:.1}", diagnostics.practical_dps));
-        let Some(calcs) = &diagnostics.calcs else {
-            ui.label("A damage ledger is unavailable for this action.");
-            return;
-        };
-        ui.small(display_name(&calcs.main_skill))
-            .on_hover_text(&calcs.main_skill);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!("Crit multiplier · {:.3}×", calcs.crit_mult));
-            ui.label(format!("Effective rate · {:.2}/s", calcs.rate));
-            ui.label(format!("Ledger DPS · {:.1}", calcs.dps));
+        let calcs = diagnostics.calcs.as_ref();
+        let metrics = [
+            ("Practical DPS", format!("{:.1}", diagnostics.practical_dps)),
+            (
+                "Attack / Cast Rate",
+                calcs.map_or("—".into(), |calcs| format!("{:.2}/s", calcs.rate)),
+            ),
+            (
+                "Crit Multiplier",
+                calcs.map_or("—".into(), |calcs| format!("×{:.3}", calcs.crit_mult)),
+            ),
+        ];
+        ui.columns(metrics.len(), |columns| {
+            for (ui, (label, value)) in columns.iter_mut().zip(metrics) {
+                ui.small(egui::RichText::new(label).color(workspace::MUTED));
+                ui.label(egui::RichText::new(value).strong().size(21.0));
+            }
         });
-        let types: BTreeSet<_> = calcs
-            .hit_by_type
-            .keys()
-            .chain(calcs.final_by_type.keys())
-            .collect();
-        if !types.is_empty() {
-            egui::Grid::new("workbench_hit")
-                .striped(true)
-                .show(ui, |ui| {
-                    for header in ["Damage type", "Hit", "Final mitigated"] {
-                        ui.strong(header);
-                    }
-                    ui.end_row();
-                    for ty in types {
-                        ui.label(damage_label(ty));
-                        ui.label(format!(
-                            "{:.2}",
-                            calcs.hit_by_type.get(ty).copied().unwrap_or_default()
-                        ));
-                        ui.label(format!(
-                            "{:.2}",
-                            calcs.final_by_type.get(ty).copied().unwrap_or_default()
-                        ));
-                        ui.end_row();
-                    }
-                });
+        if let Some(calcs) = calcs {
+            ui.separator();
+            draw_damage_split(ui, calcs);
+        } else {
+            ui.small("A damage breakdown is unavailable for this attack.");
         }
     });
 
     let Some(calcs) = &diagnostics.calcs else {
         return;
     };
-    card(ui, "Damage ledger", |ui| {
-        let mut stages = Vec::new();
-        for line in &calcs.lines {
-            if !stages.contains(&line.stage.as_str()) {
-                stages.push(line.stage.as_str());
-            }
-        }
-        if stage
-            .as_deref()
-            .is_some_and(|stage| !stages.contains(&stage))
-        {
-            *stage = None;
-        }
+    card(ui, "Damage Ledger", |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label("Stage");
-            egui::ComboBox::from_id_salt("workbench_ledger_stage")
-                .selected_text(stage.as_deref().unwrap_or("All stages"))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(stage, None, "All stages");
-                    for &value in &stages {
-                        ui.selectable_value(stage, Some(value.to_string()), value);
-                    }
-                });
-            ui.label("Filter entries");
-            ui.text_edit_singleline(query);
+            ui.selectable_value(stage, None, "All");
+            for value in LedgerStage::ALL {
+                ui.selectable_value(stage, Some(value), value.labels().0);
+            }
+            ui.add(
+                egui::TextEdit::singleline(query)
+                    .hint_text("Find damage or source")
+                    .desired_width(160.0),
+            );
         });
         let query = query.trim().to_ascii_lowercase();
-        let mut count = 0;
-        for value in stages {
-            if stage.as_deref().is_some_and(|stage| stage != value) {
+        let mut found = false;
+        for value in LedgerStage::ALL {
+            if stage.is_some_and(|selected| selected != value) {
                 continue;
             }
-            let lines = calcs
+            let (_, title) = value.labels();
+            let rows = calcs
                 .lines
                 .iter()
-                .filter(|line| {
-                    line.stage == value
-                        && (ledger_matches(line, None, &query)
-                            || localize_ledger_records(&line.source, display_name)
-                                .to_ascii_lowercase()
-                                .contains(&query)
-                            || localize_ledger_records(&line.key, display_name)
-                                .to_ascii_lowercase()
-                                .contains(&query))
+                .filter(|line| value.includes(&line.stage))
+                .filter_map(|line| {
+                    let name = line
+                        .damage_type
+                        .as_deref()
+                        .map(damage_label)
+                        .unwrap_or("All damage");
+                    let source = ledger_source(line, display_name);
+                    let note = ledger_breakdown(line);
+                    [title, name, &source, &note]
+                        .iter()
+                        .any(|text| text.to_ascii_lowercase().contains(&query))
+                        .then_some((line, name, source, note))
                 })
                 .collect::<Vec<_>>();
-            if lines.is_empty() {
+            if rows.is_empty() {
                 continue;
             }
-            count += lines.len();
-            egui::CollapsingHeader::new(format!("{value} · {}", lines.len()))
-                .id_salt(value)
-                .default_open(stage.is_some() || !query.is_empty() || value == "base")
+            found = true;
+            egui::CollapsingHeader::new(title)
+                .default_open(value == LedgerStage::Base)
+                .open((stage.is_some() || !query.is_empty()).then_some(true))
                 .show(ui, |ui| {
-                    for line in lines {
-                        let ty = line
-                            .damage_type
-                            .as_deref()
-                            .map(damage_label)
-                            .unwrap_or("All damage");
-                        let key = localize_ledger_records(&line.key, display_name);
-                        ui.label(format!("{ty} · {key} · {:+.3}", line.value))
-                            .on_hover_text(&line.key);
-                        if !line.source.is_empty() {
-                            ui.small(localize_ledger_records(&line.source, display_name))
-                                .on_hover_text(&line.source);
-                        }
-                    }
+                    let width = (ui.available_width() - 24.0).max(0.0);
+                    let widths = [0.18, 0.26, 0.20, 0.36].map(|fraction| fraction * width);
+                    egui::Grid::new(("ledger_stage", title))
+                        .num_columns(4)
+                        .spacing([8.0, 5.0])
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for (index, label) in ["Type", "Source", "Contribution", "Breakdown"]
+                                .into_iter()
+                                .enumerate()
+                            {
+                                ledger_cell(
+                                    ui,
+                                    widths[index],
+                                    egui::RichText::new(label).small().strong(),
+                                    index == 2,
+                                );
+                            }
+                            ui.end_row();
+                            for (line, name, source, note) in rows {
+                                let color = workspace::damage_color(name);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(widths[0], 0.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        if line.damage_type.is_some() {
+                                            let (dot_rect, _) = ui.allocate_exact_size(
+                                                egui::vec2(10.0, 14.0),
+                                                egui::Sense::hover(),
+                                            );
+                                            ui.painter().circle_filled(
+                                                dot_rect.center(),
+                                                4.0,
+                                                color,
+                                            );
+                                        }
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(name).color(color),
+                                            )
+                                            .truncate(),
+                                        );
+                                    },
+                                );
+                                ledger_cell(ui, widths[1], egui::RichText::new(source), false);
+                                let value_color = match line.stage.as_str() {
+                                    "base" | "pct" if line.value < 0.0 => RED,
+                                    "crit" | "rate" => workspace::ACCENT,
+                                    _ => color,
+                                };
+                                ledger_cell(
+                                    ui,
+                                    widths[2],
+                                    egui::RichText::new(ledger_contribution(line))
+                                        .strong()
+                                        .color(value_color),
+                                    true,
+                                );
+                                ledger_cell(
+                                    ui,
+                                    widths[3],
+                                    egui::RichText::new(note).small().color(workspace::MUTED),
+                                    false,
+                                );
+                                ui.end_row();
+                            }
+                        });
                 });
         }
-        if count == 0 {
-            ui.label("No ledger entries match.");
+        if !found {
+            ui.small("No matching damage entries.");
         }
     });
 }
@@ -1207,7 +1431,7 @@ fn strongest_dps_lever(weights: &StatWeightsReport) -> Option<String> {
         .filter(|entry| entry.dps_delta_pct.is_finite() && entry.dps_delta_pct >= 0.05)
         .max_by(|a, b| a.dps_delta_pct.total_cmp(&b.dps_delta_pct))?;
     Some(format!(
-        "Strongest DPS lever: {} ({:+.1}% DPS)",
+        "Largest DPS gain · {} ({:+.1}% DPS)",
         entry.stat_label, entry.dps_delta_pct
     ))
 }
@@ -1215,12 +1439,12 @@ fn strongest_dps_lever(weights: &StatWeightsReport) -> Option<String> {
 fn draw_stat_weights(ui: &mut egui::Ui, report: &LabReport) {
     card(ui, "Stat Weights", |ui| {
         if report.diagnostics.confidence.blocks_dps_ranking {
-            ui.colored_label(AMBER, "Modeled DPS comparisons are provisional.");
+            ui.colored_label(AMBER, "DPS changes are estimates.");
         }
         let weights = match &report.weights {
             Ok(weights) => weights,
-            Err(error) => {
-                ui.label(format!("Stat weights unavailable · {error}"));
+            Err(_) => {
+                ui.label("Couldn’t estimate stat changes for this build.");
                 return;
             }
         };
@@ -1238,7 +1462,7 @@ fn draw_stat_weights(ui: &mut egui::Ui, report: &LabReport) {
                     ui.strong(heading);
                 }
                 ui.strong("For +5% DPS").on_hover_text(
-                    "Local tangent estimate in the stat’s units. It extrapolates from this one test and can change with your gear, breakpoints, or caps.",
+                    "Estimated from a small change to this build. Actual gains can vary at caps and breakpoints.",
                 );
                 ui.end_row();
                 for entry in &weights.entries {
@@ -1252,11 +1476,11 @@ fn draw_stat_weights(ui: &mut egui::Ui, report: &LabReport) {
                         amount.into()
                     });
                     if weights.baseline_dps > 1e-4 && entry.dps_delta_pct.is_finite() {
-                        ui.label(format!("{:+.1}%", entry.dps_delta_pct));
+                        ui.colored_label(workspace::delta_color(entry.dps_delta_pct), format!("{:+.1}%", entry.dps_delta_pct));
                     } else {
                         ui.label("—").on_hover_text("DPS percentage unavailable");
                     }
-                    ui.label(format!("{:+.2} s", entry.survival_delta));
+                    ui.colored_label(workspace::delta_color(entry.survival_delta), format!("{:+.2} s", entry.survival_delta));
                     ui.label(stat_weight_threshold(entry.amount_for_plus_5pct_dps));
                     ui.end_row();
                 }
@@ -1268,23 +1492,23 @@ fn draw_skill_power(ui: &mut egui::Ui, result: &JobResult<SkillPointScan>) {
     card(ui, "Skill Point Power (+1)", |ui| {
         let scan = match result {
             Ok(scan) => scan,
-            Err(error) => {
-                ui.label(format!("Skill power unavailable · {error}"));
+            Err(_) => {
+                ui.label("Couldn’t estimate skill point changes for this build.");
                 return;
             }
         };
         if scan.points_remaining == 0 {
             ui.small(if scan.candidates.is_empty() {
-                "0 unspent points · +1 estimates are unavailable for this scan"
+                "No unspent points."
             } else {
-                "0 unspent points · showing marginal +1 value for next level or respec"
+                "No unspent points. These estimates show the value of your next point."
             });
         } else {
             ui.small(format!("{} unspent skill points", scan.points_remaining));
         }
         if scan.candidates.is_empty() {
             if scan.points_remaining > 0 {
-                ui.small("No legal one-point allocations.");
+                ui.small("No skills can take another point.");
             }
             return;
         }
@@ -1300,106 +1524,117 @@ fn draw_skill_power(ui: &mut egui::Ui, result: &JobResult<SkillPointScan>) {
                 for row in &scan.candidates {
                     ui.label(super::strip_game_markup(&row.display_name));
                     ui.label(format!("{} -> {}", row.current_points, row.next_points));
-                    ui.label(dps_delta_label(
-                        row.dps_delta_pct,
-                        row.preview.practical_dps_before,
-                    ));
-                    ui.label(format!("{:+.2} s", row.survival_delta));
+                    let dps_color = if row.preview.practical_dps_before > 1e-4 {
+                        workspace::delta_color(row.dps_delta_pct)
+                    } else {
+                        workspace::MUTED
+                    };
+                    ui.colored_label(
+                        dps_color,
+                        dps_delta_label(row.dps_delta_pct, row.preview.practical_dps_before),
+                    );
+                    ui.colored_label(
+                        workspace::delta_color(row.survival_delta),
+                        format!("{:+.2} s", row.survival_delta),
+                    );
                     ui.end_row();
                 }
             });
     });
 }
 
-fn draw_upgrade_funnel(ui: &mut egui::Ui, funnel: &UpgradeFunnel) {
-    ui.strong("Search funnel");
-    ui.label(format!(
-        "{} total -> {} compatible -> {} slot match -> {} legal -> {} modeled upgrades",
-        funnel.total_inventory_rows,
-        funnel.scope_compatible_rows,
-        funnel.slot_matching_rows,
-        funnel.legal_candidates,
-        funnel.positive_upgrades,
-    ));
-    if !funnel.rejection_reasons.is_empty() {
-        ui.collapsing("Rejection breakdown", |ui| {
-            for (reason, count) in &funnel.rejection_reasons {
-                ui.label(format!("{} · {count}", pretty_recommendation(reason)));
-            }
-        });
+fn draw_upgrade_badges(ui: &mut egui::Ui, preview: &ChangePreview) {
+    ui.horizontal_wrapped(|ui| {
+        if preview.practical_dps_before.abs() > 1e-4 && preview.practical_dps_delta_pct.is_finite()
+        {
+            ui.colored_label(
+                workspace::delta_color(preview.practical_dps_delta_pct),
+                egui::RichText::new(dps_delta_label(
+                    preview.practical_dps_delta_pct,
+                    preview.practical_dps_before,
+                ))
+                .strong(),
+            );
+        }
+        if preview.life_delta != 0.0 {
+            ui.colored_label(
+                workspace::delta_color(preview.life_delta),
+                egui::RichText::new(format!("{:+.0} Life", preview.life_delta)).strong(),
+            );
+        }
+        if preview.survival_delta.is_finite() && preview.survival_delta != 0.0 {
+            ui.colored_label(
+                workspace::delta_color(preview.survival_delta),
+                egui::RichText::new(format!("{:+.1} s Survival", preview.survival_delta)).strong(),
+            );
+        }
+        if preview.fixes_resist_gap {
+            ui.colored_label(
+                GREEN,
+                if preview.resist_deficit_after <= 1e-3 {
+                    "Fixes resist gap"
+                } else {
+                    "Reduces resist gap"
+                },
+            );
+        }
+    });
+}
+
+fn upgrade_name(name: &str, fallback: &str) -> String {
+    if name.is_empty() || name.to_ascii_lowercase().contains(".dbr") {
+        fallback.into()
+    } else {
+        super::strip_game_markup(name)
     }
 }
 
 fn draw_addon_scan_result(ui: &mut egui::Ui, scan: &AddonUpgradeScan) {
-    draw_upgrade_funnel(ui, &scan.funnel);
     if scan.candidates.is_empty() {
-        ui.label("No legal components or augments for this slot.");
+        ui.small("No compatible components or augments for this slot.");
         return;
     }
-    ui.small("Scan order uses modeled DPS deltas and survival. Unsupported DPS comparisons are provisional.");
     for candidate in &scan.candidates {
-        let preview = &candidate.preview;
         ui.separator();
-        ui.strong(format!(
-            "{} · {}",
-            super::strip_game_markup(&candidate.display_name),
-            candidate.kind,
-        ));
-        ui.label(format!(
-            "{} · {:+.1} survival · {:+.0} life",
-            dps_delta_label(
-                preview.practical_dps_delta_pct,
-                preview.practical_dps_before
-            ),
-            preview.survival_delta,
-            preview.life_delta,
-        ));
-        if candidate.fixes_resist_gap {
-            ui.small("Reduces resist gaps");
-        }
-        ui.small(format!(
-            "Damage confidence · {} -> {}",
-            preview.confidence_before, preview.confidence_after,
-        ));
+        let kind = if candidate.kind == "augment" {
+            "Augment"
+        } else {
+            "Component"
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(upgrade_name(&candidate.display_name, kind));
+            ui.small(egui::RichText::new(kind).color(workspace::MUTED));
+        });
+        draw_upgrade_badges(ui, &candidate.preview);
     }
 }
 
-fn draw_scan_result(ui: &mut egui::Ui, scan: &SlotUpgradeScan) {
-    draw_upgrade_funnel(ui, &scan.funnel);
+fn draw_scan_result(ui: &mut egui::Ui, scan: &SlotUpgradeScan, items: Option<&ItemDb>) {
     if scan.funnel.positive_upgrades == 0 {
-        ui.label("No modeled improvements for this slot.");
+        ui.small("No upgrades found for this slot among your items.");
         return;
     }
-    ui.small("Scan order uses modeled DPS deltas, followed by survival. Unsupported DPS comparisons are provisional.");
     for candidate in &scan.candidates {
         if !(candidate.improves_dps || candidate.improves_survival || candidate.fixes_resist_gap) {
             continue;
         }
-        let preview = &candidate.preview;
+        let color = items
+            .and_then(|items| {
+                items
+                    .by_path
+                    .get(&candidate.base_record)
+                    .and_then(|&id| items.items.get(id as usize))
+            })
+            .map_or(workspace::TEXT, |item| {
+                workspace::rarity_color(item.classification)
+            });
         ui.separator();
-        ui.strong(super::strip_game_markup(&candidate.display_name));
-        ui.label(format!(
-            "{} · {:+.1} s survival · {:+.0} life · {}",
-            dps_delta_label(
-                preview.practical_dps_delta_pct,
-                preview.practical_dps_before
-            ),
-            preview.survival_delta,
-            preview.life_delta,
-            if preview.fixes_resist_gap {
-                "Reduces resist gaps"
-            } else {
-                "Resist gaps unchanged or worse"
-            },
-        ));
-        ui.small(format!(
-            "Seed {} · Instance {} · {}",
-            candidate.item_seed, candidate.instance_id, candidate.source_kind
-        ));
-        ui.small(format!(
-            "Damage confidence · {} -> {}",
-            preview.confidence_before, preview.confidence_after
-        ));
+        ui.colored_label(
+            color,
+            egui::RichText::new(upgrade_name(&candidate.display_name, "Equipment upgrade"))
+                .strong(),
+        );
+        draw_upgrade_badges(ui, &candidate.preview);
     }
 }
 
@@ -1504,7 +1739,7 @@ mod tests {
         };
         assert_eq!(
             strongest_dps_lever(&report).as_deref(),
-            Some("Strongest DPS lever: +10% Attack Speed (+8.5% DPS)")
+            Some("Largest DPS gain · +10% Attack Speed (+8.5% DPS)")
         );
         report.entries.drain(..2);
         assert!(strongest_dps_lever(&report).is_none());
@@ -1514,23 +1749,30 @@ mod tests {
     }
 
     #[test]
-    fn ledger_records_are_localized_without_losing_source_context() {
-        let mut display_name = |path: &str| match path {
-            "records/items/modifier.dbr" => "Item modifier".into(),
-            "records/skills/firestrike.dbr" => "Fire Strike".into(),
-            _ => panic!("unexpected source record {path}"),
+    fn ledger_rows_use_player_facing_names_and_units() {
+        let line = CalcsLine {
+            stage: "base".into(),
+            damage_type: Some("Fire".into()),
+            key: "base:2:skill:records/skills/firestrike.dbr".into(),
+            source: "records/skills/firestrike.dbr offensiveFireMin/Max".into(),
+            value: 55.0,
         };
-        assert_eq!(
-            localize_ledger_records(
-                "records/items/modifier.dbr -> records/skills/firestrike.dbr flat fire",
-                &mut display_name,
-            ),
-            "Item modifier -> Fire Strike flat fire"
-        );
-        assert_eq!(
-            localize_ledger_records("Damage converted from physical", &mut display_name),
-            "Damage converted from physical"
-        );
+        let name = ledger_source(&line, &mut |path| {
+            assert_eq!(path, "records/skills/firestrike.dbr");
+            "Fire Strike".into()
+        });
+        assert_eq!(name, "Fire Strike");
+        assert_eq!(ledger_contribution(&line), "+55.0");
+        assert_eq!(ledger_breakdown(&line), "Flat damage added per hit");
+        assert_eq!(ledger_source(&line, &mut str::to_owned), "Main attack");
+    }
+
+    #[test]
+    fn one_shot_threshold_inverts_resistance_and_armor() {
+        assert!((one_shot_threshold(1000.0, 80.0, 0.0, 0.0) - 5000.0).abs() < 0.01);
+        assert_eq!(one_shot_threshold(1000.0, -25.0, 0.0, 0.0), 800.0);
+        assert_eq!(one_shot_threshold(1000.0, 50.0, 200.0, 75.0), 2300.0);
+        assert_eq!(one_shot_threshold(25.0, 50.0, 200.0, 75.0), 200.0);
     }
 
     #[test]
@@ -1585,17 +1827,11 @@ mod tests {
     }
 
     #[test]
-    fn ledger_filter_matches_source_and_displayed_type_with_stage_constraint() {
-        let line = CalcsLine {
-            stage: "conversion".into(),
-            damage_type: Some("Life".into()),
-            key: "conversionPercent".into(),
-            source: "records/items/test.dbr".into(),
-            value: 15.0,
-        };
-        assert!(ledger_matches(&line, None, "vitality"));
-        assert!(ledger_matches(&line, Some("conversion"), "test.dbr"));
-        assert!(!ledger_matches(&line, Some("base"), "test.dbr"));
-        assert!(!ledger_matches(&line, None, "missing"));
+    fn stage_chips_group_crits_speed_and_final_damage() {
+        assert!(LedgerStage::CritSpeed.includes("crit"));
+        assert!(LedgerStage::CritSpeed.includes("rate"));
+        assert!(LedgerStage::Final.includes("dot"));
+        assert!(LedgerStage::Final.includes("dps"));
+        assert!(!LedgerStage::Base.includes("conversion"));
     }
 }

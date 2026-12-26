@@ -304,6 +304,19 @@ struct BuildDraft {
     confirm_nominal_rolls: bool,
 }
 
+impl BuildDraft {
+    fn from_build(build: Build) -> Self {
+        Self {
+            build,
+            picker: None,
+            item_filter: String::new(),
+            preview_item: None,
+            devotion_filter: String::new(),
+            confirm_nominal_rolls: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ItemPickerPool {
     Base,
@@ -467,6 +480,7 @@ struct FreshnessCheckTask {
 enum SaveAction {
     SelectedBuild,
     CompleteFront,
+    ApplyUpgrade(u64),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -521,6 +535,31 @@ struct LoadedGameData {
     item_catalog: Vec<ItemSuggestion>,
 }
 
+#[derive(Clone, PartialEq)]
+struct BuildHudKey {
+    build: Build,
+    difficulty: usize,
+    aggregation: usize,
+    encounter: String,
+}
+
+#[derive(Clone)]
+struct HudStats {
+    dps: String,
+    life: String,
+    oa_da: String,
+    worst_resist_value: String,
+    worst_resist_name: String,
+    worst_resist_deficit: bool,
+}
+
+#[derive(Default)]
+struct BuildHud {
+    key: Option<BuildHudKey>,
+    pending: Option<(BuildHudKey, Receiver<Option<HudStats>>)>,
+    stats: Option<HudStats>,
+}
+
 struct Gui {
     page: Page,
     last_scrolled_page: Option<Page>,
@@ -529,6 +568,7 @@ struct Gui {
     app: Option<Arc<Application>>,
     workbench: workbench_panel::DiagnosticsLifecycle,
     vault: vault_panel::VaultPanelState,
+    build_hud: BuildHud,
     ui_archives: Vec<Arc<Mutex<gd_data::arc::ArcIndex>>>,
     item_archives: Vec<Arc<Mutex<gd_data::arc::ArcIndex>>>,
     item_catalog: Vec<ItemSuggestion>,
@@ -618,8 +658,8 @@ impl Default for Gui {
     fn default() -> Self {
         let mut gui = Self {
             encounter: "sustained-boss".into(),
-            budget: "500".into(),
-            timeout: "60".into(),
+            budget: "4000".into(),
+            timeout: "90".into(),
             ..Self::empty()
         };
         gui.sync_selector_from_scope();
@@ -637,6 +677,7 @@ impl Gui {
             app: None,
             workbench: workbench_panel::DiagnosticsLifecycle::default(),
             vault: vault_panel::VaultPanelState::default(),
+            build_hud: BuildHud::default(),
             ui_archives: Vec::new(),
             item_archives: Vec::new(),
             item_catalog: Vec::new(),
@@ -1592,6 +1633,8 @@ impl Gui {
 
     fn clear_result_context(&mut self) {
         self.workbench.build_changed();
+        self.build_hud.key = None;
+        self.build_hud.stats = None;
         self.last_request_metadata = None;
         self.completed_snapshot = None;
         self.progress = None;
@@ -1800,9 +1843,7 @@ impl Gui {
         let used_imported_rolls = self.imported_rolls;
         if gear_changed && used_imported_rolls && !draft.confirm_nominal_rolls {
             self.draft = Some(draft);
-            self.error = Some(
-                "Confirm the roll change before applying edited equipment. Edited equipment cannot keep exact imported rolls.".into(),
-            );
+            self.error = Some("Confirm that this edited build can use typical item stats.".into());
             self.error_revision = self.error_revision.wrapping_add(1);
             return;
         }
@@ -1822,15 +1863,7 @@ impl Gui {
         }
         self.draft = Some(draft);
         self.error = None;
-        self.status = if gear_changed && self.source_metadata.is_some() {
-            "Gear edits use hypothetical nominal rolls and clear imported seeds; exact-owned search is off. The source save stays as history and no longer gates Search.".into()
-        } else if gear_changed && used_imported_rolls {
-            "Build applied. Equipment changes use hypothetical nominal rolls; exact owned search is off.".into()
-        } else if gear_changed {
-            "Build applied. Previous item roll seeds were cleared because equipment changed.".into()
-        } else {
-            "Build applied as the new search baseline.".into()
-        };
+        self.status = "Build draft applied.".into();
         self.state = RunState::Ready;
     }
 
@@ -1842,6 +1875,7 @@ impl Gui {
             BackgroundTask::Loading(receiver) => match receiver.try_recv() {
                 Ok(Ok(loaded)) => {
                     self.app = Some(Arc::new(Application::new(loaded.model)));
+                    self.vault.refresh_items();
                     self.ui_archives = loaded.ui_archives;
                     self.item_archives = loaded.item_archives;
                     self.item_catalog = loaded.item_catalog;
@@ -1882,7 +1916,16 @@ impl Gui {
                     self.inspection = Some(imported);
                     self.state = RunState::Empty;
                     self.error = None;
-                    self.status = "Save read. Review the main attack and open the build.".into();
+                    if self.selected_main_skill.is_some() {
+                        let destination = if self.page == Page::Vault {
+                            Page::Vault
+                        } else {
+                            Page::Workbench
+                        };
+                        self.import_character(destination);
+                    } else {
+                        self.status = "Save read. Choose a main attack to open the build.".into();
+                    }
                 }
                 Ok(Err(error)) => {
                     let message = player_save_recovery_message(&error);
@@ -2036,6 +2079,9 @@ impl Gui {
     }
 
     fn start_after_freshness(&mut self) {
+        if self.pending_improvement.is_some() || self.background.is_some() {
+            return;
+        }
         if self.search_disabled_reason().is_some() {
             self.set_error(
                 self.search_disabled_reason()
@@ -2191,7 +2237,9 @@ impl Gui {
                             })
                         })
                         .or_else(|| (!result.alternatives().is_empty()).then_some(0));
-                    self.page = Page::Compare;
+                    if self.page == Page::Search {
+                        self.page = Page::Compare;
+                    }
                     self.completed_snapshot = Some(snapshot);
                     self.last_request_metadata = Some(metadata);
                     self.result = Some(result);
@@ -2232,7 +2280,9 @@ impl Gui {
                         } else {
                             "Search canceled. The previous completed result is retained.".into()
                         };
-                        self.page = Page::Compare;
+                        if self.page == Page::Search {
+                            self.page = Page::Compare;
+                        }
                     }
                 }
             }
@@ -2623,7 +2673,7 @@ impl Gui {
             ui.label("Load Grim Dawn data in Character first.");
             return;
         };
-        ui.heading("Gear & Changes");
+        ui.heading("Build & Gear");
         ui.label("Set limits for the search, then review your current equipment. Build edits must be applied before searching.");
         if self.draft.is_none()
             && let Some(build) = self.build.clone()
@@ -2637,19 +2687,27 @@ impl Gui {
                 confirm_nominal_rolls: false,
             });
         }
-        let Some(mut draft) = self.draft.take() else {
+        let Some(draft) = self.draft.take() else {
             ui.label("Start a blank build or import a character in Character.");
             return;
         };
-        if self.pending_improvement.is_some() {
-            ui.label("Build editing is paused until the current search finishes.");
-            self.draft = Some(draft);
-            return;
+        let editing = self.pending_improvement.is_none();
+        if !editing {
+            ui.small("You can edit your build after this search finishes.");
         }
+        ui.add_enabled_ui(editing, |ui| self.draw_build_draft(ui, wide, draft, &model));
+    }
 
+    fn draw_build_draft(
+        &mut self,
+        ui: &mut egui::Ui,
+        wide: bool,
+        mut draft: BuildDraft,
+        model: &Arc<gd_app::LoadedModel>,
+    ) {
         if wide {
             ui.columns(2, |columns| {
-                self.draw_manual_equipment(&mut columns[0], &mut draft, &model, false);
+                self.draw_manual_equipment(&mut columns[0], &mut draft, model, false);
                 self.draw_scope(&mut columns[1]);
                 columns[1].add_space(12.0);
                 self.draw_inventory_source(&mut columns[1]);
@@ -2661,7 +2719,7 @@ impl Gui {
             self.draw_inventory_source(ui);
             self.draw_change_limits(ui);
             ui.add_space(12.0);
-            self.draw_manual_equipment(ui, &mut draft, &model, false);
+            self.draw_manual_equipment(ui, &mut draft, model, false);
         }
         egui::CollapsingHeader::new("Skills, masteries, attributes and devotions")
             .default_open(false)
@@ -2917,7 +2975,9 @@ impl Gui {
 
             });
         let choices = allocated_main_skills(&draft.build, &model.trees, &model);
-        self.draw_item_picker(ui.ctx(), &mut draft, &model);
+        if ui.is_enabled() {
+            self.draw_item_picker(ui.ctx(), &mut draft, model);
+        }
 
         let errors = self
             .build_validation_errors(&draft.build)
@@ -2938,7 +2998,7 @@ impl Gui {
         if gear_changed && self.imported_rolls {
             ui.checkbox(
                 &mut draft.confirm_nominal_rolls,
-                "I understand edited equipment switches this build to hypothetical nominal rolls and clears its imported roll seeds.",
+                "Use typical item stats for this edited build.",
             );
         }
         let valid_main_skill = draft.build.main_skill.as_deref().is_some_and(|path| {
@@ -3248,7 +3308,7 @@ impl Gui {
                         } else if layer == ItemLayer::Base {
                             self.draw_slot_placeholder(ui, slot, 24.0);
                         } else {
-                            ui.weak("◇");
+                            ui.weak("·");
                         }
                         ui.label(layer.label());
                         let name = value
@@ -3292,6 +3352,297 @@ impl Gui {
     fn clear_error(&mut self) {
         self.error = None;
         self.technical_error = None;
+    }
+
+    fn draw_player_navigation(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("gdmm")
+                    .size(20.0)
+                    .strong()
+                    .color(workspace::ACCENT),
+            );
+            if let Some(search) = &self.pending_improvement {
+                ui.spinner();
+                if search.operation.is_cancelled() {
+                    ui.small("Stopping optimization…");
+                } else {
+                    ui.small("Optimizing…");
+                    if ui.small_button("Cancel search").clicked() {
+                        search.operation.cancel();
+                        self.status = "Finishing cancellation…".into();
+                    }
+                }
+            } else if self.background.is_some() || self.source_check.is_some() {
+                ui.spinner();
+                ui.small("Loading…");
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let compact = ui.ctx().screen_rect().width() < WIDE_BREAKPOINT;
+                if ui
+                    .small_button(if compact {
+                        "Expand window"
+                    } else {
+                        "Compact window"
+                    })
+                    .clicked()
+                {
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::InnerSize(if compact {
+                            egui::vec2(1280.0, 820.0)
+                        } else {
+                            egui::vec2(900.0, 760.0)
+                        }));
+                }
+            });
+        });
+        ui.add_space(4.0);
+        let build = self.build.is_some();
+        let ready = self.has_ready_character();
+        let tabs = [
+            (Page::Character, "Character", true),
+            (
+                Page::Workbench,
+                "Lab & Calcs",
+                build || self.workbench_save().is_some(),
+            ),
+            (Page::Vault, "Stash", true),
+            (
+                Page::Changes,
+                "Build & Gear",
+                build || self.draft.is_some() || ready,
+            ),
+            (
+                Page::Search,
+                "Optimize",
+                build || ready || self.pending_improvement.is_some(),
+            ),
+            (Page::Compare, "Compare", self.result.is_some()),
+        ];
+        ui.columns(tabs.len(), |columns| {
+            for (index, (page, label, enabled)) in tabs.into_iter().enumerate() {
+                let ui = &mut columns[index];
+                let selected = self.page == page;
+                let button =
+                    egui::Button::new(egui::RichText::new(label).strong().color(if selected {
+                        workspace::ACCENT
+                    } else {
+                        workspace::TEXT
+                    }))
+                    .min_size(egui::vec2(ui.available_width(), 32.0))
+                    .fill(if selected {
+                        workspace::SELECTED
+                    } else {
+                        workspace::SURFACE
+                    })
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        if selected {
+                            workspace::ACCENT
+                        } else {
+                            workspace::BORDER
+                        },
+                    ));
+                let response = ui.add_enabled(enabled, button).on_disabled_hover_text(
+                    if page == Page::Compare {
+                        "Run a search to compare upgrades."
+                    } else {
+                        "Load a character first."
+                    },
+                );
+                if selected {
+                    let rect = response.rect.shrink2(egui::vec2(10.0, 0.0));
+                    ui.painter().hline(
+                        rect.x_range(),
+                        rect.bottom() - 2.0,
+                        egui::Stroke::new(2.0, workspace::ACCENT),
+                    );
+                }
+                if response.clicked() {
+                    self.open_workspace_page(page);
+                }
+            }
+        });
+    }
+
+    fn poll_build_hud(&mut self) {
+        if let Some((key, receiver)) = &self.build_hud.pending {
+            match receiver.try_recv() {
+                Ok(stats) => {
+                    if self.build_hud.key.as_ref() == Some(key) {
+                        self.build_hud.stats = stats;
+                    }
+                    self.build_hud.pending = None;
+                }
+                Err(TryRecvError::Disconnected) => self.build_hud.pending = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+    }
+
+    fn draw_build_hud(&mut self, ui: &mut egui::Ui) {
+        let Some((build, app)) = self.build.as_ref().zip(self.app.as_ref()) else {
+            return;
+        };
+        let Some(main_skill) = build.main_skill.as_deref() else {
+            return;
+        };
+        let name = self
+            .localized_effect_name(main_skill)
+            .map(|name| strip_game_markup(&name))
+            .unwrap_or_else(|| readable_identifier(main_skill));
+        let key = BuildHudKey {
+            build: build.clone(),
+            difficulty: self.difficulty,
+            aggregation: self.aggregation,
+            encounter: self.encounter.clone(),
+        };
+        if self.build_hud.key.as_ref() != Some(&key) && self.build_hud.pending.is_none() {
+            let encounter = if key.encounter.is_empty() {
+                "sustained-boss".into()
+            } else {
+                key.encounter.clone()
+            };
+            let survival = self.survival_config(&encounter);
+            let difficulty = survival.difficulty;
+            let request = ProductImproveRequest {
+                build: build.clone(),
+                roll_mode: if build.rolls.is_empty() {
+                    RollMode::Nominal
+                } else {
+                    RollMode::Imported
+                },
+                survival,
+                selected_encounter: Some(encounter),
+                source_metadata: self.source_metadata.clone(),
+                ..Default::default()
+            };
+            let app = app.clone();
+            let (sender, receiver) = mpsc::channel();
+            self.build_hud.stats = None;
+            self.build_hud.key = Some(key.clone());
+            self.build_hud.pending = Some((key.clone(), receiver));
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                let stats = app.inspect_build(&request).ok().map(|inspection| {
+                    let sheet = &inspection.result.sheet;
+                    let resists = difficulty.sheet_resistances(sheet);
+                    let worst =
+                        gd_model::charsheet::CONSTRAINT_RESISTS
+                            .into_iter()
+                            .min_by(|a, b| {
+                                resists.displayed[*a as usize]
+                                    .total_cmp(&resists.displayed[*b as usize])
+                            });
+                    let (worst_value, worst_name, worst_deficit) = worst.map_or_else(
+                        || ("—".into(), String::new(), false),
+                        |kind| {
+                            let val = resists.displayed[kind as usize];
+                            (
+                                format!("{val:.0}%"),
+                                gd_model::damage::type_name(kind).to_string(),
+                                val < resists.caps[kind as usize] - 0.5,
+                            )
+                        },
+                    );
+                    HudStats {
+                        dps: format!("{:.0}", inspection.metrics.practical_dps),
+                        life: format!("{:.0}", sheet.life),
+                        oa_da: format!("{:.0} / {:.0}", sheet.oa, sheet.da),
+                        worst_resist_value: worst_value,
+                        worst_resist_name: worst_name,
+                        worst_resist_deficit: worst_deficit,
+                    }
+                });
+                let _ = sender.send(stats);
+                ctx.request_repaint();
+            });
+        }
+        workspace::card_frame()
+            .inner_margin(egui::Margin::symmetric(12.0, 7.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} · lvl {} · {name}",
+                            self.character_name, build.level
+                        ))
+                        .strong()
+                        .color(workspace::TEXT),
+                    );
+                    let stats = self
+                        .build_hud
+                        .stats
+                        .as_ref()
+                        .filter(|_| self.build_hud.key.as_ref() == Some(&key));
+                    if let Some(stats) = stats {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.label(egui::RichText::new("DPS").small().color(workspace::MUTED));
+                            ui.label(
+                                egui::RichText::new(&stats.dps)
+                                    .strong()
+                                    .color(workspace::ACCENT),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.label(egui::RichText::new("Life").small().color(workspace::MUTED));
+                            ui.label(
+                                egui::RichText::new(&stats.life)
+                                    .strong()
+                                    .color(workspace::GAIN),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.label(
+                                egui::RichText::new("OA / DA")
+                                    .small()
+                                    .color(workspace::MUTED),
+                            );
+                            ui.label(
+                                egui::RichText::new(&stats.oa_da)
+                                    .strong()
+                                    .color(workspace::TEXT),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.label(
+                                egui::RichText::new("Worst Resist")
+                                    .small()
+                                    .color(workspace::MUTED),
+                            );
+                            ui.label(
+                                egui::RichText::new(&stats.worst_resist_value)
+                                    .strong()
+                                    .color(if stats.worst_resist_deficit {
+                                        workspace::LOSS
+                                    } else {
+                                        workspace::GAIN
+                                    }),
+                            );
+                            if !stats.worst_resist_name.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(&stats.worst_resist_name)
+                                        .strong()
+                                        .color(workspace::damage_color(&stats.worst_resist_name)),
+                                );
+                            }
+                        });
+                    } else if self.build_hud.pending.is_some() {
+                        ui.spinner();
+                        ui.small("Evaluating build…");
+                    }
+                });
+            });
     }
 
     fn navigate_to(&mut self, page: Page) {
@@ -3549,7 +3900,13 @@ impl Gui {
             );
             self.draw_encounter_choice(ui);
             ui.label("Minimum survival (seconds, optional)");
-            ui.text_edit_singleline(&mut self.floor);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.floor)
+                        .desired_width(120.0)
+                        .hint_text("Optional"),
+                );
+            });
             ui.label("Difficulty");
             self.draw_difficulty_choice(ui);
             ui.small("Defaults from character level; adjust to match the difficulty you play.");
@@ -3722,21 +4079,25 @@ impl Gui {
                 });
         });
         egui::CollapsingHeader::new("Search effort").show(ui, |ui| {
-            ui.label("Preset");
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Quick").clicked() {
-                    self.budget = "500".into();
-                    self.timeout = "60".into();
-                }
-                if ui.button("Thorough").clicked() {
-                    self.budget = "5000".into();
-                    self.timeout = "600".into();
+                for (label, evaluations, seconds) in [
+                    ("Quick (1,500 evals / 30s)", "1500", "30"),
+                    ("Standard (4,000 evals / 90s)", "4000", "90"),
+                    ("Deep (10,000 evals / 180s)", "10000", "180"),
+                ] {
+                    if ui.button(label).clicked() {
+                        self.budget = evaluations.into();
+                        self.timeout = seconds.into();
+                    }
                 }
             });
-            ui.label("Evaluation budget");
-            ui.text_edit_singleline(&mut self.budget);
-            ui.label("Timeout (seconds)");
-            ui.text_edit_singleline(&mut self.timeout);
+            ui.horizontal(|ui| {
+                ui.label("Evaluation budget");
+                ui.add(egui::TextEdit::singleline(&mut self.budget).desired_width(100.0));
+                ui.add_space(12.0);
+                ui.label("Timeout (seconds)");
+                ui.add(egui::TextEdit::singleline(&mut self.timeout).desired_width(80.0));
+            });
         });
     }
 
@@ -3999,25 +4360,26 @@ impl Gui {
                 }
             }
             ui.add_space(8.0);
-            if self.pending_improvement.is_some() {
-                if ui.button("Cancel search").clicked() {
-                    if let Some(pending) = &self.pending_improvement {
-                        pending.operation.cancel();
+            if self.pending_improvement.is_none() {
+                let enabled = self.search_disabled_reason().is_none()
+                    && self.source_check.is_none()
+                    && self.can_start_search();
+                let mut start_clicked = false;
+                ui.horizontal(|ui| {
+                    start_clicked = ui
+                        .add_enabled(
+                            enabled,
+                            workspace::primary_button("Find improvements")
+                                .min_size(egui::vec2(200.0, 36.0)),
+                        )
+                        .clicked();
+                });
+                if start_clicked {
+                    if self.owned_sources {
+                        self.check_owned_catalog_then_start();
+                    } else {
+                        self.start();
                     }
-                    self.status =
-                        "Cancellation requested; finishing the current search boundary…".into();
-                }
-            } else if ui
-                .add_enabled(
-                    self.can_start_search(),
-                    workspace::primary_button("Find improvements"),
-                )
-                .clicked()
-            {
-                if self.owned_sources {
-                    self.check_owned_catalog_then_start();
-                } else {
-                    self.start();
                 }
             }
             if self.scope.canonical().is_none() {
@@ -4030,20 +4392,7 @@ impl Gui {
                     progress.chains_completed as f32 / progress.chains_total as f32
                 };
                 ui.add(egui::ProgressBar::new(fraction).show_percentage());
-                let label = match progress.total_evaluator_requests {
-                    Some(requests) => format!(
-                        "{} · {} candidate evaluations · {} full evaluator requests",
-                        progress.phase, progress.search_evals, requests
-                    ),
-                    None => format!(
-                        "{} · {} candidate evaluations",
-                        progress.phase, progress.search_evals
-                    ),
-                };
                 ui.label("Exploring damage and survival options…");
-                ui.collapsing("Search diagnostics", |ui| {
-                    ui.small(label);
-                });
             }
             if self.error.is_some() {
                 self.draw_error(ui);
@@ -4055,29 +4404,20 @@ impl Gui {
     }
 
     fn draw_search(&mut self, ui: &mut egui::Ui, wide: bool) {
-        if let Some(reason) = self.search_disabled_reason()
-            && self.pending_improvement.is_none()
+        if self.pending_improvement.is_none()
+            && let Some(reason) = self.search_disabled_reason()
         {
-            ui.heading("Search");
-            ui.label(reason);
-            if self.app.is_some() && ui.button("Review gear & changes").clicked() {
-                self.navigate_to(Page::Changes);
-                return;
-            }
-            if ui.button("Choose character").clicked() {
-                self.navigate_to(Page::Character);
-            }
-            return;
+            ui.colored_label(workspace::ACCENT, reason);
         }
         ui.horizontal(|ui| {
-            ui.heading("Improve this build");
+            ui.heading("Optimize");
             ui.label(format!(
                 "{} · {}",
                 self.character_name,
                 if self.owned_sources {
-                    "owned items"
+                    "Your stash & bags"
                 } else {
-                    "hypothetical items"
+                    "Any item"
                 }
             ));
             if ui.button("Change character").clicked() {
@@ -4120,58 +4460,6 @@ impl Gui {
                 .iter()
                 .position(|candidate| candidate.identity_hash == identity);
         }
-    }
-
-    fn draw_recommendations(&mut self, ui: &mut egui::Ui) {
-        let Some(result) = &self.result else { return };
-        let baseline = result.baseline.metrics.clone();
-        let selected_identity = self
-            .selected
-            .and_then(|index| result.alternatives().get(index))
-            .map(|candidate| candidate.identity_hash);
-        let cards = result
-            .named_recommendations()
-            .iter()
-            .map(|(name, alternative)| {
-                (
-                    name.clone(),
-                    alternative.identity_hash,
-                    alternative.inspection.metrics.clone(),
-                )
-            })
-            .collect::<Vec<_>>();
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .selectable_label(
-                    selected_identity.is_none(),
-                    format!(
-                        "Baseline\n{:.0} DPS\n{} survival",
-                        baseline.practical_dps,
-                        format_survival_seconds(baseline.selected_encounter_survival)
-                    ),
-                )
-                .clicked()
-            {
-                self.selected = None;
-            }
-            for (name, identity, metrics) in cards {
-                let selected = selected_identity == Some(identity);
-                if ui
-                    .selectable_label(
-                        selected,
-                        format!(
-                            "{}\n{:.0} DPS\n{} survival",
-                            pretty_recommendation(&name),
-                            metrics.practical_dps,
-                            format_survival_seconds(metrics.selected_encounter_survival)
-                        ),
-                    )
-                    .clicked()
-                {
-                    self.select_identity(identity);
-                }
-            }
-        });
     }
 
     fn draw_plot_and_choices(&mut self, ui: &mut egui::Ui) {
@@ -4246,346 +4534,94 @@ impl Gui {
         {
             self.selected = Some(index);
         }
-        ui.heading("All retained alternatives");
-        egui::Grid::new("alternatives_table")
-            .striped(true)
-            .show(ui, |ui| {
-                ui.strong("Build");
-                ui.strong("Practical DPS");
-                ui.strong("Survival");
-                ui.end_row();
-                for (index, alternative) in result.alternatives().iter().enumerate() {
-                    if ui
-                        .selectable_label(
-                            self.selected == Some(index),
-                            format!("Alternative {}", index + 1),
-                        )
-                        .clicked()
-                    {
-                        self.selected = Some(index);
-                    }
-                    ui.label(format!(
-                        "{:.0}",
-                        alternative.inspection.metrics.practical_dps
-                    ));
-                    ui.label(format_survival_seconds(
-                        alternative.inspection.metrics.selected_encounter_survival,
-                    ));
-                    ui.end_row();
-                }
-            });
-    }
-
-    fn draw_inspection(&self, ui: &mut egui::Ui) {
-        let Some(result) = &self.result else { return };
-        let alternative = self
-            .selected
-            .and_then(|index| result.alternatives().get(index));
-        let inspection = alternative
-            .map(|alternative| &alternative.inspection)
-            .unwrap_or(&result.baseline);
-        ui.heading(
-            alternative
-                .map(|_| format!("Alternative {}", self.selected.unwrap_or_default() + 1))
-                .unwrap_or_else(|| "Baseline".into()),
-        );
-        ui.horizontal_wrapped(|ui| {
-            metric_card(
-                ui,
-                "Practical DPS",
-                inspection.metrics.practical_dps,
-                alternative.map(|alternative| {
-                    alternative.inspection.metrics.practical_dps
-                        - result.baseline.metrics.practical_dps
-                }),
-                "",
-            );
-            metric_survival_card(
-                ui,
-                inspection.metrics.selected_encounter_survival,
-                alternative.map(|alternative| {
-                    alternative.inspection.metrics.selected_encounter_survival
-                        - result.baseline.metrics.selected_encounter_survival
-                }),
-            );
-        });
-        if let Some(alternative) = alternative {
-            ui.separator();
-            ui.heading("Required changes");
-            let structural = &alternative.delta.structural;
-            let model = self.app.as_deref().map(Application::model);
-            if let Some(model) = model {
-                item_change_group(
-                    ui,
-                    "Gear",
-                    &structural.gear_base,
-                    ItemChangeGroup::BaseGear,
-                    model,
-                    &result.baseline.build,
-                    &alternative.inspection.build,
-                );
-                item_change_group(
-                    ui,
-                    "Affixes and Ascended bonuses",
-                    &structural.gear_affixes,
-                    ItemChangeGroup::Affixes,
-                    model,
-                    &result.baseline.build,
-                    &alternative.inspection.build,
-                );
-                item_change_group(
-                    ui,
-                    "Components",
-                    &structural.components,
-                    ItemChangeGroup::Components,
-                    model,
-                    &result.baseline.build,
-                    &alternative.inspection.build,
-                );
-                item_change_group(
-                    ui,
-                    "Augments",
-                    &structural.augments,
-                    ItemChangeGroup::Augments,
-                    model,
-                    &result.baseline.build,
-                    &alternative.inspection.build,
-                );
-            } else {
-                structural_change_group(ui, "Gear", &structural.gear_base);
-                structural_change_group(
-                    ui,
-                    "Affixes and Ascended bonuses",
-                    &structural.gear_affixes,
-                );
-                structural_change_group(ui, "Components", &structural.components);
-                structural_change_group(ui, "Augments", &structural.augments);
-            }
-            structural_change_group(ui, "Skills", &structural.skills);
-            structural_change_group(ui, "Devotions", &structural.devotions);
-            structural_change_group(ui, "Attributes", &structural.attributes);
-            if structural.rotation.changed {
-                ui.label("• Rotation configuration changes");
-            }
-        }
-        ui.heading("Burst tolerance and recovery");
-        if let Some(primary) = inspection
-            .survival
-            .outcomes
-            .iter()
-            .find(|outcome| outcome.scenario == result.product_assumptions.encounter)
-        {
-            egui::Grid::new("primary_survival").show(ui, |ui| {
-                ui.label("No-sustain tolerance");
-                ui.strong(format_survival_seconds(primary.time_to_death_seconds));
-                ui.end_row();
-                ui.label("With-sustain tolerance");
-                ui.strong(format_survival_seconds(
-                    primary.time_to_death_sustain_seconds,
-                ));
-                ui.end_row();
-                ui.label("Sustain per second");
-                ui.strong(format!("{:.1}", primary.sustain_per_sec));
-                ui.end_row();
-                ui.label("Burst window");
-                ui.strong(format!("{:.1}s", primary.burst_window_seconds));
-                ui.end_row();
-            });
-        }
-        let energy = &inspection.constraint.energy;
-        let (sustain_status, energy_cost, recovery_time) = energy_player_copy(
-            energy.sustained_feasible,
-            energy.sustained_cost_per_sec,
-            energy.recovery_seconds,
-        );
-        ui.strong(sustain_status);
-        ui.label(energy_cost);
-        ui.label(recovery_time);
-        ui.heading("Confidence");
-        let confidence = &inspection.confidence;
-        let (reliability, reason) = self.confidence_player_summary(confidence);
-        let reliability_color = match confidence.absolute() {
-            gd_evaluator::confidence::Confidence::Unsupported => egui::Color32::LIGHT_RED,
-            gd_evaluator::confidence::Confidence::Approximate => egui::Color32::YELLOW,
-            _ => egui::Color32::LIGHT_GREEN,
-        };
-        ui.colored_label(reliability_color, reliability);
-        ui.label(reason);
-        egui::CollapsingHeader::new("All encounter scenarios").show(ui, |ui| {
-            egui::Grid::new("scenario_details")
-                .striped(true)
-                .show(ui, |ui| {
-                    ui.strong("Scenario");
-                    ui.strong("No sustain");
-                    ui.strong("With sustain");
-                    ui.strong("Burst");
-                    ui.end_row();
-                    for outcome in &inspection.survival.outcomes {
-                        ui.label(pretty_scenario(&outcome.scenario));
-                        ui.label(format_survival_seconds(outcome.time_to_death_seconds));
-                        ui.label(format_survival_seconds(
-                            outcome.time_to_death_sustain_seconds,
-                        ));
-                        ui.label(if outcome.burst_survived {
-                            "Survives"
-                        } else {
-                            "Fails"
-                        });
-                        ui.end_row();
-                    }
-                });
-        });
-        egui::CollapsingHeader::new("Technical details").show(ui, |ui| {
-            if let Some(alternative) = alternative {
-                ui.label(format!(
-                    "Identity {:016x}; build {:016x}",
-                    alternative.identity_hash, inspection.canonical_build_hash
-                ));
-            } else {
-                ui.label(format!(
-                    "Baseline build {:016x}",
-                    inspection.canonical_build_hash
-                ));
-            }
-            ui.label(format!(
-                "Confidence: absolute {} / baseline-relative {}",
-                confidence.absolute().label(),
-                confidence.relative().label()
-            ));
-            ui.monospace(confidence.render());
-            ui.monospace(serde_json::to_string_pretty(&inspection.provenance).unwrap_or_default());
-            ui.label(format!(
-                "Roll mode: {:?}",
-                result.product_assumptions.roll_mode
-            ));
-            ui.label(format!(
-                "Source fingerprints: {:?}",
-                result.product_assumptions.source_fingerprints
-            ));
-        });
     }
 
     fn draw_results(&mut self, ui: &mut egui::Ui, wide: bool) {
-        if self.result.is_none() {
-            ui.heading("Results");
-            ui.label("Run an improvement search to compare alternatives.");
-            if ui.button("Continue to search").clicked() {
+        ui.heading("Compare upgrades");
+        let Some(result) = &self.result else {
+            ui.label("Run a search to find upgrades for your build.");
+            if ui.button("Open Optimize").clicked() {
                 self.navigate_to(Page::Search);
             }
             return;
-        }
-        let result_configuration_matches = self.result_configuration_matches();
-        ui.horizontal(|ui| {
-            ui.heading("Compare your options");
-            if ui
-                .add_enabled(
-                    self.selected.is_some()
-                        && result_configuration_matches
-                        && self.source_check.is_none(),
-                    egui::Button::new("Save selected build…"),
-                )
-                .on_disabled_hover_text(if !result_configuration_matches {
-                    "Search inputs changed; run a successful search first."
-                } else if self.source_check.is_some() {
-                    "Checking the imported save and current sources…"
-                } else {
-                    "Select an alternative first."
-                })
-                .clicked()
-            {
-                self.request_freshness_check(FreshnessAction::Save(SaveAction::SelectedBuild));
-            }
-            if ui
-                .add_enabled(
-                    result_configuration_matches && self.source_check.is_none(),
-                    egui::Button::new("Save complete front…"),
-                )
-                .on_disabled_hover_text(if !result_configuration_matches {
-                    "Search inputs changed; run a successful search first."
-                } else if self.source_check.is_some() {
-                    "Checking the imported save and current sources…"
-                } else {
-                    ""
-                })
-                .clicked()
-            {
-                self.request_freshness_check(FreshnessAction::Save(SaveAction::CompleteFront));
-            }
-        });
-        ui.small("These recommendations come from a bounded search across five damage and survival preferences. They are useful options, not a guarantee of the strongest possible build.");
-        if !result_configuration_matches
-            && !matches!(self.source_freshness, SourceFreshness::InputsChanged)
-        {
+        };
+        ui.small(format!(
+            "{} · {}",
+            pretty_scenario(&result.product_assumptions.encounter),
+            format_args!("{:?}", result.product_assumptions.difficulty)
+        ));
+        let configuration_matches = self.result_configuration_matches();
+        let can_use_upgrade = configuration_matches && self.source_check.is_none();
+        if self.result_stale || !configuration_matches && result.completed().is_some() {
             ui.colored_label(
                 egui::Color32::YELLOW,
-                "Search inputs changed. Run Search again to refresh these results.",
+                "Run a new search to refresh these upgrades.",
             );
+        } else if self.source_check.is_some() {
+            ui.small("Checking your character and item sources…");
         }
-        if self.error.is_some() {
-            self.draw_error(ui);
-        } else if !self.status.is_empty() {
-            ui.label(&self.status);
-        }
-        match &self.source_freshness {
-            SourceFreshness::Checking => {
-                ui.label("Checking owned inventory sources in the background…");
-            }
-            SourceFreshness::InputsChanged => {
-                ui.colored_label(
-                    egui::Color32::YELLOW,
-                    "Search settings or build changed. Run Search again to refresh these results.",
-                );
-            }
-            SourceFreshness::OwnedFilesChanged => {
-                ui.colored_label(
-                    egui::Color32::YELLOW,
-                    "Owned inventory files changed since this search. Refresh the inventory and run Search again.",
-                );
-            }
-            SourceFreshness::VerificationFailed(reason) => {
-                ui.colored_label(
-                    egui::Color32::YELLOW,
-                    "Current sources could not be verified. Check the source paths and run Search again before saving.",
-                );
-                egui::CollapsingHeader::new("Source check details").show(ui, |ui| {
-                    ui.monospace(reason);
-                });
-            }
-            SourceFreshness::Unchecked if self.owned_sources && result_configuration_matches => {
-                ui.label("Owned inventory sources have not been rechecked yet.");
-            }
-            _ => {}
-        }
-        self.draw_recommendations(ui);
+        self.draw_upgrade_options(ui);
         ui.add_space(8.0);
-        self.draw_decision_summary(ui);
+        if self.draw_inspection(ui, wide, can_use_upgrade) {
+            return;
+        }
         if self
             .result
             .as_ref()
-            .is_some_and(|result| result.alternatives().is_empty())
+            .is_some_and(|result| !result.alternatives().is_empty())
         {
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Review gear & changes").clicked() {
-                    self.navigate_to(Page::Changes);
-                }
-                if ui.button("Review search settings").clicked() {
-                    self.navigate_to(Page::Search);
+            ui.add_space(8.0);
+            egui::CollapsingHeader::new("Tradeoff chart").show(ui, |ui| {
+                self.draw_plot_and_choices(ui);
+                if ui
+                    .add_enabled(can_use_upgrade, egui::Button::new("Export all upgrades…"))
+                    .clicked()
+                {
+                    self.request_freshness_check(FreshnessAction::Save(SaveAction::CompleteFront));
                 }
             });
         }
-        ui.add_space(12.0);
-        egui::CollapsingHeader::new("Explore the full front and build details").show(ui, |ui| {
-            if wide {
-                ui.columns(2, |columns| {
-                    self.draw_plot_and_choices(&mut columns[0]);
-                    self.draw_inspection(&mut columns[1]);
-                });
-            } else {
-                self.draw_plot_and_choices(ui);
-                ui.separator();
-                self.draw_inspection(ui);
-            }
-        });
+        if self.error.is_some() {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                "The upgrade could not be exported. Check your sources and try again.",
+            );
+        }
+    }
+
+    fn apply_selected_upgrade(&mut self, identity: u64) {
+        if self.pending_improvement.is_some() || !self.result_matches_current_inputs() {
+            return;
+        }
+        let Some((result, alternative)) = self.result.as_ref().and_then(|result| {
+            Some((
+                result,
+                result
+                    .alternatives()
+                    .iter()
+                    .find(|candidate| candidate.identity_hash == identity)?,
+            ))
+        }) else {
+            return;
+        };
+        let build = alternative.inspection.build.clone();
+        let owned = result.product_assumptions.roll_mode == RollMode::Imported;
+        self.main_skill = build.main_skill.clone().unwrap_or_default();
+        self.selected_main_skill = build.main_skill.clone();
+        self.draft = Some(BuildDraft::from_build(build.clone()));
+        self.build = Some(build);
+        self.manual_build = true;
+        self.owned_sources = owned;
+        self.imported_rolls = owned;
+        // The original save remains a source of items for subsequent searches.
+        if self.import_identity.is_some() {
+            self.import_identity = Some(self.current_import_identity());
+        }
+        self.clear_result_context();
+        self.clear_error();
+        self.state = RunState::Ready;
+        self.status = "Upgrade applied to your build.".into();
+        self.navigate_to(Page::Workbench);
     }
 
     fn result_configuration_matches(&self) -> bool {
@@ -4892,6 +4928,7 @@ impl eframe::App for Gui {
         self.poll_owned_catalog_check();
         self.poll_item_picker_candidates();
         self.poll_vault(ctx);
+        self.poll_build_hud();
         self.refresh_import_staleness();
         self.refresh_workbench(ctx);
         self.allow_navigation_dismissal = self.error_revision == error_revision_before_update;
@@ -4903,7 +4940,7 @@ impl eframe::App for Gui {
                 ui.add_space(margin);
                 ui.vertical(|ui| {
                     ui.set_width(width);
-                    self.draw_workspace_navigation(ui);
+                    self.draw_player_navigation(ui);
                 });
             });
             ui.add_space(3.0);
@@ -4916,6 +4953,11 @@ impl eframe::App for Gui {
                 ui.vertical(|ui| {
                     ui.set_width(width);
                     let wide = width >= WIDE_BREAKPOINT;
+                    if matches!(self.page, Page::Changes | Page::Vault | Page::Search)
+                        || self.page == Page::Character && self.pending_improvement.is_some()
+                    {
+                        self.draw_build_hud(ui);
+                    }
                     let mut scroll = egui::ScrollArea::vertical()
                         .id_salt(("page_scroll", self.page))
                         .auto_shrink([false, false]);
@@ -4953,6 +4995,7 @@ impl eframe::App for Gui {
             match save {
                 SaveAction::SelectedBuild => self.save_selected_build(),
                 SaveAction::CompleteFront => self.save_front(),
+                SaveAction::ApplyUpgrade(identity) => self.apply_selected_upgrade(identity),
             }
         }
         if self.pending_improvement.is_some()
@@ -4963,6 +5006,7 @@ impl eframe::App for Gui {
             || self.item_picker.is_loading()
             || self.workbench.is_busy()
             || self.vault.is_busy()
+            || self.build_hud.pending.is_some()
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
@@ -5556,21 +5600,6 @@ fn aggregation_description(index: usize) -> &'static str {
     }
 }
 
-fn energy_player_copy(
-    can_sustain: bool,
-    cost_per_second: f32,
-    recovery_seconds: f32,
-) -> (String, String, String) {
-    (
-        format!(
-            "Can sustain this skill: {}",
-            if can_sustain { "Yes" } else { "No" }
-        ),
-        format!("Energy cost: {cost_per_second:.1} energy per second"),
-        format!("Energy recovery time: {recovery_seconds:.1} seconds"),
-    )
-}
-
 fn inventory_source_identity(
     model: &gd_app::LoadedModel,
     sources: &gd_app::OwnedSources,
@@ -5978,50 +6007,12 @@ fn pretty_recommendation(value: &str) -> String {
     pretty_scenario(&value.replace('_', "-"))
 }
 
-fn metric_card(ui: &mut egui::Ui, label: &str, value: f32, delta: Option<f32>, unit: &str) {
-    workspace::card_frame().show(ui, |ui| {
-        ui.label(label);
-        ui.strong(format!("{value:.1}{unit}"));
-        if let Some(delta) = delta {
-            ui.label(format!("{delta:+.1}{unit} vs baseline"));
-        } else {
-            ui.label("Baseline value");
-        }
-    });
-}
-
-fn metric_survival_card(ui: &mut egui::Ui, value: f32, delta: Option<f32>) {
-    workspace::card_frame().show(ui, |ui| {
-        ui.label("Survival");
-        ui.strong(format_survival_seconds(value));
-        if let Some(delta) = delta {
-            ui.label(format!("{delta:+.1}s score change vs baseline"));
-        } else {
-            ui.label("Baseline value");
-        }
-        if value >= gd_survival::HORIZON_SECONDS {
-            ui.small(format!(
-                "At the {:.0} s scoring cap",
-                gd_survival::HORIZON_SECONDS
-            ));
-        }
-    });
-}
-
 fn format_survival_seconds(value: f32) -> String {
     if value >= gd_survival::HORIZON_SECONDS {
         format!("≥ {:.0} s", gd_survival::HORIZON_SECONDS)
     } else {
         format!("{value:.1} s")
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ItemChangeGroup {
-    BaseGear,
-    Affixes,
-    Components,
-    Augments,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -6367,7 +6358,7 @@ fn item_available_at_build_level(item: &Item, build: &Build) -> bool {
 }
 
 fn draw_item_stats(ui: &mut egui::Ui, model: &gd_app::LoadedModel, item: &Item) {
-    egui::CollapsingHeader::new("Item details and record stats")
+    egui::CollapsingHeader::new("Item details and stats")
         .default_open(false)
         .show(ui, |ui| {
             ui.label(item_display_name(item, &item.path).0);
@@ -6422,111 +6413,33 @@ fn devotion_star_name(store: &gd_model::store::Store, path: &str) -> String {
     readable_identifier(path)
 }
 
-fn item_layer_for_change(
-    group: ItemChangeGroup,
-    path: &str,
-) -> Option<(ItemLayer, Option<gd_model::items::Slot>)> {
-    use gd_model::items::Slot;
-
-    let slot = || {
-        let (_, name) = path.split_once('.')?;
-        SLOTS.iter().copied().find(|slot| slot.name() == name)
-    };
-    match group {
-        ItemChangeGroup::BaseGear if path == "relic_bonus" => {
-            Some((ItemLayer::RelicBonus, Some(Slot::Relic)))
-        }
-        ItemChangeGroup::BaseGear => Some((ItemLayer::Base, Some(slot()?))),
-        ItemChangeGroup::Affixes => {
-            let layer = match path.split_once('.')?.0 {
-                "prefix" => ItemLayer::Prefix,
-                "suffix" => ItemLayer::Suffix,
-                "ascended" => ItemLayer::Ascended,
-                _ => return None,
-            };
-            Some((layer, slot()))
-        }
-        ItemChangeGroup::Components => Some((ItemLayer::Component, Some(slot()?))),
-        ItemChangeGroup::Augments => Some((ItemLayer::Augment, Some(slot()?))),
-    }
-}
-
-fn item_change_group(
-    ui: &mut egui::Ui,
-    label: &str,
-    changes: &[gd_search::delta::StructuralChange],
-    group: ItemChangeGroup,
-    model: &gd_app::LoadedModel,
-    current_build: &Build,
-    candidate_build: &Build,
-) {
-    if changes.is_empty() {
-        return;
-    }
-    ui.strong(label);
-    for change in changes {
-        let Some((layer, slot)) = item_layer_for_change(group, &change.path) else {
-            ui.label(format!(
-                "• {}: {} -> {}",
-                readable_identifier(&change.path),
-                item_value_name(model, &change.current),
-                item_value_name(model, &change.candidate)
-            ));
-            continue;
-        };
-        let subject = match (layer, slot) {
-            (ItemLayer::RelicBonus, _) => "Relic completion bonus".to_string(),
-            (_, Some(slot)) => format!("{} {}", pretty_slot(slot.name()), layer.label()),
-            (_, None) => layer.label().to_string(),
-        };
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!("• {subject}:"));
-            for (side, (value, build)) in [
-                (&change.current, current_build),
-                (&change.candidate, candidate_build),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let name = item_value_name(model, value);
-                let response = ui.label(name);
-                if !is_empty_item(value) {
-                    let preview = if layer == ItemLayer::Base {
-                        slot.map(|slot| slot_preview(model, build, slot, value))
-                    } else {
-                        Some(item_preview(model, value, layer))
-                    };
-                    if let Some(preview) = preview {
-                        response.on_hover_text(preview);
-                    }
-                }
-                if side == 0 {
-                    ui.label("->");
-                }
-            }
-        });
-    }
-}
-
-fn structural_change_group(
-    ui: &mut egui::Ui,
-    label: &str,
-    changes: &[gd_search::delta::StructuralChange],
-) {
-    if changes.is_empty() {
-        return;
-    }
-    ui.strong(label);
-    for change in changes {
-        ui.label(format!(
-            "• {}: {} → {}",
-            change.path, change.current, change.candidate
-        ));
-    }
-}
-
 fn is_empty_item(value: &str) -> bool {
     value.is_empty() || value == "none" || value == "-"
+}
+
+fn delta_color(value: f32) -> egui::Color32 {
+    if value > 0.0 {
+        egui::Color32::from_rgb(125, 211, 161)
+    } else if value < 0.0 {
+        egui::Color32::from_rgb(245, 126, 126)
+    } else {
+        workspace::MUTED
+    }
+}
+
+fn full_item_name(
+    model: &gd_app::LoadedModel,
+    base: &str,
+    prefix: Option<&str>,
+    suffix: Option<&str>,
+) -> String {
+    [prefix, Some(base), suffix]
+        .into_iter()
+        .flatten()
+        .filter(|path| !path.is_empty())
+        .map(|path| item_name(model, path))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn item_name(model: &gd_app::LoadedModel, path: &str) -> String {

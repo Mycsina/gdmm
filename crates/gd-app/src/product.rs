@@ -411,11 +411,25 @@ impl Application {
             .transpose()?;
         let source_metadata =
             resolved_source_metadata(request.source_metadata.as_ref(), resolved.as_ref());
+        let policy = compile_product_policy(
+            &request.policy,
+            request.only.as_deref(),
+            &request.build,
+            &self.model,
+        )?;
         let source = resolved.as_ref().map(|resolved| &resolved.snapshot);
         if source.is_some() && request.roll_mode != RollMode::Imported {
             bail!("owned improve requires roll_mode=Imported for its exact physical source");
         }
-        if source.is_none() && request.roll_mode == RollMode::Imported {
+        let mutates_rolled_gear = gd_model::items::SLOTS.iter().any(|slot| {
+            !matches!(
+                policy.gear.base.get(slot),
+                Some(gd_model::build_policy::CompiledSlotBase::Frozen(_))
+            ) || !policy.gear.prefix.contains_key(slot)
+                || !policy.gear.suffix.contains_key(slot)
+                || !policy.gear.ascended.contains_key(slot)
+        });
+        if source.is_none() && request.roll_mode == RollMode::Imported && mutates_rolled_gear {
             bail!("roll_mode=Imported requires exact owned candidate provenance");
         }
         let candidate = source
@@ -428,12 +442,6 @@ impl Application {
                 )
             })
             .transpose()?;
-        let policy = compile_product_policy(
-            &request.policy,
-            request.only.as_deref(),
-            &request.build,
-            &self.model,
-        )?;
         let mut survival = request.survival.clone();
         survival.scenarios = gd_survival::default_scenarios();
         if let Some(primary) = request.selected_encounter.clone() {
@@ -714,7 +722,14 @@ impl Application {
             }
         }
         run_cfg.baseline = baseline_values;
-        run_cfg.timeout = operation_deadline.saturating_duration_since(Instant::now());
+        // Reserve a small postprocessing margin inside the time budget so a
+        // bounded search that uses its full search window completes cleanly
+        // with the upgrades it found instead of discarding them.
+        let remaining = operation_deadline.saturating_duration_since(Instant::now());
+        let search_budget = remaining
+            .mul_f64(0.85)
+            .max(std::time::Duration::from_secs(1).min(remaining));
+        run_cfg.timeout = search_budget;
         run_cfg.init_budget_seconds = Some((run_cfg.timeout.as_secs_f64() * 0.2).min(60.0));
         let mut diverse = gd_search::diverse::DiverseConfig::default();
         diverse.seed = request.seed;
@@ -770,7 +785,7 @@ impl Application {
                 total
             },
         );
-        if cancel.load(Ordering::Acquire) || Instant::now() >= operation_deadline {
+        if cancel.load(Ordering::Acquire) {
             let work = product_work(
                 baseline_work,
                 search_work,
@@ -801,7 +816,7 @@ impl Application {
         let mut postprocess_candidate_evals = 0u64;
         let postprocess_work_start = projection.work_snapshot();
         for entry in diverse_outcome.compacted.entries() {
-            if cancel.load(Ordering::Acquire) || Instant::now() >= operation_deadline {
+            if cancel.load(Ordering::Acquire) {
                 let work = product_work(
                     baseline_work,
                     search_work,
@@ -904,7 +919,7 @@ impl Application {
             search_evals,
             postprocess_candidate_evals,
         );
-        if cancel.load(Ordering::Acquire) || Instant::now() >= operation_deadline {
+        if cancel.load(Ordering::Acquire) {
             return Ok(ProductImproveResult {
                 outcome: ProductOutcome::Canceled,
                 baseline,

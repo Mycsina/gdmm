@@ -7789,13 +7789,7 @@ impl<'a> SearchEngine<'a> {
                         valid && self.policy_is_valid(&cand)
                     };
                     if archive_candidate_valid {
-                        let cheap = match self.archive_point_cheap(&cand, &out) {
-                            Ok(point) => Some(point),
-                            Err(error) => {
-                                eprintln!("candidate rejected by frontier projection: {error}");
-                                None
-                            }
-                        };
+                        let cheap = self.archive_point_cheap(&cand, &out).ok();
                         let projection_occupied = {
                             let s = shared.lock().unwrap();
                             !accepted

@@ -86,10 +86,8 @@ pub struct Skill {
     /// duration. Zero when the skill charges up (`skillChargeTime`) or is
     /// instant-cast.
     pub cast_time_default: f32,
-    /// For pet-spawn skills of pet-scaling pets (`Pet` monster records): the
-    /// pet's attack and innate growth skills, level-indexed like any other
-    /// skill. Player-scaling pets (`PetPlayerScaling`, e.g. Thermite Mines)
-    /// have no separate scaling and resolve to `None`.
+    /// A summon actor's rank-indexed attack or aura. Pet-class actors can
+    /// also carry a separate innate growth skill.
     pub pet_spawn: Option<PetSpawn>,
     /// Shapeshift form: the first granted attack skill (`grantedSkills`).
     pub granted_attack: Option<String>,
@@ -344,7 +342,7 @@ impl ButtonClass {
     }
 }
 
-/// A pet-scaling pet's attack chain, parsed from the spawn skill's
+/// A summon actor's attack chain, parsed from the spawn skill's
 /// `spawnObjects` monster record.
 #[derive(Debug, Clone)]
 pub struct PetSpawn {
@@ -377,6 +375,39 @@ pub struct PetSpawn {
     /// term instead of an invented OA).
     pub base_oa: Option<(f32, f32)>,
 }
+
+impl Skill {
+    pub fn pet_debuff_at(&self, rank: u8) -> Option<&[SparseStat]> {
+        let levels = self.pet_debuff.as_ref()?;
+        levels
+            .get(
+                usize::from(rank)
+                    .saturating_sub(1)
+                    .min(levels.len().saturating_sub(1)),
+            )
+            .map(Vec::as_slice)
+    }
+
+    pub fn is_player_scaled_placement(&self) -> bool {
+        matches!(
+            self.type_name.as_str(),
+            "Skill_SpawnPet" | "Skill_TargetedSpawnPet"
+        ) && self
+            .pet_spawn
+            .as_ref()
+            .is_some_and(PetSpawn::scales_with_player)
+    }
+}
+
+impl PetSpawn {
+    pub fn scales_with_player(&self) -> bool {
+        self.pet_type == "PetPlayerScaling"
+    }
+}
+
+/// Rank-indexed multiplier resolved from the separate skill-rank and charge
+/// axes. The value is a ratio, so 120 authored percent becomes 1.2.
+pub const MAX_CHARGE_SCALE: &str = "__maxWeaponPoolChargeScale";
 
 /// How a pet's summon-uptime factor was derived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1253,7 +1284,22 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
 
     // Build per-level sparse vectors. Array length is the level axis
     // (arrays are indexed by level); bucket count = longest array.
-    let arrays = numeric_arrays(implementation);
+    let mut arrays = numeric_arrays(implementation);
+    if type_name == "Skill_WeaponPool_ChargedScaling" {
+        let multipliers = float_values(implementation, "skillChargeMultipliers");
+        let caps = float_values(implementation, "skillChargeLevel");
+        if !caps.is_empty()
+            && caps
+                .iter()
+                .all(|cap| *cap >= 1.0 && *cap as usize <= multipliers.len())
+        {
+            let scales = caps
+                .iter()
+                .map(|cap| multipliers[*cap as usize - 1] / 100.0)
+                .collect();
+            arrays.push((MAX_CHARGE_SCALE, scales));
+        }
+    }
     let buckets = arrays
         .iter()
         .map(|(_, v)| v.len())
@@ -1492,9 +1538,8 @@ fn clear_metadata(chain: &[&Record]) -> ClearMeta {
 /// weapon-pool `Skill_AttackWeapon` is used only as a fallback for pets
 /// without an innate attack (e.g. item pets). The `Skill_Passive` with
 /// `isPetDisplayable` and no flat offensive stats is the innate growth
-/// passive, level-indexed by pet level. Player-scaling pets
-/// (`PetPlayerScaling`, e.g. Thermite Mines) scale with the player's own
-/// stats and resolve to `None` here.
+/// passive, level-indexed by pet level. Player-scaled actors instead link
+/// their damaging aura or attack through the actor's explicit skill slots.
 ///
 /// Player summons (Briarthorn, Raven, Manticore, totems) use
 /// `Skill_TargetedSpawnPet` as well as `Skill_SpawnPet`; both types
@@ -1518,7 +1563,7 @@ fn pet_spawn_chain(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option
     let monster_path = string_values(rec, "spawnObjects").into_iter().next()?;
     let monster = store.get(monster_path)?;
     let pet_type = monster.type_name.clone();
-    if pet_type != "Pet" {
+    if pet_type != "Pet" && pet_type != "PetPlayerScaling" {
         return None;
     }
     // Authored lifespan: constant across ranks in every player summon
@@ -1527,6 +1572,23 @@ fn pet_spawn_chain(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option
         .into_iter()
         .fold(None::<f32>, |acc, v| Some(acc.map_or(v, |acc| acc.max(v))))
         .filter(|&ttl| ttl > 0.0);
+    if pet_type == "PetPlayerScaling" {
+        let attack = player_scaled_actor_skills(monster, store)
+            .map(|record| parse_skill(record, store, vocab))
+            .find(|skill| skill.damage_payload_levels.iter().any(|&damage| damage))?;
+        let attack_speed_tag = string_values(monster, "characterBaseAttackSpeedTag")
+            .first()
+            .map(|tag| (*tag).to_owned());
+        return Some(PetSpawn {
+            attack: Box::new(attack),
+            innate: None,
+            attack_speed_tag,
+            pet_type,
+            modifier_nodes: Vec::new(),
+            ttl_seconds,
+            base_oa: None,
+        });
+    }
     // Pet base OA growth from the bio equation record (fail-closed).
     let base_oa = string_values(monster, "characterAttributeEquations")
         .into_iter()
@@ -1588,81 +1650,68 @@ fn pet_spawn_chain(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option
     })
 }
 
-/// For Skill_TargetedSpawnPet: resolve the pet's attack debuff chain
-/// (spawnObjects[0] -> Monster.buffSelfSkillName -> buffSkillName) and
-/// extract its defensive*Resistance arrays, indexed by pet-skill level.
+/// Explicit attack/aura slots take precedence over the actor's general skill
+/// list, which also includes inactive variants, modifiers and death effects.
+fn player_scaled_actor_skills<'a>(
+    monster: &'a Record,
+    store: &'a Store,
+) -> impl Iterator<Item = &'a Record> {
+    ["initialSkillName", "buffSelfSkillName", "attackSkillName"]
+        .into_iter()
+        .flat_map(|field| string_values(monster, field))
+        .filter_map(|path| store.get(path))
+        .filter(|record| {
+            record.type_name.starts_with("Skill_Attack")
+                || record.type_name.starts_with("Skill_Buff")
+        })
+}
+
 fn pet_debuff_stats(
     rec: &Record,
     store: &Store,
     vocab: &mut StatVocab,
 ) -> Option<Vec<Vec<SparseStat>>> {
-    if rec.type_name != "Skill_TargetedSpawnPet" {
+    if !rec.type_name.ends_with("SpawnPet") {
         return None;
     }
-    let chain: [&[&str]; 2] = [
-        &["spawnObjects"],
-        &["initialSkillName", "buffSelfSkillName", "attackSkillName"],
-    ];
-    let mut cur = rec.path.clone();
-    for fields in chain {
-        let node = store.get(&cur)?;
-        let mut found = None;
-        for field in fields {
-            if let Some(v) = node.fields.iter().find(|f| f.name == *field).and_then(|f| {
-                f.values.iter().find_map(|v| match v {
-                    FieldValue::Str(s) => Some(s.clone()),
-                    _ => None,
-                })
-            }) {
-                found = Some(v);
-                break;
-            }
-        }
-        cur = found?;
-    }
-    // Walk buffSkillName links until the final buff/debuff record.
-    let mut seen = std::collections::HashSet::new();
-    loop {
-        if !seen.insert(cur.clone()) {
-            return None;
-        }
-        let node = store.get(&cur)?;
-        let Some(next_path) = node
-            .fields
-            .iter()
-            .find(|f| f.name == "buffSkillName")
-            .and_then(|f| {
-                f.values.iter().find_map(|v| match v {
-                    FieldValue::Str(s) => Some(s.clone()),
-                    _ => None,
-                })
-            })
-        else {
-            break;
-        };
-        cur = next_path;
-    }
-    let debuff = store.get(&cur)?;
-    // Dedicated synthetic slots so the (positive) player resists on the same
-    // fields never mask the (negative) enemy debuff in the shared base.
+    let monster = store.get(string_values(rec, "spawnObjects").first()?)?;
     let mut arrays: Vec<(u16, Vec<f32>)> = Vec::new();
-    for (field, slot) in [
-        ("defensiveElementalResistance", "__petRrElemental"),
-        ("defensiveAllResistance", "__petRrAll"),
-    ] {
-        if let Some(f) = debuff.fields.iter().find(|f| f.name == field) {
-            let vals: Vec<f32> = f
-                .values
-                .iter()
-                .filter_map(|v| match v {
-                    FieldValue::Float(x) => Some(*x),
-                    FieldValue::UInt(u) => Some(*u as f32),
-                    _ => None,
-                })
-                .collect();
-            if !vals.is_empty() {
-                arrays.push((vocab.intern(slot), vals));
+    let mut seen = std::collections::HashSet::new();
+    for mut node in player_scaled_actor_skills(monster, store) {
+        while seen.insert(node.path.as_str()) {
+            for (name, values) in numeric_arrays(node) {
+                let slot = match name {
+                    "defensiveElementalResistance" => "__petRrElemental",
+                    "defensiveAllResistance" => "__petRrAll",
+                    _ if (0..crate::damage::N_TYPES).any(|t| {
+                        name == format!("defensive{}", crate::damage::field_name(t as u8))
+                    }) =>
+                    {
+                        name
+                    }
+                    _ => continue,
+                };
+                if values.iter().any(|&v| v < 0.0) {
+                    let slot = if slot == name {
+                        let t = (0..crate::damage::N_TYPES)
+                            .find(|&t| {
+                                name == format!("defensive{}", crate::damage::field_name(t as u8))
+                            })
+                            .unwrap();
+                        crate::procs::PROC_RR_FIELDS[t]
+                    } else {
+                        slot
+                    };
+                    arrays.push((vocab.intern(slot), values));
+                }
             }
+            let Some(next) = string_values(node, "buffSkillName")
+                .first()
+                .and_then(|path| store.get(path))
+            else {
+                break;
+            };
+            node = next;
         }
     }
     if arrays.is_empty() {
@@ -1673,7 +1722,7 @@ fn pet_debuff_stats(
     for (idx, values) in &arrays {
         let constant = values.len() == 1;
         for (i, v) in values.iter().enumerate() {
-            if *v == 0.0 {
+            if *v >= 0.0 {
                 continue;
             }
             if constant {
@@ -2025,6 +2074,135 @@ mod tests {
             type_name: type_name.to_string(),
             fields,
         }
+    }
+
+    #[test]
+    fn thermite_mine_resolves_the_aura_and_hellfire_modifier() {
+        let spawn = "records/skills/playerclass02/thermitemines1.dbr";
+        let actor = "records/skills/playerclass02/pets/thermitemine01.dbr";
+        let aura = "records/skills/playerclass02/pets/thermitemine_skill_flare1.dbr";
+        let payload = "records/skills/playerclass02/pets/thermitemine_skill_flare1_buff.dbr";
+        let modifier = "records/skills/playerclass02/thermitemines2_petmod.dbr";
+        let hellfire = "records/skills/playerclass02/pets/thermitemine_skill_flare2.dbr";
+        let link = |name, path: &str| field(name, vec![FieldValue::Str(path.into())]);
+        let val = |name, value| field(name, vec![FieldValue::Float(value)]);
+        let store = Store {
+            records: [
+                record(
+                    "records/skills/playerclass02/_classtree_class02.dbr",
+                    "SkillTree",
+                    vec![link("skillName1", spawn), link("skillName2", modifier)],
+                ),
+                record(
+                    spawn,
+                    "Skill_TargetedSpawnPet",
+                    vec![
+                        link("spawnObjects", actor),
+                        val("petBurstSpawn", 3.0),
+                        val("petLimit", 6.0),
+                        val("spawnObjectsTimeToLive", 18.0),
+                    ],
+                ),
+                record(
+                    actor,
+                    "PetPlayerScaling",
+                    vec![link("initialSkillName", aura), link("skillName3", hellfire)],
+                ),
+                record(
+                    aura,
+                    "Skill_BuffRadiusToggled",
+                    vec![link("buffSkillName", payload)],
+                ),
+                record(
+                    payload,
+                    "SkillBuff_Debuf",
+                    vec![
+                        field(
+                            "offensiveFireMin",
+                            vec![FieldValue::Float(36.0), FieldValue::Float(47.0)],
+                        ),
+                        val("offensiveSlowFireMin", 15.0),
+                        val("offensiveSlowFireDurationMin", 2.0),
+                        val("defensiveElementalResistance", -3.0),
+                    ],
+                ),
+                record(
+                    modifier,
+                    "SkillSecondary_PetModifier",
+                    vec![link("petSkillName", hellfire)],
+                ),
+                record(
+                    hellfire,
+                    "Skill_Modifier",
+                    vec![val("offensiveChaosMin", 21.0), val("defensiveChaos", -5.0)],
+                ),
+            ]
+            .into_iter()
+            .map(|record| (record.path.clone(), record))
+            .collect(),
+            tags: HashMap::new(),
+            anim_durations: HashMap::new(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let mut vocab = StatVocab::new();
+        let trees = class_trees(&store, &mut vocab);
+        let spawn = trees[0]
+            .skills
+            .iter()
+            .find(|skill| skill.path == spawn)
+            .unwrap();
+        let pet = spawn.pet_spawn.as_ref().unwrap();
+        assert!(pet.scales_with_player());
+        assert_eq!(pet.attack.path, aura);
+        assert!(
+            pet.attack.level_stats[1].contains(&(vocab.get("offensiveFireMin").unwrap(), 47.0))
+        );
+        assert!(
+            pet.attack.level_stats[1].contains(&(vocab.get("offensiveSlowFireMin").unwrap(), 15.0))
+        );
+        assert_eq!(pet.ttl_seconds, Some(18.0));
+        assert!(spawn.level_stats[0].contains(&(vocab.get("petLimit").unwrap(), 6.0)));
+        assert_eq!(pet.modifier_nodes, [modifier]);
+        assert_eq!(
+            spawn.pet_debuff.as_ref().unwrap()[0],
+            [(vocab.get("__petRrElemental").unwrap(), -3.0)]
+        );
+    }
+
+    #[test]
+    fn charged_weapon_pool_joins_rank_caps_to_charge_multipliers() {
+        let mut vocab = StatVocab::new();
+        let record = record(
+            "skills/charges.dbr",
+            "Skill_WeaponPool_ChargedScaling",
+            vec![
+                field(
+                    "skillChargeLevel",
+                    vec![FieldValue::UInt(2), FieldValue::UInt(3)],
+                ),
+                field(
+                    "skillChargeMultipliers",
+                    vec![
+                        FieldValue::Float(30.0),
+                        FieldValue::Float(100.0),
+                        FieldValue::Float(120.0),
+                    ],
+                ),
+            ],
+        );
+        let store = Store {
+            records: HashMap::new(),
+            tags: HashMap::new(),
+            anim_durations: HashMap::new(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let parsed = parse_skill(&record, &store, &mut vocab);
+        let scale = vocab.get(MAX_CHARGE_SCALE).unwrap();
+        assert_eq!(parsed.level_stats, [vec![(scale, 1.0)], vec![(scale, 1.2)]]);
     }
 
     #[test]

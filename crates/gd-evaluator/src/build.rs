@@ -1000,7 +1000,7 @@ impl<'a> Evaluator<'a> {
         Ok(role)
     }
 
-    fn effective_skill_level_prepared(
+    pub(crate) fn effective_skill_level_prepared(
         &self,
         prepared: &crate::gearbonus::PreparedGearBonuses<'_, 'a>,
         skill: &Skill,
@@ -1043,6 +1043,16 @@ impl<'a> Evaluator<'a> {
         } else {
             level
         }
+    }
+
+    pub(crate) fn max_charge_scale(&self, skill: &Skill, level: u8) -> Option<f32> {
+        if skill.type_name != "Skill_WeaponPool_ChargedScaling" {
+            return None;
+        }
+        let field = self.vocab.get(gd_model::skills::MAX_CHARGE_SCALE)?;
+        self.skill_at(skill, level)
+            .iter()
+            .find_map(|&(i, value)| (i == field && value > 0.0).then_some(value))
     }
 
     /// Resolve the authored combo-charge cap for one skill and its allocated
@@ -2022,6 +2032,10 @@ impl<'a> Evaluator<'a> {
                 // target, not the player's idle sheet. Keep them explicitly
                 // combat-scoped so DPS can consume them without sheet leakage.
                 if let Some(debuff) = &skill.pet_debuff
+                    && !skill
+                        .pet_spawn
+                        .as_ref()
+                        .is_some_and(|pet| pet.scales_with_player())
                     && let Some(level_stats) =
                         debuff.get((level as usize).saturating_sub(1).min(debuff.len() - 1))
                 {
@@ -3739,7 +3753,14 @@ impl<'a> Evaluator<'a> {
             .all(|&t| sheet.resists[t as usize] >= 80.0);
         let pets = if self.has_allocated_pets(build) {
             let rr = self.compute_rr_prepared(prepared, eval_base, target.freeze_eligible);
-            self.pet_dps_prepared(prepared, target, &rr)
+            self.pet_dps_inner_prepared(
+                prepared,
+                target,
+                &rr,
+                None,
+                eval_base,
+                include_set_conversions,
+            )
         } else {
             Vec::new()
         };
@@ -4138,7 +4159,7 @@ impl<'a> Evaluator<'a> {
                 let pets = if self.has_allocated_pets(build) {
                     let rr =
                         self.compute_rr_prepared(prepared, combat_base_ref, target.freeze_eligible);
-                    self.pet_dps_prepared(prepared, target, &rr)
+                    self.pet_dps_inner_prepared(prepared, target, &rr, None, combat_base_ref, true)
                 } else {
                     Vec::new()
                 };
@@ -4373,7 +4394,11 @@ impl<'a> Evaluator<'a> {
         let mut final_per_type = [0.0; N_TYPES];
         let mut per_hit = [0.0; N_TYPES];
         let mut attack_mix_direct = Vec::with_capacity(attack_mix.len());
-        let rata_pct = self.rata_pct(stats);
+        let rata_pct = if skill.is_player_scaled_placement() {
+            0.0
+        } else {
+            self.rata_pct(stats)
+        };
         let mut rata_shares = [0.0; N_TYPES];
         if attack_mix.is_empty() {
             // The ordinary single-skill path: the main skill's hit is every
@@ -4630,6 +4655,24 @@ impl<'a> Evaluator<'a> {
         level: u8,
         skill: &Skill,
     ) -> HitResult {
+        self.compute_hit_inner(
+            base, min_only, inputs, gear_convs, build, level, skill, false,
+        )
+    }
+
+    #[allow(clippy::needless_range_loop, clippy::too_many_arguments)]
+    fn compute_hit_inner(
+        &self,
+        base: &[f32],
+        min_only: &[f32],
+        inputs: &SkillInputs<'_>,
+        gear_convs: &[(u8, u8, f32)],
+        build: &Build,
+        level: u8,
+        skill: &Skill,
+        player_scaled_actor: bool,
+    ) -> HitResult {
+        let player_scaled_spawn = skill.is_player_scaled_placement();
         let r = &self.refs;
         let stats = &inputs.stats;
         let terms = inputs.terms;
@@ -4727,6 +4770,11 @@ impl<'a> Evaluator<'a> {
                 is_weapon_skill = true;
             }
         }
+        if player_scaled_actor || player_scaled_spawn {
+            wpct = 0.0;
+            is_weapon_skill = false;
+        }
+        wpct *= self.max_charge_scale(skill, level).unwrap_or(1.0);
         let mut wd_factor = 1.0f32;
         for &(i, v) in stats {
             if i == r.two_h_factor {
@@ -4939,6 +4987,18 @@ impl<'a> Evaluator<'a> {
                 global_flat[t as usize] += elem / 3.0;
                 global_flat_min[t as usize] += elem_min_side / 3.0;
                 global_flat_max[t as usize] += elem_max_side / 3.0;
+            }
+        }
+
+        if player_scaled_actor || player_scaled_spawn {
+            global_flat.fill(0.0);
+            global_flat_min.fill(0.0);
+            global_flat_max.fill(0.0);
+            if player_scaled_spawn {
+                flat.fill(0.0);
+                flat_min_eff.fill(0.0);
+                flat_max_eff.fill(0.0);
+                excluded_d.fill(0.0);
             }
         }
 
@@ -5222,6 +5282,19 @@ impl<'a> Evaluator<'a> {
                 continue;
             }
             let level = (pts + prepared.skill_bonus(&skill.path)).min(skill.ultimate);
+            if skill
+                .pet_spawn
+                .as_ref()
+                .is_some_and(|pet| pet.scales_with_player())
+                && let Some(stats) = skill.pet_debuff_at(level)
+            {
+                for &(idx, value) in stats {
+                    for &t in r.rr_debuff[idx as usize] {
+                        stack[t as usize] -= value.min(0.0);
+                    }
+                }
+            }
+
             for &(i, v) in self.skill_at(skill, level) {
                 if v < 0.0
                     && let Some(t) = self.refs.resists.iter().position(|idx| *idx == i)
@@ -5613,6 +5686,18 @@ impl<'a> Evaluator<'a> {
         target: &TargetProfile,
         rr: &RrTerms,
     ) -> [f32; N_TYPES] {
+        self.compute_dot_inner(base, inputs, rate, target, rr, None)
+    }
+
+    fn compute_dot_inner(
+        &self,
+        base: &[f32],
+        inputs: &SkillInputs<'_>,
+        rate: f32,
+        target: &TargetProfile,
+        rr: &RrTerms,
+        summon_gear_conversions: Option<&[(u8, u8, f32)]>,
+    ) -> [f32; N_TYPES] {
         let r = &self.refs;
         let mut dot_per_type = [0.0f32; N_TYPES];
         if r.dot_min.iter().all(|&i| i == u16::MAX) && r.dot_max.iter().all(|&i| i == u16::MAX) {
@@ -5632,7 +5717,18 @@ impl<'a> Evaluator<'a> {
                 base[r.dot_duration_mod[t] as usize]
             }
         };
-        for (source, stats) in &inputs.dot_sources {
+        let summon_local_pct: [f32; N_TYPES] = std::array::from_fn(|t| {
+            summon_gear_conversions.map_or(0.0, |_| {
+                inputs
+                    .dot_sources
+                    .iter()
+                    .flat_map(|(_, stats)| stats)
+                    .filter(|(i, _)| *i == r.dot_pct[t])
+                    .map(|(_, v)| *v)
+                    .sum()
+            })
+        });
+        for (_, stats) in &inputs.dot_sources {
             for t in 0..N_TYPES {
                 let min_idx = r.dot_min[t];
                 let max_idx = r.dot_max[t];
@@ -5662,18 +5758,34 @@ impl<'a> Evaluator<'a> {
                     continue;
                 }
                 let per_second = (mn + if mx > 0.0 { mx } else { mn }) * 0.5;
-                let pct = global_dot_pct(t) + source_pct;
-                let scaled = per_second * (1.0 + pct / 100.0);
-                let duration = duration * (1.0 + global_dur_mod(t).clamp(-100.0, f32::MAX) / 100.0);
-                let sat = (rate * duration).min(1.0);
-                let resist = damage::effective_resist(
-                    target.resists[t],
-                    rr.stack[t],
-                    rr.reduced[t],
-                    rr.flat[t],
-                );
-                dot_per_type[t] += scaled * sat * (1.0 - resist);
-                let _ = source;
+                let mut apply = |kind: usize, amount: f32, local_pct: f32| {
+                    let duration = duration * (1.0 + global_dur_mod(kind).max(-100.0) / 100.0);
+                    let sat = (rate * duration).min(1.0);
+                    let resist = damage::effective_resist(
+                        target.resists[kind],
+                        rr.stack[kind],
+                        rr.reduced[kind],
+                        rr.flat[kind],
+                    );
+                    let pct = global_dot_pct(kind) + local_pct;
+                    dot_per_type[kind] += amount * (1.0 + pct / 100.0) * sat * (1.0 - resist);
+                };
+                if let Some(gear_conversions) = summon_gear_conversions {
+                    let mut remaining = per_second;
+                    for &(from, to, pct) in inputs.skill_conversions.iter().chain(gear_conversions)
+                    {
+                        let to = to as usize;
+                        // Conversion requires an authored DoT counterpart.
+                        if from as usize == t && dot_conversion_type(to) {
+                            let converted = remaining * pct / 100.0;
+                            remaining -= converted;
+                            apply(to, converted, summon_local_pct[to]);
+                        }
+                    }
+                    apply(t, remaining, summon_local_pct[t]);
+                } else {
+                    apply(t, per_second, source_pct);
+                }
             }
         }
         dot_per_type
@@ -6149,7 +6261,7 @@ impl<'a> Evaluator<'a> {
         target: &TargetProfile,
         rr: &RrTerms,
     ) -> Vec<PetDps> {
-        self.pet_dps_inner_prepared(prepared, target, rr, None)
+        self.pet_dps_with_optional_cadence(prepared, target, rr, None)
     }
 
     /// [`Evaluator::pet_dps`] with the rotation ledger's resummon cadence:
@@ -6175,7 +6287,181 @@ impl<'a> Evaluator<'a> {
         rr: &RrTerms,
         cadence: &HashMap<String, f64>,
     ) -> Vec<PetDps> {
-        self.pet_dps_inner_prepared(prepared, target, rr, Some(cadence))
+        self.pet_dps_with_optional_cadence(prepared, target, rr, Some(cadence))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn player_scaled_summon_dps(
+        &self,
+        prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
+        summon: &Skill,
+        pet: &gd_model::skills::PetSpawn,
+        level: u8,
+        base: &[f32],
+        target: &TargetProfile,
+        rr: &RrTerms,
+        cadence: Option<&HashMap<String, f64>>,
+        include_set_conversions: bool,
+    ) -> PetDps {
+        let build = prepared.build();
+        // Keep the summon path for its effective rank and equipped modifier
+        // scope. Its actor's attack supplies the actual damage tables.
+        let mut attack = (*pet.attack).clone();
+        attack.path.clone_from(&summon.path);
+        attack.ultimate = summon.ultimate;
+        attack.modifiers.clone_from(&summon.modifiers);
+        for node in &pet.modifier_nodes {
+            if !attack.modifiers.contains(node) {
+                attack.modifiers.push(node.clone());
+            }
+        }
+        let mut scratch = Vec::new();
+        let inputs = self.collect_skill_inputs_prepared(prepared, base, &attack, &[], &mut scratch);
+        let gear_conversions = self.gear_conversions(build, include_set_conversions);
+        let hit_result = self.compute_hit_inner(
+            &scratch,
+            &[],
+            &inputs,
+            &gear_conversions,
+            build,
+            level,
+            &attack,
+            true,
+        );
+        let sheet = charsheet::compute_sheet_refs(&scratch, &self.sheet_refs);
+        let crit = damage::crit_mult(sheet.oa, target.da, sheet.crit_damage_pct);
+        let aura = attack.type_name.starts_with("Skill_Buff");
+        // Aura pulse period is engine-default on records such as Thermite
+        // Mine. Use one pulse/second when the records supply no interval.
+        let base_interval = if aura {
+            1.0
+        } else if attack.cast_time_seconds > 0.0 {
+            attack.cast_time_seconds
+        } else {
+            1.0 / damage::base_aps(
+                pet.attack_speed_tag
+                    .as_deref()
+                    .unwrap_or("CharacterAttackSpeedAverage"),
+            )
+        };
+        let sum_stat = |stats: &[SparseStat], name: &str| {
+            self.vocab.get(name).map_or(0.0, |idx| {
+                stats
+                    .iter()
+                    .filter(|(i, _)| *i == idx)
+                    .map(|(_, v)| *v)
+                    .sum()
+            })
+        };
+        let authored_interval = sum_stat(inputs.main_skill_stats, "duration");
+        let interval = if aura && authored_interval > 0.0 {
+            authored_interval
+        } else {
+            base_interval
+        };
+        let rate = 1.0 / interval.max(attack.cooldown_seconds);
+        let mut hit = hit_result.hit;
+        for (t, value) in hit.iter_mut().enumerate() {
+            let resist =
+                damage::effective_resist(target.resists[t], rr.stack[t], rr.reduced[t], rr.flat[t]);
+            *value *= 1.0 - resist;
+            if t == damage::PHYS as usize {
+                *value *= damage::armor_factor_post_resist(
+                    target.armor,
+                    target.absorption / 100.0,
+                    *value,
+                );
+            }
+            *value *= crit;
+        }
+        let mut dot =
+            self.compute_dot_inner(&scratch, &inputs, rate, target, rr, Some(&gear_conversions));
+        for value in &mut dot {
+            *value *= crit;
+        }
+
+        let summon_stats = self.skill_at(summon, level);
+        let modifier_stat = |name| {
+            inputs
+                .item_modifiers
+                .iter()
+                .map(|m| sum_stat(&m.stats, name))
+                .sum::<f32>()
+        };
+        let limit = (sum_stat(summon_stats, "petLimit") + modifier_stat("petLimit")).max(1.0);
+        let burst =
+            (sum_stat(summon_stats, "petBurstSpawn") + modifier_stat("petBurstSpawn")).max(1.0);
+        let ttl = pet.ttl_seconds.unwrap_or(0.0) + modifier_stat("spawnObjectsTimeToLive");
+        let ledger_rate = cadence.and_then(|rates| rates.get(&summon.path)).copied();
+        let (active_count, uptime_source) = if ttl > 0.0 {
+            let cooldown = (sum_stat(summon_stats, "skillCooldownTime")
+                + modifier_stat("skillCooldownTime"))
+                * (1.0 - sheet.cooldown_reduction_pct / 100.0).max(0.0);
+            let cast = summon.cast_time_seconds * 100.0 / sheet.cast_speed_pct.max(1.0);
+            let (casts_per_sec, source) = match ledger_rate {
+                Some(rate) => (rate as f32, gd_model::skills::UptimeSource::RotationLedger),
+                None => (
+                    1.0 / cooldown.max(cast).max(0.001),
+                    gd_model::skills::UptimeSource::StaticCadence,
+                ),
+            };
+            ((ttl * casts_per_sec * burst).clamp(0.0, limit), source)
+        } else {
+            (limit, gd_model::skills::UptimeSource::Permanent)
+        };
+        let dps = (hit.iter().sum::<f32>() * rate + dot.iter().sum::<f32>()) * active_count;
+        PetDps {
+            name: summon.name.clone(),
+            path: summon.path.clone(),
+            level,
+            rate,
+            attack_speed_pct: 100.0,
+            oa: sheet.oa,
+            crit,
+            hit,
+            dot,
+            dps,
+            uptime: active_count / limit,
+            uptime_source,
+            pet_bonus_sources: 0,
+            class_bonus_applications: Vec::new(),
+        }
+    }
+
+    fn pet_dps_with_optional_cadence(
+        &self,
+        prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
+        target: &TargetProfile,
+        rr: &RrTerms,
+        cadence: Option<&HashMap<String, f64>>,
+    ) -> Vec<PetDps> {
+        let build = prepared.build();
+        let base = if self
+            .trees
+            .iter()
+            .flat_map(|tree| &tree.skills)
+            .any(|skill| {
+                skill
+                    .pet_spawn
+                    .as_ref()
+                    .is_some_and(|pet| pet.scales_with_player())
+                    && build
+                        .skills
+                        .points
+                        .get(&skill.path)
+                        .is_some_and(|&rank| rank > 0)
+            }) {
+            let cfg = CharConfig::from_allocations(build.level, build.attributes, build.mastery);
+            let (mut base, mut min_only, _) = fold_build_base_prepared(prepared, &cfg);
+            if self.has_timed_buffs(build) {
+                let fold = self.timed_buff_fold_prepared(prepared);
+                self.apply_timed_buff_fold(&fold, &mut base, &mut min_only);
+            }
+            base
+        } else {
+            Vec::new()
+        };
+        self.pet_dps_inner_prepared(prepared, target, rr, cadence, &base, true)
     }
 
     fn pet_dps_inner_prepared(
@@ -6185,6 +6471,8 @@ impl<'a> Evaluator<'a> {
         target: &TargetProfile,
         rr: &RrTerms,
         cadence: Option<&HashMap<String, f64>>,
+        player_base: &[f32],
+        include_set_conversions: bool,
     ) -> Vec<PetDps> {
         let build = prepared.build();
         let class_pet_bonus_applications: Vec<PetBonusApplication> = self
@@ -6214,6 +6502,20 @@ impl<'a> Evaluator<'a> {
                 let level = (pts + prepared.skill_bonus(&summon.path))
                     .min(summon.ultimate)
                     .max(1);
+                if pet.scales_with_player() {
+                    out.push(self.player_scaled_summon_dps(
+                        prepared,
+                        summon,
+                        pet,
+                        level,
+                        player_base,
+                        target,
+                        rr,
+                        cadence,
+                        include_set_conversions,
+                    ));
+                    continue;
+                }
                 let pet_level = (level as usize).saturating_sub(1);
                 let attack_stats =
                     &pet.attack.level_stats[pet_level.min(pet.attack.level_stats.len() - 1)];
@@ -6780,6 +7082,19 @@ impl<'a> Evaluator<'a> {
         // deterministic additive percent pool.
         let mut terms = [0.0; N_TYPES];
         let mut bonus = [0.0; N_TYPES];
+        let charge_scale = self.max_charge_scale(skill, level).unwrap_or(1.0);
+        if charge_scale != 1.0 {
+            for (_, stats) in &mut dot_sources {
+                for (i, value) in stats {
+                    if self.refs.dot_min.contains(i)
+                        || self.refs.dot_max.contains(i)
+                        || self.refs.dot_pct.contains(i)
+                    {
+                        *value *= charge_scale;
+                    }
+                }
+            }
+        }
         for slice in &term_slices {
             let routing = self.bonus_routing(slice);
             for &(i, v) in slice.iter() {
@@ -6790,13 +7105,13 @@ impl<'a> Evaluator<'a> {
                 }
                 if let Some(types) = routing.target(i) {
                     for &t in types {
-                        bonus[t as usize] += v * routing.ev_factor(i);
+                        bonus[t as usize] += v * routing.ev_factor(i) * charge_scale;
                     }
                     continue;
                 }
                 for t in 0..N_TYPES {
                     if self.refs.pct[t] != u16::MAX && i == self.refs.pct[t] {
-                        terms[t] += v;
+                        terms[t] += v * charge_scale;
                     }
                 }
             }
@@ -6815,7 +7130,7 @@ impl<'a> Evaluator<'a> {
                         .sum::<f32>();
                     if v != 0.0 {
                         for t in [damage::FIRE, damage::COLD, damage::LIGHTNING] {
-                            terms[t as usize] += v;
+                            terms[t as usize] += v * charge_scale;
                         }
                     }
                 }
@@ -6852,6 +7167,11 @@ impl<'a> Evaluator<'a> {
             ItemMod,
         }
         let mut pool_source = |slice: &[SparseStat], source: FlatSource| {
+            let scale = if source == FlatSource::ItemMod {
+                1.0
+            } else {
+                charge_scale
+            };
             for t in 0..N_TYPES {
                 let mut mn = 0.0f32;
                 let mut mx = 0.0f32;
@@ -6865,6 +7185,9 @@ impl<'a> Evaluator<'a> {
                         sg += v;
                     }
                 }
+                mn *= scale;
+                mx *= scale;
+                sg *= scale;
                 flat_min_pool[t] += mn;
                 flat_max_pool[t] += if mx > 0.0 { mx } else { mn };
                 flat_single_pool[t] += sg;
@@ -6895,9 +7218,9 @@ impl<'a> Evaluator<'a> {
                         .sum()
                 }
             };
-            let emn = elemental(self.refs.ele_flat_min);
-            let emx = elemental(self.refs.ele_flat_max);
-            let esg = elemental(self.refs.ele_flat);
+            let emn = elemental(self.refs.ele_flat_min) * scale;
+            let emx = elemental(self.refs.ele_flat_max) * scale;
+            let esg = elemental(self.refs.ele_flat) * scale;
             for t in [damage::FIRE, damage::COLD, damage::LIGHTNING] {
                 flat_min_pool[t as usize] += emn / 3.0;
                 flat_max_pool[t as usize] += (if emx > 0.0 { emx } else { emn }) / 3.0;
@@ -6953,6 +7276,9 @@ impl<'a> Evaluator<'a> {
                 modifier.modifier_skill.clone(),
                 &modifier.stats,
             );
+        }
+        if skill.is_player_scaled_placement() {
+            dot_sources.clear();
         }
         // Join the player-wide Modifier stream (devotion stars,
         // permanent toggles/passives and their linked buffs, granted
@@ -7219,6 +7545,19 @@ pub struct RetaliationAttack {
     pub chance: f32,
     /// Pre-resist per-type hit, including the skill's RATA share.
     pub hit: [f32; N_TYPES],
+}
+
+fn dot_conversion_type(t: usize) -> bool {
+    matches!(
+        t as u8,
+        damage::PHYS
+            | damage::FIRE
+            | damage::COLD
+            | damage::LIGHTNING
+            | damage::POISON
+            | damage::VITALITY
+            | damage::BLEEDING
+    )
 }
 
 /// A pet-scaling pet's modeled DPS: its attack at the summon level, its own
@@ -11236,6 +11575,235 @@ mod tests {
         s.ultimate = 26;
         s.level_stats = vec![stats];
         s
+    }
+
+    #[test]
+    fn player_scaled_mine_applies_player_conversion_rr_and_hellfire() {
+        use crate::confidence::{Confidence, Relevance, build_confidence_components};
+        let mut vocab = StatVocab::new();
+        let fire = vocab.intern("offensiveFireMin");
+        let cold_pct = vocab.intern("offensiveColdModifier");
+        let fire_dot = vocab.intern("offensiveSlowFireMin");
+        let duration = vocab.intern("offensiveSlowFireDurationMin");
+        let chaos = vocab.intern("offensiveChaosMin");
+        let chaos_resist = vocab.intern("defensiveChaos");
+        let rr_ele = vocab.intern("__petRrElemental");
+        let limit = vocab.intern("petLimit");
+        let burst = vocab.intern("petBurstSpawn");
+        let thermite = "records/skills/playerclass02/thermitemines1.dbr";
+        let hellfire = "records/skills/playerclass02/thermitemines2_petmod.dbr";
+        let mut spawn = skill_with(
+            thermite,
+            "Skill_TargetedSpawnPet",
+            vec![(limit, 6.0), (burst, 3.0)],
+        );
+        spawn.pet_debuff = Some(vec![vec![(rr_ele, -20.0)]]);
+        spawn.pet_spawn = Some(gd_model::skills::PetSpawn {
+            attack: Box::new(skill_with(
+                "skills/flare.dbr",
+                "Skill_BuffRadiusToggled",
+                vec![(fire, 100.0), (fire_dot, 30.0), (duration, 2.0)],
+            )),
+            innate: None,
+            attack_speed_tag: None,
+            pet_type: "PetPlayerScaling".into(),
+            modifier_nodes: vec![hellfire.into()],
+            ttl_seconds: Some(18.0),
+            base_oa: None,
+        });
+        let modifier = skill_with(
+            hellfire,
+            "SkillSecondary_PetModifier",
+            vec![(chaos, 50.0), (chaos_resist, -10.0)],
+        );
+        let trees = [ClassTree {
+            id: 2,
+            skills: vec![spawn, modifier],
+            ..tree0()
+        }];
+        let mut items = empty_items();
+        let mut ring = item(
+            "gear/cold.dbr",
+            Slot::Ring1,
+            vec![(damage::FIRE, damage::COLD, 100.0)],
+        );
+        // The large player gear flat and pet damage bonus belong to other streams.
+        ring.stats = vec![(fire, 1000.0), (cold_pct, 100.0)];
+        ring.pet_bonus = vec![(cold_pct, 2000.0)];
+        items.by_path.insert(ring.path.clone(), 0);
+        items.items.push(ring);
+        let sets = HashMap::new();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build {
+            level: 100,
+            classes: [2, 0],
+            main_skill: Some(thermite.into()),
+            ..Build::default()
+        };
+        build.gear.items.insert(Slot::Ring1, "gear/cold.dbr".into());
+        build.skills.points.insert(thermite.into(), 1);
+        build.skills.points.insert(hellfire.into(), 1);
+        let mut resists = [0.0; N_TYPES];
+        resists[damage::COLD as usize] = 20.0;
+        resists[damage::CHAOS as usize] = 10.0;
+        let target = TargetProfile::from_resists(&resists);
+        let cfg = CharConfig::default();
+        let result = ev.evaluate_target(&build, Some(thermite), &target, &cfg);
+        let mine = &result.pets[0];
+        let near = |got: f32, expected: f32| {
+            assert!((got - expected).abs() < 0.001, "{got} vs {expected}")
+        };
+        near(result.dps, 0.0);
+        near(mine.rate, 1.0);
+        near(mine.hit[damage::COLD as usize], 200.0 * mine.crit);
+        near(mine.hit[damage::CHAOS as usize], 50.0 * mine.crit);
+        near(mine.dot[damage::COLD as usize], 30.0 * mine.crit);
+        near(result.dps_total(), (200.0 + 50.0 + 30.0) * 6.0 * mine.crit);
+        assert_eq!(mine.pet_bonus_sources, 0);
+        let (base, _, _) = fold_build_base(&ev, &build, &cfg);
+        let rr = ev.compute_rr(&base, &build, false);
+        let cadence = [(thermite.into(), 1.0 / 18.0)].into_iter().collect();
+        let scheduled = ev.pet_dps_with_cadence(&build, &target, &rr, &cadence);
+        near(scheduled[0].uptime, 0.5);
+        let confidence = build_confidence_components(&ev, &build, Some(thermite), &result);
+        assert!(confidence.iter().any(|entry| entry.record == thermite
+            && entry.confidence == Confidence::Approximate
+            && entry.relevance == Relevance::Headline));
+        assert!(
+            confidence
+                .iter()
+                .all(|entry| entry.confidence != Confidence::Unsupported
+                    || entry.relevance != Relevance::Headline)
+        );
+        crate::ledger::verify_against_evaluator(&ev, &build, thermite, &target, &[], true, &cfg)
+            .unwrap();
+    }
+
+    #[test]
+    fn savagery_and_righteous_fervor_use_max_charge_and_rank_with_approximate_confidence() {
+        use crate::confidence::{Confidence, build_confidence_components};
+        let mut vocab = StatVocab::new();
+        let charge = vocab.intern(gd_model::skills::MAX_CHARGE_SCALE);
+        let weapon_damage = vocab.intern("weaponDamagePct");
+        let fire = vocab.intern("offensiveFireMin");
+        let fire_pct = vocab.intern("offensiveFireModifier");
+        let fire_dot = vocab.intern("offensiveSlowFireMin");
+        let duration = vocab.intern("offensiveSlowFireDurationMin");
+        let paths = [
+            "records/skills/playerclass06/savagery1.dbr",
+            "records/skills/playerclass09/righteousfervor1.dbr",
+        ];
+        let stats = vec![
+            (weapon_damage, 80.0),
+            (fire, 100.0),
+            (fire_pct, 50.0),
+            (fire_dot, 20.0),
+            (duration, 2.0),
+        ];
+        let skills = paths
+            .iter()
+            .map(|path| {
+                let mut skill = skill_with(path, "Skill_WeaponPool_ChargedScaling", stats.clone());
+                skill.level_stats = [1.0, 1.2]
+                    .into_iter()
+                    .map(|scale| {
+                        let mut rank = stats.clone();
+                        rank.push((charge, scale));
+                        rank
+                    })
+                    .collect();
+                skill
+            })
+            .collect();
+        let trees = [ClassTree {
+            id: 6,
+            skills,
+            ..tree0()
+        }];
+        let items = empty_items();
+        let sets = HashMap::new();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let target = TargetProfile::from_resists(&[0.0; N_TYPES]);
+        let cfg = CharConfig::default();
+        for path in paths {
+            let mut build = Build {
+                main_skill: Some(path.into()),
+                classes: [6, 0],
+                ..Build::default()
+            };
+            build.skills.points.insert(path.into(), 1);
+            let lower = ev.evaluate_target(&build, Some(path), &target, &cfg);
+            build.skills.points.insert(path.into(), 2);
+            let upper = ev.evaluate_target(&build, Some(path), &target, &cfg);
+            let t = damage::FIRE as usize;
+            assert!((lower.per_hit[t] - 150.0).abs() < 0.01);
+            assert!((upper.per_hit[t] - 192.0).abs() < 0.01);
+            assert!((upper.dot_dps / lower.dot_dps - 1.2).abs() < 0.01);
+            let skill = ev.find_skill(path).unwrap();
+            let base = vec![0.0; vocab.len()];
+            let mut scratch = Vec::new();
+            let inputs = ev.collect_skill_inputs(&base, &build, skill, &[], &mut scratch);
+            let hit = ev.compute_hit(&base, &[], &inputs, &[], &build, 2, skill);
+            assert!((hit.weapon_effect_scale - 0.96).abs() < 0.001);
+            let confidence = build_confidence_components(&ev, &build, Some(path), &upper);
+            assert!(confidence.iter().any(|entry| entry.record == path
+                && entry.mechanic == "selected main action mechanics"
+                && entry.confidence == Confidence::Approximate));
+            assert!(
+                confidence.iter().all(
+                    |entry| entry.record != path || entry.confidence != Confidence::Unsupported
+                )
+            );
+            crate::ledger::verify_against_evaluator(&ev, &build, path, &target, &[], true, &cfg)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn unmodeled_provoke_on_block_is_supporting() {
+        use crate::confidence::{
+            Confidence, ConfidenceReport, Relevance, build_confidence_components,
+        };
+        let mut vocab = StatVocab::new();
+        let fire = vocab.intern("offensiveFireMin");
+        let sets = HashMap::new();
+        let trees = [tree0()];
+        let mut items = empty_items();
+        let provoke = "records/skills/itemskills/item_retribution_01.dbr";
+        let controller = "records/controllers/provoke_on_block.dbr";
+        let mut skill = skill_with(provoke, "Skill_AttackRadius", vec![(fire, 100.0)]);
+        skill.name = "Provoke".into();
+        items.grants.skills.insert(provoke.into(), skill);
+        items.grants.damage_flags.insert(provoke.into(), true);
+        items
+            .grants
+            .controllers
+            .insert(controller.into(), (ProcTrigger::OnBlock, 100.0));
+        let medal = grant_item(
+            &mut items,
+            "gear/provoke.dbr",
+            Slot::Medal,
+            vec![(provoke.into(), 1, Some(controller.into()))],
+        );
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build.gear.items.insert(Slot::Medal, medal);
+        let mut result = ev.evaluate_target(
+            &build,
+            None,
+            &TargetProfile::default(),
+            &CharConfig::default(),
+        );
+        // The empty outcomes simulate a scheduler unable to evaluate the payload.
+        result.grants = ev.grant_reports(&build, true, &ProcStreamOutcomes::none());
+        let confidence = build_confidence_components(&ev, &build, None, &result);
+        assert!(confidence.iter().any(|entry| entry.record == provoke
+            && entry.confidence == Confidence::Approximate
+            && entry.relevance == Relevance::Supporting));
+        assert_ne!(
+            ConfidenceReport::new(confidence).absolute(),
+            Confidence::Unsupported
+        );
     }
 
     /// A timed self-buff with an authored window and cadence.

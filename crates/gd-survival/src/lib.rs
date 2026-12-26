@@ -70,6 +70,89 @@ use gd_model::charsheet::Sheet;
 use gd_model::damage::{self, N_TYPES, TargetProfile};
 use gd_model::skills::Skill;
 
+/// Deterministic defenses against single-type hits, in the order Physical,
+/// Pierce, Fire, Cold, Lightning, Acid/Poison, Vitality, Aether, Chaos, Bleeding.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DefenseSummary {
+    /// Raw hit size at which the remaining damage equals full life.
+    pub max_hit: [f32; 10],
+    /// Full life divided by the fraction of a reference hit that gets through.
+    pub ehp: [f32; 10],
+    pub life_regen_per_sec: f32,
+    pub leech_per_sec: f32,
+    pub total_recovery_per_sec: f32,
+    /// Lowest signed margin between supplied resistance and its cap.
+    pub min_resist_overcap: f32,
+}
+
+/// Uses post-difficulty, uncapped resistances in percentage points. The
+/// reference hit determines armor's contribution to EHP. A zero reference
+/// uses the small-hit limit. A fully mitigated lane has infinite EHP.
+#[allow(clippy::too_many_arguments)]
+pub fn defense_summary(
+    life: f32,
+    armor: f32,
+    absorption_pct: f32,
+    damage_absorption_pct: f32,
+    effective_resists: [f32; 10],
+    resist_caps: [f32; 10],
+    life_regen: f32,
+    adcth_pct: f32,
+    practical_dps: f32,
+    reference_hit: f32,
+) -> DefenseSummary {
+    let life = life.max(0.0);
+    let armor = armor.max(0.0);
+    let absorption = (absorption_pct / 100.0).clamp(0.0, 1.0);
+    let damage_taken = 1.0 - (damage_absorption_pct / 100.0).clamp(0.0, 1.0);
+    let mut max_hit = [0.0; 10];
+    let mut ehp = [0.0; 10];
+    let mut min_resist_overcap = f32::INFINITY;
+    for t in 0..10 {
+        let resist = effective_resists[t].min(resist_caps[t]);
+        min_resist_overcap = min_resist_overcap.min(effective_resists[t] - resist_caps[t]);
+        let resist_factor = (1.0 - resist / 100.0).max(0.0);
+        let mut reference_factor = resist_factor * damage_taken;
+        if life == 0.0 {
+            continue;
+        }
+        if reference_factor == 0.0 {
+            max_hit[t] = f32::INFINITY;
+            ehp[t] = f32::INFINITY;
+            continue;
+        }
+        let mut lethal = life / damage_taken;
+        if t == damage::PHYS as usize {
+            // Invert x - absorption * min(armor, x) = life / damage_taken
+            // in the two regions of the post-resistance hit x.
+            lethal = if lethal <= armor * (1.0 - absorption) {
+                lethal / (1.0 - absorption)
+            } else {
+                lethal + armor * absorption
+            };
+            let post_resist = reference_hit * resist_factor;
+            reference_factor *= if post_resist > 0.0 {
+                damage::armor_factor_post_resist(armor, absorption, post_resist)
+            } else if armor > 0.0 {
+                1.0 - absorption
+            } else {
+                1.0
+            };
+        }
+        max_hit[t] = lethal / resist_factor;
+        ehp[t] = life / reference_factor;
+    }
+    let leech_per_sec = practical_dps.max(0.0) * (adcth_pct.max(0.0) / 100.0);
+    DefenseSummary {
+        max_hit,
+        ehp,
+        life_regen_per_sec: life_regen,
+        leech_per_sec,
+        total_recovery_per_sec: life_regen + leech_per_sec,
+        min_resist_overcap,
+    }
+}
+
 /// Capped TTW horizon: outcomes beyond it are reported as the horizon and
 /// the aggregation score caps there. Keeps infinite-sustain builds finite in
 /// the ensemble without lying about their survivability.
@@ -2584,6 +2667,41 @@ mod tests {
             attacker_cc: AttackerCc::default(),
             schedule: Vec::new(),
         }
+    }
+
+    #[test]
+    fn defense_summary_inverts_armor_and_uses_reference_hit_for_ehp() {
+        let mut resists = [90.0; 10];
+        resists[0] = 0.0;
+        resists[1] = -20.0;
+        let mut caps = [80.0; 10];
+        caps[0] = 100.0;
+        let result = defense_summary(
+            2_000.0, 1_000.0, 75.0, 20.0, resists, caps, 100.0, 8.0, 2_500.0, 800.0,
+        );
+        assert!((result.max_hit[0] - 3_250.0).abs() < 0.01);
+        assert!((result.ehp[0] - 10_000.0).abs() < 0.01);
+        assert!((result.max_hit[1] - 2_083.3333).abs() < 0.01);
+        assert!((result.max_hit[5] - 12_500.0).abs() < 0.01);
+        assert!((result.max_hit[5] - result.ehp[5]).abs() < 0.01);
+        assert_eq!(result.min_resist_overcap, -100.0);
+        assert_eq!(result.life_regen_per_sec, 100.0);
+        assert_eq!(result.leech_per_sec, 200.0);
+        assert_eq!(result.total_recovery_per_sec, 300.0);
+    }
+
+    #[test]
+    fn defense_summary_handles_armor_below_the_coverage_threshold_and_immunity() {
+        let small = defense_summary(
+            100.0, 1_000.0, 75.0, 0.0, [0.0; 10], [80.0; 10], 0.0, 0.0, 0.0, 400.0,
+        );
+        assert_eq!(small.max_hit[0], 400.0);
+        assert_eq!(small.ehp[0], 400.0);
+        let immune = defense_summary(
+            100.0, 1_000.0, 100.0, 100.0, [0.0; 10], [80.0; 10], 0.0, 0.0, 0.0, 400.0,
+        );
+        assert_eq!(immune.max_hit, [f32::INFINITY; 10]);
+        assert_eq!(immune.ehp, [f32::INFINITY; 10]);
     }
 
     #[test]

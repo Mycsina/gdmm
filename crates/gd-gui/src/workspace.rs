@@ -10,7 +10,7 @@ pub(super) struct DetectedCharacter {
     steam_account: String,
     folder: String,
     level: Option<u32>,
-    mastery_count: Option<u8>,
+    masteries: Option<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -18,6 +18,7 @@ pub(super) enum WorkspaceIntake {
     #[default]
     Idle,
     InspectAfterLoad(PathBuf),
+    SwitchAfterSearch(PathBuf),
 }
 
 pub(super) const SURFACE: egui::Color32 = egui::Color32::from_rgb(23, 30, 40);
@@ -26,12 +27,46 @@ pub(super) const BORDER: egui::Color32 = egui::Color32::from_rgb(45, 57, 72);
 pub(super) const TEXT: egui::Color32 = egui::Color32::from_rgb(225, 232, 241);
 pub(super) const MUTED: egui::Color32 = egui::Color32::from_rgb(151, 165, 184);
 
+pub(super) const GAIN: egui::Color32 = egui::Color32::from_rgb(107, 217, 138);
+pub(super) const LOSS: egui::Color32 = egui::Color32::from_rgb(242, 116, 116);
+
+pub(super) fn damage_color(name: &str) -> egui::Color32 {
+    let (r, g, b) = match name {
+        "Physical" => (221, 229, 238),
+        "Pierce" => (216, 199, 155),
+        "Fire" | "Burn" => (255, 122, 61),
+        "Cold" | "Frostburn" => (92, 200, 255),
+        "Lightning" | "Electrocute" => (126, 168, 255),
+        "Poison" | "Acid" | "Poison & Acid" => (107, 217, 104),
+        "Vitality" | "Life" => (217, 83, 143),
+        "Aether" => (92, 230, 200),
+        "Chaos" => (232, 74, 95),
+        "Bleeding" | "Bleed" => (232, 93, 117),
+        _ => return MUTED,
+    };
+    egui::Color32::from_rgb(r, g, b)
+}
+
+pub(super) fn rarity_color(classification: gd_model::items::Classification) -> egui::Color32 {
+    classification_color(classification)
+}
+
+pub(super) fn delta_color(value: f32) -> egui::Color32 {
+    if !value.is_finite() || value == 0.0 {
+        MUTED
+    } else if value > 0.0 {
+        GAIN
+    } else {
+        LOSS
+    }
+}
+
 pub(super) fn card_frame() -> egui::Frame {
     egui::Frame::none()
         .fill(SURFACE)
         .stroke(egui::Stroke::new(1.0, BORDER))
         .rounding(10.0)
-        .inner_margin(16.0)
+        .inner_margin(12.0)
 }
 
 pub(super) fn primary_button(label: &str) -> egui::Button<'static> {
@@ -42,16 +77,17 @@ pub(super) fn primary_button(label: &str) -> egui::Button<'static> {
     )
     .fill(ACCENT)
     .stroke(egui::Stroke::NONE)
-    .min_size(egui::vec2(160.0, 38.0))
+    .min_size(egui::vec2(0.0, 33.0))
 }
 
 pub(super) fn configure_style(ctx: &egui::Context) {
     let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = egui::vec2(10.0, 9.0);
-    style.spacing.button_padding = egui::vec2(14.0, 9.0);
+    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    style.spacing.button_padding = egui::vec2(12.0, 6.0);
+    style.spacing.interact_size.y = 32.0;
     style.spacing.window_margin = egui::Margin::same(18.0);
     for (text, size) in [
-        (egui::TextStyle::Heading, 23.0),
+        (egui::TextStyle::Heading, 21.0),
         (egui::TextStyle::Body, 14.0),
         (egui::TextStyle::Button, 14.0),
         (egui::TextStyle::Small, 12.0),
@@ -91,23 +127,54 @@ fn detected_game_directory() -> Option<PathBuf> {
     path.join("database/database.arz").is_file().then_some(path)
 }
 
-pub(super) fn saved_mastery_count(class_info: &str) -> Option<u8> {
-    let ids = class_info
+fn saved_masteries(class_info: &str) -> Option<Vec<u8>> {
+    let digits = class_info
         .strip_prefix("tagSkillClassName")
         .unwrap_or(class_info);
-    if !ids.bytes().all(|byte| byte.is_ascii_digit()) {
+    if !matches!(digits.len(), 0 | 2 | 4) || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    let count = match ids.as_bytes() {
-        [] => 0,
-        [_, _] => u8::from(ids != "00"),
-        [_, _, _, _] => {
-            let (first, second) = ids.split_at(2);
-            u8::from(first != "00") + u8::from(second != "00" && first != second)
+    let mut ids = Vec::new();
+    for start in (0..digits.len()).step_by(2) {
+        let id = digits[start..start + 2].parse().ok()?;
+        if id != 0 && !ids.contains(&id) {
+            ids.push(id);
         }
-        _ => return None,
-    };
-    Some(count)
+    }
+    Some(ids)
+}
+
+fn mastery_names(ids: Option<&[u8]>, model: Option<&gd_app::LoadedModel>) -> String {
+    const NAMES: [&str; 10] = [
+        "Soldier",
+        "Demolitionist",
+        "Occultist",
+        "Nightblade",
+        "Arcanist",
+        "Shaman",
+        "Inquisitor",
+        "Necromancer",
+        "Oathkeeper",
+        "Berserker",
+    ];
+    match ids {
+        None => "Masteries unavailable".into(),
+        Some([]) => "No mastery".into(),
+        Some(ids) => ids
+            .iter()
+            .map(|id| {
+                model
+                    .and_then(|model| {
+                        model
+                            .store
+                            .display_name(&format!("tagSkillClassName{id:02}"))
+                    })
+                    .or_else(|| NAMES.get(usize::from(*id) - 1).copied())
+                    .map_or_else(|| "Unknown mastery".into(), strip_game_markup)
+            })
+            .collect::<Vec<_>>()
+            .join(" / "),
+    }
 }
 
 fn discover_characters(game_dir: &Path) -> Vec<DetectedCharacter> {
@@ -138,16 +205,16 @@ fn discover_characters(game_dir: &Path) -> Vec<DetectedCharacter> {
                                 folder.strip_prefix('_').unwrap_or(&folder).to_string()
                             });
                         let level = parsed.as_ref().map(|save| save.level);
-                        let mastery_count = parsed
+                        let masteries = parsed
                             .as_ref()
-                            .and_then(|save| saved_mastery_count(&save.class_info));
+                            .and_then(|save| saved_masteries(&save.class_info));
                         characters.push(DetectedCharacter {
                             path,
                             name,
                             steam_account: account.file_name().to_string_lossy().to_string(),
                             folder,
                             level,
-                            mastery_count,
+                            masteries,
                         });
                     }
                 }
@@ -184,20 +251,58 @@ impl Gui {
     }
 
     pub(super) fn poll_workspace_intake(&mut self) {
-        if self.background.is_some() {
+        if self.background.is_some() || self.pending_improvement.is_some() {
             return;
         }
-        if let WorkspaceIntake::InspectAfterLoad(path) = std::mem::take(&mut self.workspace_intake)
-            && self.app.is_some()
-            && self.save_path.trim() == path.to_string_lossy()
-        {
-            self.inspect_save();
+        match std::mem::take(&mut self.workspace_intake) {
+            WorkspaceIntake::SwitchAfterSearch(path) => {
+                self.open_character(path);
+            }
+            WorkspaceIntake::InspectAfterLoad(path)
+                if self.app.is_some() && self.save_path.trim() == path.to_string_lossy() =>
+            {
+                self.inspect_save();
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn has_ready_character(&self) -> bool {
+        self.workbench_save().is_some_and(|save| {
+            save.main_skills.iter().any(|choice| {
+                self.selected_main_skill.as_deref() == Some(choice.path.as_str())
+                    && choice.unavailable_reason.is_none()
+            })
+        })
+    }
+
+    pub(super) fn open_workspace_page(&mut self, page: Page) {
+        let needs_import = match page {
+            Page::Changes | Page::Search => {
+                self.build.is_none() || self.import_stale_reason.is_some()
+            }
+            Page::Workbench => self.build.is_some() && self.import_stale_reason.is_some(),
+            _ => false,
+        };
+        if needs_import && self.has_ready_character() {
+            self.import_character(page);
+        } else {
+            self.navigate_to(page);
         }
     }
 
     fn open_character(&mut self, path: PathBuf) {
         let save_path = path.display().to_string();
-        if self.import_identity.is_some() && self.save_path.trim() != save_path {
+        if self.pending_improvement.is_some() {
+            if self.save_path.trim() != save_path {
+                self.clear_result_context();
+            } else if let Some(pending) = &self.pending_improvement {
+                pending.operation.cancel();
+            }
+            self.workspace_intake = WorkspaceIntake::SwitchAfterSearch(path);
+            return;
+        }
+        if self.build.is_some() && self.save_path.trim() != save_path {
             self.invalidate_context();
         }
         self.save_path = save_path;
@@ -212,112 +317,6 @@ impl Gui {
         }
     }
 
-    pub(super) fn draw_workspace_navigation(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new("gdmm")
-                    .size(20.0)
-                    .strong()
-                    .color(ACCENT),
-            );
-            ui.label(
-                egui::RichText::new("GRIM DAWN  /  BUILD WORKBENCH")
-                    .size(11.0)
-                    .color(MUTED),
-            );
-            if self.pending_improvement.is_some()
-                || self.background.is_some()
-                || self.source_check.is_some()
-            {
-                ui.spinner();
-                ui.small(if self.pending_improvement.is_some() {
-                    "Searching"
-                } else {
-                    "Preparing character"
-                });
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let compact = ui.ctx().screen_rect().width() < WIDE_BREAKPOINT;
-                if ui
-                    .small_button(if compact {
-                        "Expand window"
-                    } else {
-                        "Compact window"
-                    })
-                    .clicked()
-                {
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::Maximized(false));
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::InnerSize(if compact {
-                            egui::vec2(1280.0, 820.0)
-                        } else {
-                            egui::vec2(900.0, 760.0)
-                        }));
-                }
-            });
-        });
-        let search_reason = self.search_disabled_reason();
-        let has_build = self.build.is_some();
-        let load_character = "Load a character in 01 Character first.";
-        let step_width = ((ui.available_width() - 50.0) / 6.0).clamp(100.0, 195.0);
-        ui.horizontal_wrapped(|ui| {
-            for (page, label, disabled_reason) in [
-                (Page::Character, "01   Character", None),
-                (
-                    Page::Workbench,
-                    "02   Lab & Calcs",
-                    (!(has_build || self.workbench_save().is_some())).then_some(load_character),
-                ),
-                (Page::Vault, "03   Vault", None),
-                (
-                    Page::Changes,
-                    "04   Gear & Changes",
-                    (!has_build).then_some(load_character),
-                ),
-                (
-                    Page::Search,
-                    "05   Search",
-                    search_reason
-                        .as_deref()
-                        .filter(|_| self.pending_improvement.is_none()),
-                ),
-                (
-                    Page::Compare,
-                    "06   Compare",
-                    self.result
-                        .is_none()
-                        .then_some("Run a search in 05 Search to compare builds."),
-                ),
-            ] {
-                let selected = self.page == page;
-                let button =
-                    egui::Button::new(egui::RichText::new(label).strong().color(if selected {
-                        ACCENT
-                    } else {
-                        TEXT
-                    }))
-                    .min_size(egui::vec2(step_width, 36.0))
-                    .fill(if selected { SELECTED } else { SURFACE })
-                    .stroke(egui::Stroke::new(
-                        1.0,
-                        if selected { ACCENT } else { BORDER },
-                    ));
-                let response = ui.add_enabled(disabled_reason.is_none(), button);
-                let response = if let Some(reason) = disabled_reason {
-                    response.on_disabled_hover_text(reason)
-                } else {
-                    response
-                };
-                if response.clicked() {
-                    self.navigate_to(page);
-                }
-            }
-        });
-    }
-
     pub(super) fn draw_character_workspace(
         &mut self,
         ui: &mut egui::Ui,
@@ -325,7 +324,7 @@ impl Gui {
     ) {
         ui.heading("Choose your character");
         ui.label("Pick a saved character to inspect its DPS, resistances, and upgrades, or optimize its gear.");
-        let idle = self.pending_improvement.is_none() && self.background.is_none();
+        let idle = self.background.is_none();
         if self.app.is_none() && self.background.is_none() {
             ui.colored_label(
                 egui::Color32::YELLOW,
@@ -341,56 +340,127 @@ impl Gui {
             }
         }
         ui.add_enabled_ui(idle, |ui| {
-            card_frame().inner_margin(10.0).show(ui, |ui| {
+            card_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 5.0;
                 ui.horizontal(|ui| {
-                    ui.strong("Your Steam Cloud characters");
+                    ui.strong("Steam Cloud characters");
                     if ui.small_button("Refresh").clicked() {
-                        self.detected_characters = discover_characters(Path::new(self.game_dir.trim()));
+                        self.detected_characters =
+                            discover_characters(Path::new(self.game_dir.trim()));
                     }
                 });
                 if self.detected_characters.is_empty() {
-                    ui.label("No Steam Cloud characters found at the selected installation. Choose a player.gdc save below.");
+                    ui.label("No Steam Cloud characters found. You can choose a save below.");
                 }
                 let mut chosen = None;
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().button_padding = egui::vec2(10.0, 5.0);
-                    for character in &self.detected_characters {
-                        let selected = Path::new(self.save_path.trim()) == character.path;
-                        let mut label = character.name.clone();
-                        if let Some(level) = character.level {
-                            label.push_str(&format!(" · lvl {level}"));
+                let spacing = ui.spacing().item_spacing.x;
+                let columns = ((ui.available_width() + spacing) / (340.0 + spacing))
+                    .floor()
+                    .clamp(1.0, 3.0) as usize;
+                let width =
+                    (ui.available_width() - spacing * (columns - 1) as f32) / columns as f32;
+                let model = self.app.as_ref().map(|app| app.model());
+                for row in self.detected_characters.chunks(columns) {
+                    ui.horizontal_top(|ui| {
+                        for character in row {
+                            let selected = match &self.workspace_intake {
+                                WorkspaceIntake::SwitchAfterSearch(path) => *path == character.path,
+                                _ => Path::new(self.save_path.trim()) == character.path,
+                            };
+                            let mut frame = card_frame()
+                                .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                                .begin(ui);
+                            frame.content_ui.vertical(|content| {
+                                content.set_width((width - 26.0).max(0.0));
+                                content.spacing_mut().item_spacing.y = 4.0;
+                                content.horizontal(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&character.name)
+                                                .strong()
+                                                .color(if selected { ACCENT } else { TEXT }),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                egui::RichText::new(character.level.map_or_else(
+                                                    || "Level ?".into(),
+                                                    |level| format!("Level {level}"),
+                                                ))
+                                                .small()
+                                                .color(MUTED),
+                                            );
+                                        },
+                                    );
+                                });
+                                content.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(mastery_names(
+                                            character.masteries.as_deref(),
+                                            model,
+                                        ))
+                                        .small()
+                                        .color(MUTED),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                            let rect = frame.allocate_space(ui).rect;
+                            let response = ui.interact(
+                                rect,
+                                ui.id().with(&character.path),
+                                egui::Sense::click(),
+                            );
+                            if response.hovered() || response.has_focus() || selected {
+                                frame.frame.fill = if selected {
+                                    SELECTED
+                                } else {
+                                    egui::Color32::from_rgb(34, 44, 58)
+                                };
+                                frame.frame.stroke.color = ACCENT;
+                            }
+                            frame.paint(ui);
+                            let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let response = if self.detected_characters.iter().any(|other| {
+                                other.path != character.path
+                                    && other.name == character.name
+                                    && other.level == character.level
+                            }) {
+                                response.on_hover_text(format!(
+                                    "{} · Steam account {}",
+                                    character.folder.trim_start_matches('_'),
+                                    character.steam_account
+                                ))
+                            } else {
+                                response
+                            };
+                            if response.clicked() {
+                                chosen = Some(character.path.clone());
+                            }
                         }
-                        if self.detected_characters.iter().filter(|other| other.name == character.name && other.level == character.level).count() > 1 {
-                            label.push_str(&format!(" · {} · Steam {}", character.folder, character.steam_account));
-                        }
-                        match character.mastery_count {
-                            Some(0) => label.push_str("
-No mastery"),
-                            Some(1) => label.push_str("
-Single mastery"),
-                            _ => {}
-                        }
-                        let button = egui::Button::new(egui::RichText::new(label).strong())
-                            .min_size(egui::vec2(175.0, 44.0))
-                            .fill(if selected { SELECTED } else { SURFACE })
-                            .stroke(egui::Stroke::new(1.0, if selected { ACCENT } else { BORDER }));
-                        if ui.add(button).on_hover_text(character.path.display().to_string()).clicked() {
-                            chosen = Some(character.path.clone());
-                        }
-                    }
-                });
+                    });
+                }
                 if let Some(path) = chosen {
                     self.open_character(path);
                 }
+                if matches!(self.workspace_intake, WorkspaceIntake::SwitchAfterSearch(_)) {
+                    ui.small("Opening the selected save once optimization stops…");
+                }
                 ui.horizontal_wrapped(|ui| {
                     if ui.small_button("Choose another save…").clicked()
-                        && let Some(path) = rfd::FileDialog::new().add_filter("Character save", &["gdc"]).pick_file()
+                        && let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Character save", &["gdc"])
+                            .pick_file()
                     {
                         self.open_character(path);
                     }
-                    if !self.save_path.trim().is_empty() && ui.small_button("Read selected save again").clicked() {
+                    if !self.save_path.trim().is_empty()
+                        && ui.small_button("Read selected save again").clicked()
+                    {
                         self.open_character(PathBuf::from(self.save_path.trim()));
                     }
                     ui.small("Saves are read only.");
@@ -400,29 +470,57 @@ Single mastery"),
                 ui.add_space(4.0);
                 self.draw_character_actions(ui);
             }
-            ui.collapsing("Game data, file paths and manual builds", |ui| {
-                ui.small("Game data is detected when available. Change the installation only when you need a different copy.");
-                self.settings_dirty |= Self::path_row(ui, "Grim Dawn installation", &mut self.game_dir, true, "");
+            ui.collapsing("Installation & manual builds", |ui| {
+                ui.small("Choose the installation you play from.");
+                self.settings_dirty |=
+                    Self::path_row(ui, "Grim Dawn installation", &mut self.game_dir, true, "");
                 if ui.button("Load this installation").clicked() {
                     self.detected_characters = discover_characters(Path::new(self.game_dir.trim()));
                     self.load_model();
                 }
-                self.settings_dirty |= Self::path_row(ui, "Character save", &mut self.save_path, false, "gdc");
-                if ui.add_enabled(self.app.is_some(), egui::Button::new("Create a hypothetical build")).clicked() { self.start_blank_build(); }
-                ui.small("A manual build assumes maximum quest rewards unless it has explicit point limits.");
-                if ui.add_enabled(self.settings_dirty, egui::Button::new("Save preferences")).clicked()
+                self.settings_dirty |=
+                    Self::path_row(ui, "Character save", &mut self.save_path, false, "gdc");
+                if ui
+                    .add_enabled(
+                        self.app.is_some(),
+                        egui::Button::new("Create a build from scratch"),
+                    )
+                    .clicked()
+                {
+                    self.start_blank_build();
+                }
+                ui.small("A new build starts with all quest reward points available.");
+                if ui
+                    .add_enabled(self.settings_dirty, egui::Button::new("Save preferences"))
+                    .clicked()
                     && let Some(storage) = storage
-                { self.settings().store(storage); self.settings_dirty = false; }
+                {
+                    self.settings().store(storage);
+                    self.settings_dirty = false;
+                }
             });
         });
         if self.background.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(&self.status);
+                ui.label("Preparing character…");
             });
         }
-        if self.error.is_some() {
-            self.draw_error(ui);
+        if let Some(message) = &self.error {
+            let dismiss = ui
+                .horizontal_wrapped(|ui| {
+                    let message = if message.to_ascii_lowercase().contains(".dbr") {
+                        "Couldn’t open this character. Check the selected save and installation."
+                    } else {
+                        message
+                    };
+                    ui.colored_label(LOSS, message);
+                    ui.small_button("Dismiss").clicked()
+                })
+                .inner;
+            if dismiss {
+                self.clear_error();
+            }
         }
     }
 
@@ -449,7 +547,7 @@ Single mastery"),
             })
         });
         let mut destination = None;
-        card_frame().inner_margin(10.0).show(ui, |ui| {
+        card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 5.0;
             ui.horizontal_wrapped(|ui| {
@@ -469,7 +567,7 @@ Single mastery"),
                 if ui
                     .add_enabled(
                         ready,
-                        egui::Button::new("Edit gear & search").min_size(egui::vec2(0.0, 38.0)),
+                        egui::Button::new("Open Build & Gear").min_size(egui::vec2(0.0, 33.0)),
                     )
                     .on_disabled_hover_text(reason)
                     .clicked()
@@ -491,43 +589,63 @@ Single mastery"),
             if let Some(reason) = &self.import_stale_reason {
                 ui.colored_label(egui::Color32::YELLOW, reason);
             }
-            self.draw_main_skill_picker(ui);
+            self.draw_workspace_main_attack(ui);
         });
         if let Some(page) = destination {
-            if importing {
-                self.import_character(page);
-            } else {
-                self.navigate_to(page);
-            }
+            self.open_workspace_page(page);
+        }
+    }
+
+    fn draw_workspace_main_attack(&mut self, ui: &mut egui::Ui) {
+        let Some(save) = self.workbench_save() else {
+            return;
+        };
+        let choices = save.main_skills.clone();
+        let (available, unavailable): (Vec<_>, Vec<_>) = choices
+            .iter()
+            .partition(|choice| choice.unavailable_reason.is_none());
+        ui.strong("Main attack");
+        if available.is_empty() {
+            ui.small("No main attack is available for this character.");
+        } else {
+            self.draw_skill_cards(ui, &available);
+        }
+        if !unavailable.is_empty() {
+            ui.collapsing("Other skills", |ui| {
+                ui.small("These skills can’t be selected as your main attack.");
+                for choice in unavailable {
+                    let name = strip_game_markup(&choice.name);
+                    if !name.to_ascii_lowercase().contains(".dbr") {
+                        ui.label(name);
+                    }
+                }
+            });
         }
     }
 
     pub(super) fn draw_item_source_choice(&mut self, ui: &mut egui::Ui) {
         ui.strong("Item source");
         let hypothetical = ui
-            .radio_value(
-                &mut self.owned_sources,
-                false,
-                "Any legal item (hypothetical)",
-            )
+            .radio_value(&mut self.owned_sources, false, "Any item in the game")
             .changed();
         let owned = ui
             .radio_value(
                 &mut self.owned_sources,
                 true,
-                "Only items I own (exact rolls)",
+                "Only items in my stash & bags",
             )
             .changed();
         if hypothetical || owned {
             self.imported_rolls = self.owned_sources;
             self.settings_dirty = true;
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.small(self.vault.summary_badge());
-            if !self.vault.has_available_items() && ui.small_button("Open 03 Vault").clicked() {
-                self.navigate_to(Page::Vault);
-            }
-        });
+        if self.owned_sources {
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("Open Stash").clicked() {
+                    self.navigate_to(Page::Vault);
+                }
+            });
+        }
     }
 
     pub(super) fn draw_inventory_source(&mut self, ui: &mut egui::Ui) {
@@ -535,12 +653,25 @@ Single mastery"),
             ui.set_width(ui.available_width());
             self.draw_item_source_choice(ui);
             if self.owned_sources {
-                ui.small("The character, stash and configured exports must resolve to exact physical copies.");
+                ui.small("Uses the items and bonuses you actually own.");
             }
             ui.collapsing("Additional inventory sources", |ui| {
-                self.settings_dirty |= Self::path_row(ui, "Transfer stash", &mut self.transfer_path, false, "gst");
-                self.settings_dirty |= Self::path_row(ui, "GD Item Assistant export", &mut self.gdia_path, false, "json");
-                self.settings_dirty |= Self::path_row(ui, "Inventory envelope", &mut self.envelope_path, false, "json");
+                self.settings_dirty |=
+                    Self::path_row(ui, "Transfer stash", &mut self.transfer_path, false, "gst");
+                self.settings_dirty |= Self::path_row(
+                    ui,
+                    "GD Item Assistant export",
+                    &mut self.gdia_path,
+                    false,
+                    "json",
+                );
+                self.settings_dirty |= Self::path_row(
+                    ui,
+                    "Saved inventory export",
+                    &mut self.envelope_path,
+                    false,
+                    "json",
+                );
             });
         });
     }
@@ -548,7 +679,7 @@ Single mastery"),
     pub(super) fn draw_change_limits(&mut self, ui: &mut egui::Ui) {
         card_frame().show(ui, |ui| {
             ui.strong("How much may change?");
-            ui.small("Leave a limit empty to allow any amount within the character's point ceilings. Zero freezes that change type.");
+            ui.small("Leave a limit blank to allow as many changes as your character can make. Enter 0 to keep that part of your build as it is.");
             egui::Grid::new("change_limits").num_columns(2).show(ui, |ui| {
                 for (name, value) in [
                     ("Equipment replacements", &mut self.budget_gear),
@@ -581,7 +712,7 @@ mod tests {
             ("tagSkillClassName0205", Some(2)),
             ("tagSkillClassNameÆÆ", None),
         ] {
-            assert_eq!(saved_mastery_count(tag), count);
+            assert_eq!(saved_masteries(tag).map(|ids| ids.len()), count);
         }
     }
 
@@ -597,7 +728,7 @@ mod tests {
                 steam_account: "1234".into(),
                 folder: format!("_{index}"),
                 level: Some(42),
-                mastery_count: Some(if index < 3 { 2 } else { 1 }),
+                masteries: Some(if index < 3 { vec![2, 5] } else { vec![4] }),
             });
         }
         let skills = (1..=12)
@@ -614,7 +745,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         gui.selected_main_skill = Some(skills[0].path.clone());
-        gui.inspection = Some(ImportedCharacter {
+        let inspected = || ImportedCharacter {
             character_name: "Test character".into(),
             source_metadata: serde_json::Value::Null,
             build: Build {
@@ -622,10 +753,11 @@ mod tests {
                 ..Default::default()
             },
             save_fingerprint: "test".into(),
-            save_path: gui.save_path.clone(),
-            main_skills: skills,
+            save_path: "/test/1/player.gdc".into(),
+            main_skills: skills.clone(),
             decoded_icons: BTreeMap::new(),
-        });
+        };
+        gui.inspection = Some(inspected());
 
         let ctx = egui::Context::default();
         configure_style(&ctx);
@@ -637,7 +769,7 @@ mod tests {
             |ctx| {
                 egui::TopBottomPanel::top("navigation").show(ctx, |ui| {
                     ui.set_width(1220.0);
-                    gui.draw_workspace_navigation(ui);
+                    gui.draw_player_navigation(ui);
                 });
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.set_width(1220.0);
@@ -649,9 +781,11 @@ mod tests {
         );
         for label in [
             "Cloud character 9",
+            "Demolitionist / Arcanist",
+            "Nightblade",
             "Test character · level 42",
             "Open in Lab & Calcs",
-            "Edit gear & search",
+            "Open Build & Gear",
             "Main attack 12",
         ] {
             assert!(
@@ -664,6 +798,21 @@ mod tests {
                         && viewport.contains_rect(glyphs.visual_bounding_rect())
                 }),
                 "{label} should be visible"
+            );
+        }
+
+        gui.open_workspace_page(Page::Workbench);
+        assert_eq!(gui.page, Page::Workbench);
+        assert!(gui.build.is_none());
+        for page in [Page::Changes, Page::Search] {
+            gui.invalidate_context();
+            gui.inspection = Some(inspected());
+            gui.selected_main_skill = Some(skills[0].path.clone());
+            gui.open_workspace_page(page);
+            assert_eq!(gui.page, page);
+            assert_eq!(
+                gui.build.as_ref().and_then(|b| b.main_skill.as_deref()),
+                Some(skills[0].path.as_str())
             );
         }
     }

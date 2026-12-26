@@ -678,6 +678,22 @@ pub fn build_confidence_components(
     build_confidence_components_prepared(&prepared, ev, main_skill_path, result)
 }
 
+fn is_reactive_grant(grant: &gd_model::procs::ResolvedGrant) -> bool {
+    use gd_model::procs::{GrantClass, ProcTrigger};
+    grant.class == GrantClass::LowHealthBuff
+        || matches!(
+            grant.trigger,
+            Some(
+                ProcTrigger::OnBlock
+                    | ProcTrigger::HitTaken
+                    | ProcTrigger::HitTakenMelee
+                    | ProcTrigger::HitTakenProjectile
+                    | ProcTrigger::HitTakenCrit
+                    | ProcTrigger::LowHealth
+            )
+        )
+}
+
 fn build_confidence_components_prepared(
     prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
     ev: &crate::build::Evaluator,
@@ -692,6 +708,19 @@ fn build_confidence_components_prepared(
     if let Some(skill) = main_skill(ev, main_skill_path) {
         let role = ev.main_action_role(Some(build), build.classes, &skill.path, true);
         let support = gd_model::audit::skill_template_support(&skill.type_name);
+        let max_charge =
+            ev.max_charge_scale(skill, ev.effective_skill_level_prepared(prepared, skill));
+        if let Some(scale) = max_charge {
+            components.push(ComponentConfidence::new(
+                skill.path.clone(),
+                "selected main action mechanics",
+                Relevance::Headline,
+                Confidence::Approximate,
+                format!(
+                    "Steady-state maximum charge scales skill-local damage and weapon damage by {scale:.2}. Charge ramp, expiry, and weapon-pool interactions are approximate."
+                ),
+            ));
+        }
         let unmodeled_main = match support {
             gd_model::audit::SkillSupport::Unsupported
             | gd_model::audit::SkillSupport::ParsedEvalUnsupported => Some(format!(
@@ -701,7 +730,8 @@ fn build_confidence_components_prepared(
             )),
             gd_model::audit::SkillSupport::Partial
                 if role == Ok(gd_model::skills::MainActionRole::DefaultWeaponStream)
-                    && skill.type_name.starts_with("Skill_WeaponPool_Charged") =>
+                    && skill.type_name.starts_with("Skill_WeaponPool_Charged")
+                    && max_charge.is_none() =>
             {
                 Some(format!(
                     "selected charged weapon-pool action {} has a partial practical attack stream",
@@ -839,17 +869,25 @@ fn build_confidence_components_prepared(
     let mut evaluated_headline = false;
     let resolved = ev.resolved_grants(build);
     for report in &result.grants {
-        let class = resolved
+        let grant = resolved
             .iter()
-            .find(|g| g.skill == report.record)
-            .map(|g| g.class);
+            .find(|g| g.skill == report.record && g.source == report.source);
+        let class = grant.map(|g| g.class);
         match &report.status {
             gd_model::procs::GrantStatus::Unsupported(reason) => {
+                let (relevance, confidence) = if grant.is_some_and(is_reactive_grant) {
+                    (Relevance::Supporting, Confidence::Approximate)
+                } else {
+                    (
+                        relevance_from_grant_tags(&report.relevance),
+                        Confidence::Unsupported,
+                    )
+                };
                 components.push(ComponentConfidence::new(
                     report.record.clone(),
                     report.mechanic.clone(),
-                    relevance_from_grant_tags(&report.relevance),
-                    Confidence::Unsupported,
+                    relevance,
+                    confidence,
                     reason.clone(),
                 ));
             }
@@ -951,21 +989,46 @@ fn build_confidence_components_prepared(
             "pet summon damage",
             Relevance::Headline,
             Confidence::Unsupported,
-            "Damage from this allocated summon is omitted from DPS. Only Pet-class \
-             attack chains are currently modeled.",
+            "Damage from this allocated summon is omitted from DPS because its actor has no modeled attack chain.",
         ));
     }
     let has_allocated_typed_pet_spawn = ev.trees.iter().any(|tree| {
         tree.skills.iter().any(|skill| {
-            skill.pet_spawn.is_some()
+            skill
+                .pet_spawn
+                .as_ref()
+                .is_some_and(|pet| !pet.scales_with_player())
                 && build.skills.points.get(&skill.path).copied().unwrap_or(0) > 0
         })
     });
     let has_allocated_pet_stream =
         has_allocated_typed_pet_spawn || !unmodeled_pet_spawns.is_empty();
 
-    let pet_dps_sum: f32 = result.pets.iter().map(|p| p.dps).sum();
-    if !result.pets.is_empty() {
+    let mut pet_scaled = Vec::new();
+    for row in &result.pets {
+        if ev
+            .find_skill(&row.path)
+            .and_then(|skill| skill.pet_spawn.as_ref())
+            .is_some_and(|pet| pet.scales_with_player())
+        {
+            let relevance = if main_skill_path == Some(row.path.as_str()) || row.dps > result.dps {
+                Relevance::Headline
+            } else {
+                Relevance::Supporting
+            };
+            components.push(ComponentConfidence::new(
+                row.path.clone(),
+                "player-scaled summon damage",
+                relevance,
+                Confidence::Approximate,
+                "Uses player damage bonuses, conversion, OA and crit with the authored actor payload. Cadence, area overlap, target contact and debuff uptime are estimated.",
+            ));
+        } else {
+            pet_scaled.push(row);
+        }
+    }
+    let pet_dps_sum: f32 = pet_scaled.iter().map(|p| p.dps).sum();
+    if !pet_scaled.is_empty() {
         let relevance = if pet_dps_sum > result.dps {
             Relevance::Headline
         } else {
@@ -975,8 +1038,8 @@ fn build_confidence_components_prepared(
             "pets",
             "pet bio level and expected active count",
             relevance,
-            Confidence::Unsupported,
-            "Each supported Pet-class row uses effective summon rank for linked pet-stat ranks and, where a bio equation is parsed, substitutes it for charLevel; the evaluator reports one copy per allocated summon. The engine trace proves only a narrow Skill_SpawnPet activation clamp; it does not establish the bio level input, spawn variant/count distribution, applicability to other summon types, or expected alive count. Do not treat the aggregate pet contribution as calibrated.",
+            Confidence::Approximate,
+            "Each supported Pet-class row uses effective summon rank for linked pet-stat ranks and, where a bio equation is parsed, substitutes it for charLevel; the evaluator reports one copy per allocated summon. Bio level input, spawn variant/count distribution, and expected alive count are estimated rather than capture-validated.",
         ));
         components.push(ComponentConfidence::new(
             "pets",
@@ -996,16 +1059,13 @@ fn build_confidence_components_prepared(
              criticalHitSound and pet-bonus records author crit-damage stats. \
              Base OA comes from the bio growth equations. Not capture-validated.",
         ));
-        let any_static = result
-            .pets
+        let any_static = pet_scaled
             .iter()
             .any(|p| p.uptime_source == gd_model::skills::UptimeSource::StaticCadence);
-        let any_ledger = result
-            .pets
+        let any_ledger = pet_scaled
             .iter()
             .any(|p| p.uptime_source == gd_model::skills::UptimeSource::RotationLedger);
-        let all_permanent = result
-            .pets
+        let all_permanent = pet_scaled
             .iter()
             .all(|p| p.uptime_source == gd_model::skills::UptimeSource::Permanent);
         let (level, reason) = if all_permanent {
@@ -1794,7 +1854,7 @@ mod tests {
             .iter()
             .find(|component| component.mechanic == "pet bio level and expected active count")
             .expect("supported Pet-class rows keep D's open level/count evidence visible");
-        assert_eq!(pet_progression.confidence, Confidence::Unsupported);
+        assert_eq!(pet_progression.confidence, Confidence::Approximate);
         assert_eq!(pet_progression.relevance, Relevance::Supporting);
 
         let mut pet_class_only = build.clone();

@@ -3,110 +3,221 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use gd_app::workbench::{ChangeMutation, ChangePreview};
 use gd_model::inventory::{InventorySource, OwnedItemInstance};
-use gd_model::items::{ItemDb, SLOTS, Slot, item_fills_slot};
+use gd_model::items::{Classification, item_fills_slot};
 use gd_stash::{
     ItemState, MigrationReport, Vault, VaultFilter, VaultItem, VaultSummary, default_vault_path,
-    discover_crossover_gdia_db, discover_crossover_transfer_stashes,
+    discover_crossover_gdia_db,
 };
 
-use super::{Gui, Page, ProductImproveRequest, RollMode, egui, strip_game_markup, workspace};
+use super::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum ModeFilter {
+const REVIEW_HELP: &str = "Items imported without complete roll info — view them in-game or re-import to use them in upgrade searches";
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Mode {
     #[default]
     All,
     Softcore,
     Hardcore,
 }
 
-struct VaultSnapshotData {
-    vault_id: String,
-    summary: VaultSummary,
-    items: Vec<VaultItem>,
-    discovered_gdia: Vec<PathBuf>,
-    discovered_stashes: Vec<PathBuf>,
-}
+impl Mode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Softcore => "Softcore",
+            Self::Hardcore => "Hardcore",
+        }
+    }
 
-struct SelectedDetails {
-    item_id: String,
-    replica_lines: Vec<String>,
-}
-
-struct PreviewOutcome {
-    item_id: String,
-    slot: Slot,
-    result: Result<ChangePreview, String>,
-}
-
-pub(super) struct VaultPanelState {
-    initialized: bool,
-    query: String,
-    slot: Option<Slot>,
-    mode: ModeFilter,
-    show_quarantined: bool,
-    filter_dirty: bool,
-    data: Option<VaultSnapshotData>,
-    load_error: Option<String>,
-    load_rx: Option<Receiver<Result<VaultSnapshotData, String>>>,
-    migrate_rx: Option<Receiver<Result<MigrationReport, String>>>,
-    last_migration: Option<Result<MigrationReport, String>>,
-    selected_id: Option<String>,
-    selected_details: Option<SelectedDetails>,
-    details_rx: Option<Receiver<SelectedDetails>>,
-    preview_rx: Option<Receiver<PreviewOutcome>>,
-    preview: Option<PreviewOutcome>,
-}
-
-impl Default for VaultPanelState {
-    fn default() -> Self {
-        Self {
-            initialized: false,
-            query: String::new(),
-            slot: None,
-            mode: ModeFilter::All,
-            show_quarantined: false,
-            filter_dirty: false,
-            data: None,
-            load_error: None,
-            load_rx: None,
-            migrate_rx: None,
-            last_migration: None,
-            selected_id: None,
-            selected_details: None,
-            details_rx: None,
-            preview_rx: None,
-            preview: None,
+    fn from_hardcore(hardcore: bool) -> Self {
+        if hardcore {
+            Self::Hardcore
+        } else {
+            Self::Softcore
         }
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rarity {
+    Common,
+    Magic,
+    Rare,
+    Epic,
+    Legendary,
+}
+
+impl Rarity {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Common => "Common",
+            Self::Magic => "Magic",
+            Self::Rare => "Rare",
+            Self::Epic => "Epic",
+            Self::Legendary => "Legendary",
+        }
+    }
+
+    fn color(self) -> egui::Color32 {
+        match self {
+            Self::Common => egui::Color32::from_rgb(220, 226, 234),
+            Self::Magic => egui::Color32::from_rgb(255, 224, 102),
+            Self::Rare => egui::Color32::from_rgb(92, 224, 123),
+            Self::Epic => egui::Color32::from_rgb(93, 169, 255),
+            Self::Legendary => egui::Color32::from_rgb(179, 136, 255),
+        }
+    }
+}
+
+fn classification_rarity(class: Classification) -> Rarity {
+    match class {
+        Classification::Legendary => Rarity::Legendary,
+        Classification::Epic => Rarity::Epic,
+        Classification::Rare | Classification::Set => Rarity::Rare,
+        Classification::Magical => Rarity::Magic,
+        Classification::Common | Classification::Other => Rarity::Common,
+    }
+}
+
+pub(super) fn item_rarity_color(
+    item: &Item,
+    affixes: impl IntoIterator<Item = Classification>,
+) -> egui::Color32 {
+    affixes
+        .into_iter()
+        .map(classification_rarity)
+        .fold(classification_rarity(item.classification), Rarity::max)
+        .color()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Sort {
+    #[default]
+    Name,
+    Level,
+    Rarity,
+}
+
+impl Sort {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Name",
+            Self::Level => "Level (High -> Low)",
+            Self::Rarity => "Rarity",
+        }
+    }
+}
+
+const STAT_FILTERS: &[(&str, &[&str])] = &[
+    ("Any stat", &[]),
+    ("Fire", &["fire", "burn"]),
+    ("Cold", &["cold", "frostburn", "freeze"]),
+    ("Lightning", &["lightning", "electrocute"]),
+    ("Physical", &["physical", "trauma"]),
+    ("Pierce", &["pierce", "piercing"]),
+    ("Acid / Poison", &["acid", "poison"]),
+    ("Vitality", &["vitality"]),
+    ("Aether", &["aether"]),
+    ("Chaos", &["chaos"]),
+    ("Bleeding", &["bleed"]),
+    ("Resistances", &["resist", "defensive protection"]),
+    (
+        "+Skills",
+        &["skill bonus", " to all skills", " to all mastery"],
+    ),
+    (
+        "OA / DA",
+        &["offensive ability", "defensive ability", " oa", " da"],
+    ),
+    (
+        "Attack / Cast Speed",
+        &[
+            "attack speed",
+            "cast speed",
+            "spell cast speed",
+            "total speed",
+        ],
+    ),
+];
+
+const BROWSER_SLOTS: &[(Slot, &str)] = &[
+    (Slot::Head, "Head"),
+    (Slot::Chest, "Chest"),
+    (Slot::Legs, "Legs"),
+    (Slot::Hands, "Hands"),
+    (Slot::Feet, "Feet"),
+    (Slot::Shoulders, "Shoulders"),
+    (Slot::Waist, "Waist"),
+    (Slot::Amulet, "Amulet"),
+    (Slot::Ring1, "Ring"),
+    (Slot::Medal, "Medal"),
+    (Slot::MainHand, "Main Hand"),
+    (Slot::OffHand, "Off Hand"),
+    (Slot::Relic, "Relic"),
+];
+
+struct BrowserItem {
+    item: VaultItem,
+    title: String,
+    search_text: String,
+    stats: Vec<String>,
+    tooltip: Vec<String>,
+    rarity: Rarity,
+    level: Option<f64>,
+    slots: Vec<Slot>,
+}
+
+struct VaultSnapshotData {
+    vault_id: String,
+    summary: VaultSummary,
+    items: Vec<BrowserItem>,
+    discovered_gdia: Option<PathBuf>,
+}
+
+#[derive(Clone, PartialEq)]
+struct PreviewContext {
+    build: Build,
+    difficulty: usize,
+    encounter: String,
+    aggregation: usize,
+}
+
+struct PreviewOutcome {
+    context: PreviewContext,
+    item_id: String,
+    slot: Slot,
+    result: Result<ChangePreview, ()>,
+}
+
+#[derive(Default)]
+pub(super) struct VaultPanelState {
+    initialized: bool,
+    query: String,
+    slot: Option<Slot>,
+    mode: Mode,
+    rarity: Option<Rarity>,
+    stat: usize,
+    sort: Sort,
+    equippable: bool,
+    show_review: bool,
+    refresh_pending: bool,
+    data: Option<VaultSnapshotData>,
+    load_failed: bool,
+    load_rx: Option<Receiver<anyhow::Result<VaultSnapshotData>>>,
+    migrate_rx: Option<Receiver<Result<MigrationReport, ()>>>,
+    last_migration: Option<Result<MigrationReport, ()>>,
+    selected_id: Option<String>,
+    preview_rx: Option<Receiver<PreviewOutcome>>,
+    preview: Option<PreviewOutcome>,
+}
+
 impl VaultPanelState {
     pub(super) fn summary_badge(&self) -> String {
-        let Some(data) = &self.data else {
-            return "Native Vault: checking...".into();
-        };
-        let stash_note = if data.discovered_stashes.is_empty() {
-            ""
-        } else {
-            " · Shared transfer stash detected"
-        };
-        if data.summary.total_items == 0 {
-            if data.discovered_gdia.is_empty() {
-                format!("Native Vault: 0 items{stash_note}")
-            } else {
-                format!(
-                    "Native Vault: 0 items (GDIA database detected — import in 03 Vault){stash_note}"
-                )
-            }
-        } else {
-            format!(
-                "Native Vault: {} available ({} SC / {} HC, {} quarantined){stash_note}",
-                data.summary.available,
-                data.summary.softcore,
-                data.summary.hardcore,
-                data.summary.quarantined,
-            )
-        }
+        self.data.as_ref().map_or_else(
+            || "Stash".into(),
+            |data| format!("{} items in your Stash", data.summary.total_items),
+        )
     }
 
     pub(super) fn has_available_items(&self) -> bool {
@@ -116,189 +227,146 @@ impl VaultPanelState {
     }
 
     pub(super) fn is_busy(&self) -> bool {
-        self.load_rx.is_some()
-            || self.migrate_rx.is_some()
-            || self.details_rx.is_some()
-            || self.preview_rx.is_some()
+        self.load_rx.is_some() || self.migrate_rx.is_some() || self.preview_rx.is_some()
+    }
+
+    pub(super) fn refresh_items(&mut self) {
+        self.refresh_pending = true;
+        self.preview = None;
     }
 }
 
 impl Gui {
     pub(super) fn poll_vault(&mut self, ctx: &egui::Context) {
-        if !self.vault.initialized {
-            self.vault.initialized = true;
-            self.start_vault_load(ctx);
-        }
         if let Some(rx) = &self.vault.load_rx {
             match rx.try_recv() {
                 Ok(Ok(data)) => {
                     self.vault.data = Some(data);
-                    self.vault.load_error = None;
+                    self.vault.load_failed = false;
                     self.vault.load_rx = None;
                 }
-                Ok(Err(error)) => {
-                    self.vault.load_error = Some(error);
+                Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
+                    self.vault.load_failed = true;
                     self.vault.load_rx = None;
                 }
                 Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => {
-                    self.vault.load_error = Some("Vault loader stopped unexpectedly.".into());
-                    self.vault.load_rx = None;
-                }
             }
         }
         if let Some(rx) = &self.vault.migrate_rx {
             match rx.try_recv() {
                 Ok(result) => {
-                    let ok = result.is_ok();
+                    if result.is_ok() {
+                        self.owned_catalog_dirty = true;
+                        self.vault.refresh_items();
+                    }
                     self.vault.last_migration = Some(result);
                     self.vault.migrate_rx = None;
-                    if ok {
-                        self.owned_catalog_dirty = true;
-                        self.start_vault_load(ctx);
-                    }
                 }
-                Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
-                    self.vault.last_migration = Some(Err("GDIA migration worker stopped.".into()));
+                    self.vault.last_migration = Some(Err(()));
                     self.vault.migrate_rx = None;
                 }
-            }
-        }
-        if let Some(rx) = &self.vault.details_rx {
-            match rx.try_recv() {
-                Ok(details) => {
-                    if self.vault.selected_id.as_deref() == Some(details.item_id.as_str()) {
-                        self.vault.selected_details = Some(details);
-                    }
-                    self.vault.details_rx = None;
-                }
                 Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => {
-                    self.vault.details_rx = None;
-                }
             }
         }
         if let Some(rx) = &self.vault.preview_rx {
             match rx.try_recv() {
                 Ok(outcome) => {
-                    if self.vault.selected_id.as_deref() == Some(outcome.item_id.as_str()) {
+                    if self.vault.selected_id.as_deref() == Some(outcome.item_id.as_str())
+                        && self.vault_preview_is_current(&outcome)
+                        && !self.vault.refresh_pending
+                        && self.vault.load_rx.is_none()
+                    {
                         self.vault.preview = Some(outcome);
                     }
                     self.vault.preview_rx = None;
                 }
+                Err(TryRecvError::Disconnected) => self.vault.preview_rx = None,
                 Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => {
-                    self.vault.preview_rx = None;
-                }
             }
         }
-        if self.vault.filter_dirty && self.vault.load_rx.is_none() {
-            self.vault.filter_dirty = false;
+        if self.vault.load_rx.is_none() && (!self.vault.initialized || self.vault.refresh_pending) {
+            self.vault.initialized = true;
+            self.vault.refresh_pending = false;
             self.start_vault_load(ctx);
         }
     }
 
     fn start_vault_load(&mut self, ctx: &egui::Context) {
-        if self.vault.load_rx.is_some() {
-            return;
-        }
-        let query = self.vault.query.clone();
-        let slot = self.vault.slot;
-        let mode = self.vault.mode;
-        let show_quarantined = self.vault.show_quarantined;
         let model = self.app.as_ref().map(|app| app.model_handle());
         let ctx = ctx.clone();
         let (tx, rx) = mpsc::channel();
         self.vault.load_rx = Some(rx);
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<VaultSnapshotData> {
-                let vault_path = default_vault_path()?;
-                let vault = Vault::open(&vault_path)?;
+                let vault = Vault::open(&default_vault_path()?)?;
                 let summary = vault.summary()?;
-                let filter = VaultFilter {
-                    text: (!query.trim().is_empty()).then_some(query.trim()),
-                    hardcore: match mode {
-                        ModeFilter::All => None,
-                        ModeFilter::Softcore => Some(false),
-                        ModeFilter::Hardcore => Some(true),
-                    },
-                    state: Some(if show_quarantined {
-                        ItemState::Quarantined
-                    } else {
-                        ItemState::Available
-                    }),
-                    slot: if model.is_some() { slot } else { None },
-                    item_db: model.as_deref().map(|m| &m.items),
-                    limit: Some(200),
-                    offset: 0,
-                    ..Default::default()
-                };
-                let items = vault.query_items(&filter)?;
+                let mut items = Vec::new();
+                // Load every visible item so filters and sorting apply to the entire stash.
+                for state in [ItemState::Available, ItemState::Quarantined] {
+                    let mut offset = 0;
+                    loop {
+                        let page = vault.query_items(&VaultFilter {
+                            state: Some(state),
+                            limit: Some(1024),
+                            offset,
+                            ..Default::default()
+                        })?;
+                        let count = page.len();
+                        for item in page {
+                            let tooltip = vault
+                                .replica_lines(&item.item_id)?
+                                .into_iter()
+                                .filter_map(|(_, text)| text.and_then(clean_tooltip_line))
+                                .collect();
+                            items.push(browser_item(item, tooltip, model.as_deref()));
+                        }
+                        if count < 1024 {
+                            break;
+                        }
+                        offset += count as u32;
+                    }
+                }
                 Ok(VaultSnapshotData {
                     vault_id: vault.vault_id().to_string(),
                     summary,
                     items,
-                    discovered_gdia: discover_crossover_gdia_db().unwrap_or_default(),
-                    discovered_stashes: discover_crossover_transfer_stashes().unwrap_or_default(),
+                    discovered_gdia: discover_crossover_gdia_db()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .next(),
                 })
-            })()
-            .map_err(|e| format!("{e:#}"));
+            })();
             let _ = tx.send(result);
             ctx.request_repaint();
         });
     }
 
     fn start_gdia_migration(&mut self, ctx: &egui::Context, source_path: PathBuf) {
-        if self.vault.migrate_rx.is_some() {
-            return;
-        }
         let ctx = ctx.clone();
         let (tx, rx) = mpsc::channel();
         self.vault.migrate_rx = Some(rx);
         self.vault.last_migration = None;
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<MigrationReport> {
-                let vault_path = default_vault_path()?;
-                let mut vault = Vault::open(&vault_path)?;
+                let mut vault = Vault::open(&default_vault_path()?)?;
                 let journal_dir = source_path
                     .parent()
-                    .and_then(|data| data.parent())
+                    .and_then(Path::parent)
                     .map(|root| root.join("itemqueue"))
                     .filter(|dir| dir.is_dir());
                 vault.migrate_gdia(&source_path, "gdia-local", journal_dir.as_deref())
-            })()
-            .map_err(|e| format!("{e:#}"));
-            let _ = tx.send(result);
+            })();
+            let _ = tx.send(result.map_err(|_| ()));
             ctx.request_repaint();
         });
     }
 
-    fn select_vault_item(&mut self, ctx: &egui::Context, item_id: String) {
-        if self.vault.selected_id.as_deref() == Some(item_id.as_str()) {
-            return;
-        }
-        self.vault.selected_id = Some(item_id.clone());
-        self.vault.selected_details = None;
-        self.vault.preview = None;
-        let ctx = ctx.clone();
-        let (tx, rx) = mpsc::channel();
-        self.vault.details_rx = Some(rx);
-        std::thread::spawn(move || {
-            let replica_lines = default_vault_path()
-                .ok()
-                .and_then(|path| Vault::open(path).ok())
-                .and_then(|vault| vault.replica_lines(&item_id).ok())
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|(_, text)| text)
-                .collect();
-            let _ = tx.send(SelectedDetails {
-                item_id,
-                replica_lines,
-            });
-            ctx.request_repaint();
-        });
+    fn vault_preview_is_current(&self, outcome: &PreviewOutcome) -> bool {
+        self.build.as_ref() == Some(&outcome.context.build)
+            && self.difficulty == outcome.context.difficulty
+            && self.encounter == outcome.context.encounter
+            && self.aggregation == outcome.context.aggregation
     }
 
     fn start_vault_swap_preview(
@@ -308,25 +376,28 @@ impl Gui {
         item: &VaultItem,
         slot: Slot,
     ) {
-        let Some(app) = self.app.clone() else {
-            return;
-        };
-        let Some(build) = self.build.clone() else {
+        let Some((app, build)) = self.app.clone().zip(self.build.clone()) else {
             return;
         };
         let owned = vault_item_to_owned_instance(vault_id, item);
+        let context = PreviewContext {
+            build: build.clone(),
+            difficulty: self.difficulty,
+            encounter: self.encounter.clone(),
+            aggregation: self.aggregation,
+        };
         let encounter = if self.encounter.is_empty() {
-            "sustained-boss".to_string()
+            "sustained-boss".into()
         } else {
             self.encounter.clone()
         };
         let request = ProductImproveRequest {
-            build,
-            roll_mode: if self.imported_rolls {
-                RollMode::Imported
-            } else {
+            roll_mode: if build.rolls.is_empty() {
                 RollMode::Nominal
+            } else {
+                RollMode::Imported
             },
+            build,
             survival: self.survival_config(&encounter),
             selected_encounter: Some(encounter),
             source_metadata: self.source_metadata.clone(),
@@ -340,8 +411,9 @@ impl Gui {
         std::thread::spawn(move || {
             let result = app
                 .preview_change(&request, &ChangeMutation::EquipOwned { slot, item: owned })
-                .map_err(|e| format!("{e:#}"));
+                .map_err(|_| ());
             let _ = tx.send(PreviewOutcome {
+                context,
                 item_id,
                 slot,
                 result,
@@ -352,464 +424,709 @@ impl Gui {
 
     pub(super) fn draw_vault(&mut self, ui: &mut egui::Ui, wide: bool) {
         ui.horizontal_wrapped(|ui| {
-            ui.label(
-                egui::RichText::new("Native Stash Vault")
-                    .size(22.0)
-                    .strong(),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add_enabled(self.vault.load_rx.is_none(), egui::Button::new("Refresh"))
-                    .clicked()
-                {
-                    self.start_vault_load(ui.ctx());
-                }
-                if ui
-                    .add_enabled(
-                        self.vault.migrate_rx.is_none(),
-                        egui::Button::new("Choose userdata.db…"),
-                    )
-                    .clicked()
-                    && let Some(path) = rfd::FileDialog::new()
-                        .add_filter("GDIA SQLite database", &["db", "sqlite", "sqlite3"])
-                        .pick_file()
-                {
-                    self.start_gdia_migration(ui.ctx(), path);
-                }
-                let discovered = self
-                    .vault
-                    .data
-                    .as_ref()
-                    .and_then(|d| d.discovered_gdia.first().cloned());
-                if let Some(source) = discovered
-                    && ui
-                        .add_enabled(
-                            self.vault.migrate_rx.is_none(),
-                            workspace::primary_button("Import from GDIA"),
-                        )
-                        .on_hover_text(format!(
-                            "Losslessly copies items and tooltip lines from {} into gdmm's native SQLite vault. Original GDIA database stays read-only.",
-                            source.display()
-                        ))
-                        .clicked()
-                {
-                    self.start_gdia_migration(ui.ctx(), source);
-                }
-            });
-        });
-        ui.small("Physical-copy inventory managed natively by gdmm. Legacy GDIA databases are imported read-only and never modified.");
-        ui.add_space(6.0);
-
-        if self.vault.migrate_rx.is_some() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Importing items and tooltips from GDIA (read-only)…");
-            });
-        }
-        if let Some(report) = &self.vault.last_migration {
-            match report {
-                Ok(r) => {
-                    workspace::card_frame().show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.colored_label(
-                            egui::Color32::from_rgb(125, 211, 161),
-                            format!(
-                                "GDIA import complete: {} available, {} quarantined, {} already imported ({} tooltip lines; journal: {})",
-                                r.imported_available,
-                                r.imported_quarantined,
-                                r.already_migrated,
-                                r.imported_replica_lines,
-                                r.journal_classification
-                            ),
-                        );
-                    });
-                }
-                Err(error) => {
-                    ui.colored_label(
-                        ui.visuals().error_fg_color,
-                        format!("GDIA import failed: {error}"),
-                    );
-                }
+            ui.heading("Stash");
+            if ui.add_enabled(self.vault.load_rx.is_none(), egui::Button::new("Refresh")).clicked() {
+                self.vault.refresh_items();
             }
-            ui.add_space(4.0);
-        }
-        if let Some(error) = &self.vault.load_error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
-            return;
-        }
-        let Some(summary) = self.vault.data.as_ref().map(|d| d.summary.clone()) else {
+            let discovered = self.vault.data.as_ref().and_then(|d| d.discovered_gdia.clone());
+            if ui.add_enabled(self.vault.migrate_rx.is_none(), egui::Button::new("Import from GD Item Assistant…"))
+                .on_hover_text("Copies stored items into your Stash. Your original items stay in Item Assistant.")
+                .clicked()
+                && let Some(path) = discovered.or_else(|| rfd::FileDialog::new()
+                    .add_filter("GD Item Assistant collection", &["db", "sqlite", "sqlite3"]).pick_file())
+            {
+                self.start_gdia_migration(ui.ctx(), path);
+            }
+            if self.vault.data.as_ref().is_some_and(|data| data.discovered_gdia.is_some())
+                && ui.add_enabled(self.vault.migrate_rx.is_none(), egui::Button::new("Choose another collection…")).clicked()
+                && let Some(path) = rfd::FileDialog::new().add_filter("GD Item Assistant collection", &["db", "sqlite", "sqlite3"]).pick_file()
+            {
+                self.start_gdia_migration(ui.ctx(), path);
+            }
+        });
+        ui.label("Browse your stored items and preview swaps on your character.");
+        if self.vault.is_busy() && (self.vault.load_rx.is_some() || self.vault.migrate_rx.is_some())
+        {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Opening native vault…");
+                ui.label(if self.vault.migrate_rx.is_some() {
+                    "Importing items…"
+                } else {
+                    "Reading your Stash…"
+                });
             });
-            return;
-        };
+        }
+        match &self.vault.last_migration {
+            Some(Ok(report)) => {
+                let imported = report.imported_available + report.imported_quarantined;
+                ui.label(format!(
+                    "{imported} items imported · {} already in your Stash",
+                    report.already_migrated
+                ));
+            }
+            Some(Err(())) => {
+                ui.colored_label(ui.visuals().error_fg_color, "The collection could not be imported. Check that you selected a GD Item Assistant collection and try again.");
+            }
+            None => {}
+        }
+        if self.vault.load_failed {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                "Your Stash could not be read. Try refreshing it.",
+            );
+        }
 
-        // Summary KPI strip
-        ui.columns(4, |cols| {
+        // Temporarily move the snapshot out so the item rows can use the shared icon cache.
+        if let Some(data) = self.vault.data.take() {
+            self.draw_vault_items(ui, wide, &data);
+            self.vault.data = Some(data);
+        }
+    }
+
+    fn draw_vault_items(&mut self, ui: &mut egui::Ui, wide: bool, data: &VaultSnapshotData) {
+        let character_mode = self
+            .source_metadata
+            .as_ref()
+            .and_then(|source| source.get("hardcore"))
+            .and_then(serde_json::Value::as_bool);
+        let model = self.app.as_ref().map(|app| app.model_handle());
+        let build = self.build.as_ref();
+        ui.columns(if build.is_some() { 3 } else { 2 }, |columns| {
             vault_metric(
-                &mut cols[0],
-                "Available",
-                &summary.available.to_string(),
-                "Ready for search & swaps",
+                &mut columns[0],
+                "Total Items",
+                &data.summary.total_items.to_string(),
             );
             vault_metric(
-                &mut cols[1],
+                &mut columns[1],
                 "Softcore / Hardcore",
-                &format!("{} / {}", summary.softcore, summary.hardcore),
-                "Strict scope isolation",
+                &format!("{} / {}", data.summary.softcore, data.summary.hardcore),
             );
-            vault_metric(
-                &mut cols[2],
-                "Quarantined",
-                &summary.quarantined.to_string(),
-                "Incomplete or pending review",
-            );
-            vault_metric(
-                &mut cols[3],
-                "Transfers",
-                &format!("{} active", summary.active_transfers),
-                &format!("{} reconciliations", summary.unresolved_reconciliations),
-            );
-        });
-        ui.add_space(8.0);
-
-        // Filter bar
-        workspace::card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let mut changed = false;
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Search");
-                changed |= ui
-                    .add(
-                        egui::TextEdit::singleline(&mut self.vault.query)
-                            .hint_text("Item name, affix, or tooltip stat…")
-                            .desired_width(280.0),
-                    )
-                    .changed();
-                ui.label("Slot");
-                let slot_label = self.vault.slot.map(|s| s.name()).unwrap_or("All slots");
-                egui::ComboBox::from_id_salt("vault_slot_filter")
-                    .selected_text(slot_label)
-                    .show_ui(ui, |ui| {
-                        changed |= ui
-                            .selectable_value(&mut self.vault.slot, None, "All slots")
-                            .changed();
-                        for &slot in SLOTS {
-                            changed |= ui
-                                .selectable_value(&mut self.vault.slot, Some(slot), slot.name())
-                                .changed();
-                        }
-                    });
-                ui.label("Mode");
-                changed |= ui
-                    .selectable_value(&mut self.vault.mode, ModeFilter::All, "All")
-                    .changed();
-                changed |= ui
-                    .selectable_value(&mut self.vault.mode, ModeFilter::Softcore, "Softcore")
-                    .changed();
-                changed |= ui
-                    .selectable_value(&mut self.vault.mode, ModeFilter::Hardcore, "Hardcore")
-                    .changed();
-                changed |= ui
-                    .checkbox(&mut self.vault.show_quarantined, "Show quarantined")
-                    .changed();
-            });
-            if changed {
-                self.vault.filter_dirty = true;
+            if let Some(build) = build {
+                let matches = data
+                    .items
+                    .iter()
+                    .filter(|row| {
+                        row.item.state == ItemState::Available
+                            && player_mode_matches(row, character_mode)
+                            && row
+                                .slots
+                                .iter()
+                                .any(|slot| build.gear.items.contains_key(slot))
+                    })
+                    .count();
+                vault_metric(
+                    &mut columns[2],
+                    "Equipped-Slot Matches",
+                    &matches.to_string(),
+                );
             }
         });
         ui.add_space(8.0);
-
-        let vault_id = self
-            .vault
-            .data
-            .as_ref()
-            .map(|d| d.vault_id.clone())
-            .unwrap_or_default();
-        let items = self
-            .vault
-            .data
-            .as_ref()
-            .map(|d| d.items.clone())
-            .unwrap_or_default();
-        let selected_item = self
+        self.draw_stash_filters(ui, data.summary.quarantined);
+        let build = self.build.as_ref();
+        let query = self.vault.query.trim().to_lowercase();
+        let mut items: Vec<_> = data
+            .items
+            .iter()
+            .filter(|row| {
+                let reviewed = row.item.state == ItemState::Quarantined;
+                let mode = row.item.descriptor.hardcore.map(Mode::from_hardcore);
+                reviewed == self.vault.show_review
+                    && (self.vault.mode == Mode::All || mode == Some(self.vault.mode))
+                    && self.vault.slot.is_none_or(|slot| row.slots.contains(&slot))
+                    && self.vault.rarity.is_none_or(|rarity| row.rarity == rarity)
+                    && (query.is_empty() || row.search_text.contains(&query))
+                    && matches_stat(row, self.vault.stat)
+                    && (!self.vault.equippable
+                        || build.is_none_or(|build| {
+                            row.level
+                                .is_some_and(|level| level <= f64::from(build.level))
+                                && !row.slots.is_empty()
+                                && player_mode_matches(row, character_mode)
+                        }))
+            })
+            .collect();
+        items.sort_by(|a, b| {
+            let order = match self.vault.sort {
+                Sort::Name => std::cmp::Ordering::Equal,
+                Sort::Level => b.level.unwrap_or(-1.0).total_cmp(&a.level.unwrap_or(-1.0)),
+                Sort::Rarity => b.rarity.cmp(&a.rarity),
+            };
+            order.then_with(|| a.title.cmp(&b.title))
+        });
+        let has_selected = self
             .vault
             .selected_id
             .as_deref()
-            .and_then(|id| items.iter().find(|it| it.item_id == id))
-            .cloned();
-
-        let mut newly_selected = None;
-        let mut preview_request: Option<(VaultItem, Slot)> = None;
-        let item_db = self.app.as_ref().map(|a| &a.model().items);
-        let char_name = self.build.as_ref().map(|_| self.character_name.clone());
-
-        let mut render_list = |ui: &mut egui::Ui| {
-            workspace::card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.strong(format!("Physical copies ({} shown)", items.len()));
-                    if self.vault.load_rx.is_some() {
-                        ui.spinner();
-                    }
-                });
-                if items.is_empty() {
-                    ui.add_space(6.0);
-                    if summary.total_items == 0 {
-                        ui.label("Your native vault is empty. Click \"Import from GDIA\" above to copy your items read-only from GD Item Assistant.");
-                    } else {
-                        ui.label("No items match the current filters.");
-                    }
-                    return;
+            .is_some_and(|id| items.iter().any(|row| row.item.item_id == id));
+        if !has_selected {
+            self.vault.selected_id = items.first().map(|row| row.item.item_id.clone());
+            self.vault.preview = None;
+        }
+        let mut render = |list: &mut egui::Ui, details: Option<&mut egui::Ui>| {
+            if let Some(id) = self.draw_stash_list(list, &items, model.as_deref()) {
+                if self.vault.selected_id.as_ref() != Some(&id) {
+                    self.vault.selected_id = Some(id);
+                    self.vault.preview = None;
                 }
-                egui::ScrollArea::vertical()
-                    .id_salt("vault_item_list")
-                    .max_height(430.0)
-                    .show(ui, |ui| {
-                        for item in &items {
-                            let is_selected =
-                                self.vault.selected_id.as_deref() == Some(item.item_id.as_str());
-                            let name = vault_item_title(item, item_db);
-                            let mode = match item.descriptor.hardcore {
-                                Some(true) => "HC",
-                                Some(false) => "SC",
-                                None => "?",
-                            };
-                            let seed = item
-                                .descriptor
-                                .item_seed
-                                .map(|s| format!("seed {s}"))
-                                .unwrap_or_else(|| "no seed".into());
-                            let label = format!("{name}  ·  {mode}  ·  {seed}");
-                            if ui.selectable_label(is_selected, label).clicked() {
-                                newly_selected = Some(item.item_id.clone());
-                            }
+            }
+            let selected = self
+                .vault
+                .selected_id
+                .as_deref()
+                .and_then(|id| items.iter().copied().find(|row| row.item.item_id == id));
+            let details = if let Some(details) = details {
+                details
+            } else {
+                list.add_space(8.0);
+                list
+            };
+            self.draw_stash_inspector(details, selected, model.as_deref(), data, character_mode);
+        };
+        if wide {
+            ui.columns(2, |cols| {
+                let (left, right) = cols.split_at_mut(1);
+                render(&mut left[0], Some(&mut right[0]));
+            });
+        } else {
+            render(ui, None);
+        }
+    }
+
+    fn draw_stash_filters(&mut self, ui: &mut egui::Ui, needs_review: u64) {
+        if needs_review == 0 {
+            self.vault.show_review = false;
+        }
+        workspace::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.vault.query)
+                        .hint_text("Search names, affixes, or stats…")
+                        .desired_width(230.0),
+                );
+                egui::ComboBox::from_id_salt("stash_slot")
+                    .selected_text(self.vault.slot.map_or("All Slots", |slot| {
+                        if slot == Slot::Ring1 {
+                            "Ring"
+                        } else {
+                            slot.name()
+                        }
+                    }))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.vault.slot, None, "All Slots");
+                        for &(slot, label) in BROWSER_SLOTS {
+                            ui.selectable_value(&mut self.vault.slot, Some(slot), label);
+                        }
+                    });
+                egui::ComboBox::from_id_salt("stash_stat")
+                    .selected_text(STAT_FILTERS[self.vault.stat].0)
+                    .show_ui(ui, |ui| {
+                        for (index, (label, _)) in STAT_FILTERS.iter().enumerate() {
+                            ui.selectable_value(&mut self.vault.stat, index, *label);
+                        }
+                    });
+                egui::ComboBox::from_id_salt("stash_mode")
+                    .selected_text(format!("Mode · {}", self.vault.mode.label()))
+                    .show_ui(ui, |ui| {
+                        for mode in [Mode::All, Mode::Softcore, Mode::Hardcore] {
+                            ui.selectable_value(&mut self.vault.mode, mode, mode.label());
+                        }
+                    });
+                egui::ComboBox::from_id_salt("stash_sort")
+                    .selected_text(format!("Sort · {}", self.vault.sort.label()))
+                    .show_ui(ui, |ui| {
+                        for sort in [Sort::Name, Sort::Level, Sort::Rarity] {
+                            ui.selectable_value(&mut self.vault.sort, sort, sort.label());
                         }
                     });
             });
-        };
-
-        let mut render_inspector = |ui: &mut egui::Ui| {
-            workspace::card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.strong("Selected physical copy");
-                let Some(item) = &selected_item else {
-                    ui.add_space(6.0);
-                    ui.label("Select any item on the left to inspect its exact roll seed, affixes, tooltip lines, and build swap preview.");
-                    return;
-                };
-                ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new(vault_item_title(item, item_db))
-                        .size(18.0)
-                        .strong(),
-                );
-                let mode = match item.descriptor.hardcore {
-                    Some(true) => "Hardcore",
-                    Some(false) => "Softcore",
-                    None => "Unknown mode",
-                };
-                let mod_label = item.descriptor.normalized_mod();
-                let mod_display = if mod_label.is_empty() {
-                    "Vanilla"
-                } else {
-                    &mod_label
-                };
-                ui.small(format!(
-                    "{mode} · {mod_display} · state: {} · rev {}",
-                    item.state.as_str(),
-                    item.revision
-                ));
-                if let Some(reason) = &item.unresolved_reason {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(230, 177, 93),
-                        format!("Quarantine reason: {reason}"),
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.vault.rarity, None, "All");
+                for rarity in [Rarity::Legendary, Rarity::Epic, Rarity::Rare, Rarity::Magic] {
+                    ui.selectable_value(
+                        &mut self.vault.rarity,
+                        Some(rarity),
+                        egui::RichText::new(rarity.label()).color(rarity.color()),
                     );
                 }
-                ui.separator();
-                egui::Grid::new("vault_item_meta")
-                    .num_columns(2)
-                    .spacing([12.0, 4.0])
-                    .show(ui, |ui| {
-                        ui.strong("Base");
-                        ui.label(item.descriptor.base_record.as_deref().unwrap_or("—"));
-                        ui.end_row();
-                        if let Some(prefix) = item.descriptor.prefix_record.as_deref().filter(|s| !s.is_empty()) {
-                            ui.strong("Prefix");
-                            ui.label(prefix);
-                            ui.end_row();
-                        }
-                        if let Some(suffix) = item.descriptor.suffix_record.as_deref().filter(|s| !s.is_empty()) {
-                            ui.strong("Suffix");
-                            ui.label(suffix);
-                            ui.end_row();
-                        }
-                        if let Some(comp) = item.descriptor.component_record.as_deref().filter(|s| !s.is_empty()) {
-                            ui.strong("Component");
-                            ui.label(comp);
-                            ui.end_row();
-                        }
-                        if let Some(aug) = item.descriptor.augment_record.as_deref().filter(|s| !s.is_empty()) {
-                            ui.strong("Augment");
-                            ui.label(aug);
-                            ui.end_row();
-                        }
-                        ui.strong("Roll seed");
-                        ui.label(
-                            item.descriptor
-                                .item_seed
-                                .map(|s| s.to_string())
-                                .unwrap_or_else(|| "Unavailable".into()),
-                        );
-                        ui.end_row();
-                        ui.strong("UUID");
-                        ui.small(&item.item_id);
-                        ui.end_row();
-                    });
-
-                if let Some(details) = &self.vault.selected_details
-                    && details.item_id == item.item_id
-                    && !details.replica_lines.is_empty()
-                {
-                    ui.separator();
-                    ui.strong("Captured game tooltip");
-                    for line in &details.replica_lines {
-                        ui.label(strip_game_markup(line));
-                    }
+                if self.build.is_some() {
+                    ui.checkbox(
+                        &mut self.vault.equippable,
+                        "Equippable by current character",
+                    );
                 }
+                if needs_review > 0 {
+                    ui.checkbox(
+                        &mut self.vault.show_review,
+                        format!("Needs review ({needs_review})"),
+                    )
+                    .on_hover_text(REVIEW_HELP);
+                }
+            });
+        });
+        ui.add_space(8.0);
+    }
 
-                // Build-relative swap preview
-                if let (Some(char_name), Some(db)) = (&char_name, item_db) {
-                    let base = item.descriptor.base_record.as_deref().unwrap_or("");
-                    let target_slots = compatible_slots_for_base(db, base);
-                    if !target_slots.is_empty() && item.state == ItemState::Available {
-                        ui.separator();
-                        ui.horizontal_wrapped(|ui| {
-                            for slot in target_slots {
-                                let label = format!("Preview in {} on {char_name}", slot.name());
-                                if ui
-                                    .add_enabled(
-                                        self.vault.preview_rx.is_none(),
-                                        workspace::primary_button(&label),
-                                    )
-                                    .clicked()
-                                {
-                                    preview_request = Some((item.clone(), slot));
-                                }
+    fn draw_stash_list(
+        &mut self,
+        ui: &mut egui::Ui,
+        items: &[&BrowserItem],
+        model: Option<&gd_app::LoadedModel>,
+    ) -> Option<String> {
+        let mut selected = None;
+        workspace::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.strong(format!("{} matching items", items.len()));
+            if items.is_empty() {
+                ui.label("No items match these filters.");
+            }
+            egui::ScrollArea::vertical()
+                .id_salt("stash_items")
+                .max_height(460.0)
+                .show_rows(ui, 38.0, items.len(), |ui, range| {
+                    for row in &items[range] {
+                        let active =
+                            self.vault.selected_id.as_deref() == Some(row.item.item_id.as_str());
+                        ui.push_id(&row.item.item_id, |ui| {
+                            let (rect, response) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), 36.0),
+                                egui::Sense::click(),
+                            );
+                            let fill = if active {
+                                workspace::SELECTED
+                            } else if response.hovered() {
+                                egui::Color32::from_rgb(32, 42, 56)
+                            } else {
+                                egui::Color32::from_rgb(19, 25, 34)
+                            };
+                            let stroke = egui::Stroke::new(
+                                1.0,
+                                if active {
+                                    workspace::ACCENT
+                                } else if response.hovered() {
+                                    workspace::BORDER
+                                } else {
+                                    egui::Color32::from_rgb(32, 41, 54)
+                                },
+                            );
+                            ui.painter().rect(rect, 6.0, fill, stroke);
+                            let inner = rect.shrink2(egui::vec2(8.0, 3.0));
+                            ui.allocate_new_ui(
+                                egui::UiBuilder::new()
+                                    .max_rect(inner)
+                                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                |ui| {
+                                    if let Some(item) = model.and_then(|m| base_item(m, &row.item))
+                                    {
+                                        self.draw_item_icon(
+                                            ui,
+                                            model.expect("item requires model"),
+                                            item,
+                                            26.0,
+                                        );
+                                    }
+                                    let slot_label = row.slots.first().map_or("", |slot| {
+                                        if *slot == Slot::Ring1 {
+                                            "Ring"
+                                        } else {
+                                            slot.name()
+                                        }
+                                    });
+                                    let meta = match (
+                                        row.level.filter(|level| *level > 0.0),
+                                        slot_label,
+                                    ) {
+                                        (Some(lvl), "") => format!("Lvl {lvl:.0}"),
+                                        (Some(lvl), s) => format!("Lvl {lvl:.0} · {s}"),
+                                        (None, s) => s.to_string(),
+                                    };
+                                    let meta_width = if meta.is_empty() { 0.0 } else { 112.0 };
+                                    let title_width = (ui.available_width() - meta_width).max(60.0);
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(title_width, 26.0),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&row.title)
+                                                        .color(row.rarity.color())
+                                                        .strong(),
+                                                )
+                                                .truncate()
+                                                .selectable(false),
+                                            );
+                                        },
+                                    );
+                                    if !meta.is_empty() {
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(meta)
+                                                            .small()
+                                                            .color(workspace::MUTED),
+                                                    )
+                                                    .selectable(false),
+                                                );
+                                            },
+                                        );
+                                    }
+                                },
+                            );
+                            let response = response
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(&row.title);
+                            if response.clicked() {
+                                selected = Some(row.item.item_id.clone());
                             }
                         });
                     }
-                } else if char_name.is_none() {
-                    ui.separator();
-                    if ui.link("Load a character in 01 Character to preview swaps >").clicked() {
-                        self.page = Page::Character;
-                    }
-                }
+                });
+        });
+        selected
+    }
 
-                if self.vault.preview_rx.is_some() {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Evaluating exact swap preview…");
+    fn draw_stash_inspector(
+        &mut self,
+        ui: &mut egui::Ui,
+        row: Option<&BrowserItem>,
+        model: Option<&gd_app::LoadedModel>,
+        data: &VaultSnapshotData,
+        character_mode: Option<bool>,
+    ) {
+        workspace::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let Some(row) = row else { ui.label("Select an item to see its stats and preview a swap."); return };
+            let descriptor = &row.item.descriptor;
+            ui.horizontal_top(|ui| {
+                if let Some((model, item)) = model.and_then(|model| Some((model, base_item(model, &row.item)?))) {
+                    self.draw_item_icon(ui, model, item, 44.0);
+                }
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new(&row.title).size(20.0).strong().color(row.rarity.color()));
+                    let mut detail = Vec::new();
+                    if let Some(level) = row.level.filter(|level| *level > 0.0) { detail.push(format!("Level {level:.0}")); }
+                    detail.push(row.rarity.label().into());
+                    if let Some(slot) = row.slots.first() {
+                        detail.push(if *slot == Slot::Ring1 { "Ring" } else { slot.name() }.into());
+                    }
+                    ui.small(detail.join(" · "));
+                    if let Some(mode) = descriptor.hardcore {
+                        ui.label(egui::RichText::new(Mode::from_hardcore(mode).label()).small()
+                            .background_color(workspace::SELECTED).color(workspace::ACCENT));
+                    }
+                });
+            });
+            for (label, path) in [
+                ("Prefix", &descriptor.prefix_record), ("Suffix", &descriptor.suffix_record),
+                ("Component", &descriptor.component_record), ("Augment", &descriptor.augment_record),
+            ] {
+                if let Some(path) = path.as_deref().filter(|path| !path.is_empty()) {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(label);
+                        ui.label(model.map_or_else(|| "Name unavailable".into(), |model| item_name(model, path)));
                     });
                 }
-                if let Some(outcome) = &self.vault.preview
-                    && outcome.item_id == item.item_id
-                {
-                    ui.add_space(6.0);
-                    match &outcome.result {
-                        Ok(p) => {
-                            ui.strong(format!("Swap preview ({})", outcome.slot.name()));
-                            ui.label(format!(
-                                "DPS: {:+.1} ({:+.2}%) · Survival: {:+.1} s · Life: {:+.0} · OA: {:+.0} · DA: {:+.0}",
-                                p.practical_dps_delta,
-                                p.practical_dps_delta_pct,
-                                p.survival_delta,
-                                p.life_delta,
-                                p.oa_delta,
-                                p.da_delta,
-                            ));
-                            if p.fixes_resist_gap {
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(125, 211, 161),
-                                    "Reduces resistance cap gaps",
-                                );
-                            }
-                            if !p.is_legal {
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(245, 126, 126),
-                                    format!("Legality issues: {}", p.legality_errors.join("; ")),
-                                );
+            }
+            ui.separator();
+            if row.item.state == ItemState::Quarantined {
+                ui.colored_label(workspace::ACCENT, "Needs review").on_hover_text(REVIEW_HELP);
+            }
+            for line in &row.tooltip {
+                ui.colored_label(tooltip_color(line), line);
+            }
+            if row.tooltip.is_empty() {
+                ui.small("Game tooltip unavailable for this item.");
+            }
+
+            ui.separator();
+            if self.build.is_none() {
+                if ui.link("Load a character to preview swaps").clicked() { self.navigate_to(Page::Character); }
+                return;
+            }
+            if row.item.state != ItemState::Available || row.slots.is_empty() { return; }
+            if !player_mode_matches(row, character_mode) {
+                ui.small("This item belongs to a different difficulty mode.");
+                return;
+            }
+            if self.build.as_ref().is_some_and(|build| row.level.is_some_and(|level| level > f64::from(build.level))) {
+                ui.small("Your character has not reached this item's required level.");
+                return;
+            }
+            let enabled = self.vault.preview_rx.is_none() && self.vault.load_rx.is_none();
+            if row.slots.len() == 1 {
+                if ui.add_enabled(enabled, workspace::primary_button(&format!("Preview swap on {}", self.character_name))).clicked() {
+                    self.start_vault_swap_preview(ui.ctx(), &data.vault_id, &row.item, row.slots[0]);
+                }
+            } else {
+                ui.add_enabled_ui(enabled, |ui| {
+                    ui.menu_button(format!("Preview swap on {}", self.character_name), |ui| {
+                        for &slot in &row.slots {
+                            if ui.button(slot.name()).clicked() {
+                                self.start_vault_swap_preview(ui.ctx(), &data.vault_id, &row.item, slot);
+                                ui.close_menu();
                             }
                         }
-                        Err(error) => {
-                            ui.colored_label(ui.visuals().error_fg_color, error);
-                        }
-                    }
+                    });
+                });
+            }
+            if self.vault.preview_rx.is_some() { ui.spinner(); }
+            let Some(outcome) = self.vault.preview.as_ref().filter(|outcome|
+                outcome.item_id == row.item.item_id && self.vault_preview_is_current(outcome)) else { return };
+            let Ok(preview) = &outcome.result else {
+                ui.label("This swap could not be previewed. Check that your character can use this item.");
+                return;
+            };
+            let slot = outcome.slot;
+            ui.strong(format!("Swap preview · {}", slot.name()));
+            ui.columns(5, |cols| {
+                for (col, (label, value)) in cols.iter_mut().zip([
+                    ("DPS", preview.practical_dps_delta), ("Life", preview.life_delta),
+                    ("OA", preview.oa_delta), ("DA", preview.da_delta),
+                    ("Resist gaps", preview.resist_deficit_before - preview.resist_deficit_after),
+                ]) {
+                    col.small(label);
+                    col.colored_label(delta_color(value), format!("{value:+.0}"));
                 }
             });
+            if !preview.is_legal { ui.small("Your character cannot equip this item in the selected slot."); }
+            let draft_ready = self.draft.as_ref().is_none_or(|draft| Some(&draft.build) == self.build.as_ref());
+            if ui.add_enabled(preview.is_legal && draft_ready && self.pending_improvement.is_none(),
+                workspace::primary_button("Equip in Build Draft"))
+                .on_disabled_hover_text(if !draft_ready { "Apply or discard your existing draft edits first." }
+                    else if self.pending_improvement.is_some() { "Wait for the current search to finish." }
+                    else { "This swap is unavailable." }).clicked()
+            {
+                self.equip_stash_draft(slot, &row.item);
+            }
+        });
+    }
+
+    fn equip_stash_draft(&mut self, slot: Slot, item: &VaultItem) {
+        let Some(mut build) = self.build.clone() else {
+            return;
         };
-
-        if wide {
-            ui.columns(2, |cols| {
-                render_list(&mut cols[0]);
-                render_inspector(&mut cols[1]);
-            });
-        } else {
-            render_list(ui);
-            ui.add_space(8.0);
-            render_inspector(ui);
+        let d = &item.descriptor;
+        for (layer, value) in [
+            (ItemLayer::Base, &d.base_record),
+            (ItemLayer::Prefix, &d.prefix_record),
+            (ItemLayer::Suffix, &d.suffix_record),
+            (ItemLayer::Ascended, &d.ascendant_record),
+            (ItemLayer::Component, &d.component_record),
+            (ItemLayer::Augment, &d.augment_record),
+            (ItemLayer::RelicBonus, &d.relic_completion_bonus_record),
+        ] {
+            set_build_layer(
+                &mut build,
+                slot,
+                layer,
+                value.as_deref().filter(|path| !path.is_empty()),
+            );
         }
-
-        if let Some(id) = newly_selected {
-            self.select_vault_item(ui.ctx(), id);
-        }
-        if let Some((item, slot)) = preview_request {
-            self.start_vault_swap_preview(ui.ctx(), &vault_id, &item, slot);
-        }
+        self.draft = Some(BuildDraft::from_build(build));
+        self.navigate_to(Page::Changes);
+        self.status = format!("{} swap added to your build draft.", slot.name());
     }
 }
 
-fn vault_metric(ui: &mut egui::Ui, label: &str, value: &str, detail: &str) {
+fn base_item<'a>(model: &'a gd_app::LoadedModel, item: &VaultItem) -> Option<&'a Item> {
+    let index = model
+        .items
+        .by_path
+        .get(item.descriptor.base_record.as_deref()?)?;
+    model.items.items.get(*index as usize)
+}
+
+fn player_mode_matches(row: &BrowserItem, character_mode: Option<bool>) -> bool {
+    character_mode.is_none_or(|mode| row.item.descriptor.hardcore == Some(mode))
+}
+
+fn browser_item(
+    item: VaultItem,
+    tooltip: Vec<String>,
+    model: Option<&gd_app::LoadedModel>,
+) -> BrowserItem {
+    let base = model.and_then(|m| base_item(m, &item));
+    let d = &item.descriptor;
+    let addons: Vec<_> = model
+        .into_iter()
+        .flat_map(|model| {
+            [
+                &d.prefix_record,
+                &d.suffix_record,
+                &d.component_record,
+                &d.augment_record,
+                &d.ascendant_record,
+            ]
+            .into_iter()
+            .filter_map(|path| item_for_path(model, path.as_deref()?))
+        })
+        .collect();
+    let title = item
+        .display_name
+        .as_deref()
+        .map(strip_game_markup)
+        .filter(|name| !name.is_empty() && !name.contains(".dbr"))
+        .or_else(|| {
+            let model = model?;
+            let base = base?;
+            Some(full_item_name(
+                model,
+                &base.path,
+                d.prefix_record.as_deref(),
+                d.suffix_record.as_deref(),
+            ))
+        })
+        .unwrap_or_else(|| "Unnamed item".into());
+    let rarity = item
+        .rarity
+        .as_deref()
+        .and_then(|rarity| match rarity.to_ascii_lowercase().trim() {
+            "legendary" => Some(Rarity::Legendary),
+            "epic" => Some(Rarity::Epic),
+            "rare" | "set" => Some(Rarity::Rare),
+            "magic" | "magical" => Some(Rarity::Magic),
+            "common" => Some(Rarity::Common),
+            _ => None,
+        })
+        .unwrap_or_else(|| {
+            let base_rarity = base.map_or(Rarity::Common, |item| {
+                classification_rarity(item.classification)
+            });
+            addons
+                .iter()
+                .filter(|item| {
+                    d.prefix_record.as_deref() == Some(item.path.as_str())
+                        || d.suffix_record.as_deref() == Some(item.path.as_str())
+                })
+                .map(|item| classification_rarity(item.classification))
+                .fold(base_rarity, Rarity::max)
+        });
+    let mut stats = tooltip
+        .iter()
+        .map(|line| line.to_lowercase())
+        .collect::<Vec<_>>();
+    if let Some(model) = model {
+        for entry in base.into_iter().chain(addons.iter().copied()) {
+            stats.extend(entry.stats.iter().map(|(index, _)| {
+                let field = model.vocab.name(*index);
+                let mut name = readable_identifier(field).to_lowercase();
+                if field.starts_with("offensiveLife") && !field.starts_with("offensiveLifeLeech") {
+                    name.push_str(" vitality");
+                }
+                name
+            }));
+            if !entry.skill_bonuses.is_empty() || !entry.mastery_bonuses.is_empty() {
+                stats.push("skill bonus".into());
+                stats.extend(entry.skill_bonuses.iter().filter_map(|(path, _)| {
+                    model
+                        .trees
+                        .iter()
+                        .flat_map(|tree| &tree.skills)
+                        .find(|skill| skill.path == *path)
+                        .and_then(|skill| skill.name_tag.as_deref())
+                        .and_then(|tag| model.store.display_name(tag))
+                        .map(str::to_lowercase)
+                }));
+            }
+        }
+    }
+    let search_text = std::iter::once(title.to_lowercase())
+        .chain(
+            addons
+                .iter()
+                .map(|item| strip_game_markup(&item.name).to_lowercase()),
+        )
+        .chain(stats.iter().cloned())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let slots = base.map_or_else(Vec::new, |item| {
+        SLOTS
+            .iter()
+            .copied()
+            .filter(|&slot| item_fills_slot(item, slot))
+            .collect()
+    });
+    let level = item
+        .level_requirement
+        .or_else(|| base.map(|item| f64::from(item.reqs[0])));
+    BrowserItem {
+        item,
+        title,
+        search_text,
+        stats,
+        tooltip,
+        rarity,
+        level,
+        slots,
+    }
+}
+
+fn matches_stat(row: &BrowserItem, stat: usize) -> bool {
+    let keywords = STAT_FILTERS[stat].1;
+    keywords.is_empty()
+        || row
+            .stats
+            .iter()
+            .any(|line| keywords.iter().any(|keyword| line.contains(keyword)))
+}
+
+fn clean_tooltip_line(raw: String) -> Option<String> {
+    let text = strip_game_markup(&raw);
+    let lowered = text.to_ascii_lowercase();
+    (!text.is_empty()
+        && ![
+            "release ctrl",
+            "hold ctrl",
+            "hide details",
+            "show details",
+            ".dbr",
+        ]
+        .iter()
+        .any(|fragment| lowered.contains(fragment)))
+    .then_some(text)
+}
+
+fn tooltip_color(line: &str) -> egui::Color32 {
+    let line = line.to_lowercase();
+    if line.contains("granted skill")
+        || line.contains("skill granted")
+        || line.contains("grants skill")
+    {
+        return workspace::ACCENT;
+    }
+    for (index, color) in [
+        (1, [255, 160, 82]),
+        (2, [113, 229, 242]),
+        (3, [113, 153, 255]),
+        (4, [225, 214, 175]),
+        (5, [255, 218, 125]),
+        (6, [132, 220, 105]),
+        (7, [237, 130, 216]),
+        (8, [107, 221, 193]),
+        (9, [246, 122, 116]),
+        (10, [236, 107, 145]),
+        (11, [141, 206, 192]),
+        (12, [230, 177, 93]),
+        (13, [135, 205, 255]),
+        (14, [131, 215, 184]),
+    ] {
+        if STAT_FILTERS[index].1.iter().any(|word| line.contains(word)) {
+            return egui::Color32::from_rgb(color[0], color[1], color[2]);
+        }
+    }
+    workspace::TEXT
+}
+
+fn vault_metric(ui: &mut egui::Ui, label: &str, value: &str) {
     workspace::card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.small(label);
         ui.label(egui::RichText::new(value).size(19.0).strong());
-        ui.small(detail);
     });
-}
-
-fn vault_item_title(item: &VaultItem, db: Option<&ItemDb>) -> String {
-    if let Some(name) = item.display_name.as_deref().filter(|s| !s.is_empty()) {
-        return strip_game_markup(name);
-    }
-    let base = item.descriptor.base_record.as_deref().unwrap_or("");
-    if let Some(db) = db
-        && let Some(&idx) = db.by_path.get(base)
-        && let Some(entry) = db.items.get(idx as usize)
-        && !entry.name.is_empty()
-    {
-        return strip_game_markup(&entry.name);
-    }
-    base.rsplit('/')
-        .next()
-        .unwrap_or(base)
-        .trim_end_matches(".dbr")
-        .to_string()
-}
-
-fn compatible_slots_for_base(db: &ItemDb, base_record: &str) -> Vec<Slot> {
-    let Some(&idx) = db.by_path.get(base_record) else {
-        return Vec::new();
-    };
-    let Some(item) = db.items.get(idx as usize) else {
-        return Vec::new();
-    };
-    SLOTS
-        .iter()
-        .copied()
-        .filter(|&slot| item_fills_slot(item, slot))
-        .collect()
 }
 
 fn vault_item_to_owned_instance(vault_id: &str, item: &VaultItem) -> OwnedItemInstance {

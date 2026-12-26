@@ -799,6 +799,8 @@ fn build_ledger_prepared(
         names.dedup();
         names.join("+")
     };
+    let charge_scale = ev.max_charge_scale(skill, inputs.level).unwrap_or(1.0);
+    let player_scaled_placement = skill.is_player_scaled_placement();
     let mut skill_sources: Vec<(String, Vec<SparseStat>, String)> = Vec::new();
     let pts = build.skills.points.get(&skill.path).copied().unwrap_or(0);
     skill_sources.push((
@@ -826,9 +828,10 @@ fn build_ledger_prepared(
     let mut skill_min = [0.0f32; N_TYPES];
     let mut skill_max = [0.0f32; N_TYPES];
     let mut skill_single = [0.0f32; N_TYPES];
-    for (record, stats, level_note) in &skill_sources {
+    for (record, stats, level_note) in skill_sources.iter().filter(|_| !player_scaled_placement) {
         for t in 0..N_TYPES {
             let (mn, mx, single) = flat_of(stats, t as u8);
+            let (mn, mx, single) = (mn * charge_scale, mx * charge_scale, single * charge_scale);
             if mn == 0.0 && mx == 0.0 && single == 0.0 {
                 continue;
             }
@@ -867,9 +870,9 @@ fn build_ledger_prepared(
                     .sum()
             }
         };
-        let emn = elemental(r.ele_flat_min);
-        let emx = elemental(r.ele_flat_max);
-        let esg = elemental(r.ele_flat);
+        let emn = elemental(r.ele_flat_min) * charge_scale;
+        let emx = elemental(r.ele_flat_max) * charge_scale;
+        let esg = elemental(r.ele_flat) * charge_scale;
         if emn != 0.0 || emx != 0.0 || esg != 0.0 {
             let avg = flat_avg(emn + esg, emx + esg);
             for &t in &[damage::FIRE, damage::COLD, damage::LIGHTNING] {
@@ -890,7 +893,11 @@ fn build_ledger_prepared(
         }
     }
     // Item skill modifiers.
-    for modifier in &inputs.item_modifiers {
+    for modifier in inputs
+        .item_modifiers
+        .iter()
+        .filter(|_| !player_scaled_placement)
+    {
         for t in 0..N_TYPES {
             let (mn, mx, single) = flat_of(&modifier.stats, t as u8);
             if mn == 0.0 && mx == 0.0 && single == 0.0 {
@@ -988,7 +995,7 @@ fn build_ledger_prepared(
     let mut global_min = [0.0f32; N_TYPES];
     let mut global_max = [0.0f32; N_TYPES];
     let mut global_single = [0.0f32; N_TYPES];
-    for source in &sources {
+    for source in sources.iter().filter(|_| !player_scaled_placement) {
         if Some(&source.name) == weapon_item.as_ref() || Some(&source.name) == offhand_name.as_ref()
         {
             continue;
@@ -1323,7 +1330,7 @@ fn build_ledger_prepared(
             }
         }
         for t in 0..N_TYPES {
-            let v = per_t[t];
+            let v = per_t[t] * charge_scale;
             if v.abs() > 1e-6 {
                 lines.push(LedgerLine {
                     stage: "pct",
@@ -1625,7 +1632,11 @@ fn build_ledger_prepared(
         Vec::new()
     };
     let rata = ev.compute_retaliation_prepared(prepared, &folded);
-    let rata_pct = ev.rata_pct(&inputs.stats);
+    let rata_pct = if player_scaled_placement {
+        0.0
+    } else {
+        ev.rata_pct(&inputs.stats)
+    };
     let mut final_per_type = [0.0f32; N_TYPES];
     let mut per_hit = [0.0f32; N_TYPES];
     let mut total = 0.0f32;

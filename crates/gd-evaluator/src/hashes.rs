@@ -156,7 +156,7 @@ pub fn roll_identity_hash_with_vocab(
 /// [`evaluator_semantics_fingerprint`] in, so a bump invalidates every
 /// in-process entry instead of serving results computed under the old
 /// semantics.
-pub const EVALUATOR_SEMANTIC_VERSION: &str = "gd-evaluator-semantics-2026-11-10-v15";
+pub const EVALUATOR_SEMANTIC_VERSION: &str = "gd-evaluator-semantics-2026-12-26-v16";
 
 /// The semantic fingerprint of the evaluator code in this binary.
 pub fn evaluator_semantics_fingerprint() -> u64 {
