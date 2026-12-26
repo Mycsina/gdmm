@@ -1046,33 +1046,26 @@ fn build_ledger_prepared(
             }
         }
     }
-    // Weapon pool (only when the skill has weapon damage).
-    let mut weapon_pool = [0.0f32; N_TYPES];
-    if let Some(path) = build.gear.items.get(&Slot::MainHand).cloned()
-        && let Some(item) = ev
-            .items
-            .by_path
-            .get(&path)
-            .and_then(|&id| ev.items.items.get(id as usize))
-    {
-        for t in 0..N_TYPES {
-            let (mn, mx, single) = flat_of(&item.stats, t as u8);
-            if mn == 0.0 && mx == 0.0 && single == 0.0 {
+    // The hit pipeline resolves the weapon's rolled flat damage and applies
+    // the weapon's own conversions before scaling the pool by weapon damage
+    // percent. The skill and global conversions below act on that pool.
+    let weapon_pool = hr.weapon.map(|flat| flat * hr.wpct_factor);
+    if let Some(path) = build.gear.items.get(&Slot::MainHand) {
+        for (t, &value) in weapon_pool.iter().enumerate() {
+            if value == 0.0 {
                 continue;
             }
-            let avg = flat_avg(mn + single, mx + single);
-            weapon_pool[t] = avg * hr.wpct_factor;
             lines.push(LedgerLine {
                 stage: "base",
                 dmg_type: t as u8,
                 key: format!("base:{}:weapon:{}", t, path),
                 source: format!(
-                    "{} {} (weapon pool, x{:.1}% weapon damage)",
+                    "{} {} (weapon pool after weapon-local conversions, x{:.1}% weapon damage)",
                     path,
-                    fields_of(&item.stats, t as u8),
+                    damage::type_name(t as u8),
                     hr.wpct_factor * 100.0
                 ),
-                value: weapon_pool[t],
+                value,
             });
         }
     }
@@ -2745,6 +2738,56 @@ mod tests {
             "ledger dealt {} physical instead of 100",
             ledger.final_per_type[damage::PHYS as usize]
         );
+    }
+
+    #[test]
+    fn cached_ledger_uses_converted_weapon_damage_for_default_attack_replacer() {
+        let (mut vocab, mut trees, mut items, mut build) = physical_fixture();
+        let main_path = "records/skills/physical.dbr";
+        let physical = vocab.intern("offensivePhysicalMin");
+        let fire = vocab.intern("offensiveFireMin");
+        let weapon_pct = vocab.intern("weaponDamagePct");
+        let wps_chance = vocab.intern("skillChanceWeight");
+        let main = &mut trees[0].skills[0];
+        main.type_name = "Skill_WeaponPool_BasicAttack".to_string();
+        main.level_stats[0] = vec![(fire, 30.0), (weapon_pct, 150.0)];
+        let wps_path = "records/skills/wps.dbr";
+        let mut wps = make_skill(
+            wps_path,
+            vec![vec![(weapon_pct, 100.0), (wps_chance, 25.0)]],
+        );
+        wps.type_name = "Skill_WPAttack_BasicAttack".to_string();
+        trees[0].skills.push(wps);
+        build.skills.points.insert(wps_path.to_string(), 1);
+        build.main_skill = Some(main_path.to_string());
+
+        let mut weapon = item("converted-weapon", Slot::MainHand);
+        weapon.stats = vec![(physical, 100.0)];
+        weapon.conversions = vec![(damage::PHYS, damage::FIRE, 100.0)];
+        weapon.attack_speed_tag = Some("Fast".to_string());
+        items.by_path.insert(weapon.path.clone(), 0);
+        build.gear.items.insert(Slot::MainHand, weapon.path.clone());
+        items.items.push(weapon);
+
+        let ev = evaluator(&trees, &vocab, &items);
+        let target = target0();
+        let cfg = CharConfig::default();
+        let ledger = build_ledger_cached(&ev, &build, main_path, &target, &[], true, &cfg)
+            .expect("cached ledger builds for a replacer with a converted weapon");
+
+        let weapon_lines: Vec<_> = ledger
+            .lines
+            .iter()
+            .filter(|line| line.key.ends_with(":weapon:converted-weapon"))
+            .collect();
+        assert_eq!(weapon_lines.len(), 1);
+        assert_eq!(weapon_lines[0].dmg_type, damage::FIRE);
+        assert_eq!(weapon_lines[0].value, 150.0);
+        assert_eq!(ledger.hit[damage::FIRE as usize], 180.0);
+        assert_eq!(ledger.final_per_type[damage::FIRE as usize], 160.0);
+        assert_eq!(ledger.final_per_type[damage::PHYS as usize], 0.0);
+        verify_against_evaluator(&ev, &build, main_path, &target, &[], true, &cfg)
+            .expect("ledger reconciles with the evaluator");
     }
 
     /// The ledger's DoT stage applies the same
