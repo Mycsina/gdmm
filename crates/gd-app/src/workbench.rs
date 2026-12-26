@@ -14,10 +14,17 @@
 //! - `scan_owned_slot_upgrades`: Deterministic one-slot upgrade scanner over an
 //!   owned inventory with hardcore/mod scope filtering, exact candidate-local
 //!   roll evaluation, and an explicit search funnel reporting every rejection.
+//! - `stat_weights`: Finite differences for character stats and target resistance.
+//! - `scan_skill_point_upgrades` and `scan_addon_upgrades`: Ranked previews of
+//!   legal single changes from the selected classes or addon catalog.
 
 use crate::Application;
 use crate::product::{ProductImproveRequest, ProductInspection, UnsupportedBaselineEffect};
 use anyhow::{Context, Result, bail};
+use gd_evaluator::build::{BuildResult, Evaluator};
+use gd_evaluator::ensemble::{
+    Aggregation, EvaluationMatrixConfig, EvaluationMatrixScores, ExecutionSpec, ProfileSpec,
+};
 use gd_evaluator::ledger;
 use gd_evaluator::quality::Difficulty;
 use gd_model::build_spec::{Build, SlotRollSeeds};
@@ -25,7 +32,7 @@ use gd_model::charsheet::{CONSTRAINT_RESISTS, CharConfig};
 use gd_model::damage::{self, N_TYPES};
 use gd_model::devotions::DevotionRules;
 use gd_model::inventory::{InventorySnapshot, OwnedItemInstance};
-use gd_model::items::Slot;
+use gd_model::items::{Slot, addon_matches_item};
 use gd_model::rolls::RollMode;
 use gd_model::validation::{BuildValidator, Severity};
 use serde::Serialize;
@@ -212,7 +219,7 @@ pub struct ChangePreview {
     pub confidence_changed: bool,
 }
 
-/// Explicit accounting of every physical item considered during a slot scan.
+/// Explicit accounting of every item record or physical item considered during a slot scan.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct UpgradeFunnel {
     pub total_inventory_rows: usize,
@@ -221,6 +228,12 @@ pub struct UpgradeFunnel {
     pub legal_candidates: usize,
     pub positive_upgrades: usize,
     pub rejection_reasons: BTreeMap<String, usize>,
+}
+
+impl UpgradeFunnel {
+    fn reject(&mut self, reason: &str) {
+        *self.rejection_reasons.entry(reason.into()).or_default() += 1;
+    }
 }
 
 /// One ranked owned replacement returned by `scan_owned_slot_upgrades`.
@@ -246,6 +259,71 @@ pub struct SlotUpgradeScan {
     pub baseline_survival: f32,
     pub funnel: UpgradeFunnel,
     pub candidates: Vec<SlotUpgradeCandidate>,
+}
+
+/// One forward finite difference from the current build.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StatWeightEntry {
+    pub stat_label: String,
+    /// Applied stat bonus in flat units or percentage points.
+    pub delta_amount: f32,
+    pub dps_delta: f32,
+    pub dps_delta_pct: f32,
+    pub survival_delta: f32,
+    pub life_delta: f32,
+    /// Local tangent estimate in the stat's units, available for gains above 0.01% DPS.
+    /// A resistance reduction uses negative percentage points.
+    pub amount_for_plus_5pct_dps: Option<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StatWeightsReport {
+    pub baseline_dps: f32,
+    pub baseline_survival: f32,
+    /// Outgoing damage type used for the enemy resistance experiment. Physical
+    /// is the default when the modeled damage breakdown is empty.
+    pub primary_damage_type: String,
+    pub confidence: String,
+    pub entries: Vec<StatWeightEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SkillPointUpgrade {
+    pub skill_path: String,
+    pub display_name: String,
+    pub current_points: u8,
+    pub next_points: u8,
+    pub dps_delta: f32,
+    pub dps_delta_pct: f32,
+    pub survival_delta: f32,
+    pub preview: ChangePreview,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SkillPointScan {
+    pub points_remaining: u32,
+    pub candidates: Vec<SkillPointUpgrade>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AddonUpgradeCandidate {
+    pub kind: &'static str,
+    pub record_path: String,
+    pub display_name: String,
+    pub improves_dps: bool,
+    pub improves_survival: bool,
+    pub fixes_resist_gap: bool,
+    pub preview: ChangePreview,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AddonUpgradeScan {
+    pub slot: String,
+    pub baseline_dps: f32,
+    pub baseline_survival: f32,
+    /// Inventory and scope counts both refer to the full addon catalog.
+    pub funnel: UpgradeFunnel,
+    pub candidates: Vec<AddonUpgradeCandidate>,
 }
 
 impl Application {
@@ -338,22 +416,309 @@ impl Application {
         let baseline = self.inspect_build(request)?;
         let mut mutated_build = request.build.clone();
         apply_mutation(&mut mutated_build, mutation)?;
+        let legality_errors = self.validate_build_errors(&mutated_build);
+        self.evaluate_change_preview(
+            request,
+            &baseline,
+            mutated_build,
+            if matches!(mutation, ChangeMutation::EquipOwned { .. }) {
+                RollMode::Imported
+            } else {
+                request.roll_mode
+            },
+            legality_errors,
+        )
+    }
 
-        let mut mutated_req = request.clone();
-        mutated_req.build = mutated_build.clone();
-        mutated_req.owned = None;
-        if matches!(mutation, ChangeMutation::EquipOwned { .. }) {
-            mutated_req.roll_mode = RollMode::Imported;
+    /// Measure independent stat perturbations using practical DPS and the
+    /// selected survival encounter. The RR sample changes the outgoing target.
+    pub fn stat_weights(&self, request: &ProductImproveRequest) -> Result<StatWeightsReport> {
+        let inspection = self.inspect_build(request)?;
+        let build = &inspection.build;
+        let damage_type = primary_damage_type(&inspection.result);
+        let samples = [
+            ("+100 OA", "characterOffensiveAbility", 100.0),
+            ("+100 DA", "characterDefensiveAbility", 100.0),
+            ("+500 Life", "characterLife", 500.0),
+            ("+10% Attack Speed", "characterAttackSpeedModifier", 10.0),
+            ("+10% Cast Speed", "characterSpellCastSpeedModifier", 10.0),
+            ("+100% All Damage", "offensiveTotalDamageModifier", 100.0),
+        ];
+        let mut vocab = self.model.vocab.clone();
+        let mut devotions = gd_model::devotions::DevotionDb {
+            constellations: self.model.devotions.constellations.clone(),
+            names: self.model.devotions.names.clone(),
+            star_stats: self.model.devotions.star_stats.clone(),
+            affinity: self.model.devotions.affinity.clone(),
+            procs: self.model.devotions.procs.clone(),
+        };
+        // Model the extra stats as unconditional passive sources in this local
+        // evaluator. Each sample has its own identity and preserves the
+        // baseline's actual stars, constellation layout, and proc bindings.
+        for (_, field, amount) in samples {
+            let source = stat_weight_source(field);
+            devotions
+                .constellations
+                .insert(source.clone(), vec![source.clone()]);
+            devotions
+                .star_stats
+                .insert(source, vec![(vocab.intern(field), amount)]);
+        }
+        let mut runtime = gd_session::EvaluationRuntime::from_model(
+            &self.model.trees,
+            &self.model.items,
+            &devotions,
+            &vocab,
+            self.model.data_fingerprint(),
+            request.roll_mode,
+            build,
+        )
+        .map_err(anyhow::Error::msg)?;
+        runtime.set_proc_credit_enabled(!request.no_proc_credit);
+        let mut evaluation = StatWeightEvaluation::new(request)?;
+        let baseline = evaluation.measure(runtime.evaluator(), build);
+        let mut entries = Vec::with_capacity(samples.len() + 1);
+        for (label, field, amount) in samples {
+            let mut perturbed = build.clone();
+            let sources = if perturbed.devotions.stars.is_empty() {
+                &mut perturbed.devotions.constellations
+            } else {
+                &mut perturbed.devotions.stars
+            };
+            sources.push(stat_weight_source(field));
+            let after = evaluation.measure(runtime.evaluator(), &perturbed);
+            entries.push(baseline.delta(&after, label.into(), amount));
         }
 
-        let after = self.inspect_build(&mutated_req)?;
-        let legality_errors = self.validate_build_errors(&mutated_build);
-        Ok(build_change_preview(
-            &baseline,
+        let damage_name = damage::type_name(damage_type);
+        evaluation.matrix.targets[0].target.resists[damage_type as usize] -= 10.0;
+        let after = evaluation.measure(runtime.evaluator(), build);
+        entries.push(baseline.delta(
             &after,
-            request.survival.difficulty,
-            legality_errors,
-        ))
+            format!("-10% Enemy Resistance (RR, {damage_name})"),
+            -10.0,
+        ));
+        Ok(StatWeightsReport {
+            baseline_dps: baseline.dps,
+            baseline_survival: baseline.survival,
+            primary_damage_type: damage_name.into(),
+            confidence: inspection.confidence.absolute().label().into(),
+            entries,
+        })
+    }
+
+    /// Rank legal one-point skill allocations by practical DPS, then survival.
+    /// A zero limit returns every evaluated allocation.
+    pub fn scan_skill_point_upgrades(
+        &self,
+        request: &ProductImproveRequest,
+        limit: usize,
+    ) -> Result<SkillPointScan> {
+        let baseline = self.inspect_build(request)?;
+        let build = &baseline.build;
+        let points_remaining =
+            compute_point_headroom(build, &self.model.devotions).skills_remaining;
+        let mut candidates = Vec::new();
+        if points_remaining == 0 {
+            return Ok(SkillPointScan {
+                points_remaining,
+                candidates,
+            });
+        }
+
+        let validator = self.workbench_validator();
+        let mut seen = std::collections::BTreeSet::new();
+        for skill in self
+            .model
+            .trees
+            .iter()
+            .filter(|tree| build.classes.contains(&tree.id))
+            .flat_map(|tree| &tree.skills)
+        {
+            if !seen.insert(&skill.path) {
+                continue;
+            }
+            let current_points = build.skills.points.get(&skill.path).copied().unwrap_or(0);
+            let Some(next_points) = current_points.checked_add(1) else {
+                continue;
+            };
+            let mut mutated = build.clone();
+            apply_mutation(
+                &mut mutated,
+                &ChangeMutation::SetSkillRank {
+                    skill_path: skill.path.clone(),
+                    points: next_points,
+                },
+            )?;
+            if !validator.is_valid(&mutated) {
+                continue;
+            }
+            let preview = self.evaluate_change_preview(
+                request,
+                &baseline,
+                mutated,
+                request.roll_mode,
+                Vec::new(),
+            )?;
+            candidates.push(SkillPointUpgrade {
+                skill_path: skill.path.clone(),
+                display_name: skill.name.clone(),
+                current_points,
+                next_points,
+                dps_delta: preview.practical_dps_delta,
+                dps_delta_pct: preview.practical_dps_delta_pct,
+                survival_delta: preview.survival_delta,
+                preview,
+            });
+        }
+        candidates.sort_by(|a, b| {
+            b.dps_delta
+                .total_cmp(&a.dps_delta)
+                .then_with(|| b.survival_delta.total_cmp(&a.survival_delta))
+                .then_with(|| a.skill_path.cmp(&b.skill_path))
+        });
+        if limit > 0 {
+            candidates.truncate(limit);
+        }
+        Ok(SkillPointScan {
+            points_remaining,
+            candidates,
+        })
+    }
+
+    /// Scan single-layer replacements from the component and augment catalog.
+    /// Rank improvements first, then practical DPS and survival. A zero limit
+    /// returns every evaluated replacement.
+    pub fn scan_addon_upgrades(
+        &self,
+        request: &ProductImproveRequest,
+        slot: Slot,
+        limit: usize,
+    ) -> Result<AddonUpgradeScan> {
+        let baseline = self.inspect_build(request)?;
+        let build = &baseline.build;
+        let items = &self.model.items;
+        let total = items.components.len() + items.augments.len();
+        let mut scan = AddonUpgradeScan {
+            slot: slot.name().into(),
+            baseline_dps: baseline.metrics.practical_dps,
+            baseline_survival: baseline.metrics.selected_encounter_survival,
+            funnel: UpgradeFunnel {
+                total_inventory_rows: total,
+                scope_compatible_rows: total,
+                ..Default::default()
+            },
+            candidates: Vec::new(),
+        };
+        let Some(base_path) = build.gear.items.get(&slot) else {
+            if total > 0 {
+                scan.funnel
+                    .rejection_reasons
+                    .insert("empty_slot".into(), total);
+            }
+            return Ok(scan);
+        };
+        let base = items
+            .by_path
+            .get(base_path)
+            .and_then(|&id| items.items.get(id as usize))
+            .with_context(|| format!("unknown equipped item {base_path:?} in {}", slot.name()))?;
+        let validator = self.workbench_validator();
+        let runtime = self.model.evaluator();
+
+        for (kind, catalog, equipped) in [
+            (
+                "component",
+                &items.components,
+                build.gear.component.get(&slot),
+            ),
+            ("augment", &items.augments, build.gear.augment.get(&slot)),
+        ] {
+            for addon in catalog {
+                if !addon_matches_item(addon, base) {
+                    scan.funnel.reject("incompatible_item");
+                    continue;
+                }
+                scan.funnel.slot_matching_rows += 1;
+                if equipped == Some(&addon.path) {
+                    scan.funnel.reject("already_equipped");
+                    continue;
+                }
+                let mutation = if kind == "component" {
+                    ChangeMutation::SetComponent {
+                        slot,
+                        component_record: Some(addon.path.clone()),
+                    }
+                } else {
+                    ChangeMutation::SetAugment {
+                        slot,
+                        augment_record: Some(addon.path.clone()),
+                    }
+                };
+                let mut mutated = build.clone();
+                apply_mutation(&mut mutated, &mutation)?;
+                if !validator.is_valid(&mutated) {
+                    scan.funnel.reject("illegal_for_character");
+                    continue;
+                }
+                if let Some(main_skill) = mutated.main_skill.as_deref()
+                    && runtime
+                        .main_action_role(Some(&mutated), mutated.classes, main_skill, true)
+                        .is_err()
+                {
+                    scan.funnel.reject("main_action_unavailable");
+                    continue;
+                }
+                scan.funnel.legal_candidates += 1;
+                let preview = self.evaluate_change_preview(
+                    request,
+                    &baseline,
+                    mutated,
+                    request.roll_mode,
+                    Vec::new(),
+                )?;
+                let improves_dps = preview.practical_dps_delta > 1e-3;
+                let improves_survival = preview.survival_delta > 1e-3;
+                let fixes_resist_gap = preview.fixes_resist_gap;
+                if improves_dps || improves_survival || fixes_resist_gap {
+                    scan.funnel.positive_upgrades += 1;
+                } else {
+                    scan.funnel.reject("not_an_upgrade");
+                }
+                scan.candidates.push(AddonUpgradeCandidate {
+                    kind,
+                    record_path: addon.path.clone(),
+                    display_name: addon.name.clone(),
+                    improves_dps,
+                    improves_survival,
+                    fixes_resist_gap,
+                    preview,
+                });
+            }
+        }
+        scan.candidates.sort_by(|a, b| {
+            let positive = |candidate: &AddonUpgradeCandidate| {
+                candidate.improves_dps || candidate.improves_survival || candidate.fixes_resist_gap
+            };
+            positive(b)
+                .cmp(&positive(a))
+                .then_with(|| {
+                    b.preview
+                        .practical_dps_delta
+                        .total_cmp(&a.preview.practical_dps_delta)
+                })
+                .then_with(|| {
+                    b.preview
+                        .survival_delta
+                        .total_cmp(&a.preview.survival_delta)
+                })
+                .then_with(|| a.record_path.cmp(&b.record_path))
+                .then_with(|| a.kind.cmp(b.kind))
+        });
+        if limit > 0 {
+            scan.candidates.truncate(limit);
+        }
+        Ok(scan)
     }
 
     /// Deterministically scan every physical item in `inventory` compatible
@@ -480,14 +845,38 @@ impl Application {
         })
     }
 
-    fn validate_build_errors(&self, build: &Build) -> Vec<String> {
+    fn evaluate_change_preview(
+        &self,
+        request: &ProductImproveRequest,
+        baseline: &ProductInspection,
+        build: Build,
+        roll_mode: RollMode,
+        legality_errors: Vec<String>,
+    ) -> Result<ChangePreview> {
+        let mut mutated = request.clone();
+        mutated.build = build;
+        mutated.owned = None;
+        mutated.roll_mode = roll_mode;
+        let after = self.inspect_build(&mutated)?;
+        Ok(build_change_preview(
+            baseline,
+            &after,
+            request.survival.difficulty,
+            legality_errors,
+        ))
+    }
+
+    fn workbench_validator(&self) -> BuildValidator<'_> {
         let rules = DevotionRules::new(
             &self.model.devotions.constellations,
             &self.model.devotions.affinity,
             &self.model.devotions.names,
         );
-        let validator = BuildValidator::new(&self.model.trees, &self.model.items, rules);
-        validator
+        BuildValidator::new(&self.model.trees, &self.model.items, rules)
+    }
+
+    fn validate_build_errors(&self, build: &Build) -> Vec<String> {
+        self.workbench_validator()
             .validate(build)
             .into_iter()
             .filter(|v| v.severity == Severity::Error)
@@ -561,6 +950,159 @@ impl Application {
             final_by_type,
             lines,
         }))
+    }
+}
+
+fn stat_weight_source(field: &str) -> String {
+    format!("workbench:stat-weight:{field}")
+}
+
+fn primary_damage_type(result: &BuildResult) -> u8 {
+    let mut primary = damage::PHYS;
+    let mut largest = 0.0;
+    // Rotation stores hit damage per second. Static evaluation stores it per hit.
+    let hit_rate = if result.rotation.is_some() {
+        1.0
+    } else {
+        result.rate
+    };
+    for (ty, (&hit, &dot)) in result
+        .dmg_breakdown
+        .iter()
+        .zip(&result.dot_breakdown)
+        .enumerate()
+    {
+        let pet_dps: f32 = result
+            .pets
+            .iter()
+            .map(|pet| (pet.hit[ty] * pet.rate + pet.dot[ty]) * pet.uptime)
+            .sum();
+        let dps = hit * hit_rate + dot + pet_dps;
+        if dps > largest {
+            largest = dps;
+            primary = ty as u8;
+        }
+    }
+    primary
+}
+
+struct StatWeightEvaluation {
+    matrix: EvaluationMatrixConfig,
+    executions: Vec<gd_model::execution::ExecutionProfile>,
+    rotation: gd_rotation::RotationConfig,
+    survival: gd_survival::SurvivalConfig,
+}
+
+impl StatWeightEvaluation {
+    fn new(request: &ProductImproveRequest) -> Result<Self> {
+        let context = &request.context;
+        let rotation = context
+            .rotation
+            .clone()
+            .or_else(|| {
+                context
+                    .execution
+                    .clone()
+                    .or_else(|| gd_model::execution::ExecutionProfile::preset("practical"))
+                    .map(gd_rotation::RotationConfig::for_profile)
+            })
+            .context("stat weights require a rotation profile")?;
+        let matrix = EvaluationMatrixConfig {
+            targets: vec![ProfileSpec {
+                name: "selected-target",
+                target: context.target,
+                weight: 1.0,
+            }],
+            executions: if context.execution_profiles.is_empty() {
+                vec![ExecutionSpec::preset("practical").context("practical execution profile")?]
+            } else {
+                context.execution_profiles.clone()
+            },
+            aggregation: context
+                .execution_aggregation
+                .unwrap_or(Aggregation::WeightedAverage),
+            primary_target: context.execution_primary_target.clone(),
+            primary_execution: context.execution_primary.clone(),
+            floor: context.execution_floor,
+        };
+        let executions = matrix
+            .executions
+            .iter()
+            .map(|spec| spec.profile.clone())
+            .collect();
+        let mut survival = request.survival.clone();
+        survival.scenarios = gd_survival::default_scenarios();
+        if let Some(selected) = &request.selected_encounter {
+            survival.primary = Some(selected.clone());
+        }
+        Ok(Self {
+            matrix,
+            executions,
+            rotation,
+            survival,
+        })
+    }
+
+    fn measure(&self, evaluator: &Evaluator<'_>, build: &Build) -> StatWeightMeasurement {
+        let cfg = CharConfig::from_allocations(build.level, build.attributes, build.mastery);
+        let main = build.main_skill.as_deref();
+        let targets = [self.matrix.targets[0].target];
+        let results = gd_rotation::evaluate_rotation_execution_matrix(
+            evaluator,
+            build,
+            main,
+            &targets,
+            &self.executions,
+            &cfg,
+            &self.rotation,
+        );
+        let values = results
+            .iter()
+            .map(BuildResult::dps_total)
+            .collect::<Vec<_>>();
+        let dps = EvaluationMatrixScores::compute(&self.matrix, &values).aggregate;
+        let report = gd_survival::evaluate_survival(
+            evaluator,
+            build,
+            main,
+            &cfg,
+            &self.survival,
+            Some(&self.rotation),
+        );
+        let selected = self
+            .survival
+            .primary
+            .as_deref()
+            .and_then(|name| self.survival.index_of(name))
+            .unwrap_or(0);
+        StatWeightMeasurement {
+            dps,
+            survival: report.scores.outcomes[selected].score,
+            life: results[0].sheet.life,
+        }
+    }
+}
+
+struct StatWeightMeasurement {
+    dps: f32,
+    survival: f32,
+    life: f32,
+}
+
+impl StatWeightMeasurement {
+    fn delta(&self, after: &Self, stat_label: String, delta_amount: f32) -> StatWeightEntry {
+        let dps_delta = after.dps - self.dps;
+        let dps_delta_pct = dps_delta_percent(self.dps, dps_delta);
+        StatWeightEntry {
+            stat_label,
+            delta_amount,
+            dps_delta,
+            dps_delta_pct,
+            survival_delta: after.survival - self.survival,
+            life_delta: after.life - self.life,
+            amount_for_plus_5pct_dps: (dps_delta_pct > 0.01)
+                .then(|| delta_amount * 5.0 / dps_delta_pct),
+        }
     }
 }
 
@@ -794,11 +1336,7 @@ fn build_change_preview(
     let dps_before = before.metrics.practical_dps;
     let dps_after = after.metrics.practical_dps;
     let dps_delta = dps_after - dps_before;
-    let dps_delta_pct = if dps_before.abs() > 1e-4 {
-        (dps_delta / dps_before) * 100.0
-    } else {
-        0.0
-    };
+    let dps_delta_pct = dps_delta_percent(dps_before, dps_delta);
     let surv_before = before.metrics.selected_encounter_survival;
     let surv_after = after.metrics.selected_encounter_survival;
     let res_before = difficulty.sheet_resistances(&before.result.sheet);
@@ -851,6 +1389,14 @@ fn build_change_preview(
         confidence_before: conf_before,
         confidence_after: conf_after,
         confidence_changed,
+    }
+}
+
+fn dps_delta_percent(before: f32, delta: f32) -> f32 {
+    if before.abs() > 1e-4 {
+        (delta / before) * 100.0
+    } else {
+        0.0
     }
 }
 
@@ -1041,6 +1587,390 @@ mod tests {
             is_hardcore: Some(hc),
             mod_name: Some(mod_name.into()),
         }
+    }
+
+    fn fixture_addon(
+        model: &mut LoadedModel,
+        path: &str,
+        flags: &str,
+        min_level: u32,
+        stats: &[(&str, f32)],
+    ) -> Item {
+        let mut addon = model.items.items[0].clone();
+        addon.path = path.into();
+        addon.name = path.into();
+        addon.jitter = 0.0;
+        addon.reqs = [min_level, 0, 0, 0];
+        addon.augment_slots = vec![(flags.into(), true)];
+        addon.stats = stats
+            .iter()
+            .map(|&(field, value)| (model.vocab.intern(field), value))
+            .collect();
+        addon
+    }
+
+    fn assert_close(actual: f32, expected: f32) {
+        let tolerance = 1e-4 * expected.abs().max(1.0);
+        assert!(
+            (actual - expected).abs() <= tolerance,
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    #[test]
+    fn stat_weights_match_independent_evaluations_and_target_resistance_change() {
+        let (mut app, mut request) = workbench_fixture();
+        let stats = [
+            ("characterOffensiveAbility", 100.0),
+            ("characterDefensiveAbility", 100.0),
+            ("characterLife", 500.0),
+            ("characterAttackSpeedModifier", 10.0),
+            ("characterSpellCastSpeedModifier", 10.0),
+            ("offensiveTotalDamageModifier", 100.0),
+        ];
+        let model = std::sync::Arc::get_mut(&mut app.model).unwrap();
+        model.trees[0].skills[0].cast_time_seconds = 0.8;
+        model.trees[0].skills[0].cast_time_default = 0.8;
+        let fire_min = model.vocab.intern("offensiveFireMin");
+        let fire_max = model.vocab.intern("offensiveFireMax");
+        model.trees[0].skills[0].level_stats[0].extend([(fire_min, 3_000.0), (fire_max, 3_000.0)]);
+        for (field, amount) in stats {
+            let addon = fixture_addon(model, field, "head", 1, &[(field, amount)]);
+            model
+                .items
+                .component_by_path
+                .insert(field.into(), model.items.components.len() as u32);
+            model.items.components.push(addon);
+        }
+        let existing_life = model.vocab.intern("characterLife");
+        model
+            .devotions
+            .star_stats
+            .insert("fixture-star".into(), vec![(existing_life, 250.0)]);
+        model
+            .devotions
+            .constellations
+            .insert("fixture-constellation".into(), vec!["fixture-star".into()]);
+        request
+            .build
+            .devotions
+            .constellations
+            .push("fixture-constellation".into());
+        request.context.target.da = 700.0;
+        request.context.target.resists[damage::FIRE as usize] = 45.0;
+        request.selected_encounter = gd_survival::default_scenarios()
+            .last()
+            .map(|s| s.name.into());
+        request.context.execution_profiles = vec![
+            ExecutionSpec::preset("practical").unwrap(),
+            ExecutionSpec::preset("relaxed").unwrap(),
+        ];
+
+        let original = request.build.clone();
+        let report = app.stat_weights(&request).unwrap();
+        assert_eq!(report.entries.len(), 7);
+        assert_eq!(report.primary_damage_type, "Fire");
+        let baseline = app.inspect_build(&request).unwrap();
+        assert_close(report.baseline_dps, baseline.metrics.practical_dps);
+        assert_close(
+            report.baseline_survival,
+            baseline.metrics.selected_encounter_survival,
+        );
+        for ((field, amount), entry) in stats.into_iter().zip(&report.entries) {
+            let preview = app
+                .preview_change(
+                    &request,
+                    &ChangeMutation::SetComponent {
+                        slot: Slot::Head,
+                        component_record: Some(field.into()),
+                    },
+                )
+                .unwrap();
+            assert!(preview.is_legal);
+            assert_eq!(entry.delta_amount, amount);
+            assert_close(entry.dps_delta, preview.practical_dps_delta);
+            assert_close(entry.dps_delta_pct, preview.practical_dps_delta_pct);
+            assert_close(entry.survival_delta, preview.survival_delta);
+            assert_close(entry.life_delta, preview.life_delta);
+        }
+        assert!(report.entries[0].dps_delta > 0.0);
+        assert!(report.entries[1].survival_delta > 0.0);
+        assert_eq!(report.entries[1].amount_for_plus_5pct_dps, None);
+        assert_close(report.entries[2].life_delta, 500.0);
+        assert!(report.entries[2].survival_delta > 0.0);
+        assert!(report.entries[4].dps_delta > 0.0);
+        assert!(report.entries[5].dps_delta > 0.0);
+
+        let mut reduced_resist = request.clone();
+        reduced_resist.context.target.resists[damage::FIRE as usize] -= 10.0;
+        let after = app.inspect_build(&reduced_resist).unwrap();
+        let rr = &report.entries[6];
+        assert_eq!(rr.delta_amount, -10.0);
+        assert!(rr.dps_delta > 0.0);
+        assert_close(
+            rr.dps_delta,
+            after.metrics.practical_dps - baseline.metrics.practical_dps,
+        );
+        assert_eq!(rr.survival_delta, 0.0);
+        assert_close(
+            rr.amount_for_plus_5pct_dps.unwrap(),
+            -50.0 / rr.dps_delta_pct,
+        );
+        assert_eq!(request.build, original);
+
+        request.build.devotions.constellations.clear();
+        request.build.devotions.stars.push("fixture-star".into());
+        assert_eq!(app.stat_weights(&request).unwrap(), report);
+    }
+
+    #[test]
+    fn stat_weight_threshold_requires_a_measurable_relative_gain() {
+        let baseline = StatWeightMeasurement {
+            dps: 1_000.0,
+            survival: 1.0,
+            life: 500.0,
+        };
+        let mut after = StatWeightMeasurement {
+            dps: 1_000.05,
+            ..baseline
+        };
+        assert_eq!(
+            baseline
+                .delta(&after, "sample".into(), 100.0)
+                .amount_for_plus_5pct_dps,
+            None
+        );
+        after.dps = 1_020.0;
+        assert_eq!(
+            baseline
+                .delta(&after, "sample".into(), 100.0)
+                .amount_for_plus_5pct_dps,
+            Some(250.0)
+        );
+        let zero = StatWeightMeasurement {
+            dps: 0.0,
+            ..baseline
+        };
+        let entry = zero.delta(&after, "sample".into(), 100.0);
+        assert_eq!(entry.dps_delta, 1_020.0);
+        assert_eq!(entry.dps_delta_pct, 0.0);
+        assert_eq!(entry.amount_for_plus_5pct_dps, None);
+    }
+
+    #[test]
+    fn skill_scan_ranks_exact_previews_and_enforces_classes_tiers_caps_and_budget() {
+        let (mut app, mut request) = workbench_fixture();
+        let model = std::sync::Arc::get_mut(&mut app.model).unwrap();
+        let life = model.vocab.intern("characterLife");
+        let physical_pct = model.vocab.intern("offensivePhysicalModifier");
+        let main = &mut model.trees[0].skills[0];
+        main.level_stats.push(
+            main.level_stats[0]
+                .iter()
+                .map(|&(id, value)| (id, value * 3.0))
+                .collect(),
+        );
+        main.damage_payload_levels.push(true);
+        let passive = |path: &str, mastery_req: u8, stats| {
+            let mut skill = model.trees[0].skills[0].clone();
+            skill.path = path.into();
+            skill.name = path.into();
+            skill.type_name = "Skill_Passive".into();
+            skill.max_level = 1;
+            skill.ultimate = 1;
+            skill.mastery_req = mastery_req;
+            skill.level_stats = vec![stats];
+            skill
+        };
+        let soldier = [
+            passive("locked", 6, vec![(physical_pct, 900.0)]),
+            passive("capped", 1, Vec::new()),
+            passive("b-neutral", 1, Vec::new()),
+            passive("a-neutral", 1, Vec::new()),
+        ];
+        let demolitionist = passive("health", 3, vec![(life, 500.0)]);
+        let outsider = ClassTree {
+            id: 3,
+            name: "Other".into(),
+            mastery: model.trees[0].mastery.clone(),
+            skills: vec![passive("wrong-class", 0, vec![(physical_pct, 999.0)])],
+        };
+        model.trees[0].skills.extend(soldier);
+        model.trees[1].skills.push(demolitionist);
+        for tree in &mut model.trees {
+            for stats in &mut tree.mastery.level_stats {
+                stats.clear();
+            }
+        }
+        model.trees.push(outsider);
+        request.build.mastery = [5, 3];
+        request.build.skills.points.insert("capped".into(), 1);
+        request.build.point_budgets = Some(gd_model::build_spec::PointBudgets {
+            skills: 11,
+            attributes: 0,
+            devotions: 0,
+        });
+
+        let main_path = request.build.main_skill.as_deref().unwrap();
+        let scan = app.scan_skill_point_upgrades(&request, 0).unwrap();
+        assert_eq!(scan.points_remaining, 1);
+        let paths = scan
+            .candidates
+            .iter()
+            .map(|entry| entry.skill_path.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, [main_path, "health", "a-neutral", "b-neutral"]);
+        assert!(scan.candidates[0].dps_delta > 0.0);
+        assert!(scan.candidates[1].survival_delta > 0.0);
+        assert_eq!(scan.candidates[1].current_points, 0);
+        for entry in &scan.candidates {
+            assert_eq!(entry.next_points, entry.current_points + 1);
+            assert_eq!(
+                entry.preview,
+                app.preview_change(
+                    &request,
+                    &ChangeMutation::SetSkillRank {
+                        skill_path: entry.skill_path.clone(),
+                        points: entry.next_points,
+                    },
+                )
+                .unwrap()
+            );
+            assert!(entry.preview.is_legal);
+        }
+        assert_eq!(
+            app.scan_skill_point_upgrades(&request, 2)
+                .unwrap()
+                .candidates,
+            scan.candidates[..2]
+        );
+
+        request.build.point_budgets.as_mut().unwrap().skills = 10;
+        let exhausted = app.scan_skill_point_upgrades(&request, 0).unwrap();
+        assert_eq!(exhausted.points_remaining, 0);
+        assert!(exhausted.candidates.is_empty());
+    }
+
+    #[test]
+    fn addon_scan_ranks_exact_layers_and_accounts_for_the_full_catalog() {
+        let (mut app, mut request) = workbench_fixture();
+        let model = std::sync::Arc::get_mut(&mut app.model).unwrap();
+        for (is_component, path, flag, req, stats) in [
+            (true, "equipped", "head", 1, &[][..]),
+            (
+                true,
+                "b-damage",
+                "head",
+                1,
+                &[("offensivePhysicalModifier", 100.0)],
+            ),
+            (
+                true,
+                "a-damage",
+                "head",
+                1,
+                &[("offensivePhysicalModifier", 100.0)],
+            ),
+            (
+                true,
+                "wrong-item",
+                "chest",
+                1,
+                &[("offensivePhysicalModifier", 500.0)],
+            ),
+            (
+                false,
+                "high-level",
+                "head",
+                75,
+                &[("offensivePhysicalModifier", 500.0)],
+            ),
+            (
+                false,
+                "defense",
+                "head",
+                1,
+                &[("defensiveFire", 80.0), ("characterLife", 500.0)],
+            ),
+            (false, "neutral", "head", 1, &[]),
+        ] {
+            let addon = fixture_addon(model, path, flag, req, stats);
+            let (catalog, index) = if is_component {
+                (
+                    &mut model.items.components,
+                    &mut model.items.component_by_path,
+                )
+            } else {
+                (&mut model.items.augments, &mut model.items.augment_by_path)
+            };
+            index.insert(path.into(), catalog.len() as u32);
+            catalog.push(addon);
+        }
+        request
+            .build
+            .gear
+            .component
+            .insert(Slot::Head, "equipped".into());
+        request.build.rolls.insert(
+            Slot::Head.name().into(),
+            SlotRollSeeds {
+                item_seed: 42,
+                component_seed: 123,
+                ..Default::default()
+            },
+        );
+        request.roll_mode = RollMode::Imported;
+        let original = request.build.clone();
+
+        let scan = app.scan_addon_upgrades(&request, Slot::Head, 0).unwrap();
+        assert_eq!(scan.funnel.total_inventory_rows, 7);
+        assert_eq!(scan.funnel.scope_compatible_rows, 7);
+        assert_eq!(scan.funnel.slot_matching_rows, 6);
+        assert_eq!(scan.funnel.legal_candidates, 4);
+        assert_eq!(scan.funnel.positive_upgrades, 3);
+        assert_eq!(
+            scan.funnel.rejection_reasons,
+            BTreeMap::from([
+                ("incompatible_item".into(), 1),
+                ("already_equipped".into(), 1),
+                ("illegal_for_character".into(), 1),
+                ("not_an_upgrade".into(), 1),
+            ])
+        );
+        let paths = scan
+            .candidates
+            .iter()
+            .map(|entry| entry.record_path.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, ["a-damage", "b-damage", "defense", "neutral"]);
+        assert!(scan.candidates[0].improves_dps);
+        assert!(scan.candidates[2].improves_survival);
+        assert!(scan.candidates[2].fixes_resist_gap);
+        for entry in &scan.candidates {
+            let mutation = match entry.kind {
+                "component" => ChangeMutation::SetComponent {
+                    slot: Slot::Head,
+                    component_record: Some(entry.record_path.clone()),
+                },
+                "augment" => ChangeMutation::SetAugment {
+                    slot: Slot::Head,
+                    augment_record: Some(entry.record_path.clone()),
+                },
+                other => panic!("unexpected addon kind {other:?}"),
+            };
+            assert_eq!(
+                entry.preview,
+                app.preview_change(&request, &mutation).unwrap()
+            );
+            assert!(entry.preview.is_legal);
+        }
+        let limited = app.scan_addon_upgrades(&request, Slot::Head, 1).unwrap();
+        assert_eq!(limited.funnel, scan.funnel);
+        assert_eq!(limited.candidates, scan.candidates[..1]);
+        let empty = app.scan_addon_upgrades(&request, Slot::OffHand, 0).unwrap();
+        assert_eq!(empty.funnel.rejection_reasons["empty_slot"], 7);
+        assert!(empty.candidates.is_empty());
+        assert_eq!(request.build, original);
     }
 
     #[test]

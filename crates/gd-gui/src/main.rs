@@ -21,6 +21,7 @@ use gd_survival::{SurvivalConfig, default_scenarios};
 mod item_picker_state;
 mod recommendations;
 mod settings;
+mod workbench_panel;
 mod workspace;
 use item_picker_state::{ItemPickerState, ItemPickerView};
 use settings::Settings;
@@ -106,6 +107,7 @@ enum Page {
     Changes,
     Search,
     Compare,
+    Workbench,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -511,7 +513,8 @@ struct Gui {
     page: Page,
     detected_characters: Vec<DetectedCharacter>,
     workspace_intake: WorkspaceIntake,
-    app: Option<Application>,
+    app: Option<Arc<Application>>,
+    workbench: workbench_panel::DiagnosticsLifecycle,
     ui_archives: Vec<Arc<Mutex<gd_data::arc::ArcIndex>>>,
     item_archives: Vec<Arc<Mutex<gd_data::arc::ArcIndex>>>,
     item_catalog: Vec<ItemSuggestion>,
@@ -617,6 +620,7 @@ impl Gui {
             detected_characters: Vec::new(),
             workspace_intake: WorkspaceIntake::Idle,
             app: None,
+            workbench: workbench_panel::DiagnosticsLifecycle::default(),
             ui_archives: Vec::new(),
             item_archives: Vec::new(),
             item_catalog: Vec::new(),
@@ -849,7 +853,7 @@ impl Gui {
             return;
         }
         let model = if key.owned_sources && checks_owned_sources {
-            self.app.as_ref().map(Application::model_handle)
+            self.app.as_deref().map(Application::model_handle)
         } else {
             None
         };
@@ -1573,6 +1577,7 @@ impl Gui {
     }
 
     fn clear_result_context(&mut self) {
+        self.workbench.build_changed();
         self.last_request_metadata = None;
         self.completed_snapshot = None;
         self.progress = None;
@@ -1719,7 +1724,7 @@ impl Gui {
             self.set_error("Load the current game-data path before starting a build.".into());
             return;
         }
-        let Some(model) = self.app.as_ref().map(Application::model) else {
+        let Some(model) = self.app.as_deref().map(Application::model) else {
             self.set_error("Load Grim Dawn game data before starting a build.".into());
             return;
         };
@@ -1821,7 +1826,7 @@ impl Gui {
         match task {
             BackgroundTask::Loading(receiver) => match receiver.try_recv() {
                 Ok(Ok(loaded)) => {
-                    self.app = Some(Application::new(loaded.model));
+                    self.app = Some(Arc::new(Application::new(loaded.model)));
                     self.ui_archives = loaded.ui_archives;
                     self.item_archives = loaded.item_archives;
                     self.item_catalog = loaded.item_catalog;
@@ -1875,6 +1880,27 @@ impl Gui {
                     }
                 }
             }
+        }
+    }
+
+    fn survival_config(&self, encounter: &str) -> SurvivalConfig {
+        SurvivalConfig {
+            scenarios: default_scenarios(),
+            primary: Some(encounter.to_string()),
+            difficulty: match self.difficulty {
+                0 => gd_evaluator::quality::Difficulty::Ascendant,
+                1 => gd_evaluator::quality::Difficulty::Ultimate,
+                2 => gd_evaluator::quality::Difficulty::Elite,
+                _ => gd_evaluator::quality::Difficulty::Normal,
+            },
+            aggregation: match self.aggregation {
+                0 => gd_evaluator::ensemble::Aggregation::WorstProfile,
+                1 => gd_evaluator::ensemble::Aggregation::WeightedAverage,
+                2 => gd_evaluator::ensemble::Aggregation::GeometricMean,
+                3 => gd_evaluator::ensemble::Aggregation::Cvar20,
+                _ => gd_evaluator::ensemble::Aggregation::PrimaryWithFloor,
+            },
+            ..Default::default()
         }
     }
 
@@ -1945,24 +1971,7 @@ impl Gui {
             parse_opt_u32(&self.budget_constellations, "constellation changes")?;
         policy.change_budgets.max_added_buttons =
             parse_opt_u32(&self.budget_buttons, "added buttons")?;
-        let mut survival = SurvivalConfig {
-            scenarios: default_scenarios(),
-            primary: Some(self.encounter.clone()),
-            difficulty: match self.difficulty {
-                0 => gd_evaluator::quality::Difficulty::Ascendant,
-                1 => gd_evaluator::quality::Difficulty::Ultimate,
-                2 => gd_evaluator::quality::Difficulty::Elite,
-                _ => gd_evaluator::quality::Difficulty::Normal,
-            },
-            aggregation: match self.aggregation {
-                0 => gd_evaluator::ensemble::Aggregation::WorstProfile,
-                1 => gd_evaluator::ensemble::Aggregation::WeightedAverage,
-                2 => gd_evaluator::ensemble::Aggregation::GeometricMean,
-                3 => gd_evaluator::ensemble::Aggregation::Cvar20,
-                _ => gd_evaluator::ensemble::Aggregation::PrimaryWithFloor,
-            },
-            ..Default::default()
-        };
+        let mut survival = self.survival_config(&self.encounter);
         if let Some(floor) = floor {
             survival.floors.push((self.encounter.clone(), floor));
         }
@@ -2270,7 +2279,7 @@ impl Gui {
                 .map(|effect| {
                     let name = self
                         .localized_effect_name(&effect.record)
-                        .unwrap_or_else(|| "An effect on this character".into());
+                        .unwrap_or_else(|| effect.mechanic.clone());
                     if effect.relevance == gd_evaluator::confidence::Relevance::Headline {
                         format!(
                             "{name} affects damage, but gdmm does not calculate this effect yet."
@@ -2291,7 +2300,7 @@ impl Gui {
                 )
             };
             self.error = Some(format!(
-                "gdmm could not calculate part of this character's effects, so it did not make recommendations.\n{affected}\nTry a different character/build or wait for support for the listed effect."
+                "Automated DPS ranking is withheld because this build uses unsupported effects.\n{affected}\nLab & Calcs still shows resistances, defenses, energy and point budgets."
             ));
             self.technical_error = Some(
                 effects
@@ -2408,6 +2417,7 @@ impl Gui {
 
     fn draw_navigation(&mut self, ui: &mut egui::Ui) {
         self.draw_workspace_navigation(ui);
+        self.draw_workbench_navigation(ui);
     }
 
     fn path_row(
@@ -2578,7 +2588,7 @@ impl Gui {
     }
 
     fn draw_build_editor(&mut self, ui: &mut egui::Ui, wide: bool) {
-        let Some(model) = self.app.as_ref().map(Application::model_handle) else {
+        let Some(model) = self.app.as_deref().map(Application::model_handle) else {
             ui.heading("Build");
             ui.label("Load Grim Dawn data in Character first.");
             return;
@@ -3411,7 +3421,7 @@ impl Gui {
     }
 
     fn poll_item_picker_candidates(&mut self) {
-        let model = self.app.as_ref().map(Application::model_handle);
+        let model = self.app.as_deref().map(Application::model_handle);
         let context = self.draft.as_ref().and_then(|draft| {
             let (slot, layer) = draft.picker?;
             Some((model.as_ref()?, &draft.build, slot, layer))
@@ -4242,7 +4252,7 @@ impl Gui {
             ui.separator();
             ui.heading("Required changes");
             let structural = &alternative.delta.structural;
-            let model = self.app.as_ref().map(Application::model);
+            let model = self.app.as_deref().map(Application::model);
             if let Some(model) = model {
                 item_change_group(
                     ui,
@@ -4674,6 +4684,53 @@ fn owned_item_catalog(
     key: &OwnedCatalogKey,
 ) -> Result<(Vec<ItemSuggestion>, OwnedCatalogStamp)> {
     let initial_stamp = owned_catalog_stamp(key)?;
+    let snapshot = load_owned_inventory(model, key)?;
+
+    let mut owned_counts = BTreeMap::<String, usize>::new();
+    for owned in &snapshot.items {
+        if owned.base_record.is_empty() || !model.items.is_player_usable(&owned.base_record) {
+            continue;
+        }
+        let copies = owned.stack_count.max(1) as usize;
+        *owned_counts.entry(owned.base_record.clone()).or_default() += copies;
+    }
+    let mut items = model
+        .items
+        .items
+        .iter()
+        .filter(|item| model.items.is_player_usable(&item.path))
+        .filter_map(|item| {
+            let owned_count = owned_counts.get(&item.path).copied()?;
+            Some(ItemSuggestion {
+                path: item.path.clone(),
+                name: item.name.clone(),
+                slot: pretty_slot(item.slot.name()).to_string(),
+                level: item.level,
+                owned_count: Some(owned_count),
+            })
+        })
+        .collect::<Vec<_>>();
+    items.sort_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then(left.slot.cmp(&right.slot))
+            .then(left.level.cmp(&right.level))
+            .then(left.path.cmp(&right.path))
+    });
+    if items.is_empty() {
+        bail!("selected inventory sources contain no player-usable base items");
+    }
+    let final_stamp = owned_catalog_stamp(key)?;
+    if initial_stamp != final_stamp {
+        bail!("selected inventory sources changed while their suggestions were being refreshed");
+    }
+    Ok((items, final_stamp))
+}
+
+fn load_owned_inventory(
+    model: &gd_app::LoadedModel,
+    key: &OwnedCatalogKey,
+) -> Result<gd_model::inventory::InventorySnapshot> {
     let player = (!key.player_path.is_empty()).then(|| PathBuf::from(&key.player_path));
     let transfers = (!key.transfer_path.is_empty())
         .then(|| PathBuf::from(&key.transfer_path))
@@ -4720,45 +4777,7 @@ fn owned_item_catalog(
         bail!("selected inventory sources contain no owned items");
     }
 
-    let mut owned_counts = BTreeMap::<String, usize>::new();
-    for owned in &snapshot.items {
-        if owned.base_record.is_empty() || !model.items.is_player_usable(&owned.base_record) {
-            continue;
-        }
-        let copies = owned.stack_count.max(1) as usize;
-        *owned_counts.entry(owned.base_record.clone()).or_default() += copies;
-    }
-    let mut items = model
-        .items
-        .items
-        .iter()
-        .filter(|item| model.items.is_player_usable(&item.path))
-        .filter_map(|item| {
-            let owned_count = owned_counts.get(&item.path).copied()?;
-            Some(ItemSuggestion {
-                path: item.path.clone(),
-                name: item.name.clone(),
-                slot: pretty_slot(item.slot.name()).to_string(),
-                level: item.level,
-                owned_count: Some(owned_count),
-            })
-        })
-        .collect::<Vec<_>>();
-    items.sort_by(|left, right| {
-        left.name
-            .cmp(&right.name)
-            .then(left.slot.cmp(&right.slot))
-            .then(left.level.cmp(&right.level))
-            .then(left.path.cmp(&right.path))
-    });
-    if items.is_empty() {
-        bail!("selected inventory sources contain no player-usable base items");
-    }
-    let final_stamp = owned_catalog_stamp(key)?;
-    if initial_stamp != final_stamp {
-        bail!("selected inventory sources changed while their suggestions were being refreshed");
-    }
-    Ok((items, final_stamp))
+    Ok(snapshot)
 }
 
 fn owned_catalog_stamp(key: &OwnedCatalogKey) -> Result<OwnedCatalogStamp> {
@@ -4802,6 +4821,7 @@ impl eframe::App for Gui {
         self.poll_owned_catalog_check();
         self.poll_item_picker_candidates();
         self.refresh_import_staleness();
+        self.refresh_workbench(ctx);
         self.allow_navigation_dismissal = self.error_revision == error_revision_before_update;
         egui::TopBottomPanel::top("navigation").show(ctx, |ui| {
             let width = ui.available_width().min(1220.0);
@@ -4834,6 +4854,7 @@ impl eframe::App for Gui {
                                 Page::Changes => self.draw_build_editor(ui, wide),
                                 Page::Search => self.draw_search(ui, wide),
                                 Page::Compare => self.draw_results(ui, wide),
+                                Page::Workbench => self.draw_workbench(ui),
                             }
                             ui.add_space(24.0);
                         });
@@ -4841,6 +4862,7 @@ impl eframe::App for Gui {
             });
         });
         self.sync_owned_catalog();
+        self.refresh_workbench(ctx);
         if self.page == Page::Compare
             && (page_before_update != Page::Compare
                 || (operation_was_running
@@ -4863,6 +4885,7 @@ impl eframe::App for Gui {
             || self.owned_catalog_task.is_some()
             || self.owned_catalog_check_task.is_some()
             || self.item_picker.is_loading()
+            || self.workbench.is_busy()
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }

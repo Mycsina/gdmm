@@ -25,6 +25,7 @@ pub(crate) mod funnel;
 mod gearswap;
 mod inventory_build;
 pub(crate) mod portfolio;
+mod workbench_cmd;
 
 /// Evaluator over an already-loaded model, for harnesses that drive the
 /// search engine directly.
@@ -140,6 +141,12 @@ struct Cli {
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)]
 enum Command {
+    /// Diagnose damage, defenses, point budgets, and model confidence.
+    Diagnose(workbench_cmd::DiagnoseArgs),
+    /// Rank owned gear for a single equipment slot.
+    Upgrades(workbench_cmd::UpgradesArgs),
+    /// Preview the impact and legality of a single build change.
+    Preview(workbench_cmd::PreviewArgs),
     /// Evaluate an arbitrary build from a JSON spec file.
     Build {
         /// Path to a JSON build spec (see --help/README).
@@ -2607,10 +2614,18 @@ fn main() -> Result<()> {
         Command::InventoryBuild { gdia: None, .. } => PathBuf::new(),
         _ => resolve_game_dir(cli.game_dir)?,
     };
-    if !game_dir.as_os_str().is_empty() {
+    if !game_dir.as_os_str().is_empty()
+        && !matches!(
+            &cli.cmd,
+            Command::Diagnose(_) | Command::Upgrades(_) | Command::Preview(_)
+        )
+    {
         println!("game dir: {}", game_dir.display());
     }
     match cli.cmd {
+        Command::Diagnose(args) => workbench_cmd::diagnose(&game_dir, args)?,
+        Command::Upgrades(args) => workbench_cmd::upgrades(&game_dir, args)?,
+        Command::Preview(args) => workbench_cmd::preview(&game_dir, args)?,
         Command::Completions { shell } => {
             let mut cmd = Cli::command();
             let mut buf: Vec<u8> = Vec::new();
