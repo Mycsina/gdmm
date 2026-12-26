@@ -2704,9 +2704,10 @@ impl Gui {
                             .iter()
                             .find(|tree| tree.id == draft.build.classes[class_slot])
                             .map(|tree| tree.name.as_str())
-                            .unwrap_or("Choose mastery"),
+                            .unwrap_or("None"),
                     )
                     .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut draft.build.classes[class_slot], 0, "None");
                         for tree in &model.trees {
                             ui.add_enabled_ui(tree.id != other, |ui| {
                                 ui.selectable_value(
@@ -2719,6 +2720,15 @@ impl Gui {
                     });
             }
             if draft.build.classes != original_classes {
+                if draft.build.classes[0] == 0 && draft.build.classes[1] != 0 {
+                    draft.build.classes = [draft.build.classes[1], 0];
+                    draft.build.mastery = [draft.build.mastery[1], 0];
+                }
+                for slot in 0..2 {
+                    if draft.build.classes[slot] == 0 {
+                        draft.build.mastery[slot] = 0;
+                    }
+                }
                 let selectable = model
                     .trees
                     .iter()
@@ -2740,7 +2750,7 @@ impl Gui {
                 }
             }
         });
-        if draft.build.classes[0] == draft.build.classes[1] {
+        if draft.build.classes[0] != 0 && draft.build.classes[0] == draft.build.classes[1] {
             ui.colored_label(egui::Color32::LIGHT_RED, "Choose two different masteries.");
         } else {
             for class_slot in 0..2 {
@@ -6574,10 +6584,7 @@ impl std::fmt::Display for SaveMasteryIssue {
 
 fn save_mastery_issue(error: &anyhow::Error, data: &[u8], path: &Path) -> Option<SaveMasteryIssue> {
     let message = format!("{error:#}").to_ascii_lowercase();
-    if !["classinfo", "one mastery", "not chosen any masteries"]
-        .iter()
-        .any(|reason| message.contains(reason))
-    {
+    if !message.contains("classinfo") {
         return None;
     }
     let saved = gd_model::save::parse_save(data).ok();
@@ -6585,18 +6592,8 @@ fn save_mastery_issue(error: &anyhow::Error, data: &[u8], path: &Path) -> Option
         .as_ref()
         .map(|save| format!("“{}”", save.name))
         .unwrap_or_else(|| format!("The save at {}", path.display()));
-    let detail = match saved
-        .as_ref()
-        .and_then(|save| workspace::saved_mastery_count(&save.class_info))
-    {
-        Some(0) => "hasn't chosen any masteries yet",
-        Some(1) => "has only one mastery",
-        _ if message.contains("not chosen any masteries") => "hasn't chosen any masteries yet",
-        _ if message.contains("one mastery") => "has only one mastery",
-        _ => "has unreadable mastery information",
-    };
     Some(SaveMasteryIssue(format!(
-        "{name} {detail}. Choose a character with two distinct masteries."
+        "{name} has unreadable mastery information. Re-save the character in Grim Dawn or choose another save."
     )))
 }
 
@@ -6858,13 +6855,13 @@ mod tests {
     }
 
     #[test]
-    fn mastery_import_failure_names_the_save_and_required_masteries() {
-        let error = anyhow::anyhow!("Character has one mastery");
+    fn mastery_import_failure_reports_unreadable_class_info() {
+        let error = anyhow::anyhow!("Unrecognized classInfo tag \"broken\"");
         let path = Path::new("/test/Example/player.gdc");
         let issue = save_mastery_issue(&error, &[], path).unwrap();
         assert_eq!(
             player_save_recovery_message(&error.context(issue)),
-            "The save at /test/Example/player.gdc has only one mastery. Choose a character with two distinct masteries.",
+            "The save at /test/Example/player.gdc has unreadable mastery information. Re-save the character in Grim Dawn or choose another save.",
         );
     }
 

@@ -806,7 +806,9 @@ impl<'a> MutationEngine<'a> {
                 let (source_path, _) = sources[rng.gen_range(0..sources.len())];
                 let mut candidates: Vec<(&gd_model::skills::Skill, usize)> = Vec::new();
                 for (ci, class_id) in build.classes.iter().enumerate() {
-                    let tree = self.ctx.ev.tree(*class_id);
+                    let Some(tree) = self.ctx.ev.try_tree(*class_id) else {
+                        continue;
+                    };
                     for skill in &tree.skills {
                         if skill.path == *source_path {
                             continue;
@@ -823,6 +825,9 @@ impl<'a> MutationEngine<'a> {
                         }
                         candidates.push((skill, ci));
                     }
+                }
+                if candidates.is_empty() {
+                    return None;
                 }
                 candidates.sort_by(|a, b| a.0.path.cmp(&b.0.path));
                 let (dest_skill, _) = candidates.get(rng.gen_range(0..candidates.len()))?;

@@ -18,25 +18,34 @@ pub fn parse_class(store: &gd_model::store::Store, arg: &str) -> Result<u8> {
     bail!("unknown class {arg:?} (use 1-10 or a name like Soldier)")
 }
 
-/// Parse a build spec's `classes` field: exactly two entries, each a valid
-/// class name or id. Fails instead of silently falling back to a default class
-/// or panicking on a short/empty array.
+/// Parse a build spec's `classes` field: 0, 1, or 2 distinct class names/ids
+/// (or `[class, 0]` / `[0, 0]`).
 pub fn parse_classes(spec: &serde_json::Value, store: &gd_model::store::Store) -> Result<[u8; 2]> {
     if spec.get("classes").is_none() {
         return Ok([2, 5]);
     }
     let arr = spec["classes"].as_array().ok_or_else(|| {
-        anyhow::anyhow!("build spec \"classes\" must be an array of exactly 2 class names or ids")
+        anyhow::anyhow!("build spec \"classes\" must be an array of 0 to 2 class names or ids")
     })?;
-    if arr.len() != 2 {
+    if arr.len() > 2 {
         bail!(
-            "build spec \"classes\" must have exactly 2 entries, got {}",
+            "build spec \"classes\" accepts at most 2 entries, got {}",
             arr.len()
         );
     }
     let mut out = [0u8; 2];
     for (i, v) in arr.iter().enumerate() {
+        if v.as_u64() == Some(0) {
+            out[i] = 0;
+            continue;
+        }
         let arg = match v {
+            serde_json::Value::String(s)
+                if s.trim().is_empty() || s.eq_ignore_ascii_case("none") =>
+            {
+                out[i] = 0;
+                continue;
+            }
             serde_json::Value::String(s) => s.clone(),
             serde_json::Value::Number(n) => n.to_string(),
             _ => bail!("classes[{i}] must be a class name or id, got {v}"),
@@ -44,8 +53,11 @@ pub fn parse_classes(spec: &serde_json::Value, store: &gd_model::store::Store) -
         out[i] =
             parse_class(store, &arg).with_context(|| format!("bad build spec classes[{i}]"))?;
     }
-    if out[0] == out[1] {
-        bail!("build spec classes must be two distinct masteries");
+    if out[0] == 0 && out[1] != 0 {
+        out = [out[1], 0];
+    }
+    if out[0] != 0 && out[0] == out[1] {
+        bail!("build spec classes must be distinct masteries");
     }
     Ok(out)
 }
@@ -55,11 +67,11 @@ pub fn parse_mastery(spec: &serde_json::Value) -> Result<[u16; 2]> {
         return Ok([50, 50]);
     }
     let arr = spec["mastery"].as_array().ok_or_else(|| {
-        anyhow::anyhow!("build spec \"mastery\" must be an array of 2 mastery points")
+        anyhow::anyhow!("build spec \"mastery\" must be an array of 0 to 2 mastery points")
     })?;
-    if arr.len() != 2 {
+    if arr.len() > 2 {
         bail!(
-            "build spec \"mastery\" must have exactly 2 entries, got {}",
+            "build spec \"mastery\" accepts at most 2 entries, got {}",
             arr.len()
         );
     }

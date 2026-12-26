@@ -856,11 +856,12 @@ impl<'a> Evaluator<'a> {
 }
 
 impl<'a> Evaluator<'a> {
+    pub fn try_tree(&self, class: u8) -> Option<&'a ClassTree> {
+        self.trees.iter().find(|t| t.id == class)
+    }
+
     pub fn tree(&self, class: u8) -> &'a ClassTree {
-        self.trees
-            .iter()
-            .find(|t| t.id == class)
-            .expect("class tree")
+        self.try_tree(class).expect("class tree")
     }
 
     /// Per-level stats of a skill at the given total level.
@@ -1219,7 +1220,9 @@ impl<'a> Evaluator<'a> {
             }
         }
         for (ci, class) in build.classes.iter().enumerate() {
-            let tree = self.tree(*class);
+            let Some(tree) = self.try_tree(*class) else {
+                continue;
+            };
             let mastery = build.mastery[ci];
             if mastery > 0 {
                 let idx = (mastery as usize)
@@ -1616,7 +1619,9 @@ impl<'a> Evaluator<'a> {
         let mut active: Option<&str> = None;
         let mut best_pts = 0u8;
         for class in &build.classes {
-            let tree = self.tree(*class);
+            let Some(tree) = self.try_tree(*class) else {
+                continue;
+            };
             for skill in &tree.skills {
                 if !skill.exclusive {
                     continue;
@@ -1842,7 +1847,9 @@ impl<'a> Evaluator<'a> {
         // toggled on, so only its stats count (ties go to the first tree).
         let active_exclusive = self.active_exclusive_path(build);
         for (ci, class) in build.classes.iter().enumerate() {
-            let tree = self.tree(*class);
+            let Some(tree) = self.try_tree(*class) else {
+                continue;
+            };
             let m = build.mastery[ci];
             // Mastery arrays are CUMULATIVE per point: value = array[points-1]
             // (validated: every mastery number matched the user's sheet).
@@ -2412,7 +2419,9 @@ impl<'a> Evaluator<'a> {
     /// Passive-class skill)? Lets hot callers skip the fold entirely.
     pub fn has_timed_buffs(&self, build: &Build) -> bool {
         for class in &build.classes {
-            let tree = self.tree(*class);
+            let Some(tree) = self.try_tree(*class) else {
+                continue;
+            };
             for skill in &tree.skills {
                 if build.skills.points.get(&skill.path).copied().unwrap_or(0) == 0 {
                     continue;
@@ -2465,7 +2474,9 @@ impl<'a> Evaluator<'a> {
         let mut active_exclusive: Option<&str> = None;
         let mut best_exclusive_pts = 0u8;
         for class in &build.classes {
-            let tree = self.tree(*class);
+            let Some(tree) = self.try_tree(*class) else {
+                continue;
+            };
             for skill in &tree.skills {
                 if !skill.exclusive {
                     continue;
@@ -2479,7 +2490,9 @@ impl<'a> Evaluator<'a> {
             }
         }
         for class in &build.classes {
-            let tree = self.tree(*class);
+            let Some(tree) = self.try_tree(*class) else {
+                continue;
+            };
             for skill in &tree.skills {
                 let Some(&pts) = build.skills.points.get(&skill.path) else {
                     continue;
@@ -6507,7 +6520,10 @@ impl<'a> Evaluator<'a> {
         let mut seen_sources = std::collections::HashSet::new();
         let mut out = Vec::new();
         for class in &build.classes {
-            for source in &self.tree(*class).skills {
+            let Some(tree) = self.try_tree(*class) else {
+                continue;
+            };
+            for source in &tree.skills {
                 let Some(&points) = build.skills.points.get(&source.path) else {
                     continue;
                 };

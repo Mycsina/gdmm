@@ -506,7 +506,9 @@ impl<'a> SkillAllocator<'a> {
     fn table(&self) -> Vec<AllocSkill> {
         let mut out = Vec::new();
         for (ci, &class) in self.classes.iter().enumerate() {
-            let tree = self.ev.tree(class);
+            let Some(tree) = self.ev.try_tree(class) else {
+                continue;
+            };
             out.push(AllocSkill {
                 path: tree.mastery.path.clone(),
                 tree: ci,
@@ -634,7 +636,9 @@ impl<'a> SkillAllocator<'a> {
             points: vec![0; table.len()],
         };
         for (ci, &class) in self.classes.iter().enumerate() {
-            let tree = self.ev.tree(class);
+            let Some(tree) = self.ev.try_tree(class) else {
+                continue;
+            };
             let unlock = tree
                 .skills
                 .iter()
@@ -711,7 +715,7 @@ impl<'a> SkillAllocator<'a> {
     /// Next mastery level that unlocks a skill of the given class (classes
     /// index 0 or 1), above `m`.
     fn next_unlock_level(&self, ci: usize, m: u8) -> Option<u8> {
-        let tree = self.ev.tree(self.classes[ci]);
+        let tree = self.ev.try_tree(self.classes[ci])?;
         tree.skills
             .iter()
             .map(|s| s.mastery_req)

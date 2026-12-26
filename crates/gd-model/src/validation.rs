@@ -303,22 +303,36 @@ impl<'a> BuildValidator<'a> {
         self.validate(build).is_empty()
     }
 
-    /// Class rules: known and distinct masteries.
+    /// Class rules: 0, 1, or 2 known distinct masteries in canonical order
+    /// (`[0, 0]`, `[a, 0]`, or `[a, b]` with `a != b`). When a synthetic test
+    /// fixture defines a class with id `0`, treat `0` as a real class id
+    /// rather than an unchosen slot.
     pub fn validate_classes(&self, build: &Build) -> Vec<BuildViolation> {
         let mut out = Vec::new();
-        if build.classes[0] == build.classes[1] {
+        let zero_is_empty = !self.class_index.contains_key(&0);
+        if zero_is_empty && build.classes[0] == 0 && build.classes[1] != 0 {
+            out.push(violation(
+                Severity::Error,
+                ViolationCode::UnknownClass,
+                format!(
+                    "single mastery {} must be placed in slot 1 (got {:?})",
+                    build.classes[1], build.classes
+                ),
+            ));
+        } else if (!zero_is_empty || build.classes[0] != 0) && build.classes[0] == build.classes[1]
+        {
             out.push(violation(
                 Severity::Error,
                 ViolationCode::DuplicateClass,
                 format!(
-                    "classes {} and {} are the same mastery; pick two distinct masteries",
+                    "classes {} and {} are the same mastery; pick distinct masteries",
                     build.classes[0], build.classes[1]
                 ),
             ));
         }
         let known: Vec<u8> = self.trees.iter().map(|t| t.id).collect();
         for &class in &build.classes {
-            if !self.class_index.contains_key(&class) {
+            if (!zero_is_empty || class != 0) && !self.class_index.contains_key(&class) {
                 out.push(violation(
                     Severity::Error,
                     ViolationCode::UnknownClass,
@@ -329,11 +343,22 @@ impl<'a> BuildValidator<'a> {
         out
     }
 
-    /// Mastery bars must stay at or below [`MASTERY_CAP`].
+    /// Mastery bars must stay at or below [`MASTERY_CAP`] and cannot have points
+    /// in an unchosen mastery slot (`classes[i] == 0`).
     pub fn validate_mastery(&self, build: &Build) -> Vec<BuildViolation> {
         let mut out = Vec::new();
+        let zero_is_empty = !self.class_index.contains_key(&0);
         for (i, &pts) in build.mastery.iter().enumerate() {
-            if pts > MASTERY_CAP {
+            if zero_is_empty && build.classes[i] == 0 && pts > 0 {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::MasteryOverCap,
+                    format!(
+                        "mastery {} has {pts} points without a chosen mastery",
+                        i + 1
+                    ),
+                ));
+            } else if pts > MASTERY_CAP {
                 out.push(violation(
                     Severity::Error,
                     ViolationCode::MasteryOverCap,
@@ -1515,11 +1540,18 @@ mod tests {
         assert!(c.contains(&ViolationCode::DuplicateClass));
         assert!(!c.contains(&ViolationCode::UnknownClass));
 
-        // A default build (classes [0, 0]) is unknown and duplicate but must
-        // not panic.
-        let c = codes(&Build::default(), &val);
+        // An unknown duplicated class pair is both unknown and duplicate.
+        let mut b = clean_build();
+        b.classes = [9, 9];
+        let c = codes(&b, &val);
         assert!(c.contains(&ViolationCode::UnknownClass));
         assert!(c.contains(&ViolationCode::DuplicateClass));
+
+        // A default build (classes [0, 0]) is a valid 0-mastery character and
+        // must not panic.
+        let c = codes(&Build::default(), &val);
+        assert!(!c.contains(&ViolationCode::UnknownClass));
+        assert!(!c.contains(&ViolationCode::DuplicateClass));
     }
 
     #[test]
@@ -2302,6 +2334,43 @@ mod tests {
         assert!(
             m.contains(&ViolationCode::AscendedAffixInapplicable),
             "an Ascended leaf in the ordinary prefix field must fail: {m:?}"
+        );
+    }
+
+    #[test]
+    fn zero_and_single_mastery_builds_are_valid() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+
+        let mut single = clean_build();
+        single.classes = [1, 0];
+        single.mastery = [15, 0];
+        single.skills.points.retain(|k, _| k.starts_with("c1/"));
+        assert!(val.is_valid(&single), "{:?}", val.validate(&single));
+
+        let mut zero = Build {
+            level: 1,
+            classes: [0, 0],
+            mastery: [0, 0],
+            ..Build::default()
+        };
+        assert!(val.is_valid(&zero), "{:?}", val.validate(&zero));
+
+        zero.mastery = [1, 0];
+        assert!(
+            codes(&zero, &val).contains(&ViolationCode::MasteryOverCap),
+            "mastery points without a chosen mastery must fail"
+        );
+
+        let mut non_canonical = clean_build();
+        non_canonical.classes = [0, 1];
+        non_canonical.mastery = [0, 15];
+        non_canonical.skills.points.clear();
+        assert!(
+            codes(&non_canonical, &val).contains(&ViolationCode::UnknownClass),
+            "single mastery in slot 2 must be rejected"
         );
     }
 }

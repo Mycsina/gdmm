@@ -10,43 +10,52 @@ pub fn character_spec(
     fingerprint: &str,
     game_version: &str,
 ) -> Result<serde_json::Value> {
-    // Class ids: the classInfo string encodes the two masteries as decimal
-    // digits, e.g. "tagSkillClassName0205" = classes 02 and 05.
-    if character.class_info.is_empty() {
+    // Class ids: Grim Dawn's classInfo encodes 0, 1, or 2 masteries:
+    // - ""                        -> [0, 0] (no mastery chosen yet)
+    // - "tagSkillClassNameNN"     -> [NN, 0] (single mastery)
+    // - "tagSkillClassNameNNMM"   -> [NN, MM] (two distinct masteries)
+    let (class_a, class_b) = if character.class_info.is_empty() {
+        (0u8, 0u8)
+    } else if let Some(digits) = character.class_info.strip_prefix("tagSkillClassName") {
+        match digits.len() {
+            2 => {
+                let a = digits
+                    .parse::<u8>()
+                    .with_context(|| format!("bad class id in {:?}", character.class_info))?;
+                if a == 0 {
+                    bail!(
+                        "classInfo {:?} has invalid mastery id 0",
+                        character.class_info
+                    );
+                }
+                (a, 0u8)
+            }
+            4 => {
+                let a = digits[0..2]
+                    .parse::<u8>()
+                    .with_context(|| format!("bad class id in {:?}", character.class_info))?;
+                let b = digits[2..4]
+                    .parse::<u8>()
+                    .with_context(|| format!("bad class id in {:?}", character.class_info))?;
+                if a == 0 || b == 0 || a == b {
+                    bail!(
+                        "classInfo {:?} does not name two distinct masteries",
+                        character.class_info
+                    );
+                }
+                (a, b)
+            }
+            _ => bail!(
+                "cannot decode classInfo {:?} (expected empty, tagSkillClassNameNN, or tagSkillClassNameNNMM)",
+                character.class_info
+            ),
+        }
+    } else {
         bail!(
-            "{} has not chosen any masteries yet. gdmm currently requires a dual-mastery character.",
-            character.name
-        );
-    }
-    if let Some(id) = character.class_info.strip_prefix("tagSkillClassName")
-        && id.len() == 2
-        && id.bytes().all(|byte| byte.is_ascii_digit())
-        && id.parse::<u8>().is_ok_and(|id| (1..=10).contains(&id))
-    {
-        bail!(
-            "{} only has one mastery chosen so far. gdmm currently requires a dual-mastery character — pick a second mastery in Grim Dawn or open a dual-mastery character.",
-            character.name
-        );
-    }
-    let class_info = character.class_info.trim_start_matches("tagSkillClassName");
-    if class_info.len() != 4 {
-        bail!(
-            "cannot decode classInfo {:?} (expected tagSkillClassNameNNMM)",
+            "cannot decode classInfo {:?} (expected empty, tagSkillClassNameNN, or tagSkillClassNameNNMM)",
             character.class_info
         );
-    }
-    let class_a = class_info[0..2]
-        .parse::<u8>()
-        .with_context(|| format!("bad class id in {:?}", character.class_info))?;
-    let class_b = class_info[2..4]
-        .parse::<u8>()
-        .with_context(|| format!("bad class id in {:?}", character.class_info))?;
-    if class_a == 0 || class_b == 0 || class_a == class_b {
-        bail!(
-            "classInfo {:?} does not name two distinct masteries",
-            character.class_info
-        );
-    }
+    };
 
     let mut mastery = [0u16; 2];
     let mut mastery_seen = [false; 2];
@@ -69,9 +78,9 @@ pub fn character_spec(
             && let Ok(class_id) = digits.parse::<u8>()
             && skill.name.contains("_classtraining_")
         {
-            let index = if class_id == class_a {
+            let index = if class_a != 0 && class_id == class_a {
                 Some(0)
-            } else if class_id == class_b {
+            } else if class_b != 0 && class_id == class_b {
                 Some(1)
             } else {
                 None
@@ -172,6 +181,10 @@ pub fn character_spec(
         gear.insert(slot.to_string(), choice);
     }
 
+    let classes_json: Vec<u8> = [class_a, class_b]
+        .into_iter()
+        .filter(|&id| id != 0)
+        .collect();
     // The save does not record which skill is the main attack, so the
     // imported spec leaves `main_skill` unset unless `--main-skill`
     // resolves one; the user pins it (or the sheet comparison runs without
@@ -186,7 +199,7 @@ pub fn character_spec(
             "data_fingerprint": fingerprint,
             "game_version": game_version,
         },
-        "classes": [class_a, class_b],
+        "classes": classes_json,
         "mastery": mastery,
         "attributes": attributes,
         "skills": skills,
@@ -383,30 +396,28 @@ mod point_budget_tests {
     }
 
     #[test]
-    fn zero_masteries_identifies_the_character() {
+    fn zero_masteries_imports_cleanly() {
         let mut c = character();
         c.name = "Avery".into();
         c.class_info.clear();
-        let error = character_spec(&c, &Default::default(), Path::new("save"), "", "").unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "Avery has not chosen any masteries yet. gdmm currently requires a dual-mastery character."
-        );
+        c.skills.clear();
+        let spec = character_spec(&c, &Default::default(), Path::new("save"), "", "").unwrap();
+        assert_eq!(spec["classes"], serde_json::json!([]));
+        assert_eq!(spec["mastery"], serde_json::json!([0, 0]));
     }
 
     #[test]
-    fn one_mastery_explains_how_to_open_the_character() {
+    fn one_mastery_imports_cleanly_and_invalid_class_zero_is_rejected() {
         let mut c = character();
         c.name = "Avery".into();
-        c.class_info = "tagSkillClassName04".into();
-        let error = character_spec(&c, &Default::default(), Path::new("save"), "", "").unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "Avery only has one mastery chosen so far. gdmm currently requires a dual-mastery character — pick a second mastery in Grim Dawn or open a dual-mastery character."
-        );
+        c.class_info = "tagSkillClassName02".into();
+        let spec = character_spec(&c, &Default::default(), Path::new("save"), "", "").unwrap();
+        assert_eq!(spec["classes"], serde_json::json!([2]));
+        assert_eq!(spec["mastery"], serde_json::json!([20, 0]));
+
         c.class_info = "tagSkillClassName00".into();
         let error = character_spec(&c, &Default::default(), Path::new("save"), "", "").unwrap_err();
-        assert!(error.to_string().contains("cannot decode classInfo"));
+        assert!(error.to_string().contains("invalid mastery id 0"));
     }
 
     #[test]

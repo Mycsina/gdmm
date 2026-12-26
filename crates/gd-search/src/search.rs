@@ -9505,10 +9505,12 @@ impl<'a> SearchEngine<'a> {
             }
             let mut cands: Vec<(RankKey, Build)> = Vec::new();
             'candidate_scan: for (ci, &class) in self.cfg.classes.iter().enumerate() {
+                let Some(tree) = self.ev.try_tree(class) else {
+                    continue;
+                };
                 if self.joint_work_cap.is_some() && self.out_of_budget() {
                     break 'candidate_scan;
                 }
-                let tree = self.ev.tree(class);
                 if build.mastery[ci] < u16::from(tree.mastery.max_level) {
                     let mut c = build.clone();
                     c.mastery[ci] += 1;
@@ -10161,7 +10163,9 @@ impl<'a> SearchEngine<'a> {
         let mut rotation_count = 0u16;
         let mut ground_count = 0u16;
         for (i, class) in self.cfg.classes.iter().enumerate() {
-            let tree = self.ev.tree(*class);
+            let Some(tree) = self.ev.try_tree(*class) else {
+                continue;
+            };
             for skill in &tree.skills {
                 if build.skills.points.contains_key(&skill.path) {
                     continue;
@@ -12576,7 +12580,9 @@ impl<'a> SearchEngine<'a> {
             }
         }
         for (ci, class) in self.cfg.classes.iter().enumerate() {
-            let tree = self.ev.tree(*class);
+            let Some(tree) = self.ev.try_tree(*class) else {
+                continue;
+            };
             for skill in &tree.skills {
                 candidates.push(Candidate::skill(2, ci, skill));
             }

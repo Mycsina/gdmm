@@ -1568,7 +1568,9 @@ pub fn build_report(ctx: &AblationContext) -> AblationReport {
         if pts == 0 {
             continue;
         }
-        let tree = ev.tree(*class);
+        let Some(tree) = ev.try_tree(*class) else {
+            continue;
+        };
         masteries.push(ablate_mastery(
             ev,
             build,

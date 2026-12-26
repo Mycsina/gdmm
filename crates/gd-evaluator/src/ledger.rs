@@ -314,6 +314,9 @@ fn fold_sources_prepared(
         if m == 0 {
             continue;
         }
+        let Some(tree) = ev.try_tree(*class) else {
+            continue;
+        };
         let mut b = Build {
             classes: build.classes,
             gear: build.gear.clone(),
@@ -321,7 +324,6 @@ fn fold_sources_prepared(
         };
         b.mastery[ci] = m;
         ev.fold_skills_scoped(&mut sink, &mut [], &b);
-        let tree = ev.tree(*class);
         let name = format!("mastery {} @{}", tree.name, m);
         push(&mut out, &mut sink, name);
         sink.fill(0.0);
