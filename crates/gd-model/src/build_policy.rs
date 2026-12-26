@@ -2685,6 +2685,7 @@ mod tests {
                     )
                 })
                 .collect(),
+            star_links: Default::default(),
             names: names
                 .iter()
                 .map(|(path, name)| (path.to_string(), name.to_string()))

@@ -30,7 +30,6 @@ use gd_evaluator::quality::Difficulty;
 use gd_model::build_spec::{Build, SlotRollSeeds};
 use gd_model::charsheet::{CONSTRAINT_RESISTS, CharConfig};
 use gd_model::damage::{self, N_TYPES};
-use gd_model::devotions::DevotionRules;
 use gd_model::inventory::{InventorySnapshot, OwnedItemInstance};
 use gd_model::items::{Slot, addon_matches_item};
 use gd_model::rolls::RollMode;
@@ -447,6 +446,7 @@ impl Application {
         let mut vocab = self.model.vocab.clone();
         let mut devotions = gd_model::devotions::DevotionDb {
             constellations: self.model.devotions.constellations.clone(),
+            star_links: self.model.devotions.star_links.clone(),
             names: self.model.devotions.names.clone(),
             star_stats: self.model.devotions.star_stats.clone(),
             affinity: self.model.devotions.affinity.clone(),
@@ -867,12 +867,11 @@ impl Application {
     }
 
     fn workbench_validator(&self) -> BuildValidator<'_> {
-        let rules = DevotionRules::new(
-            &self.model.devotions.constellations,
-            &self.model.devotions.affinity,
-            &self.model.devotions.names,
-        );
-        BuildValidator::new(&self.model.trees, &self.model.items, rules)
+        BuildValidator::from_devotion_db(
+            &self.model.trees,
+            &self.model.items,
+            &self.model.devotions,
+        )
     }
 
     fn validate_build_errors(&self, build: &Build) -> Vec<String> {
@@ -1531,6 +1530,7 @@ mod tests {
             items,
             devotions: DevotionDb {
                 constellations: Default::default(),
+                star_links: Default::default(),
                 names: Default::default(),
                 star_stats: Default::default(),
                 affinity: Default::default(),

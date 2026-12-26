@@ -1218,7 +1218,6 @@ pub fn replay_ordered_branches(
 mod tests {
     use super::*;
     use crate::bench;
-    use gd_model::devotions::DevotionRules;
     fn fake_start(variant: StartVariant, hash: u64) -> PortfolioStart {
         PortfolioStart {
             provenance: StartProvenance {
@@ -1252,21 +1251,14 @@ mod tests {
         let model = instance.synthetic.as_ref().unwrap();
         let devotions = DevotionDb {
             constellations: model.constellations.clone(),
+            star_links: Default::default(),
             names: model.devotion_names.clone(),
             star_stats: model.star_stats.clone(),
             affinity: model.affinity.clone(),
             procs: model.procs.clone(),
         };
         let evaluator = instance.evaluator();
-        let validator = BuildValidator::new(
-            &model.trees,
-            &model.items,
-            DevotionRules::new(
-                &devotions.constellations,
-                &devotions.affinity,
-                &devotions.names,
-            ),
-        );
+        let validator = BuildValidator::from_devotion_db(&model.trees, &model.items, &devotions);
         let skeleton = BuildSkeleton {
             mastery_pair: instance.classes,
             main_skill: instance.main_skill.clone(),

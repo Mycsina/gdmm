@@ -796,13 +796,11 @@ impl Gui {
 
     fn build_validation_errors(&self, build: &Build) -> Option<Vec<String>> {
         let model = self.app.as_ref()?.model();
-        let rules = gd_model::devotions::DevotionRules::new(
-            &model.devotions.constellations,
-            &model.devotions.affinity,
-            &model.devotions.names,
+        let validator = gd_model::validation::BuildValidator::from_devotion_db(
+            &model.trees,
+            &model.items,
+            &model.devotions,
         );
-        let validator =
-            gd_model::validation::BuildValidator::new(&model.trees, &model.items, rules);
         Some(
             validator
                 .validate(build)
@@ -6769,6 +6767,7 @@ mod tests {
             items,
             devotions: DevotionDb {
                 constellations: Default::default(),
+                star_links: Default::default(),
                 names: Default::default(),
                 star_stats: Default::default(),
                 affinity: Default::default(),

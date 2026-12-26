@@ -21,7 +21,8 @@
 //!   entries are ignored (the search engine keeps them in the map).
 //! - **Devotions**: supports either complete constellations or exact selected
 //!   star paths, rejects mixing both representations, validates every path,
-//!   rejects duplicates, and enforces the 55-point budget.
+//!   rejects duplicates, enforces the devotion point budget, and checks
+//!   affinity, Crossroads conflicts, and parsed star prerequisites.
 //! - **Gear**: every equipped item path must resolve in the item db, be
 //!   slot-compatible, and meet its standalone level requirement. Ring items
 //!   ([`crate::items::fill_slots`]) may go into either ring slot; everything
@@ -50,9 +51,6 @@
 //! - **Unicity**: the game forbids equipping the same unique item twice (and
 //!   two identical rings). The parsed item records do not track unicity, so
 //!   this is not checked.
-//! - **Devotion affinity**: constellations have parsed affinity given/required
-//!   tables (`DevotionDb::affinity`), but the game's affinity-gating rules are
-//!   not validated here.
 //! - **Item attribute requirements**: strength, dexterity, and intelligence
 //!   requirements depend on the fully folded character (attributes + mastery
 //!   + devotions), which is out of scope for a purely structural validator.
@@ -62,6 +60,7 @@ use std::collections::HashMap;
 use crate::build_spec::Build;
 #[cfg(test)]
 use crate::clear::ClearMeta;
+use crate::devotions::{DevotionDb, DevotionRules, DevotionViolation};
 use crate::items::{self, Item, ItemDb, Slot};
 use crate::skills::ClassTree;
 
@@ -120,6 +119,8 @@ pub enum ViolationCode {
     /// requires more affinity than the allocated constellations grant
     /// (including its own granted affinity).
     DevotionAffinityUnmet,
+    /// An exact devotion star lacks a selected path to its constellation root.
+    DevotionStarPrerequisiteUnmet,
     /// Two Crossroads variants granting the same affinity color are selected.
     DevotionCrossroadsConflict,
     /// A build mixes complete constellations with exact selected stars.
@@ -204,7 +205,8 @@ pub struct BuildValidator<'a> {
     /// allocated constellations' granted affinity (including each
     /// constellation's own — the official completed-constellation
     /// self-support rule), and one Crossroads variant per color.
-    devotion_rules: crate::devotions::DevotionRules<'a>,
+    devotion_rules: DevotionRules<'a>,
+    devotion_db: Option<&'a DevotionDb>,
     /// All devotion star skill paths belonging to a parsed constellation.
     devotion_stars: std::collections::HashSet<&'a str>,
     /// class id -> tree index
@@ -217,10 +219,28 @@ pub struct BuildValidator<'a> {
 }
 
 impl<'a> BuildValidator<'a> {
+    /// Construct a validator with the parsed devotion graph and affinity rules.
+    pub fn from_devotion_db(
+        trees: &'a [ClassTree],
+        items: &'a ItemDb,
+        devotions: &'a DevotionDb,
+    ) -> Self {
+        let rules = DevotionRules::new(
+            &devotions.constellations,
+            &devotions.affinity,
+            &devotions.names,
+        );
+        let mut validator = Self::new(trees, items, rules);
+        validator.devotion_db = Some(devotions);
+        validator
+    }
+
+    /// Construct from layout rules alone. Use `from_devotion_db` when the
+    /// parsed database is available so exact-star validation has its graph.
     pub fn new(
         trees: &'a [ClassTree],
         items: &'a ItemDb,
-        devotion_rules: crate::devotions::DevotionRules<'a>,
+        devotion_rules: DevotionRules<'a>,
     ) -> Self {
         let mut class_index = HashMap::new();
         let mut skill_index = HashMap::new();
@@ -239,6 +259,7 @@ impl<'a> BuildValidator<'a> {
             trees,
             items,
             devotion_rules,
+            devotion_db: None,
             devotion_stars,
             class_index,
             skill_index,
@@ -454,6 +475,8 @@ impl<'a> BuildValidator<'a> {
     /// affinity — including each constellation's own, the official
     /// completed-constellation self-support rule — and one Crossroads variant
     /// per color), matching the final-layout semantics the search produces.
+    /// Exact-star selections additionally require a selected path to a root
+    /// where the constellation has a parsed prerequisite graph.
     pub fn validate_devotions(&self, build: &Build) -> Vec<BuildViolation> {
         let mut out = Vec::new();
         if !build.devotions.constellations.is_empty() && !build.devotions.stars.is_empty() {
@@ -522,29 +545,32 @@ impl<'a> BuildValidator<'a> {
         }
         let mut rules = self.devotion_rules;
         rules.budget = budget;
-        let rule_violations = if build.devotions.stars.is_empty() {
+        let mut rule_violations = if build.devotions.stars.is_empty() {
             rules.violations(&build.devotions.constellations)
         } else {
             rules.violations_for_stars(&build.devotions.stars)
         };
+        if let Some(db) = self.devotion_db {
+            rule_violations.extend(rules.validate_star_prerequisites(db, &build.devotions.stars));
+        }
         for v in rule_violations {
             out.push(match v {
-                crate::devotions::DevotionViolation::Unknown(path) => violation(
+                DevotionViolation::Unknown(path) => violation(
                     Severity::Error,
                     ViolationCode::UnknownDevotion,
                     format!("devotion {path:?} is not a known constellation"),
                 ),
-                crate::devotions::DevotionViolation::Duplicate(path) => violation(
+                DevotionViolation::Duplicate(path) => violation(
                     Severity::Error,
                     ViolationCode::DuplicateDevotion,
                     format!("devotion {path:?} is selected more than once"),
                 ),
-                crate::devotions::DevotionViolation::BudgetExceeded(cost, budget) => violation(
+                DevotionViolation::BudgetExceeded(cost, budget) => violation(
                     Severity::Error,
                     ViolationCode::DevotionBudgetExceeded,
                     format!("devotions cost {cost} points, above the {budget}-point budget"),
                 ),
-                crate::devotions::DevotionViolation::AffinityUnmet(path, color, req, pool) => {
+                DevotionViolation::AffinityUnmet(path, color, req, pool) => {
                     violation(
                         Severity::Error,
                         ViolationCode::DevotionAffinityUnmet,
@@ -556,7 +582,18 @@ impl<'a> BuildValidator<'a> {
                         ),
                     )
                 }
-                crate::devotions::DevotionViolation::CrossroadsColorConflict(a, b, color) => {
+                DevotionViolation::StarPrerequisiteUnmet {
+                    constellation,
+                    star,
+                    required_any_of,
+                } => violation(
+                    Severity::Error,
+                    ViolationCode::DevotionStarPrerequisiteUnmet,
+                    format!(
+                        "devotion star {star:?} in {constellation:?} requires a path through +                         at least one of {required_any_of:?} to a selected root"
+                    ),
+                ),
+                DevotionViolation::CrossroadsColorConflict(a, b, color) => {
                     violation(
                         Severity::Error,
                         ViolationCode::DevotionCrossroadsConflict,
@@ -1627,6 +1664,59 @@ mod tests {
             .push("records/devo_a".to_string());
         mixed.devotions.stars.push("star/a1".to_string());
         assert!(codes(&mixed, &val).contains(&ViolationCode::MixedDevotionSelection));
+    }
+
+    #[test]
+    fn exact_devotion_stars_require_a_selected_path_to_the_root() {
+        let trees = base_trees();
+        let items = base_db();
+        for (constellation, links, cases) in [
+            (
+                "linear",
+                vec![vec![], vec![0], vec![1], vec![2], vec![3]],
+                [
+                    ([1, 2, 3].as_slice(), &[][..]),
+                    (&[1, 3], &[3]),
+                    (&[2, 3], &[2, 3]),
+                ],
+            ),
+            (
+                "scorpion",
+                vec![vec![], vec![0], vec![1], vec![2], vec![2]],
+                [
+                    (&[1, 2, 3, 5][..], &[][..]),
+                    (&[1, 2, 5], &[5]),
+                    (&[2, 3], &[2, 3]),
+                ],
+            ),
+        ] {
+            let star = |i| format!("{constellation}/star{i}");
+            let devotions = DevotionDb {
+                constellations: HashMap::from([(
+                    constellation.into(),
+                    (1..=5).map(star).collect(),
+                )]),
+                star_links: HashMap::from([(constellation.into(), links.clone())]),
+                names: HashMap::new(),
+                affinity: HashMap::new(),
+                star_stats: HashMap::new(),
+                procs: HashMap::new(),
+            };
+            let validator = BuildValidator::from_devotion_db(&trees, &items, &devotions);
+            let mut build = clean_build();
+            for (selection, unreachable) in cases {
+                build.devotions.stars = selection.iter().copied().map(star).collect();
+                let violations = validator.validate_devotions(&build);
+                assert_eq!(violations.len(), unreachable.len(), "{violations:?}");
+                for (violation, &i) in violations.iter().zip(unreachable) {
+                    assert_eq!(violation.severity, Severity::Error);
+                    assert_eq!(violation.code, ViolationCode::DevotionStarPrerequisiteUnmet);
+                    assert!(violation.message.contains(&format!("{:?}", star(i))));
+                    let parent = links[i - 1][0] + 1;
+                    assert!(violation.message.contains(&format!("{:?}", star(parent))));
+                }
+            }
+        }
     }
 
     #[test]

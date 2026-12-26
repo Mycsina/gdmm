@@ -5420,12 +5420,8 @@ fn run_improve_with_profile(
         .clone()
         .ok_or_else(|| anyhow::anyhow!("improve requires a top-level main_skill"))?;
 
-    let devotion_rules = gd_model::devotions::DevotionRules::new(
-        &devotions.constellations,
-        &devotions.affinity,
-        &devotions.names,
-    );
-    let validator = gd_model::validation::BuildValidator::new(&trees, &items, devotion_rules);
+    let validator =
+        gd_model::validation::BuildValidator::from_devotion_db(&trees, &items, &devotions);
     let violations = validator.validate(&build);
     for warning in violations
         .iter()
@@ -8771,13 +8767,11 @@ fn evaluate_spec_file(
             "warning: roll mode imported, but the spec carries no per-slot roll seeds; evaluating at nominal values"
         );
     }
-    let devotion_rules = gd_model::devotions::DevotionRules::new(
-        &model.devotions.constellations,
-        &model.devotions.affinity,
-        &model.devotions.names,
+    let validator = gd_model::validation::BuildValidator::from_devotion_db(
+        &model.trees,
+        &model.items,
+        &model.devotions,
     );
-    let validator =
-        gd_model::validation::BuildValidator::new(&model.trees, &model.items, devotion_rules);
     let violations = validator.validate(&build);
     let errors: Vec<String> = violations
         .iter()
@@ -12737,6 +12731,7 @@ mod tests {
         }
         let devotions = DevotionDb {
             constellations: std::collections::HashMap::new(),
+            star_links: Default::default(),
             names: std::collections::HashMap::new(),
             star_stats: std::collections::HashMap::new(),
             affinity: std::collections::HashMap::new(),
@@ -12978,13 +12973,11 @@ mod tests {
 
     fn assert_legal_selected_main_action(build: &gd_model::build_spec::Build) {
         let model = tiny_loaded_model(false);
-        let rules = gd_model::devotions::DevotionRules::new(
-            &model.devotions.constellations,
-            &model.devotions.affinity,
-            &model.devotions.names,
+        let validator = gd_model::validation::BuildValidator::from_devotion_db(
+            &model.trees,
+            &model.items,
+            &model.devotions,
         );
-        let validator =
-            gd_model::validation::BuildValidator::new(&model.trees, &model.items, rules);
         assert!(validator.is_valid(build), "selected build must be legal");
 
         let path = build
@@ -13223,12 +13216,8 @@ mod tests {
         let (build, _, _, _) =
             parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions)
                 .expect("the NPC item resolves through by_path (imports diagnose)");
-        let rules = gd_model::devotions::DevotionRules::new(
-            &devotions.constellations,
-            &devotions.affinity,
-            &devotions.names,
-        );
-        let validator = gd_model::validation::BuildValidator::new(&trees, &items, rules);
+        let validator =
+            gd_model::validation::BuildValidator::from_devotion_db(&trees, &items, &devotions);
         let codes: Vec<gd_model::validation::ViolationCode> =
             validator.validate(&build).iter().map(|v| v.code).collect();
         assert!(

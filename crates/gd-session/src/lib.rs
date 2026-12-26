@@ -13,7 +13,7 @@ use gd_model::build_policy::{CompiledBuildPolicy, PolicyReport};
 use gd_model::build_spec::{Build, CandidateBuild, SlotRollSeeds};
 use gd_model::charsheet::CharConfig;
 use gd_model::damage::TargetProfile;
-use gd_model::devotions::DevotionRules;
+use gd_model::devotions::{DevotionDb, DevotionRules};
 use gd_model::execution::ExecutionProfile;
 use gd_model::items::Slot;
 use gd_model::rolls::RollMode;
@@ -25,11 +25,15 @@ use gd_rotation::RotationConfig;
 /// the caller's data layer.
 pub struct EvaluationRuntime<'a> {
     evaluator: Evaluator<'a>,
+    devotions: Option<&'a DevotionDb>,
 }
 
 impl<'a> EvaluationRuntime<'a> {
     pub fn new(evaluator: Evaluator<'a>) -> Self {
-        Self { evaluator }
+        Self {
+            evaluator,
+            devotions: None,
+        }
     }
 
     /// Construct the runtime once from one already-loaded model. This is the
@@ -39,7 +43,7 @@ impl<'a> EvaluationRuntime<'a> {
     pub fn from_model(
         trees: &'a [gd_model::skills::ClassTree],
         items: &'a gd_model::items::ItemDb,
-        devotions: &'a gd_model::devotions::DevotionDb,
+        devotions: &'a DevotionDb,
         vocab: &'a gd_model::vocab::StatVocab,
         data_fingerprint: u64,
         roll_mode: RollMode,
@@ -78,7 +82,10 @@ impl<'a> EvaluationRuntime<'a> {
             bonus_cache: Default::default(),
         };
         evaluator.build_index();
-        Ok(Self::new(evaluator))
+        Ok(Self {
+            evaluator,
+            devotions: Some(devotions),
+        })
     }
 
     pub fn evaluator(&self) -> &Evaluator<'a> {
@@ -737,11 +744,13 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
                 field: "point_budgets",
             });
         }
-        let validator = BuildValidator::new(
-            self.runtime.evaluator.trees,
-            self.runtime.evaluator.items,
-            self.rules(),
-        );
+        let evaluator = &self.runtime.evaluator;
+        let validator = match self.runtime.devotions {
+            Some(devotions) => {
+                BuildValidator::from_devotion_db(evaluator.trees, evaluator.items, devotions)
+            }
+            None => BuildValidator::new(evaluator.trees, evaluator.items, self.rules()),
+        };
         let structural: Vec<_> = validator
             .validate(build)
             .into_iter()
@@ -2166,6 +2175,7 @@ mod tests {
         let items = ItemDb::default();
         let devotions = DevotionDb {
             constellations: Default::default(),
+            star_links: Default::default(),
             names: Default::default(),
             star_stats: Default::default(),
             affinity: Default::default(),
@@ -2219,6 +2229,7 @@ mod tests {
         let items = ItemDb::default();
         let devotions = DevotionDb {
             constellations: Default::default(),
+            star_links: Default::default(),
             names: Default::default(),
             star_stats: Default::default(),
             affinity: Default::default(),
@@ -2594,6 +2605,7 @@ mod tests {
         let items = ItemDb::default();
         let devotions = DevotionDb {
             constellations: Default::default(),
+            star_links: Default::default(),
             names: Default::default(),
             star_stats: Default::default(),
             affinity: Default::default(),

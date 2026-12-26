@@ -1,6 +1,6 @@
 //! Devotion constellations and star skill stats.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::store::Store;
 use crate::vocab::{SparseBuilder, SparseStat, StatVocab};
@@ -29,6 +29,12 @@ pub enum DevotionViolation {
     /// total affinity granted by the allocated constellations, including the
     /// constellation itself.
     AffinityUnmet(String, usize, f32, f32),
+    /// A selected star has no selected path from a root of its constellation.
+    StarPrerequisiteUnmet {
+        constellation: String,
+        star: String,
+        required_any_of: Vec<String>,
+    },
     /// (points spent, budget).
     BudgetExceeded(u32, u32),
 }
@@ -224,6 +230,70 @@ impl<'a> DevotionRules<'a> {
         }
         out
     }
+
+    /// Check that every selected star is reachable through selected parents.
+    pub fn validate_star_prerequisites(
+        &self,
+        db: &DevotionDb,
+        selected_stars: &[String],
+    ) -> Vec<DevotionViolation> {
+        let selected: HashSet<&str> = selected_stars.iter().map(String::as_str).collect();
+        let mut out = Vec::new();
+        if selected.is_empty() {
+            return out;
+        }
+
+        let mut graphs: Vec<_> = db.star_links.iter().collect();
+        graphs.sort_unstable_by_key(|(path, _)| *path);
+        for (path, links) in graphs {
+            let Some(stars) = self.constellations.get(path) else {
+                continue;
+            };
+            if links.is_empty() || links.len() != stars.len() {
+                continue;
+            }
+            let allocated: Vec<_> = stars
+                .iter()
+                .map(|s| selected.contains(s.as_str()))
+                .collect();
+            if !allocated.contains(&true) {
+                continue;
+            }
+
+            let mut reachable = vec![false; stars.len()];
+            loop {
+                let mut changed = false;
+                for (i, parents) in links.iter().enumerate() {
+                    if allocated[i]
+                        && !reachable[i]
+                        && (parents.is_empty()
+                            || parents.iter().any(|&p| reachable.get(p) == Some(&true)))
+                    {
+                        reachable[i] = true;
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+
+            for (i, parents) in links.iter().enumerate() {
+                if allocated[i] && !reachable[i] {
+                    out.push(DevotionViolation::StarPrerequisiteUnmet {
+                        constellation: path.clone(),
+                        star: stars[i].clone(),
+                        required_any_of: parents
+                            .iter()
+                            .filter_map(|&p| stars.get(p))
+                            .cloned()
+                            .collect(),
+                    });
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Deterministic Zobrist hash of a devotion star set.
@@ -290,6 +360,9 @@ impl SplitMix64 {
 pub struct DevotionDb {
     /// constellation path -> ordered star skill paths (via UI button records)
     pub constellations: HashMap<String, Vec<String>>,
+    /// Constellation path -> parent indices for each star, in constellation order.
+    /// Omitted when a non-root star has no resolvable parent.
+    pub star_links: HashMap<String, Vec<Vec<usize>>>,
     /// constellation path -> display name
     pub names: HashMap<String, String>,
     /// star skill path -> sparse stats (level 1)
@@ -344,10 +417,47 @@ fn float_first(rec: &Record, name: &str) -> f32 {
 /// Affinity types: Ascendant, Chaos, Eldritch, Order, Primordial.
 pub const AFFINITY_NAMES: [&str; 5] = ["Ascendant", "Chaos", "Eldritch", "Order", "Primordial"];
 
+fn parse_star_links(
+    rec: &Record,
+    button_index_to_star_pos: &HashMap<usize, usize>,
+) -> Option<Vec<Vec<usize>>> {
+    let mut links = vec![Vec::new(); button_index_to_star_pos.len()];
+    for (&button, &star) in button_index_to_star_pos {
+        if button == 1 {
+            continue;
+        }
+        let field = format!("devotionLinks{button}");
+        let parents = &mut links[star];
+        parents.extend(
+            rec.fields
+                .iter()
+                .find(|f| f.name == field)?
+                .values
+                .iter()
+                .filter_map(|v| {
+                    let button = match v {
+                        FieldValue::UInt(n) => *n as usize,
+                        FieldValue::Float(n) if (1.0..=8.0).contains(n) && n.fract() == 0.0 => {
+                            *n as usize
+                        }
+                        _ => return None,
+                    };
+                    button_index_to_star_pos.get(&button).copied()
+                }),
+        );
+        // A missing prerequisite record cannot turn this star into a root.
+        if parents.is_empty() {
+            return None;
+        }
+    }
+    Some(links)
+}
+
 pub fn build_devotion_db(store: &Store, vocab: &mut StatVocab) -> DevotionDb {
     crate::procs::ensure_proc_rr_fields(vocab);
     let mut db = DevotionDb {
         constellations: HashMap::new(),
+        star_links: HashMap::new(),
         names: HashMap::new(),
         star_stats: HashMap::new(),
         affinity: HashMap::new(),
@@ -398,6 +508,7 @@ pub fn build_devotion_db(store: &Store, vocab: &mut StatVocab) -> DevotionDb {
             continue;
         }
         let mut stars = Vec::new();
+        let mut button_index_to_star_pos = HashMap::new();
         for i in 1..=8 {
             let field = format!("devotionButton{i}");
             let Some(button_path) = string_values(rec, &field).into_iter().next() else {
@@ -411,6 +522,7 @@ pub fn build_devotion_db(store: &Store, vocab: &mut StatVocab) -> DevotionDb {
                 continue;
             };
             if store.get(skill_path).is_some() {
+                button_index_to_star_pos.insert(i, stars.len());
                 stars.push(skill_path.to_string());
             }
         }
@@ -442,6 +554,9 @@ pub fn build_devotion_db(store: &Store, vocab: &mut StatVocab) -> DevotionDb {
             {
                 affinity[idx] = (affinity[idx].0, req);
             }
+        }
+        if let Some(links) = parse_star_links(rec, &button_index_to_star_pos) {
+            db.star_links.insert(rec.path.clone(), links);
         }
         db.constellations.insert(rec.path.clone(), stars);
         db.names.insert(rec.path.clone(), name);
@@ -495,6 +610,120 @@ pub fn build_devotion_db(store: &Store, vocab: &mut StatVocab) -> DevotionDb {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gd_data::record::Field;
+
+    #[test]
+    fn devotion_links_use_resolved_button_positions_and_keep_multiple_parents() {
+        let constellation = "records/ui/skills/devotion/constellations/constellation_test.dbr";
+        let mut records = HashMap::new();
+        let mut fields = Vec::new();
+        // Button 2 has no record. Later button numbers must still resolve
+        // correctly as both children and parents.
+        for i in [1, 2, 3, 5, 8] {
+            let button = format!("button/{i}");
+            let star = format!("records/skills/devotion/test_{i}.dbr");
+            fields.push(Field {
+                name: format!("devotionButton{i}"),
+                values: vec![FieldValue::Str(button.clone())],
+            });
+            if i == 2 {
+                continue;
+            }
+            records.insert(
+                button.clone(),
+                Record {
+                    path: button,
+                    type_name: "Button".into(),
+                    fields: vec![Field {
+                        name: "skillName".into(),
+                        values: vec![FieldValue::Str(star.clone())],
+                    }],
+                },
+            );
+            records.insert(
+                star.clone(),
+                Record {
+                    path: star,
+                    type_name: "Skill".into(),
+                    fields: vec![],
+                },
+            );
+        }
+        for (i, values) in [
+            (3, vec![FieldValue::UInt(1)]),
+            (5, vec![FieldValue::Float(3.0)]),
+            (8, vec![FieldValue::UInt(3), FieldValue::Float(5.0)]),
+        ] {
+            fields.push(Field {
+                name: format!("devotionLinks{i}"),
+                values,
+            });
+        }
+        records.insert(
+            constellation.into(),
+            Record {
+                path: constellation.into(),
+                type_name: "Constellation".into(),
+                fields,
+            },
+        );
+        let store = Store {
+            records,
+            tags: HashMap::new(),
+            anim_durations: HashMap::new(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let db = build_devotion_db(&store, &mut StatVocab::default());
+        assert_eq!(
+            db.constellations[constellation],
+            [1, 3, 5, 8].map(|i| format!("records/skills/devotion/test_{i}.dbr"))
+        );
+        assert_eq!(
+            db.star_links[constellation],
+            [vec![], vec![0], vec![1], vec![1, 2]]
+        );
+    }
+
+    #[test]
+    fn star_prerequisites_accept_either_reachable_parent_and_reject_cycles() {
+        let db = DevotionDb {
+            constellations: HashMap::from([(
+                "graph".into(),
+                ["root", "join", "left", "right", "cycle-a", "cycle-b"]
+                    .map(String::from)
+                    .to_vec(),
+            )]),
+            star_links: HashMap::from([(
+                "graph".into(),
+                vec![vec![], vec![2, 3], vec![0], vec![0], vec![5], vec![4]],
+            )]),
+            names: HashMap::new(),
+            star_stats: HashMap::new(),
+            affinity: HashMap::new(),
+            procs: HashMap::new(),
+        };
+        let rules = DevotionRules::new(&db.constellations, &db.affinity, &db.names);
+        for parent in ["left", "right"] {
+            let selected = ["join", parent, "root"].map(String::from);
+            assert!(rules.validate_star_prerequisites(&db, &selected).is_empty());
+        }
+        let selected = ["cycle-b", "root", "cycle-a", "join"].map(String::from);
+        assert_eq!(
+            rules.validate_star_prerequisites(&db, &selected),
+            [
+                ("join", vec!["left", "right"]),
+                ("cycle-a", vec!["cycle-b"]),
+                ("cycle-b", vec!["cycle-a"]),
+            ]
+            .map(|(star, parents)| DevotionViolation::StarPrerequisiteUnmet {
+                constellation: "graph".into(),
+                star: star.into(),
+                required_any_of: parents.into_iter().map(String::from).collect(),
+            })
+        );
+    }
 
     type ConstellationMap = HashMap<String, Vec<String>>;
     type AffinityMap = HashMap<String, [(f32, f32); 5]>;

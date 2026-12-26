@@ -286,6 +286,13 @@ fn resolve_devotion_fragment<'a>(
     }
 }
 
+type ParsedBuildSpec = (
+    gd_model::build_spec::Build,
+    Option<String>,
+    gd_model::damage::TargetProfile,
+    gd_model::charsheet::CharConfig,
+);
+
 pub fn parse_build_spec(
     spec: &serde_json::Value,
 
@@ -294,12 +301,73 @@ pub fn parse_build_spec(
     trees: &mut [gd_model::skills::ClassTree],
     items: &gd_model::items::ItemDb,
     devotions: &gd_model::devotions::DevotionDb,
-) -> Result<(
-    gd_model::build_spec::Build,
-    Option<String>,
-    gd_model::damage::TargetProfile,
-    gd_model::charsheet::CharConfig,
-)> {
+) -> Result<ParsedBuildSpec> {
+    parse_build_spec_inner(spec, store, vocab, trees, items, devotions, false)
+        .map(|(parsed, _)| parsed)
+}
+
+/// Resolve a build for read-only inspection, returning any unsupported main-action warning.
+pub fn parse_build_spec_for_inspection(
+    spec: &serde_json::Value,
+
+    store: &gd_model::store::Store,
+    vocab: &mut gd_model::vocab::StatVocab,
+    trees: &mut [gd_model::skills::ClassTree],
+    items: &gd_model::items::ItemDb,
+    devotions: &gd_model::devotions::DevotionDb,
+) -> Result<(ParsedBuildSpec, Option<String>)> {
+    parse_build_spec_inner(spec, store, vocab, trees, items, devotions, true)
+}
+
+/// Whether the selected action lacks a modeled damage contribution.
+pub fn is_unmodeled_action(role: gd_model::skills::MainActionRole) -> bool {
+    use gd_model::skills::{MainActionRejection, MainActionRole};
+    matches!(
+        role,
+        MainActionRole::NonAnchor(
+            MainActionRejection::UnmodeledSummon
+                | MainActionRejection::CommandOnly
+                | MainActionRejection::NoDamagePayload
+        )
+    )
+}
+
+pub(crate) fn inspection_main_action_warning(
+    evaluator: &gd_evaluator::build::Evaluator<'_>,
+    build: &gd_model::build_spec::Build,
+    path: &str,
+) -> Result<Option<String>> {
+    let Err(reason) = evaluator.main_action_role(Some(build), build.classes, path, true) else {
+        return Ok(None);
+    };
+    if build.skills.points.get(path).copied().unwrap_or(0) > 0
+        && let Some(skill) = evaluator
+            .trees
+            .iter()
+            .filter(|tree| build.classes.contains(&tree.id))
+            .flat_map(|tree| &tree.skills)
+            .find(|skill| skill.path == path)
+        && is_unmodeled_action(gd_model::skills::main_action_role(
+            skill,
+            evaluator.vocab,
+            evaluator.effective_skill_level(build, path).unwrap_or(0),
+        ))
+    {
+        return Ok(Some(reason));
+    }
+    Err(anyhow::Error::msg(reason))
+}
+
+fn parse_build_spec_inner(
+    spec: &serde_json::Value,
+
+    store: &gd_model::store::Store,
+    vocab: &mut gd_model::vocab::StatVocab,
+    trees: &mut [gd_model::skills::ClassTree],
+    items: &gd_model::items::ItemDb,
+    devotions: &gd_model::devotions::DevotionDb,
+    for_inspection: bool,
+) -> Result<(ParsedBuildSpec, Option<String>)> {
     use gd_model::build_spec::Build;
     use gd_model::charsheet::CharConfig;
 
@@ -635,47 +703,42 @@ pub fn parse_build_spec(
         bail!("a two-handed main-hand item cannot be combined with an offhand");
     }
 
-    let main_skill = match spec["main_skill"].as_str() {
-        Some(s) => match all_skills.iter().find(|sk| {
-            sk.path == s
-                || sk.path.ends_with(&format!("/{s}.dbr"))
-                || sk
+    let main_skill = if let Some(selected) = spec["main_skill"].as_str() {
+        let filename = if selected.ends_with(".dbr") {
+            format!("/{selected}")
+        } else {
+            format!("/{selected}.dbr")
+        };
+        let matches = |skill: &gd_model::skills::Skill| {
+            skill.path == selected
+                || skill.path.ends_with(&filename)
+                || skill
                     .name
                     .to_ascii_lowercase()
-                    .contains(&s.to_ascii_lowercase())
-        }) {
-            Some(sk) => {
-                crate::validate_main_action(trees, items, vocab, devotions, &build, &sk.path)?;
-                Some(sk.path.clone())
-            }
-            None => {
-                let matches = |skill: &gd_model::skills::Skill| {
-                    skill.path == s
-                        || skill.path.ends_with(&format!("/{s}.dbr"))
-                        || skill
-                            .name
-                            .to_ascii_lowercase()
-                            .contains(&s.to_ascii_lowercase())
-                };
-                // The canonical default stream is loaded as a native action,
-                // separately from mastery membership and item grants.
-                let native_default = items
-                    .native_default_attack
-                    .as_ref()
-                    .filter(|skill| matches(skill));
-                let skill = native_default
-                    .or_else(|| {
-                        // Non-tree grants stay in their registry; never insert
-                        // one into mastery membership as a parser convenience.
-                        items.grants.skills.values().find(|skill| matches(skill))
-                    })
-                    .ok_or_else(|| anyhow::anyhow!("no skill matches {s:?}"))?;
-                let path = skill.path.clone();
-                crate::validate_main_action(trees, items, vocab, devotions, &build, &path)?;
-                Some(path)
-            }
-        },
-        None => None,
+                    .contains(&selected.to_ascii_lowercase())
+        };
+        // Native defaults and item grants are separate from mastery membership.
+        let skill = all_skills
+            .iter()
+            .copied()
+            .chain(items.native_default_attack.iter())
+            .chain(items.grants.skills.values())
+            .find(|skill| matches(skill))
+            .ok_or_else(|| anyhow::anyhow!("no skill matches {selected:?}"))?;
+        Some(skill.path.clone())
+    } else {
+        None
+    };
+    let warning = if let Some(path) = &main_skill {
+        if for_inspection {
+            let evaluator = crate::evaluator_from_parts(trees, items, vocab, devotions, 0);
+            inspection_main_action_warning(&evaluator, &build, path)?
+        } else {
+            crate::validate_main_action(trees, items, vocab, devotions, &build, path)?;
+            None
+        }
+    } else {
+        None
     };
     build.main_skill = main_skill.clone();
     let enemy_resists = if spec.get("enemy_resists").is_none() {
@@ -740,14 +803,133 @@ pub fn parse_build_spec(
             build.rolls.insert(slot.clone(), seeds);
         }
     }
-    let main_skill = build.main_skill.clone();
-    Ok((build, main_skill, target, char_cfg))
+    Ok(((build, main_skill, target, char_cfg), warning))
 }
 
 #[cfg(test)]
 mod point_budget_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_inspection_accepts_an_allocated_unmodeled_summon() {
+        use gd_data::record::{Field, FieldValue, Record};
+        use gd_model::skills::ClassTree;
+
+        let path = "records/skills/playerclass02/thermitemines1.dbr";
+        let store = gd_model::store::Store {
+            records: Default::default(),
+            tags: Default::default(),
+            anim_durations: Default::default(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let mut vocab = gd_model::vocab::StatVocab::new();
+        for field in [
+            "characterLife",
+            "characterMana",
+            "characterOffensiveAbility",
+            "characterDefensiveAbility",
+        ] {
+            vocab.intern(field);
+        }
+        let summon = gd_model::skills::parse_skill(
+            &Record {
+                path: path.into(),
+                type_name: "Skill_TargetedSpawnPet".into(),
+                fields: vec![Field {
+                    name: "skillMaxLevel".into(),
+                    values: vec![FieldValue::Float(16.0)],
+                }],
+            },
+            &store,
+            &mut vocab,
+        );
+        let mut trees = [
+            ClassTree {
+                id: 2,
+                name: "Demolitionist".into(),
+                mastery: summon.clone(),
+                skills: vec![summon.clone()],
+            },
+            ClassTree {
+                id: 5,
+                name: "Nightblade".into(),
+                mastery: summon,
+                skills: Vec::new(),
+            },
+        ];
+        let items = gd_model::items::ItemDb::default();
+        let devotions = gd_model::devotions::build_devotion_db(&store, &mut vocab);
+        let mut spec = json!({
+            "level": 50,
+            "classes": [2, 5],
+            "mastery": [10, 0],
+            "main_skill": "thermitemines1.dbr",
+            "skills": { (path): 1 }
+        });
+
+        let strict = parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions);
+        assert!(
+            strict
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("no modeled pet contribution")
+        );
+
+        let ((build, selected, _, _), warning) = parse_build_spec_for_inspection(
+            &spec, &store, &mut vocab, &mut trees, &items, &devotions,
+        )
+        .unwrap();
+        assert_eq!(build.main_skill.as_deref(), Some(path));
+        assert_eq!(selected.as_deref(), Some(path));
+        assert!(warning.unwrap().contains("no modeled pet contribution"));
+
+        spec["skills"][path] = json!(0);
+        assert!(
+            parse_build_spec_for_inspection(
+                &spec, &store, &mut vocab, &mut trees, &items, &devotions
+            )
+            .is_err()
+        );
+        spec["main_skill"] = json!("nonexistent-skill.dbr");
+        assert!(
+            parse_build_spec_for_inspection(
+                &spec, &store, &mut vocab, &mut trees, &items, &devotions
+            )
+            .is_err()
+        );
+
+        let app = crate::Application::new(crate::LoadedModel {
+            store,
+            vocab,
+            trees: trees.into(),
+            items,
+            devotions,
+        });
+        let request = crate::ProductImproveRequest {
+            build,
+            ..Default::default()
+        };
+        let report = app.diagnose_build(&request, 25.0).unwrap();
+        assert!(report.confidence.blocks_dps_ranking);
+        assert!(
+            report
+                .confidence
+                .unsupported_effects
+                .iter()
+                .any(|effect| effect.record == path)
+        );
+        assert!(report.defenses.life > 0.0);
+        assert!(report.defenses.oa > 0.0);
+        assert!(report.defenses.da > 0.0);
+        assert!(!report.resistance_gaps.is_empty());
+        assert_eq!(report.point_headroom.skills_spent, 11);
+        let error = app.improve_product(request).err().unwrap();
+        assert!(format!("{error:#}").contains("no modeled pet contribution"));
+    }
 
     #[test]
     fn earned_attributes_allow_redistribution_but_not_unearned_points() {

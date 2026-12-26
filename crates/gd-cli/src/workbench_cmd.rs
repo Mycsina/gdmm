@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::{ArgGroup, Args, ValueEnum, builder::NonEmptyStringValueParser};
 use gd_app::workbench::{
-    BuildDiagnostics, CalcsBreakdown, ChangeMutation, ChangePreview, SlotUpgradeScan,
+    AddonUpgradeScan, BuildDiagnostics, CalcsBreakdown, ChangeMutation, ChangePreview,
+    SkillPointScan, SlotUpgradeScan, StatWeightsReport, UpgradeFunnel,
 };
 use gd_app::{Application, ProductImproveRequest};
 use gd_evaluator::quality::Difficulty;
@@ -71,11 +72,17 @@ pub(crate) struct DiagnoseArgs {
     /// Override the roll mode inferred from the presence of saved roll seeds.
     #[arg(long, value_enum)]
     roll_mode: Option<RollModeArg>,
+    /// Show local finite-difference stat weights.
+    #[arg(long)]
+    weights: bool,
+    /// Show the top one-point skill upgrades.
+    #[arg(long)]
+    skills: bool,
 }
 
 #[derive(Args)]
 #[command(group(ArgGroup::new("inventory").required(true).multiple(true)
-    .args(["item_pool", "player", "transfer", "gdia"])))]
+    .args(["item_pool", "player", "transfer", "gdia", "addons"])))]
 pub(crate) struct UpgradesArgs {
     #[command(flatten)]
     build: BuildArgs,
@@ -94,6 +101,9 @@ pub(crate) struct UpgradesArgs {
     /// Read owned items from a GDIA JSON export.
     #[arg(long)]
     gdia: Option<PathBuf>,
+    /// Scan components and augments from the game catalog.
+    #[arg(long, conflicts_with_all = ["item_pool", "player", "transfer", "gdia"])]
+    addons: bool,
     /// Maximum ranked rows to return (0 returns all rows).
     #[arg(long, default_value_t = 10)]
     limit: usize,
@@ -209,6 +219,7 @@ impl BuildArgs {
         &self,
         game_dir: &Path,
         roll_mode: Option<RollModeArg>,
+        for_inspection: bool,
     ) -> Result<(Application, ProductImproveRequest)> {
         let raw = std::fs::read(&self.spec)
             .with_context(|| format!("reading build spec {}", self.spec.display()))?;
@@ -220,7 +231,17 @@ impl BuildArgs {
         };
         let survival = super::tradeoff_survival_config(&self.encounter, &[], difficulty)?;
         let mut model = gd_app::load_model(game_dir)?;
-        let (build, _, target, _) = gd_app::parse_build_spec(
+        let parse = if for_inspection {
+            |spec, store, vocab, trees, items, devotions| {
+                gd_app::parser::parse_build_spec_for_inspection(
+                    spec, store, vocab, trees, items, devotions,
+                )
+                .map(|(parsed, _warning)| parsed)
+            }
+        } else {
+            gd_app::parse_build_spec
+        };
+        let (build, _, target, _) = parse(
             &spec,
             &model.store,
             &mut model.vocab,
@@ -278,14 +299,67 @@ impl BuildArgs {
     }
 }
 
+#[derive(Serialize)]
+struct DiagnoseReport {
+    #[serde(flatten)]
+    diagnostics: BuildDiagnostics,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stat_weights: Option<StatWeightsReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skill_point_upgrades: Option<SkillPointScan>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<String>,
+}
+
 pub(crate) fn diagnose(game_dir: &Path, args: DiagnoseArgs) -> Result<()> {
-    let (app, request) = args.build.load(game_dir, args.roll_mode)?;
-    let report = app.diagnose_build(&request, args.overcap)?;
-    args.build.emit(&request, &report, write_diagnostics)
+    let (app, request) = args.build.load(game_dir, args.roll_mode, true)?;
+    let mut report = DiagnoseReport {
+        diagnostics: app.diagnose_build(&request, args.overcap)?,
+        stat_weights: None,
+        skill_point_upgrades: None,
+        warnings: Vec::new(),
+    };
+    if args.weights {
+        match app.stat_weights(&request) {
+            Ok(weights) => report.stat_weights = Some(weights),
+            Err(error) => report
+                .warnings
+                .push(format!("Stat Weights unavailable: {error:#}")),
+        }
+    }
+    if args.skills {
+        match app.scan_skill_point_upgrades(&request, 10) {
+            Ok(skills) => report.skill_point_upgrades = Some(skills),
+            Err(error) => report
+                .warnings
+                .push(format!("Skill Point Power unavailable: {error:#}")),
+        }
+    }
+    args.build.emit(&request, &report, |out, report| {
+        write_diagnostics(out, &report.diagnostics)?;
+        if let Some(weights) = &report.stat_weights {
+            write_stat_weights(out, weights)?;
+        }
+        if let Some(skills) = &report.skill_point_upgrades {
+            write_skill_power(
+                out,
+                skills,
+                report.diagnostics.confidence.blocks_dps_ranking,
+            )?;
+        }
+        for warning in &report.warnings {
+            writeln!(out, "\n{warning}")?;
+        }
+        Ok(())
+    })
 }
 
 pub(crate) fn upgrades(game_dir: &Path, args: UpgradesArgs) -> Result<()> {
-    let (app, request) = args.build.load(game_dir, None)?;
+    let (app, request) = args.build.load(game_dir, None, false)?;
+    if args.addons {
+        let report = app.scan_addon_upgrades(&request, args.slot, args.limit)?;
+        return args.build.emit(&request, &report, write_addon_upgrades);
+    }
     let snapshot = args.inventory(&app.model().items)?;
     let report = app.scan_owned_slot_upgrades(&request, args.slot, &snapshot, args.limit)?;
     args.build.emit(&request, &report, write_upgrades)
@@ -320,7 +394,7 @@ impl UpgradesArgs {
 
 pub(crate) fn preview(game_dir: &Path, args: PreviewArgs) -> Result<()> {
     let (build, mutation) = args.into_mutation()?;
-    let (app, request) = build.load(game_dir, None)?;
+    let (app, request) = build.load(game_dir, None, false)?;
     let report = app.preview_change(&request, &mutation)?;
     build.emit(&request, &report, write_preview)
 }
@@ -498,13 +572,99 @@ fn write_list(out: &mut impl Write, name: &str, lines: &[String]) -> io::Result<
     Ok(())
 }
 
-fn write_upgrades(out: &mut impl Write, report: &SlotUpgradeScan) -> io::Result<()> {
+fn write_stat_weights(out: &mut impl Write, report: &StatWeightsReport) -> io::Result<()> {
+    writeln!(
+        out,
+        "\nStat Weights (DPS confidence: {})",
+        report.confidence
+    )?;
+    writeln!(
+        out,
+        "Stat | Delta | DPS % | Survival delta | Local amount for +5% DPS"
+    )?;
+    for row in &report.entries {
+        let threshold = row
+            .amount_for_plus_5pct_dps
+            .map_or_else(|| "—".into(), |amount| format!("{amount:+.2}"));
+        writeln!(
+            out,
+            "{} | {:+.2} | {:+.2}% | {:+.2} | {threshold}",
+            row.stat_label, row.delta_amount, row.dps_delta_pct, row.survival_delta
+        )?;
+    }
+    Ok(())
+}
+
+fn write_skill_power(
+    out: &mut impl Write,
+    scan: &SkillPointScan,
+    provisional: bool,
+) -> io::Result<()> {
+    writeln!(
+        out,
+        "\nSkill Point Power (+1) | {} points remaining",
+        scan.points_remaining
+    )?;
+    if scan.candidates.is_empty() {
+        return writeln!(out, "No legal one-point allocations.");
+    }
+    if provisional {
+        writeln!(out, "Modeled DPS comparisons are provisional.")?;
+    }
+    writeln!(out, "Skill | Points | DPS % | Survival delta")?;
+    for row in &scan.candidates {
+        writeln!(
+            out,
+            "{} | {} → {} | {:+.2}% | {:+.2}",
+            row.display_name,
+            row.current_points,
+            row.next_points,
+            row.dps_delta_pct,
+            row.survival_delta
+        )?;
+    }
+    Ok(())
+}
+
+fn write_addon_upgrades(out: &mut impl Write, report: &AddonUpgradeScan) -> io::Result<()> {
     writeln!(
         out,
         "{} | Baseline DPS {:.2} | Selected Survival {:.2}",
         report.slot, report.baseline_dps, report.baseline_survival
     )?;
-    let f = &report.funnel;
+    write_upgrade_funnel(out, &report.funnel)?;
+    if report.candidates.is_empty() {
+        return writeln!(
+            out,
+            "\nNo legal components or augments for {}.",
+            report.slot
+        );
+    }
+    writeln!(out, "\nRanked Components & Augments")?;
+    writeln!(
+        out,
+        "Rank | Kind | Addon | DPS % | Survival delta | Life delta | Fixes Resist Gap | DPS confidence"
+    )?;
+    for (index, row) in report.candidates.iter().enumerate() {
+        let preview = &row.preview;
+        writeln!(
+            out,
+            "{} | {} | {} | {:+.2}% | {:+.2} | {:+.1} | {} | {} → {}",
+            index + 1,
+            row.kind,
+            row.display_name,
+            preview.practical_dps_delta_pct,
+            preview.survival_delta,
+            preview.life_delta,
+            if row.fixes_resist_gap { "yes" } else { "no" },
+            preview.confidence_before,
+            preview.confidence_after,
+        )?;
+    }
+    Ok(())
+}
+
+fn write_upgrade_funnel(out: &mut impl Write, f: &UpgradeFunnel) -> io::Result<()> {
     writeln!(out, "\nSearch Funnel")?;
     writeln!(
         out,
@@ -521,6 +681,16 @@ fn write_upgrades(out: &mut impl Write, report: &SlotUpgradeScan) -> io::Result<
             writeln!(out, "  {reason}: {count}")?;
         }
     }
+    Ok(())
+}
+
+fn write_upgrades(out: &mut impl Write, report: &SlotUpgradeScan) -> io::Result<()> {
+    writeln!(
+        out,
+        "{} | Baseline DPS {:.2} | Selected Survival {:.2}",
+        report.slot, report.baseline_dps, report.baseline_survival
+    )?;
+    write_upgrade_funnel(out, &report.funnel)?;
     if report.candidates.is_empty() {
         return writeln!(out, "\nNo legal candidates for {}.", report.slot);
     }
@@ -649,6 +819,8 @@ mod tests {
             "elite",
             "--roll-mode",
             "imported",
+            "--weights",
+            "--skills",
             "--json",
         ])
         .unwrap();
@@ -661,6 +833,8 @@ mod tests {
         assert!(matches!(args.build.difficulty, Some(DifficultyArg::Elite)));
         assert_eq!(args.build.encounter, "celestial");
         assert!(args.build.json);
+        assert!(args.weights);
+        assert!(args.skills);
         for (flag, value) in [
             ("--overcap", "NaN"),
             ("--encounter", "unknown"),
@@ -709,6 +883,26 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn addons_are_a_standalone_upgrade_source() {
+        let base = [
+            "gdmm",
+            "upgrades",
+            "hero.json",
+            "--slot",
+            "head",
+            "--addons",
+        ];
+        let cli = parse_cli(base).unwrap();
+        let Command::Upgrades(args) = cli.cmd else {
+            panic!("expected upgrades");
+        };
+        assert!(args.addons);
+        for source in ["--item-pool", "--gdia", "--player", "--transfer"] {
+            assert!(parse_cli([base.as_slice(), &[source, "inventory"]].concat()).is_err());
+        }
     }
 
     fn mutation(flags: &[&str]) -> ChangeMutation {

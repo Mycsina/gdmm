@@ -51,6 +51,73 @@ enum ProductObjective {
     Projection,
 }
 
+#[allow(clippy::too_many_arguments)]
+fn inspect_unmodeled_action(
+    evaluator: &gd_evaluator::build::Evaluator<'_>,
+    candidate: CandidateBuild,
+    main_skill: &str,
+    reason: String,
+    target: &gd_model::damage::TargetProfile,
+    rotation: Option<&gd_rotation::RotationConfig>,
+    survival: &gd_survival::SurvivalConfig,
+    selected: &str,
+    constraints: &gd_evaluator::quality::BuildConstraints,
+) -> ProductInspection {
+    use gd_evaluator::confidence::{
+        ComponentConfidence, Confidence, ConfidenceReport, Relevance, build_confidence_components,
+    };
+    use gd_model::charsheet::CharConfig;
+
+    // Evaluate the available mechanics directly. Search admission requires a
+    // supported anchor and cannot produce a score for this inspection.
+    let build = &candidate.build;
+    let char_cfg = CharConfig::from_allocations(build.level, build.attributes, build.mastery);
+    let main = Some(main_skill);
+    let result = if let Some(rotation) = rotation {
+        gd_rotation::evaluate_rotation_targets(
+            evaluator,
+            build,
+            main,
+            &[*target],
+            &char_cfg,
+            rotation,
+        )
+        .remove(0)
+    } else {
+        evaluator.evaluate_target(build, main, target, &char_cfg)
+    };
+    let scores =
+        gd_survival::evaluate_survival(evaluator, build, main, &char_cfg, survival, rotation)
+            .scores;
+    let selected_encounter_survival = survival
+        .index_of(selected)
+        .and_then(|index| scores.outcomes.get(index))
+        .map_or(0.0, |outcome| outcome.score);
+    let mut components = build_confidence_components(evaluator, build, main, &result);
+    components.push(ComponentConfidence::new(
+        main_skill,
+        "selected main action",
+        Relevance::Headline,
+        Confidence::Unsupported,
+        reason,
+    ));
+
+    ProductInspection {
+        build: build.clone(),
+        canonical_build_hash: evaluator.build_hash(build),
+        constraint: constraints.evaluate(&result),
+        confidence: ConfidenceReport::new(components),
+        provenance: candidate.provenance(),
+        candidate,
+        metrics: ProductPlotMetrics {
+            practical_dps: result.dps_total(),
+            selected_encounter_survival,
+        },
+        result,
+        survival: scores,
+    }
+}
+
 fn product_work(
     baseline: gd_evaluator::cache::WorkSnapshot,
     search: gd_evaluator::cache::WorkSnapshot,
@@ -152,9 +219,6 @@ impl Application {
             .main_skill
             .clone()
             .ok_or_else(|| anyhow::anyhow!("build inspection requires build.main_skill"))?;
-        self.model
-            .validate_main_action(&request.build, &main_skill)
-            .context("validating main action")?;
         let practical = request
             .context
             .rotation
@@ -219,6 +283,36 @@ impl Application {
         )
         .map_err(anyhow::Error::msg)?;
         runtime.set_proc_credit_enabled(!request.no_proc_credit);
+        let warning = crate::parser::inspection_main_action_warning(
+            runtime.evaluator(),
+            &request.build,
+            &main_skill,
+        )
+        .context("validating main action")?;
+        if let Some(reason) = warning {
+            projection_cfg
+                .validate_frontier()
+                .map_err(anyhow::Error::msg)?;
+            let mut candidate =
+                candidate.unwrap_or_else(|| CandidateBuild::new(request.build.clone()));
+            if candidate.is_owned() {
+                candidate.build.rolls = candidate.roll_seeds();
+                runtime
+                    .replace_imported_rolls(&candidate.build)
+                    .map_err(anyhow::Error::msg)?;
+            }
+            return Ok(inspect_unmodeled_action(
+                runtime.evaluator(),
+                candidate,
+                &main_skill,
+                reason,
+                &request.context.target,
+                practical.as_ref(),
+                &survival,
+                &selected_encounter,
+                &projection_cfg.constraints,
+            ));
+        }
         let projection = SearchEngine::try_new(runtime.fork_evaluator(), projection_cfg)
             .map_err(anyhow::Error::msg)?;
         let baseline_eval = if let Some(candidate) = &candidate {

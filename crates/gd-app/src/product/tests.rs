@@ -122,6 +122,7 @@ fn tiny_application() -> Application {
         items,
         devotions: DevotionDb {
             constellations: Default::default(),
+            star_links: Default::default(),
             names: Default::default(),
             star_stats: Default::default(),
             affinity: Default::default(),

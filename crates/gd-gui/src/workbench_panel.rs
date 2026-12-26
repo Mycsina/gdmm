@@ -2,7 +2,10 @@ use super::{
     Application, Gui, OwnedCatalogKey, Page, ProductImproveRequest, RollMode, SLOTS, Slot, egui,
     load_owned_inventory, owned_catalog_stamp, pretty_recommendation, pretty_scenario, workspace,
 };
-use gd_app::workbench::{BuildDiagnostics, CalcsLine, ResistanceGap, SlotUpgradeScan};
+use gd_app::workbench::{
+    AddonUpgradeScan, BuildDiagnostics, CalcsLine, ResistanceGap, SkillPointScan, SlotUpgradeScan,
+    StatWeightsReport, UpgradeFunnel,
+};
 use std::collections::BTreeSet;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
@@ -99,6 +102,7 @@ impl<K: PartialEq, T: Send + 'static> RevisionJob<K, T> {
 #[derive(Clone, PartialEq)]
 struct DiagnosticsKey {
     build_revision: u64,
+    inspected_save: Option<(String, String)>,
     main_skill: String,
     roll_mode: RollMode,
     encounter: String,
@@ -110,7 +114,24 @@ struct DiagnosticsKey {
 struct ScanKey {
     diagnostics: DiagnosticsKey,
     slot: Slot,
-    inventory: OwnedCatalogKey,
+    source: ScanSource,
+}
+
+#[derive(Clone, PartialEq)]
+enum ScanSource {
+    Owned(Box<OwnedCatalogKey>),
+    Addons,
+}
+
+enum ScanResult {
+    Owned(SlotUpgradeScan),
+    Addons(AddonUpgradeScan),
+}
+
+struct LabReport {
+    diagnostics: BuildDiagnostics,
+    weights: JobResult<StatWeightsReport>,
+    skills: JobResult<SkillPointScan>,
 }
 
 #[derive(Default, PartialEq)]
@@ -122,8 +143,9 @@ enum Tab {
 
 pub(super) struct DiagnosticsLifecycle {
     build_revision: u64,
-    diagnostics: RevisionJob<DiagnosticsKey, BuildDiagnostics>,
-    scan: RevisionJob<ScanKey, SlotUpgradeScan>,
+    inspected_action: Option<String>,
+    diagnostics: RevisionJob<DiagnosticsKey, LabReport>,
+    scan: RevisionJob<ScanKey, ScanResult>,
     slot: Slot,
     tab: Tab,
     stage: Option<String>,
@@ -134,6 +156,7 @@ impl Default for DiagnosticsLifecycle {
     fn default() -> Self {
         Self {
             build_revision: 0,
+            inspected_action: None,
             diagnostics: RevisionJob::default(),
             scan: RevisionJob::default(),
             slot: Slot::Head,
@@ -147,6 +170,7 @@ impl Default for DiagnosticsLifecycle {
 impl DiagnosticsLifecycle {
     pub(super) fn build_changed(&mut self) {
         self.build_revision = self.build_revision.wrapping_add(1);
+        self.inspected_action = None;
         self.diagnostics.set_key(None);
         self.scan.set_key(None);
     }
@@ -157,15 +181,41 @@ impl DiagnosticsLifecycle {
 }
 
 impl Gui {
+    fn workbench_save(&self) -> Option<&super::ImportedCharacter> {
+        self.inspection
+            .as_ref()
+            .filter(|save| save.save_path == self.save_path.trim())
+    }
+
     fn workbench_key(&self) -> Option<DiagnosticsKey> {
         self.app.as_ref()?;
         if self.loaded_game_dir.as_deref() != Some(self.game_dir.trim()) {
             return None;
         }
+        let inspected = self.workbench.inspected_action.as_ref().and_then(|path| {
+            let save = self.workbench_save()?;
+            save.main_skills
+                .iter()
+                .any(|choice| &choice.path == path)
+                .then_some((save, path))
+        });
+        let (inspected_save, main_skill, imported_rolls) = match inspected {
+            Some((save, path)) => (
+                Some((save.save_path.clone(), save.save_fingerprint.clone())),
+                path.clone(),
+                !save.build.rolls.is_empty(),
+            ),
+            None => (
+                None,
+                self.build.as_ref()?.main_skill.clone()?,
+                self.imported_rolls,
+            ),
+        };
         Some(DiagnosticsKey {
             build_revision: self.workbench.build_revision,
-            main_skill: self.build.as_ref()?.main_skill.clone()?,
-            roll_mode: if self.imported_rolls {
+            inspected_save,
+            main_skill,
+            roll_mode: if imported_rolls {
                 RollMode::Imported
             } else {
                 RollMode::Nominal
@@ -184,50 +234,133 @@ impl Gui {
         &self,
         key: &DiagnosticsKey,
     ) -> Option<(std::sync::Arc<Application>, ProductImproveRequest)> {
+        let (mut build, source_metadata) = if key.inspected_save.is_some() {
+            let save = self.workbench_save()?;
+            (save.build.clone(), Some(save.source_metadata.clone()))
+        } else {
+            (self.build.clone()?, self.source_metadata.clone())
+        };
+        build.main_skill = Some(key.main_skill.clone());
         Some((
             self.app.clone()?,
             ProductImproveRequest {
-                build: self.build.clone()?,
+                build,
                 roll_mode: key.roll_mode,
                 survival: self.survival_config(&key.encounter),
                 selected_encounter: Some(key.encounter.clone()),
-                source_metadata: self.source_metadata.clone(),
+                source_metadata,
                 ..Default::default()
             },
         ))
     }
 
+    fn workbench_inventory(&self) -> Option<OwnedCatalogKey> {
+        let inventory = self.current_owned_catalog_key();
+        let configured = [
+            &inventory.player_path,
+            &inventory.transfer_path,
+            &inventory.gdia_path,
+            &inventory.envelope_path,
+        ]
+        .into_iter()
+        .any(|path| !path.is_empty());
+        configured.then_some(inventory)
+    }
+
     pub(super) fn refresh_workbench(&mut self, ctx: &egui::Context) {
         let key = self.workbench_key();
-        let inventory = self.current_owned_catalog_key();
-        let scan_key = key.as_ref().and_then(|key| {
-            let configured = [
-                &inventory.player_path,
-                &inventory.transfer_path,
-                &inventory.gdia_path,
-                &inventory.envelope_path,
-            ]
-            .into_iter()
-            .any(|path| !path.is_empty());
-            configured.then(|| ScanKey {
-                diagnostics: key.clone(),
-                slot: self.workbench.slot,
-                inventory,
+        let scan_key = self
+            .workbench
+            .scan
+            .key
+            .as_ref()
+            .filter(|scan| {
+                key.as_ref() == Some(&scan.diagnostics)
+                    && self.workbench.slot == scan.slot
+                    && match &scan.source {
+                        ScanSource::Owned(inventory) => {
+                            self.workbench_inventory().as_ref() == Some(inventory.as_ref())
+                        }
+                        ScanSource::Addons => true,
+                    }
             })
-        });
+            .cloned();
         let panel = &mut self.workbench;
         panel.scan.set_key(scan_key);
         panel.scan.poll();
         panel.diagnostics.set_key(key.clone());
         panel.diagnostics.poll();
-        if panel.diagnostics.pending.is_none()
+        if self.page == Page::Workbench
+            && panel.diagnostics.pending.is_none()
             && panel.diagnostics.result.is_none()
             && let Some(key) = &key
             && let Some((app, request)) = self.workbench_request(key)
         {
-            self.workbench
-                .diagnostics
-                .start(ctx, move || app.diagnose_build(&request, 25.0));
+            self.workbench.diagnostics.start(ctx, move || {
+                let diagnostics = app.diagnose_build(&request, 25.0)?;
+                let weights = app
+                    .stat_weights(&request)
+                    .map_err(|error| format!("{error:#}"));
+                let skills = app
+                    .scan_skill_point_upgrades(&request, 10)
+                    .map_err(|error| format!("{error:#}"));
+                Ok(LabReport {
+                    diagnostics,
+                    weights,
+                    skills,
+                })
+            });
+        }
+    }
+
+    fn draw_inspected_action_choice(&mut self, ui: &mut egui::Ui) {
+        let Some((save, app)) = self.workbench_save().zip(self.app.as_ref()) else {
+            return;
+        };
+        let model = app.model();
+        let choices = save
+            .main_skills
+            .iter()
+            .filter(|choice| {
+                choice.hard_rank > 0
+                    && choice.unavailable_reason.is_some()
+                    && model
+                        .trees
+                        .iter()
+                        .filter(|tree| save.build.classes.contains(&tree.id))
+                        .flat_map(|tree| &tree.skills)
+                        .find(|skill| skill.path == choice.path)
+                        .is_some_and(|skill| {
+                            gd_app::parser::is_unmodeled_action(gd_model::skills::main_action_role(
+                                skill,
+                                &model.vocab,
+                                choice.effective_rank,
+                            ))
+                        })
+            })
+            .collect::<Vec<_>>();
+        if choices.is_empty() {
+            return;
+        }
+        let mut selected = self.workbench.inspected_action.clone();
+        let label = choices
+            .iter()
+            .find(|choice| Some(choice.path.as_str()) == selected.as_deref())
+            .map_or("Select an action", |choice| choice.name.as_str());
+        ui.horizontal(|ui| {
+            ui.label(format!("Inspect {} in the Lab", save.character_name));
+            egui::ComboBox::from_id_salt("workbench_inspected_action")
+                .selected_text(label)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut selected, None, "Current build");
+                    for choice in choices {
+                        ui.selectable_value(&mut selected, Some(choice.path.clone()), &choice.name);
+                    }
+                });
+        });
+        if selected != self.workbench.inspected_action {
+            self.workbench.inspected_action = selected;
+            self.refresh_workbench(ui.ctx());
         }
     }
 
@@ -243,8 +376,9 @@ impl Gui {
 
     pub(super) fn draw_workbench(&mut self, ui: &mut egui::Ui) {
         ui.heading("Lab & Calcs");
+        self.draw_inspected_action_choice(ui);
         let Some(key) = &self.workbench.diagnostics.key else {
-            ui.label("Import a character or apply a build with a main attack to open the Lab.");
+            ui.label("Inspect a character save, import a character, or apply a build with a main attack.");
             return;
         };
         let encounter = pretty_scenario(&key.encounter);
@@ -264,8 +398,8 @@ impl Gui {
             ui.label("Evaluating the current build…");
             return;
         };
-        let diagnostics = match result {
-            Ok(diagnostics) => diagnostics,
+        let report = match result {
+            Ok(report) => report,
             Err(error) => {
                 ui.colored_label(ui.visuals().error_fg_color, error);
                 if ui.button("Retry diagnostics").clicked() {
@@ -274,12 +408,14 @@ impl Gui {
                 return;
             }
         };
+        let diagnostics = &report.diagnostics;
         draw_confidence(ui, diagnostics, |record| self.localized_effect_name(record));
         match self.workbench.tab {
             Tab::Lab => {
                 draw_resistances(ui, diagnostics);
                 draw_defenses(ui, diagnostics, &encounter);
                 draw_budgets(ui, diagnostics);
+                draw_stat_weights_and_skill_power(ui, report);
                 self.draw_slot_scan(ui);
             }
             Tab::Calcs => draw_calcs(
@@ -308,37 +444,70 @@ impl Gui {
                 self.workbench.slot = slot;
                 self.refresh_workbench(ui.ctx());
             }
-            let scan = &mut self.workbench.scan;
-            let response = ui.add_enabled(
-                scan.key.is_some() && scan.pending.is_none(),
-                workspace::primary_button("Scan owned upgrades for slot"),
-            );
-            if scan.key.is_none() {
+            let inventory = self.workbench_inventory();
+            let ready = self.workbench.scan.pending.is_none();
+            let mut source = None;
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        ready && inventory.is_some(),
+                        workspace::primary_button("Scan owned upgrades for slot"),
+                    )
+                    .clicked()
+                {
+                    source = inventory
+                        .clone()
+                        .map(|key| ScanSource::Owned(Box::new(key)));
+                }
+                if ui
+                    .add_enabled(ready, egui::Button::new("Scan components & augments"))
+                    .clicked()
+                {
+                    source = Some(ScanSource::Addons);
+                }
+            });
+            if inventory.is_none() {
                 ui.small(
                     "Configure a character save, stash, or inventory export to scan your items.",
                 );
             }
-            if response.clicked()
-                && let Some(key) = scan.key.clone()
-                && let Some((app, request)) = self.workbench_request(&key.diagnostics)
+            if let Some(source) = source
+                && let Some(diagnostics) = self.workbench.diagnostics.key.clone()
+                && let Some((app, request)) = self.workbench_request(&diagnostics)
             {
-                self.workbench.scan.start(ui.ctx(), move || {
-                    let before = owned_catalog_stamp(&key.inventory)?;
-                    let inventory = load_owned_inventory(app.model(), &key.inventory)?;
-                    let result =
-                        app.scan_owned_slot_upgrades(&request, key.slot, &inventory, 10)?;
-                    anyhow::ensure!(
-                        before == owned_catalog_stamp(&key.inventory)?,
-                        "Owned inventory changed during the scan. Scan this slot again."
-                    );
-                    Ok(result)
-                });
+                let key = ScanKey {
+                    diagnostics,
+                    slot,
+                    source,
+                };
+                self.workbench.scan.set_key(Some(key.clone()));
+                self.workbench
+                    .scan
+                    .start(ui.ctx(), move || match key.source {
+                        ScanSource::Owned(inventory) => {
+                            let stamp = owned_catalog_stamp(&inventory)?;
+                            let rows = load_owned_inventory(app.model(), &inventory)?;
+                            let result =
+                                app.scan_owned_slot_upgrades(&request, key.slot, &rows, 10)?;
+                            anyhow::ensure!(
+                                stamp == owned_catalog_stamp(&inventory)?,
+                                "Owned inventory changed during the scan. Scan this slot again."
+                            );
+                            Ok(ScanResult::Owned(result))
+                        }
+                        ScanSource::Addons => app
+                            .scan_addon_upgrades(&request, key.slot, 10)
+                            .map(ScanResult::Addons),
+                    });
             }
             let scan = &mut self.workbench.scan;
             if scan.current_job_running() {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Evaluating owned copies…");
+                    ui.label(match scan.key.as_ref().map(|key| &key.source) {
+                        Some(ScanSource::Addons) => "Evaluating components & augments…",
+                        _ => "Evaluating owned copies…",
+                    });
                     if ui.button("Cancel scan").clicked() {
                         scan.invalidate();
                     }
@@ -347,7 +516,8 @@ impl Gui {
                 ui.small("Finishing the previous scan. Its results will be discarded.");
             }
             match &scan.result {
-                Some(Ok(result)) => draw_scan_result(ui, result),
+                Some(Ok(ScanResult::Owned(result))) => draw_scan_result(ui, result),
+                Some(Ok(ScanResult::Addons(result))) => draw_addon_scan_result(ui, result),
                 Some(Err(error)) => {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
@@ -714,8 +884,74 @@ fn draw_calcs(
     });
 }
 
-fn draw_scan_result(ui: &mut egui::Ui, scan: &SlotUpgradeScan) {
-    let funnel = &scan.funnel;
+fn stat_weight_threshold(amount: Option<f32>) -> String {
+    amount.map_or_else(|| "—".into(), |amount| format!("{amount:+.2}"))
+}
+
+fn draw_stat_weights_and_skill_power(ui: &mut egui::Ui, report: &LabReport) {
+    card(ui, "Stat Weights & Skill Power", |ui| {
+        if report.diagnostics.confidence.blocks_dps_ranking {
+            ui.colored_label(AMBER, "Modeled DPS comparisons are provisional.");
+        }
+        match &report.weights {
+            Ok(weights) => {
+                egui::Grid::new("workbench_stat_weights")
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for heading in ["Stat", "Delta", "DPS", "Survival Δ", "Local +5% DPS"] {
+                            ui.strong(heading);
+                        }
+                        ui.end_row();
+                        for entry in &weights.entries {
+                            ui.label(&entry.stat_label);
+                            ui.label(format!("{:+.2}", entry.delta_amount));
+                            ui.label(dps_delta_label(entry.dps_delta_pct, weights.baseline_dps));
+                            ui.label(format!("{:+.2}", entry.survival_delta));
+                            ui.label(stat_weight_threshold(entry.amount_for_plus_5pct_dps));
+                            ui.end_row();
+                        }
+                    });
+            }
+            Err(error) => {
+                ui.label(format!("Stat weights unavailable · {error}"));
+            }
+        }
+        ui.separator();
+        ui.strong("Skill Point Power (+1)");
+        match &report.skills {
+            Ok(scan) => {
+                ui.label(format!("{} points remaining", scan.points_remaining));
+                if scan.candidates.is_empty() {
+                    ui.small("No legal one-point allocations.");
+                } else {
+                    egui::Grid::new("workbench_skill_power")
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for heading in ["Skill", "Points", "DPS", "Survival Δ"] {
+                                ui.strong(heading);
+                            }
+                            ui.end_row();
+                            for row in &scan.candidates {
+                                ui.label(super::strip_game_markup(&row.display_name));
+                                ui.label(format!("{} → {}", row.current_points, row.next_points));
+                                ui.label(dps_delta_label(
+                                    row.dps_delta_pct,
+                                    row.preview.practical_dps_before,
+                                ));
+                                ui.label(format!("{:+.2}", row.survival_delta));
+                                ui.end_row();
+                            }
+                        });
+                }
+            }
+            Err(error) => {
+                ui.label(format!("Skill power unavailable · {error}"));
+            }
+        }
+    });
+}
+
+fn draw_upgrade_funnel(ui: &mut egui::Ui, funnel: &UpgradeFunnel) {
     ui.strong("Search funnel");
     ui.label(format!(
         "{} total → {} compatible → {} slot match → {} legal → {} modeled upgrades",
@@ -732,7 +968,45 @@ fn draw_scan_result(ui: &mut egui::Ui, scan: &SlotUpgradeScan) {
             }
         });
     }
-    if funnel.positive_upgrades == 0 {
+}
+
+fn draw_addon_scan_result(ui: &mut egui::Ui, scan: &AddonUpgradeScan) {
+    draw_upgrade_funnel(ui, &scan.funnel);
+    if scan.candidates.is_empty() {
+        ui.label("No legal components or augments for this slot.");
+        return;
+    }
+    ui.small("Scan order uses modeled DPS deltas and survival. Unsupported DPS comparisons are provisional.");
+    for candidate in &scan.candidates {
+        let preview = &candidate.preview;
+        ui.separator();
+        ui.strong(format!(
+            "{} · {}",
+            super::strip_game_markup(&candidate.display_name),
+            candidate.kind,
+        ));
+        ui.label(format!(
+            "{} · {:+.1} survival · {:+.0} life",
+            dps_delta_label(
+                preview.practical_dps_delta_pct,
+                preview.practical_dps_before
+            ),
+            preview.survival_delta,
+            preview.life_delta,
+        ));
+        if candidate.fixes_resist_gap {
+            ui.small("Reduces resist gaps");
+        }
+        ui.small(format!(
+            "Damage confidence · {} → {}",
+            preview.confidence_before, preview.confidence_after,
+        ));
+    }
+}
+
+fn draw_scan_result(ui: &mut egui::Ui, scan: &SlotUpgradeScan) {
+    draw_upgrade_funnel(ui, &scan.funnel);
+    if scan.funnel.positive_upgrades == 0 {
         ui.label("No modeled improvements for this slot.");
         return;
     }
@@ -836,6 +1110,13 @@ mod tests {
         job.poll();
         assert!(matches!(job.result, Some(Err(_))));
         assert!(job.pending.is_none());
+    }
+
+    #[test]
+    fn stat_weight_threshold_preserves_direction_and_missing_values() {
+        assert_eq!(stat_weight_threshold(Some(12.346)), "+12.35");
+        assert_eq!(stat_weight_threshold(Some(-8.124)), "-8.12");
+        assert_eq!(stat_weight_threshold(None), "—");
     }
 
     #[test]

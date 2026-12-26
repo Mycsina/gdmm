@@ -251,12 +251,8 @@ pub(crate) fn run_swap_with_repair_beam(
         .clone()
         .ok_or_else(|| anyhow::anyhow!("swap requires a top-level main_skill"))?;
 
-    let devotion_rules = gd_model::devotions::DevotionRules::new(
-        &devotions.constellations,
-        &devotions.affinity,
-        &devotions.names,
-    );
-    let validator = gd_model::validation::BuildValidator::new(&trees, &items, devotion_rules);
+    let validator =
+        gd_model::validation::BuildValidator::from_devotion_db(&trees, &items, &devotions);
     for warning in validator
         .validate(&build)
         .iter()
@@ -1773,12 +1769,8 @@ pub(crate) fn run_owner_pair_oracle(
         .main_skill
         .clone()
         .ok_or_else(|| anyhow::anyhow!("owner pair oracle requires a top-level main_skill"))?;
-    let devotion_rules = gd_model::devotions::DevotionRules::new(
-        &devotions.constellations,
-        &devotions.affinity,
-        &devotions.names,
-    );
-    let validator = gd_model::validation::BuildValidator::new(&trees, &items, devotion_rules);
+    let validator =
+        gd_model::validation::BuildValidator::from_devotion_db(&trees, &items, &devotions);
     for warning in validator
         .validate(&build)
         .iter()
@@ -3019,6 +3011,7 @@ mod tests {
             items,
             devotions: DevotionDb {
                 constellations: std::collections::HashMap::new(),
+                star_links: Default::default(),
                 names: std::collections::HashMap::new(),
                 star_stats: std::collections::HashMap::new(),
                 affinity: std::collections::HashMap::new(),
