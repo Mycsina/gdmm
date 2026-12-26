@@ -19,21 +19,29 @@
 //!   legal single changes from the selected classes or addon catalog.
 
 use crate::Application;
-use crate::product::{ProductImproveRequest, ProductInspection, UnsupportedBaselineEffect};
+use crate::product::{
+    ProductImproveRequest, ProductInspection, ProductPlotMetrics, UnsupportedBaselineEffect,
+};
 use anyhow::{Context, Result, bail};
 use gd_evaluator::build::{BuildResult, Evaluator};
+use gd_evaluator::confidence::{
+    ComponentConfidence, Confidence, ConfidenceReport, Relevance, build_confidence_components,
+};
 use gd_evaluator::ensemble::{
     Aggregation, EvaluationMatrixConfig, EvaluationMatrixScores, ExecutionSpec, ProfileSpec,
 };
 use gd_evaluator::ledger;
 use gd_evaluator::quality::Difficulty;
-use gd_model::build_spec::{Build, SlotRollSeeds};
+use gd_model::build_spec::{Build, CandidateBuild, PointBudgets, SlotRollSeeds};
 use gd_model::charsheet::{CONSTRAINT_RESISTS, CharConfig};
 use gd_model::damage::{self, N_TYPES};
 use gd_model::inventory::{InventorySnapshot, OwnedItemInstance};
 use gd_model::items::{Slot, addon_matches_item};
 use gd_model::rolls::RollMode;
-use gd_model::validation::{BuildValidator, Severity};
+use gd_model::validation::{BuildValidator, Severity, ViolationCode};
+use gd_search::archive::{ArchiveConfig, FrontierAxis, FrontierMetric, FrontierSchema};
+use gd_search::search::{DiverseScalar, Objective, SearchConfig, SearchEngine};
+use gd_session::EvaluationRuntime;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -363,7 +371,9 @@ impl Application {
             energy_sustained_feasible: inspection.constraint.energy.sustained_feasible,
             energy_burst_seconds: inspection.constraint.energy.burst_seconds,
             energy_recovery_seconds: inspection.constraint.energy.recovery_seconds,
-            energy_net_deficit_per_sec: inspection.constraint.energy_deficit,
+            energy_net_deficit_per_sec: (inspection.constraint.energy.sustained_cost_per_sec
+                - sheet.energy_regen)
+                .max(0.0),
         };
 
         let point_headroom = compute_point_headroom(&inspection.build, &self.model.devotions);
@@ -514,17 +524,19 @@ impl Application {
         request: &ProductImproveRequest,
         limit: usize,
     ) -> Result<SkillPointScan> {
-        let baseline = self.inspect_build(request)?;
+        let mut evaluation = ScanEvaluation::new(self, request)?;
+        let baseline = evaluation.baseline(self, request)?;
         let build = &baseline.build;
-        let points_remaining =
-            compute_point_headroom(build, &self.model.devotions).skills_remaining;
+        let headroom = compute_point_headroom(build, &self.model.devotions);
+        let points_remaining = headroom.skills_remaining;
         let mut candidates = Vec::new();
-        if points_remaining == 0 {
-            return Ok(SkillPointScan {
-                points_remaining,
-                candidates,
-            });
-        }
+        let extra_budget = (headroom.skills_spent == headroom.skills_budget).then(|| {
+            let mut budget = build.resolved_point_budgets();
+            budget.skills += 1;
+            budget
+        });
+        let beyond_game_maximum = extra_budget
+            .is_some_and(|budget| budget.skills > PointBudgets::maximum(build.level).skills);
 
         let validator = self.workbench_validator();
         let mut seen = std::collections::BTreeSet::new();
@@ -550,16 +562,29 @@ impl Application {
                     points: next_points,
                 },
             )?;
-            if !validator.is_valid(&mutated) {
+            // At the game maximum, central validation clamps the budget.
+            // Check every rule against the original ceiling except the one
+            // additional point that this scan is explicitly measuring.
+            let legal = if beyond_game_maximum {
+                validator.validate(&mutated).iter().all(|violation| {
+                    violation.severity != Severity::Error
+                        || violation.code == ViolationCode::SkillBudgetExceeded
+                })
+            } else {
+                if let Some(budget) = extra_budget {
+                    mutated.point_budgets = Some(budget);
+                }
+                validator.is_valid(&mutated)
+            };
+            if !legal {
                 continue;
             }
-            let preview = self.evaluate_change_preview(
-                request,
-                &baseline,
-                mutated,
-                request.roll_mode,
-                Vec::new(),
-            )?;
+            if let Some(budget) = extra_budget {
+                mutated.point_budgets = Some(budget);
+            }
+            let after = evaluation.inspect(mutated, request.roll_mode)?;
+            let preview =
+                build_change_preview(&baseline, &after, request.survival.difficulty, Vec::new());
             candidates.push(SkillPointUpgrade {
                 skill_path: skill.path.clone(),
                 display_name: skill.name.clone(),
@@ -595,7 +620,8 @@ impl Application {
         slot: Slot,
         limit: usize,
     ) -> Result<AddonUpgradeScan> {
-        let baseline = self.inspect_build(request)?;
+        let mut evaluation = ScanEvaluation::new(self, request)?;
+        let baseline = evaluation.baseline(self, request)?;
         let build = &baseline.build;
         let items = &self.model.items;
         let total = items.components.len() + items.augments.len();
@@ -624,7 +650,6 @@ impl Application {
             .and_then(|&id| items.items.get(id as usize))
             .with_context(|| format!("unknown equipped item {base_path:?} in {}", slot.name()))?;
         let validator = self.workbench_validator();
-        let runtime = self.model.evaluator();
 
         for (kind, catalog, equipped) in [
             (
@@ -662,7 +687,9 @@ impl Application {
                     continue;
                 }
                 if let Some(main_skill) = mutated.main_skill.as_deref()
-                    && runtime
+                    && evaluation
+                        .runtime
+                        .evaluator()
                         .main_action_role(Some(&mutated), mutated.classes, main_skill, true)
                         .is_err()
                 {
@@ -670,13 +697,13 @@ impl Application {
                     continue;
                 }
                 scan.funnel.legal_candidates += 1;
-                let preview = self.evaluate_change_preview(
-                    request,
+                let after = evaluation.inspect(mutated, request.roll_mode)?;
+                let preview = build_change_preview(
                     &baseline,
-                    mutated,
-                    request.roll_mode,
+                    &after,
+                    request.survival.difficulty,
                     Vec::new(),
-                )?;
+                );
                 let improves_dps = preview.practical_dps_delta > 1e-3;
                 let improves_survival = preview.survival_delta > 1e-3;
                 let fixes_resist_gap = preview.fixes_resist_gap;
@@ -731,7 +758,8 @@ impl Application {
         inventory: &InventorySnapshot,
         limit: usize,
     ) -> Result<SlotUpgradeScan> {
-        let baseline = self.inspect_build(request)?;
+        let mut evaluation = ScanEvaluation::new(self, request)?;
+        let baseline = evaluation.baseline(self, request)?;
         let (char_hc, char_mod) = extract_character_scope(request.source_metadata.as_ref());
 
         let mut funnel = UpgradeFunnel {
@@ -749,6 +777,7 @@ impl Application {
         }
 
         let mut candidates = Vec::new();
+        let validator = self.workbench_validator();
         for row in &compatible.items {
             let Some(&item_id) = self.model.items.by_path.get(&row.base_record) else {
                 *funnel
@@ -770,8 +799,7 @@ impl Application {
             let mut mutated_build = request.build.clone();
             apply_mutation(&mut mutated_build, &mutation)?;
 
-            let legality_errors = self.validate_build_errors(&mutated_build);
-            if !legality_errors.is_empty() {
+            if !validator.is_valid(&mutated_build) {
                 *funnel
                     .rejection_reasons
                     .entry("illegal_for_character".to_string())
@@ -780,12 +808,7 @@ impl Application {
             }
             funnel.legal_candidates += 1;
 
-            let mut candidate_req = request.clone();
-            candidate_req.build = mutated_build;
-            candidate_req.owned = None;
-            candidate_req.roll_mode = RollMode::Imported;
-
-            let after = self.inspect_build(&candidate_req)?;
+            let after = evaluation.inspect(mutated_build, RollMode::Imported)?;
             let preview =
                 build_change_preview(&baseline, &after, request.survival.difficulty, Vec::new());
 
@@ -891,17 +914,7 @@ impl Application {
         let Some(main_skill) = build.main_skill.as_deref() else {
             return Ok(None);
         };
-        let mut runtime = gd_session::EvaluationRuntime::from_model(
-            &self.model.trees,
-            &self.model.items,
-            &self.model.devotions,
-            &self.model.vocab,
-            self.model.data_fingerprint(),
-            request.roll_mode,
-            build,
-        )
-        .map_err(anyhow::Error::msg)?;
-        runtime.set_proc_credit_enabled(!request.no_proc_credit);
+        let runtime = workbench_runtime(&self.model, request, build)?;
         let cfg = CharConfig::from_allocations(build.level, build.attributes, build.mastery);
         let Ok(dmg_ledger) = ledger::build_ledger_cached(
             runtime.evaluator(),
@@ -950,6 +963,267 @@ impl Application {
             lines,
         }))
     }
+}
+
+/// The product inspection projection, kept warm for one scan. Owned sources
+/// and explicit policies still use product inspection for baseline resolution.
+struct ScanEvaluation<'a> {
+    runtime: EvaluationRuntime<'a>,
+    engine: Option<SearchEngine<'a>>,
+    config: SearchConfig,
+    target: damage::TargetProfile,
+    survival: gd_survival::SurvivalConfig,
+    selected_encounter: usize,
+}
+
+impl<'a> ScanEvaluation<'a> {
+    fn new(app: &'a Application, request: &ProductImproveRequest) -> Result<Self> {
+        let mut survival = request.survival.clone();
+        survival.scenarios = gd_survival::default_scenarios();
+        if let Some(primary) = &request.selected_encounter {
+            survival.primary = Some(primary.clone());
+        }
+        let selected = survival
+            .primary
+            .as_deref()
+            .or_else(|| survival.scenarios.first().map(|scenario| scenario.name))
+            .context("survival requires a selected encounter")?;
+        let selected_encounter = survival.index_of(selected).with_context(|| {
+            format!("selected encounter {selected:?} is not one of the six supported scenarios")
+        })?;
+        let rotation = request
+            .context
+            .rotation
+            .clone()
+            .or_else(|| {
+                request
+                    .context
+                    .execution
+                    .clone()
+                    .map(gd_rotation::RotationConfig::for_profile)
+            })
+            .or_else(|| {
+                gd_model::execution::ExecutionProfile::preset("practical")
+                    .map(gd_rotation::RotationConfig::for_profile)
+            });
+        let execution_profiles = if request.context.execution_profiles.is_empty() {
+            vec![ExecutionSpec::preset("practical").context("practical execution profile")?]
+        } else {
+            request.context.execution_profiles.clone()
+        };
+        let schema = FrontierSchema::new(vec![
+            FrontierAxis::new(FrontierMetric::PracticalDps, true, 500.0)
+                .map_err(anyhow::Error::msg)?,
+            FrontierAxis::new(FrontierMetric::Survival, true, 3.0).map_err(anyhow::Error::msg)?,
+        ])
+        .map_err(anyhow::Error::msg)?;
+        let target = request.context.target;
+        let config = SearchConfig {
+            classes: request.build.classes,
+            main_skill: request.build.main_skill.clone(),
+            objective: Objective::Diverse(DiverseScalar {
+                weights: [0.0; 8],
+                epsilons: ArchiveConfig::default().epsilons,
+                reference: gd_search::diverse::default_reference(),
+                survival_floor: None,
+                clear_floor: None,
+                max_buttons: None,
+                max_apm: None,
+                max_farm: None,
+                survival_config: Some(survival.clone()),
+            }),
+            constraints: gd_evaluator::quality::BuildConstraints {
+                difficulty: survival.difficulty,
+                ..Default::default()
+            },
+            level: request.build.level.max(1),
+            enemy_resist: target.resists,
+            enemy_da: target.da,
+            enemy_armor: target.armor,
+            enemy_absorption: target.absorption,
+            enemy_freeze_eligible: target.freeze_eligible,
+            enemy_pack_size: target.pack_size,
+            enemy_pack_radius: target.pack_radius,
+            rotation,
+            execution_profiles,
+            execution_aggregation: request
+                .context
+                .execution_aggregation
+                .or(Some(Aggregation::WeightedAverage)),
+            execution_primary_target: request.context.execution_primary_target.clone(),
+            execution_primary: request.context.execution_primary.clone(),
+            execution_floor: request.context.execution_floor,
+            frontier_schema: Some(schema),
+            initial_build: Some(request.build.clone()),
+            preserve_initial_build: true,
+            roll_mode: request.roll_mode,
+            ..Default::default()
+        };
+        config.validate_frontier().map_err(anyhow::Error::msg)?;
+        let runtime = workbench_runtime(&app.model, request, &request.build)?;
+        Ok(Self {
+            runtime,
+            engine: None,
+            config,
+            target,
+            survival,
+            selected_encounter,
+        })
+    }
+
+    fn baseline(
+        &mut self,
+        app: &Application,
+        request: &ProductImproveRequest,
+    ) -> Result<ProductInspection> {
+        if request.owned.is_some() || request.only.is_some() || request.policy != Default::default()
+        {
+            app.inspect_build(request)
+        } else {
+            self.inspect(request.build.clone(), request.roll_mode)
+        }
+    }
+
+    fn inspect(&mut self, build: Build, roll_mode: RollMode) -> Result<ProductInspection> {
+        if self.runtime.evaluator().roll_mode != roll_mode {
+            self.runtime
+                .set_roll_mode(roll_mode, &build)
+                .map_err(anyhow::Error::msg)?;
+        } else if roll_mode == RollMode::Imported {
+            self.runtime
+                .replace_imported_rolls(&build)
+                .map_err(anyhow::Error::msg)?;
+        }
+        let main = build
+            .main_skill
+            .as_deref()
+            .context("build inspection requires build.main_skill")?;
+        let runtime_ev = self.runtime.evaluator();
+        let warning = crate::parser::inspection_main_action_warning(runtime_ev, &build, main)
+            .context("validating main action")?;
+        let char_cfg = CharConfig::from_allocations(build.level, build.attributes, build.mastery);
+        let rotation = self.config.rotation.as_ref();
+
+        let (evaluator, result, practical_dps, constraint, survival) = if warning.is_none() {
+            if self.engine.is_none() {
+                let mut config = self
+                    .config
+                    .fork_without_live_sink()
+                    .map_err(anyhow::Error::msg)?;
+                if let Some(anchor) = config.initial_build.as_mut() {
+                    // Validate the modeled action against the first modeled
+                    // build, with the original legal budget in the config.
+                    let point_budgets = anchor.point_budgets;
+                    *anchor = build.clone();
+                    anchor.point_budgets = point_budgets;
+                }
+                config.roll_mode = roll_mode;
+                self.engine = Some(
+                    SearchEngine::try_new(self.runtime.fork_evaluator(), config)
+                        .map_err(anyhow::Error::msg)?,
+                );
+            }
+            let engine = self.engine.as_mut().unwrap();
+            engine.ev.roll_mode = roll_mode;
+            engine.ev.imported_slot_rolls = runtime_ev.imported_slot_rolls.clone();
+            engine.cfg.roll_mode = roll_mode;
+            // Each preview treats its resulting build as the roll baseline.
+            engine.cfg.initial_build = Some(build.clone());
+            let outcome = engine.evaluate_once(&build);
+            let point = engine
+                .archive_point_for_build(&build, &outcome)
+                .map_err(anyhow::Error::msg)?;
+            let practical_dps = point
+                .frontier
+                .map_or_else(|| point.dps(), |frontier| frontier.values[0]);
+            let constraint = engine.constraint_report(&outcome);
+            (
+                &engine.ev,
+                outcome.result,
+                practical_dps,
+                constraint,
+                outcome.survival,
+            )
+        } else {
+            let result = if let Some(rotation) = rotation {
+                gd_rotation::evaluate_rotation_targets(
+                    runtime_ev,
+                    &build,
+                    Some(main),
+                    &[self.target],
+                    &char_cfg,
+                    rotation,
+                )
+                .remove(0)
+            } else {
+                runtime_ev.evaluate_target(&build, Some(main), &self.target, &char_cfg)
+            };
+            let practical_dps = result.dps_total();
+            let constraint = self.config.constraints.evaluate(&result);
+            (runtime_ev, result, practical_dps, constraint, None)
+        };
+
+        let survival = survival.unwrap_or_else(|| {
+            gd_survival::evaluate_survival(
+                evaluator,
+                &build,
+                Some(main),
+                &char_cfg,
+                &self.survival,
+                rotation,
+            )
+            .scores
+        });
+        let selected_encounter_survival = survival
+            .outcomes
+            .get(self.selected_encounter)
+            .map_or(0.0, |outcome| outcome.score);
+        let mut components = build_confidence_components(evaluator, &build, Some(main), &result);
+        if let Some(reason) = warning {
+            components.push(ComponentConfidence::new(
+                main,
+                "selected main action",
+                Relevance::Headline,
+                Confidence::Unsupported,
+                reason,
+            ));
+        }
+        let canonical_build_hash = evaluator.build_hash(&build);
+        let candidate = CandidateBuild::new(build.clone());
+        Ok(ProductInspection {
+            build,
+            canonical_build_hash,
+            result,
+            survival,
+            constraint,
+            confidence: ConfidenceReport::new(components),
+            provenance: candidate.provenance(),
+            candidate,
+            metrics: ProductPlotMetrics {
+                practical_dps,
+                selected_encounter_survival,
+            },
+        })
+    }
+}
+
+fn workbench_runtime<'a>(
+    model: &'a crate::LoadedModel,
+    request: &ProductImproveRequest,
+    build: &Build,
+) -> Result<EvaluationRuntime<'a>> {
+    let mut runtime = EvaluationRuntime::from_model(
+        &model.trees,
+        &model.items,
+        &model.devotions,
+        &model.vocab,
+        model.data_fingerprint(),
+        request.roll_mode,
+        build,
+    )
+    .map_err(anyhow::Error::msg)?;
+    runtime.set_proc_credit_enabled(!request.no_proc_credit);
+    Ok(runtime)
 }
 
 fn stat_weight_source(field: &str) -> String {
@@ -1848,7 +2122,55 @@ mod tests {
         request.build.point_budgets.as_mut().unwrap().skills = 10;
         let exhausted = app.scan_skill_point_upgrades(&request, 0).unwrap();
         assert_eq!(exhausted.points_remaining, 0);
-        assert!(exhausted.candidates.is_empty());
+        assert_eq!(exhausted.candidates, scan.candidates);
+
+        request.build.level = 1;
+        request.build.mastery = [5, 6];
+        request.build.point_budgets = None;
+        let at_maximum = app.scan_skill_point_upgrades(&request, 0).unwrap();
+        assert_eq!(at_maximum.points_remaining, 0);
+        let paths = at_maximum
+            .candidates
+            .iter()
+            .map(|entry| entry.skill_path.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, [main_path, "health", "a-neutral", "b-neutral"]);
+        assert!(
+            at_maximum
+                .candidates
+                .iter()
+                .all(|entry| entry.preview.is_legal)
+        );
+    }
+
+    #[test]
+    fn skill_scan_matches_preview_when_an_unmodeled_action_gains_a_damage_payload() {
+        let (mut app, request) = workbench_fixture();
+        let model = std::sync::Arc::get_mut(&mut app.model).unwrap();
+        let skill = &mut model.trees[0].skills[0];
+        let damage_stats = std::mem::take(&mut skill.level_stats[0]);
+        skill.level_stats.push(damage_stats);
+        skill.damage_payload_levels = vec![false, true];
+
+        let scan = app.scan_skill_point_upgrades(&request, 0).unwrap();
+        let [entry] = scan.candidates.as_slice() else {
+            panic!(
+                "expected exactly one candidate, got {}",
+                scan.candidates.len()
+            );
+        };
+        let preview = app
+            .preview_change(
+                &request,
+                &ChangeMutation::SetSkillRank {
+                    skill_path: entry.skill_path.clone(),
+                    points: 2,
+                },
+            )
+            .unwrap();
+        assert_eq!(entry.preview, preview);
+        assert_eq!(entry.preview.confidence_before, "unsupported");
+        assert!(entry.preview.practical_dps_after > 0.0);
     }
 
     #[test]
@@ -1987,6 +2309,27 @@ mod tests {
     }
 
     #[test]
+    fn diagnose_build_reports_actual_energy_deficit_without_a_constraint_limit() {
+        let (mut app, mut request) = workbench_fixture();
+        request.context.rotation = Some(gd_rotation::RotationConfig {
+            energy_model: gd_rotation::EnergyModel::AverageRate,
+            ..Default::default()
+        });
+        let sustained = app.diagnose_build(&request, 25.0).unwrap().defenses;
+        assert!(sustained.energy_sustained_feasible);
+        assert_eq!(sustained.energy_net_deficit_per_sec, 0.0);
+
+        let model = std::sync::Arc::get_mut(&mut app.model).unwrap();
+        let cost = model.vocab.intern("skillManaCost");
+        let skill = &mut model.trees[0].skills[0];
+        skill.mana_cost = 1_000.0;
+        skill.level_stats[0].push((cost, skill.mana_cost));
+        let insufficient = app.diagnose_build(&request, 25.0).unwrap().defenses;
+        assert!(!insufficient.energy_sustained_feasible);
+        assert!(insufficient.energy_net_deficit_per_sec > 0.0);
+    }
+
+    #[test]
     fn preview_change_computes_exact_deltas_and_legality() {
         let (app, request) = workbench_fixture();
         let upgrade = app
@@ -2066,6 +2409,23 @@ mod tests {
         );
         assert_eq!(scan.funnel.rejection_reasons["illegal_for_character"], 1);
         assert_eq!(scan.candidates.len(), 2);
+        for entry in &scan.candidates {
+            let item = inv
+                .items
+                .iter()
+                .find(|row| row.instance_id == entry.instance_id)
+                .unwrap();
+            let preview = app
+                .preview_change(
+                    &request,
+                    &ChangeMutation::EquipOwned {
+                        slot: Slot::Head,
+                        item: item.clone(),
+                    },
+                )
+                .unwrap();
+            assert_eq!(entry.preview, preview);
+        }
         // Two different seeds produce distinct exact DPS values and are sorted highest-first.
         assert_ne!(
             scan.candidates[0].preview.practical_dps_after,

@@ -8,7 +8,7 @@ use gd_app::workbench::{
     AddonUpgradeScan, BuildDiagnostics, CalcsBreakdown, ChangeMutation, ChangePreview,
     SkillPointScan, SlotUpgradeScan, StatWeightsReport, UpgradeFunnel,
 };
-use gd_app::{Application, ProductImproveRequest};
+use gd_app::{Application, LoadedModel, ProductImproveRequest};
 use gd_evaluator::quality::Difficulty;
 use gd_model::inventory::InventorySnapshot;
 use gd_model::items::{ItemDb, SLOTS, Slot};
@@ -20,6 +20,7 @@ enum DifficultyArg {
     Normal,
     Elite,
     Ultimate,
+    Ascendant,
 }
 
 impl From<DifficultyArg> for Difficulty {
@@ -28,6 +29,7 @@ impl From<DifficultyArg> for Difficulty {
             DifficultyArg::Normal => Self::Normal,
             DifficultyArg::Elite => Self::Elite,
             DifficultyArg::Ultimate => Self::Ultimate,
+            DifficultyArg::Ascendant => Self::Ascendant,
         }
     }
 }
@@ -336,7 +338,7 @@ pub(crate) fn diagnose(game_dir: &Path, args: DiagnoseArgs) -> Result<()> {
         }
     }
     args.build.emit(&request, &report, |out, report| {
-        write_diagnostics(out, &report.diagnostics)?;
+        write_diagnostics(out, &report.diagnostics, Some(app.model()))?;
         if let Some(weights) = &report.stat_weights {
             write_stat_weights(out, weights)?;
         }
@@ -414,8 +416,20 @@ fn emit<W: Write, T: Serialize>(
     Ok(())
 }
 
-fn write_diagnostics(out: &mut impl Write, report: &BuildDiagnostics) -> io::Result<()> {
-    writeln!(out, "Practical DPS       {:.2}", report.practical_dps)?;
+fn write_diagnostics(
+    out: &mut impl Write,
+    report: &BuildDiagnostics,
+    model: Option<&LoadedModel>,
+) -> io::Result<()> {
+    if report.confidence.blocks_dps_ranking {
+        writeln!(
+            out,
+            "Modeled DPS         {:.2} (incomplete — unsupported effects omitted)",
+            report.practical_dps
+        )?;
+    } else {
+        writeln!(out, "Practical DPS       {:.2}", report.practical_dps)?;
+    }
     writeln!(
         out,
         "Selected Survival  {:.2}",
@@ -459,18 +473,24 @@ fn write_diagnostics(out: &mut impl Write, report: &BuildDiagnostics) -> io::Res
         )?;
     }
     write_list(out, "Burst failures", &d.burst_failures)?;
-    writeln!(
-        out,
-        "Sustain: {} | Net deficit {:.2}/s | Burst {:.2} s | Recovery {:.2} s",
-        if d.energy_sustained_feasible {
-            "feasible"
-        } else {
-            "insufficient"
-        },
-        d.energy_net_deficit_per_sec,
-        d.energy_burst_seconds,
-        d.energy_recovery_seconds
-    )?;
+    let burst = if d.energy_sustained_feasible && d.energy_burst_seconds == f32::INFINITY {
+        "sustained".into()
+    } else {
+        energy_amount(d.energy_burst_seconds, " s")
+    };
+    let recovery = energy_amount(d.energy_recovery_seconds, " s");
+    if d.energy_sustained_feasible {
+        writeln!(
+            out,
+            "Sustain: sustainable | Burst {burst} | Recovery {recovery}"
+        )?;
+    } else {
+        let drain = energy_amount(d.energy_net_deficit_per_sec, "/s");
+        writeln!(
+            out,
+            "Sustain: unsustainable | Net drain {drain} | Burst {burst} | Recovery {recovery}"
+        )?;
+    }
 
     let p = &report.point_headroom;
     let budget_source = if p.from_save_ceilings {
@@ -519,27 +539,188 @@ fn write_diagnostics(out: &mut impl Write, report: &BuildDiagnostics) -> io::Res
         writeln!(out, "Unsupported effects: none")?;
     }
     for effect in &c.unsupported_effects {
+        let record = diagnostic_name(model, &effect.record).map_or_else(
+            || effect.record.clone(),
+            |name| format!("{name} ({})", effect.record),
+        );
         writeln!(
             out,
             "  {} ({}) {} — {}",
-            effect.mechanic, effect.relevance, effect.record, effect.reason
+            effect.mechanic, effect.relevance, record, effect.reason
         )?;
     }
     writeln!(out)?;
     write_list(out, "Legality Errors", &report.legality_errors)?;
     writeln!(out, "\nCalcs — Main Skill Ledger")?;
     match &report.calcs {
-        Some(calcs) => write_calcs(out, calcs),
+        Some(calcs) => write_calcs(out, calcs, model),
         None => writeln!(out, "Ledger unavailable"),
     }
 }
 
-fn write_calcs(out: &mut impl Write, calcs: &CalcsBreakdown) -> io::Result<()> {
+fn energy_amount(value: f32, unit: &str) -> String {
+    if value.is_infinite() {
+        "∞".into()
+    } else if value.is_finite() {
+        format!("{value:.2}{unit}")
+    } else {
+        "none".into()
+    }
+}
+
+fn strip_markup(name: &str) -> String {
+    let mut visible = String::with_capacity(name.len());
+    let bytes = name.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 3 < bytes.len()
+            && bytes[i] == b'{'
+            && bytes[i + 1] == b'^'
+            && bytes[i + 2].is_ascii_alphanumeric()
+            && bytes[i + 3] == b'}'
+        {
+            i += 4;
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'^' && bytes[i + 1].is_ascii_alphabetic() {
+            i += 2;
+            continue;
+        }
+        let ch = name[i..].chars().next().unwrap();
+        visible.push(ch);
+        i += ch.len_utf8();
+    }
+    visible.trim().to_owned()
+}
+
+fn diagnostic_name(model: Option<&LoadedModel>, path: &str) -> Option<String> {
+    let model = model?;
+    let clean = |name: &str| {
+        let name = strip_markup(name);
+        let stem = path
+            .rsplit('/')
+            .next()
+            .unwrap_or(path)
+            .trim_end_matches(".dbr");
+        (!name.is_empty() && name != "?" && name != path && name != stem).then_some(name)
+    };
+
+    let items = &model.items;
+    let skill = model
+        .trees
+        .iter()
+        .flat_map(|tree| std::iter::once(&tree.mastery).chain(&tree.skills))
+        .find(|skill| skill.path == path)
+        .or_else(|| items.grants.skill(path))
+        .or_else(|| {
+            items
+                .native_default_attack
+                .as_ref()
+                .filter(|skill| skill.path == path)
+        });
+    let item = items
+        .by_path
+        .get(path)
+        .map(|&i| &items.items[i as usize])
+        .or_else(|| {
+            items
+                .component_by_path
+                .get(path)
+                .map(|&i| &items.components[i as usize])
+        })
+        .or_else(|| {
+            items
+                .augment_by_path
+                .get(path)
+                .map(|&i| &items.augments[i as usize])
+        })
+        .or_else(|| {
+            items.affix_by_path.get(path).map(|&(pool, i)| {
+                let affixes = if pool == 0 {
+                    &items.prefixes
+                } else {
+                    &items.suffixes
+                };
+                &affixes[i as usize]
+            })
+        })
+        .or_else(|| items.relic_bonuses.iter().find(|item| item.path == path));
+    let store = &model.store;
+    let devotions = &model.devotions;
+    let devotion_name = |name: &str| clean(store.display_name(name).unwrap_or(name));
+    skill
+        .and_then(|skill| clean(&skill.name))
+        .or_else(|| item.and_then(|item| clean(&item.name)))
+        .or_else(|| {
+            [
+                "skillDisplayName",
+                "itemNameTag",
+                "lootRandomizerName",
+                "setName",
+                "description",
+                "skillName",
+                "FileDescription",
+            ]
+            .into_iter()
+            .filter_map(|field| store.string(path, field))
+            .filter_map(|tag| store.display_name(tag))
+            .find_map(clean)
+        })
+        .or_else(|| {
+            devotions
+                .names
+                .get(path)
+                .and_then(|name| devotion_name(name))
+        })
+        .or_else(|| {
+            devotions
+                .constellations
+                .iter()
+                .find_map(|(constellation, stars)| {
+                    let index = stars.iter().position(|star| star == path)?;
+                    let name = devotion_name(devotions.names.get(constellation)?)?;
+                    Some(format!("{name} (star {})", index + 1))
+                })
+        })
+}
+
+fn localize_ledger_text(model: Option<&LoadedModel>, text: &str) -> String {
+    let mut localized = String::new();
+    let mut start = 0;
+    // Ledger keys and explanations can embed several record paths in one line.
+    for (end, _) in text.match_indices(".dbr") {
+        let Some(path_start) = text[start..end]
+            .rfind("records/")
+            .map(|offset| start + offset)
+        else {
+            continue;
+        };
+        let path_end = end + ".dbr".len();
+        if let Some(name) = diagnostic_name(model, &text[path_start..path_end]) {
+            localized.push_str(&text[start..path_start]);
+            localized.push_str(&name);
+            start = path_end;
+        }
+    }
+    localized.push_str(&text[start..]);
+    localized
+}
+
+fn write_calcs(
+    out: &mut impl Write,
+    calcs: &CalcsBreakdown,
+    model: Option<&LoadedModel>,
+) -> io::Result<()> {
     const LINES_PER_STAGE: usize = 3;
     writeln!(
         out,
         "{} | Ledger DPS {:.2} | Rate {:.3}/s | Crit multiplier {:.3}",
-        calcs.main_skill, calcs.dps, calcs.rate, calcs.crit_mult
+        diagnostic_name(model, &calcs.main_skill)
+            .as_deref()
+            .unwrap_or(&calcs.main_skill),
+        calcs.dps,
+        calcs.rate,
+        calcs.crit_mult
     )?;
     let mut stages = BTreeMap::<_, Vec<_>>::new();
     for line in &calcs.lines {
@@ -553,7 +734,10 @@ fn write_calcs(out: &mut impl Write, calcs: &CalcsBreakdown) -> io::Result<()> {
             writeln!(
                 out,
                 "    {:>+11.3}  {} [{}]  {}",
-                line.value, line.key, damage_type, line.source
+                line.value,
+                localize_ledger_text(model, &line.key),
+                damage_type,
+                localize_ledger_text(model, &line.source)
             )?;
         }
     }
@@ -616,7 +800,7 @@ fn write_skill_power(
         writeln!(
             out,
             "{} | {} → {} | {:+.2}% | {:+.2}",
-            row.display_name,
+            strip_markup(&row.display_name),
             row.current_points,
             row.next_points,
             row.dps_delta_pct,
@@ -652,7 +836,7 @@ fn write_addon_upgrades(out: &mut impl Write, report: &AddonUpgradeScan) -> io::
             "{} | {} | {} | {:+.2}% | {:+.2} | {:+.1} | {} | {} → {}",
             index + 1,
             row.kind,
-            row.display_name,
+            strip_markup(&row.display_name),
             preview.practical_dps_delta_pct,
             preview.survival_delta,
             preview.life_delta,
@@ -704,7 +888,7 @@ fn write_upgrades(out: &mut impl Write, report: &SlotUpgradeScan) -> io::Result<
             out,
             "{} | {} | {} | {} | {:+.2}% | {:+.2} | {:+.1} | {} | {}",
             index + 1,
-            row.display_name,
+            strip_markup(&row.display_name),
             row.instance_id,
             row.item_seed,
             row.preview.practical_dps_delta_pct,
@@ -790,7 +974,10 @@ mod tests {
     use super::*;
     use crate::{Cli, Command};
     use clap::Parser;
-    use gd_app::workbench::{ResistDelta, SlotUpgradeCandidate, UpgradeFunnel};
+    use gd_app::workbench::{
+        CalcsLine, DefensiveDiagnostics, DiagnosticsConfidence, PointHeadroom, ResistDelta,
+        SlotUpgradeCandidate, UnsupportedEffectSummary, UpgradeFunnel,
+    };
 
     fn parse_cli<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Cli, clap::Error> {
         let args: Vec<_> = args.into_iter().collect();
@@ -816,7 +1003,7 @@ mod tests {
             "--encounter",
             "celestial",
             "--difficulty",
-            "elite",
+            "ascendant",
             "--roll-mode",
             "imported",
             "--weights",
@@ -830,7 +1017,10 @@ mod tests {
         assert_eq!(args.build.spec, Path::new("hero.json"));
         assert_eq!(args.overcap, 35.0);
         assert!(matches!(args.roll_mode, Some(RollModeArg::Imported)));
-        assert!(matches!(args.build.difficulty, Some(DifficultyArg::Elite)));
+        assert_eq!(
+            args.build.difficulty.map(Difficulty::from),
+            Some(Difficulty::Ascendant)
+        );
         assert_eq!(args.build.encounter, "celestial");
         assert!(args.build.json);
         assert!(args.weights);
@@ -843,6 +1033,247 @@ mod tests {
         ] {
             assert!(parse_cli(["gdmm", "diagnose", "hero.json", flag, value]).is_err());
         }
+    }
+
+    fn sample_diagnostics() -> BuildDiagnostics {
+        BuildDiagnostics {
+            canonical_build_hash: "test".into(),
+            practical_dps: 125.5,
+            selected_encounter_survival: 3.0,
+            difficulty: "Ascendant".into(),
+            resistance_gaps: Vec::new(),
+            defenses: DefensiveDiagnostics {
+                life: 500.0,
+                oa: 250.0,
+                da: 250.0,
+                armor: 100.0,
+                absorption: 70.0,
+                absorption_gap: 30.0,
+                weakest_scenario: None,
+                weakest_scenario_score: 0.0,
+                burst_failures: Vec::new(),
+                energy_sustained_feasible: true,
+                energy_burst_seconds: f32::INFINITY,
+                energy_recovery_seconds: 10.0,
+                energy_net_deficit_per_sec: 0.0,
+            },
+            point_headroom: PointHeadroom {
+                skills_spent: 5,
+                skills_budget: 10,
+                skills_remaining: 5,
+                attributes_spent: 0,
+                attributes_budget: 5,
+                attributes_remaining: 5,
+                devotions_spent: 0,
+                devotions_budget: 5,
+                devotions_remaining: 5,
+                from_save_ceilings: false,
+            },
+            confidence: DiagnosticsConfidence {
+                absolute_label: "supported".into(),
+                relative_label: "supported".into(),
+                blocks_dps_ranking: false,
+                sheet_and_resistances_available: true,
+                unsupported_effects: Vec::new(),
+            },
+            legality_errors: Vec::new(),
+            calcs: None,
+        }
+    }
+
+    fn render_diagnostics(report: &BuildDiagnostics, model: Option<&LoadedModel>) -> String {
+        let mut bytes = Vec::new();
+        write_diagnostics(&mut bytes, report, model).unwrap();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn labels_headline_dps_by_confidence() {
+        let mut report = sample_diagnostics();
+        assert!(render_diagnostics(&report, None).starts_with("Practical DPS       125.50\n"));
+        report.confidence.blocks_dps_ranking = true;
+        assert!(render_diagnostics(&report, None).starts_with(
+            "Modeled DPS         125.50 (incomplete — unsupported effects omitted)\n"
+        ));
+    }
+
+    #[test]
+    fn renders_energy_sustain_from_feasibility_and_durations() {
+        let mut report = sample_diagnostics();
+        assert!(
+            render_diagnostics(&report, None)
+                .contains("Sustain: sustainable | Burst sustained | Recovery 10.00 s\n")
+        );
+        report.defenses.energy_burst_seconds = 20.0;
+        report.defenses.energy_net_deficit_per_sec = 2.5;
+        assert!(
+            render_diagnostics(&report, None)
+                .contains("Sustain: sustainable | Burst 20.00 s | Recovery 10.00 s\n")
+        );
+        report.defenses.energy_sustained_feasible = false;
+        assert!(render_diagnostics(&report, None).contains(
+            "Sustain: unsustainable | Net drain 2.50/s | Burst 20.00 s | Recovery 10.00 s\n"
+        ));
+        report.defenses.energy_burst_seconds = f32::NAN;
+        report.defenses.energy_recovery_seconds = f32::INFINITY;
+        assert!(
+            render_diagnostics(&report, None)
+                .contains("Sustain: unsustainable | Net drain 2.50/s | Burst none | Recovery ∞\n")
+        );
+    }
+
+    #[test]
+    fn localizes_diagnose_records_with_path_fallback() {
+        use gd_data::record::{Field, FieldValue, Record};
+        use gd_model::{devotions, items, skills, store::Store, vocab::StatVocab};
+
+        const GRENADO: &str = "records/skills/playerclass02/grenado1.dbr";
+        const MINE: &str = "records/skills/playerclass02/thermitmine1.dbr";
+        const ITEM: &str = "records/items/helm.dbr";
+        const COMPONENT: &str = "records/items/component.dbr";
+        const AUGMENT: &str = "records/items/augment.dbr";
+        const AFFIX: &str = "records/items/prefix/affix.dbr";
+        const STAR: &str = "records/skills/devotion/star.dbr";
+        const CONSTELLATION: &str = "records/ui/skills/devotion/constellation.dbr";
+        const UNKNOWN: &str = "records/unknown.dbr";
+        let mut store = Store {
+            records: Default::default(),
+            tags: Default::default(),
+            anim_durations: Default::default(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        for (path, kind, field, tag, name) in [
+            (
+                GRENADO,
+                "Skill_AttackSpell",
+                "skillDisplayName",
+                "tagGrenado",
+                "{^y}Grenado",
+            ),
+            (
+                MINE,
+                "Skill_SpawnPet",
+                "skillDisplayName",
+                "tagMine",
+                "{^r}Thermite Mine{^w}",
+            ),
+            (
+                ITEM,
+                "ArmorProtective_Head",
+                "itemNameTag",
+                "tagHelm",
+                "Test Helm",
+            ),
+            (
+                COMPONENT,
+                "ItemRelic",
+                "description",
+                "tagComponent",
+                "Test Component",
+            ),
+            (
+                AUGMENT,
+                "ItemEnchantment",
+                "itemNameTag",
+                "tagAugment",
+                "Test Augment",
+            ),
+            (
+                AFFIX,
+                "LootRandomizer",
+                "lootRandomizerName",
+                "tagAffix",
+                "Test Affix",
+            ),
+        ] {
+            store.tags.insert(tag.into(), name.into());
+            let mut fields = vec![Field {
+                name: field.into(),
+                values: vec![FieldValue::Str(tag.into())],
+            }];
+            if path == COMPONENT {
+                fields.push(Field {
+                    name: "craftingMaterial".into(),
+                    values: vec![FieldValue::UInt(1)],
+                });
+            }
+            store.records.insert(
+                path.into(),
+                Record {
+                    path: path.into(),
+                    type_name: kind.into(),
+                    fields,
+                },
+            );
+        }
+        let mut vocab = StatVocab::new();
+        let grenado = skills::parse_skill(store.get(GRENADO).unwrap(), &store, &mut vocab);
+        let trees = vec![skills::ClassTree {
+            id: 2,
+            name: "Demolitionist".into(),
+            mastery: grenado.clone(),
+            skills: vec![grenado],
+        }];
+        store.records.remove(GRENADO);
+        let items = items::build_item_db(&store, &mut vocab);
+        for path in [ITEM, COMPONENT, AUGMENT, AFFIX] {
+            store.records.remove(path);
+        }
+        let mut devotions = devotions::build_devotion_db(&store, &mut vocab);
+        devotions
+            .names
+            .insert(CONSTELLATION.into(), "Test Constellation".into());
+        devotions
+            .constellations
+            .insert(CONSTELLATION.into(), vec![STAR.into()]);
+        let model = LoadedModel {
+            store,
+            vocab,
+            trees,
+            items,
+            devotions,
+        };
+
+        let mut report = sample_diagnostics();
+        report
+            .confidence
+            .unsupported_effects
+            .push(UnsupportedEffectSummary {
+                record: MINE.into(),
+                mechanic: "Summon".into(),
+                relevance: "headline".into(),
+                reason: "Damage omitted".into(),
+            });
+        report.calcs = Some(CalcsBreakdown {
+            main_skill: GRENADO.into(),
+            dps: 125.5,
+            rate: 1.0,
+            crit_mult: 1.0,
+            hit_by_type: BTreeMap::new(),
+            final_by_type: BTreeMap::new(),
+            lines: vec![CalcsLine {
+                stage: "base".into(),
+                damage_type: None,
+                key: format!("base:{ITEM}"),
+                source: format!("{ITEM} + {COMPONENT} + {AUGMENT} + {AFFIX} + {STAR} + {UNKNOWN}"),
+                value: 125.5,
+            }],
+        });
+        let text = render_diagnostics(&report, Some(&model));
+        assert!(text.contains("Grenado | Ledger DPS 125.50"));
+        assert!(text.contains(&format!("Thermite Mine ({MINE})")));
+        assert!(text.contains(&format!(
+            "base:Test Helm [all]  Test Helm + Test Component + Test Augment + Test Affix + Test Constellation (star 1) + {UNKNOWN}"
+        )), "{text}");
+        assert!(!text.contains("{^"));
+
+        report.calcs.as_mut().unwrap().main_skill = UNKNOWN.into();
+        report.confidence.unsupported_effects[0].record = UNKNOWN.into();
+        let text = render_diagnostics(&report, Some(&model));
+        assert!(text.contains(&format!("{UNKNOWN} | Ledger DPS 125.50")));
+        assert!(text.contains(&format!("Summon (headline) {UNKNOWN} — Damage omitted")));
     }
 
     #[test]

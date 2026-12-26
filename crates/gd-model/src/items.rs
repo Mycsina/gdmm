@@ -1761,7 +1761,8 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                     flags.push((f.name.clone(), true));
                 }
             }
-            let name_tag = str_first(rec, "itemNameTag")
+            let name_tag = str_first(rec, "description")
+                .or_else(|| str_first(rec, "itemNameTag"))
                 .or_else(|| str_first(rec, "lootRandomizerName"))
                 .map(|s| s.to_string());
             let name = name_tag

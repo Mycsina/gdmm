@@ -12,6 +12,22 @@ pub fn character_spec(
 ) -> Result<serde_json::Value> {
     // Class ids: the classInfo string encodes the two masteries as decimal
     // digits, e.g. "tagSkillClassName0205" = classes 02 and 05.
+    if character.class_info.is_empty() {
+        bail!(
+            "{} has not chosen any masteries yet. gdmm currently requires a dual-mastery character.",
+            character.name
+        );
+    }
+    if let Some(id) = character.class_info.strip_prefix("tagSkillClassName")
+        && id.len() == 2
+        && id.bytes().all(|byte| byte.is_ascii_digit())
+        && id.parse::<u8>().is_ok_and(|id| (1..=10).contains(&id))
+    {
+        bail!(
+            "{} only has one mastery chosen so far. gdmm currently requires a dual-mastery character — pick a second mastery in Grim Dawn or open a dual-mastery character.",
+            character.name
+        );
+    }
     let class_info = character.class_info.trim_start_matches("tagSkillClassName");
     if class_info.len() != 4 {
         bail!(
@@ -364,6 +380,33 @@ mod point_budget_tests {
             ],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn zero_masteries_identifies_the_character() {
+        let mut c = character();
+        c.name = "Avery".into();
+        c.class_info.clear();
+        let error = character_spec(&c, &Default::default(), Path::new("save"), "", "").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Avery has not chosen any masteries yet. gdmm currently requires a dual-mastery character."
+        );
+    }
+
+    #[test]
+    fn one_mastery_explains_how_to_open_the_character() {
+        let mut c = character();
+        c.name = "Avery".into();
+        c.class_info = "tagSkillClassName04".into();
+        let error = character_spec(&c, &Default::default(), Path::new("save"), "", "").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Avery only has one mastery chosen so far. gdmm currently requires a dual-mastery character — pick a second mastery in Grim Dawn or open a dual-mastery character."
+        );
+        c.class_info = "tagSkillClassName00".into();
+        let error = character_spec(&c, &Default::default(), Path::new("save"), "", "").unwrap_err();
+        assert!(error.to_string().contains("cannot decode classInfo"));
     }
 
     #[test]

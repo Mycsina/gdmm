@@ -79,6 +79,8 @@ const GLOBAL_PARTS: [MutablePart; 10] = [
     MutablePart::Skills,
 ];
 
+const DIFFICULTIES: [&str; 4] = ["Ascendant", "Ultimate", "Elite", "Normal"];
+
 const SCENARIOS: [&str; 6] = [
     "trash-aoe",
     "fast-small-hits",
@@ -100,14 +102,14 @@ enum RunState {
     Error,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 enum Page {
     #[default]
     Character,
+    Workbench,
     Changes,
     Search,
     Compare,
-    Workbench,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,7 +209,11 @@ impl ScopeMatrix {
         Ok(value)
     }
 
-    fn summary(&self, locked_slots: &[String], item_locks: &[LockSpec]) -> Vec<String> {
+    fn summary(
+        &self,
+        locked_slots: &[String],
+        item_locks: &[LockSpec],
+    ) -> Vec<(&'static str, String)> {
         let locked_names = SLOTS
             .iter()
             .filter(|slot| {
@@ -250,31 +256,27 @@ impl ScopeMatrix {
         if active(&[6]) {
             equipment.push("relic completion bonus");
         }
-        let mut summary = Vec::new();
-        if systems.is_empty() && equipment.is_empty() {
-            summary.push("No build parts are selected to change.".to_string());
-        } else {
-            let parts = systems.into_iter().chain(equipment).collect::<Vec<_>>();
-            summary.push(format!(
-                "This search may change the build's {}.",
-                parts.join(", ")
-            ));
-        }
+        let mut summary = vec![(
+            "Allowed changes",
+            if systems.is_empty() && equipment.is_empty() {
+                "None selected".into()
+            } else {
+                systems
+                    .into_iter()
+                    .chain(equipment)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            },
+        )];
         if !locked_names.is_empty() {
-            summary.push(format!(
-                "Equipment slots kept unchanged: {}.",
-                locked_names.join(", ")
-            ));
+            summary.push(("Locked slots", locked_names.join(", ")));
         }
         if !item_locks.is_empty() {
             let required = item_locks
                 .iter()
                 .map(|lock| format!("{} × {}", lock.count, lock.fragment))
                 .collect::<Vec<_>>();
-            summary.push(format!(
-                "Keep these items equipped: {}.",
-                required.join(", ")
-            ));
+            summary.push(("Required items", required.join(", ")));
         }
         summary
     }
@@ -316,11 +318,19 @@ struct ItemPickerLocator {
     index: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MainSkillSource {
+    Mastery,
+    ItemGrant,
+    WeaponAttack,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MainSkillChoice {
     path: String,
     name: String,
     mastery: String,
+    source: MainSkillSource,
     hard_rank: u8,
     effective_rank: u8,
     hard_max: u8,
@@ -511,6 +521,7 @@ struct LoadedGameData {
 
 struct Gui {
     page: Page,
+    last_scrolled_page: Option<Page>,
     detected_characters: Vec<DetectedCharacter>,
     workspace_intake: WorkspaceIntake,
     app: Option<Arc<Application>>,
@@ -617,6 +628,7 @@ impl Gui {
     fn empty() -> Self {
         Self {
             page: Page::Character,
+            last_scrolled_page: None,
             detected_characters: Vec::new(),
             workspace_intake: WorkspaceIntake::Idle,
             app: None,
@@ -784,12 +796,12 @@ impl Gui {
             && !errors.is_empty()
         {
             return Some(format!(
-                "Fix {} build validation issue(s) in Allowed changes first.",
+                "Fix {} build validation issue(s) in Gear & Changes first.",
                 errors.len()
             ));
         }
         if build.main_skill.as_deref() != Some(self.main_skill.trim()) {
-            return Some("Choose a valid main attack in Allowed changes first.".into());
+            return Some("Choose a valid main attack in Gear & Changes first.".into());
         }
         None
     }
@@ -1672,14 +1684,14 @@ impl Gui {
         });
     }
 
-    fn import_character(&mut self) {
+    fn import_character(&mut self, destination: Page) {
         let Some(mut inspected) = self.inspection.take() else {
             self.set_error("Inspect the player save before importing the character.".into());
             return;
         };
         let Some(path) = self.selected_main_skill.clone() else {
             self.inspection = Some(inspected);
-            self.set_error("Choose one of the character's invested skills first.".into());
+            self.set_error("Choose an available main attack first.".into());
             return;
         };
         if inspected.save_path != self.save_path.trim()
@@ -1696,6 +1708,7 @@ impl Gui {
         inspected.build.main_skill = Some(path.clone());
         self.invalidate_context();
         self.character_name = inspected.character_name;
+        self.difficulty = default_character_difficulty(inspected.build.level);
         self.main_skill = path;
         self.source_metadata = Some(inspected.source_metadata);
         self.build = Some(inspected.build.clone());
@@ -1714,7 +1727,7 @@ impl Gui {
         self.state = RunState::Ready;
         self.error = None;
         self.status = format!("{} is ready to improve.", self.character_name);
-        self.page = Page::Changes;
+        self.page = destination;
     }
 
     fn start_blank_build(&mut self) {
@@ -1847,37 +1860,37 @@ impl Gui {
                     self.set_error("Game-data loader stopped before returning a result.".into());
                 }
             },
-            BackgroundTask::Inspecting(receiver) => {
-                match receiver.try_recv() {
-                    Ok(Ok(imported)) => {
-                        let mut imported = imported;
-                        for (bitmap, decoded) in std::mem::take(&mut imported.decoded_icons) {
-                            let decoded = decoded.ok();
-                            self.icons.entry(bitmap).or_insert(IconState {
-                                decoded,
-                                texture: None,
-                            });
-                        }
-                        self.selected_main_skill = None;
-                        self.inspection = Some(imported);
-                        self.state = RunState::Empty;
-                        self.error = None;
-                        self.status = "Save read. Choose a skill shown in the character's build, then import.".into();
+            BackgroundTask::Inspecting(receiver) => match receiver.try_recv() {
+                Ok(Ok(imported)) => {
+                    let mut imported = imported;
+                    for (bitmap, decoded) in std::mem::take(&mut imported.decoded_icons) {
+                        let decoded = decoded.ok();
+                        self.icons.entry(bitmap).or_insert(IconState {
+                            decoded,
+                            texture: None,
+                        });
                     }
-                    Ok(Err(error)) => {
-                        self.set_error_with_details(
-                            player_save_recovery_message(&error),
-                            format!("{error:#}"),
-                        );
+                    self.selected_main_skill =
+                        best_main_skill(&imported.main_skills).map(|choice| choice.path.clone());
+                    if self.build.is_none() {
+                        self.difficulty = default_character_difficulty(imported.build.level);
                     }
-                    Err(TryRecvError::Empty) => {
-                        self.background = Some(BackgroundTask::Inspecting(receiver));
-                    }
-                    Err(TryRecvError::Disconnected) => {
-                        self.set_error("Save reader stopped before returning a result.".into());
-                    }
+                    self.inspection = Some(imported);
+                    self.state = RunState::Empty;
+                    self.error = None;
+                    self.status = "Save read. Review the main attack and open the build.".into();
                 }
-            }
+                Ok(Err(error)) => {
+                    let message = player_save_recovery_message(&error);
+                    self.set_error_with_details(&message, format!("{error:#}"));
+                }
+                Err(TryRecvError::Empty) => {
+                    self.background = Some(BackgroundTask::Inspecting(receiver));
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.set_error("Save reader stopped before returning a result.".into());
+                }
+            },
         }
     }
 
@@ -2344,6 +2357,18 @@ impl Gui {
         {
             return Some(name.to_string());
         }
+        if let Some(name) = model.devotions.names.get(record_path) {
+            return Some(name.clone());
+        }
+        if let Some(skill) = model.items.grants.skill(record_path).or_else(|| {
+            model
+                .items
+                .native_default_attack
+                .as_ref()
+                .filter(|skill| skill.path == record_path)
+        }) {
+            return Some(skill.name.clone());
+        }
         if let Some(item) = model
             .items
             .items
@@ -2357,8 +2382,14 @@ impl Gui {
         {
             return Some(item.name.clone());
         }
-        let record = model.store.get(record_path)?;
-        ["skillDisplayName", "itemName", "displayName"]
+        let record_name = model.store.get(record_path).and_then(|record| {
+            [
+                "skillDisplayName",
+                "itemName",
+                "displayName",
+                "skillName",
+                "FileDescription",
+            ]
             .iter()
             .find_map(|field_name| {
                 record
@@ -2374,6 +2405,23 @@ impl Gui {
                         })
                     })
             })
+        });
+        record_name.or_else(|| {
+            if !record_path.contains("/devotion/") {
+                return None;
+            }
+            model
+                .devotions
+                .constellations
+                .iter()
+                .filter_map(|(path, stars)| {
+                    let index = stars.iter().position(|star| star == record_path)?;
+                    let name = model.devotions.names.get(path)?;
+                    Some((name, index))
+                })
+                .min()
+                .map(|(name, index)| format!("{name} · Star {}", index + 1))
+        })
     }
 
     fn confidence_player_summary(
@@ -2411,11 +2459,6 @@ impl Gui {
             _ => "No approximate or uncalculated effect was found for this result.".into(),
         };
         (label, reason)
-    }
-
-    fn draw_navigation(&mut self, ui: &mut egui::Ui) {
-        self.draw_workspace_navigation(ui);
-        self.draw_workbench_navigation(ui);
     }
 
     fn path_row(
@@ -2458,116 +2501,101 @@ impl Gui {
     }
 
     fn draw_main_skill_picker(&mut self, ui: &mut egui::Ui) {
-        let Some(inspection) = &self.inspection else {
+        let Some(inspection) = self.workbench_save() else {
             return;
         };
-        if inspection.save_path != self.save_path.trim() {
-            return;
-        }
-        ui.separator();
-        ui.strong("Choose your main attack");
-        let available = inspection
-            .main_skills
+        let choices = inspection.main_skills.clone();
+        let available = choices
             .iter()
             .filter(|choice| choice.unavailable_reason.is_none())
-            .cloned()
             .collect::<Vec<_>>();
-        let unavailable = inspection
-            .main_skills
+        let unavailable = choices
             .iter()
             .filter(|choice| choice.unavailable_reason.is_some())
-            .cloned()
             .collect::<Vec<_>>();
         if available.is_empty() && unavailable.is_empty() {
             ui.colored_label(
                 egui::Color32::YELLOW,
-                "No invested, unlocked damaging attack skills were found in this character's masteries.",
+                "No supported main attacks were found for this character.",
             );
             return;
         }
-        let mut by_mastery = BTreeMap::<String, Vec<MainSkillChoice>>::new();
-        for choice in available {
-            by_mastery
-                .entry(choice.mastery.clone())
-                .or_default()
-                .push(choice);
-        }
-        for (mastery, choices) in by_mastery {
-            ui.group(|ui| {
-                ui.strong(mastery);
-                ui.horizontal_wrapped(|ui| {
-                    for choice in choices {
-                        self.draw_skill_icon(ui, choice.bitmap.as_deref());
-                        let selected =
-                            self.selected_main_skill.as_deref() == Some(choice.path.as_str());
-                        let label = format!(
-                            "{} · rank {}",
-                            choice.name, choice.effective_rank
-                        );
-                        if ui.selectable_label(selected, label)
-                            .on_hover_text(format!("{} allocated points; effective rank {} with equipment (hard-rank limit {}).", choice.hard_rank, choice.effective_rank, choice.hard_max)).clicked() {
-                            self.selected_main_skill = Some(choice.path.clone());
-                        }
-                    }
-                });
-            });
-        }
+        ui.strong("Main attack");
+        self.draw_skill_cards(ui, &available);
         if !unavailable.is_empty() {
             ui.collapsing("Unavailable actions", |ui| {
-                for choice in unavailable {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{} · {}", choice.name, choice.mastery));
-                        ui.colored_label(
-                            egui::Color32::YELLOW,
-                            choice.unavailable_reason.as_deref().unwrap_or_default(),
-                        );
-                    });
-                }
+                self.draw_skill_cards(ui, &unavailable);
             });
         }
-        ui.horizontal(|ui| {
-            let ready = self.selected_main_skill.as_deref().is_some_and(|path| {
-                self.inspection.as_ref().is_some_and(|inspection| {
-                    inspection
-                        .main_skills
-                        .iter()
-                        .any(|skill| skill.path == path && skill.unavailable_reason.is_none())
-                })
-            });
-            if ui
-                .add_enabled(ready, workspace::primary_button("Use this character"))
-                .clicked()
-            {
-                self.import_character();
-            }
-            ui.small(
-                "Mastery skills must be invested and unlocked; item actions must be actively granted by equipped gear.",
-            );
-        });
     }
 
-    fn draw_skill_icon(&mut self, ui: &mut egui::Ui, bitmap: Option<&str>) {
-        const SIZE: f32 = 32.0;
-        let Some(bitmap) = bitmap else {
-            draw_missing_skill_icon(ui, SIZE);
-            return;
-        };
-        if let Some(texture) = cached_icon_texture_id(
-            &mut self.icons,
-            ui.ctx(),
-            &self.ui_archives,
-            bitmap,
-            "skill-icon",
-            load_skill_icon,
-        ) {
-            ui.add(egui::Image::new((texture, egui::vec2(SIZE, SIZE))));
-        } else {
-            draw_missing_skill_icon(ui, SIZE);
+    fn draw_skill_cards(&mut self, ui: &mut egui::Ui, choices: &[&MainSkillChoice]) {
+        let columns = ((ui.available_width() + ui.spacing().item_spacing.x) / 220.0)
+            .floor()
+            .max(1.0) as usize;
+        for row in choices.chunks(columns) {
+            ui.columns(columns, |columns| {
+                for (ui, choice) in columns.iter_mut().zip(row) {
+                    let selected =
+                        self.selected_main_skill.as_deref() == Some(choice.path.as_str());
+                    let label = format!(
+                        "{}{} · rank {}",
+                        if selected { "• " } else { "" },
+                        strip_game_markup(&choice.name),
+                        choice.effective_rank,
+                    );
+                    let icon = choice.bitmap.as_deref().and_then(|bitmap| {
+                        cached_icon_texture_id(
+                            &mut self.icons,
+                            ui.ctx(),
+                            &self.ui_archives,
+                            bitmap,
+                            "skill-icon",
+                            load_skill_icon,
+                        )
+                    });
+                    let button = egui::Button::opt_image_and_text(
+                        icon.map(|texture| egui::Image::new((texture, egui::Vec2::splat(22.0)))),
+                        Some(egui::RichText::new(label).strong().into()),
+                    )
+                    .truncate()
+                    .min_size(egui::vec2(ui.available_width(), 40.0))
+                    .fill(if selected {
+                        workspace::SELECTED
+                    } else {
+                        workspace::SURFACE
+                    })
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        if selected {
+                            workspace::ACCENT
+                        } else {
+                            workspace::BORDER
+                        },
+                    ));
+                    let response = ui.add_enabled(choice.unavailable_reason.is_none(), button);
+                    let response = if let Some(reason) = &choice.unavailable_reason {
+                        response.on_disabled_hover_text(format!("{} · {reason}", choice.name))
+                    } else {
+                        response.on_hover_text(format!(
+                            "{} · {} · effective rank {} · {} allocated (maximum {})",
+                            choice.name,
+                            choice.mastery,
+                            choice.effective_rank,
+                            choice.hard_rank,
+                            choice.hard_max,
+                        ))
+                    };
+                    if response.clicked() {
+                        self.selected_main_skill = Some(choice.path.clone());
+                    }
+                }
+            });
         }
     }
 
     fn draw_configuration(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.draw_character_workspace(ui, frame);
+        self.draw_character_workspace(ui, frame.storage_mut());
     }
 
     fn apply_preset(&mut self, preset: ScopePreset) {
@@ -2591,12 +2619,7 @@ impl Gui {
             ui.label("Load Grim Dawn data in Character first.");
             return;
         };
-        ui.label(
-            egui::RichText::new("MAKE IT YOURS")
-                .size(11.0)
-                .color(egui::Color32::from_rgb(230, 177, 93)),
-        );
-        ui.heading("What may change?");
+        ui.heading("Gear & Changes");
         ui.label("Set limits for the search, then review your current equipment. Build edits must be applied before searching.");
         if self.draft.is_none()
             && let Some(build) = self.build.clone()
@@ -2972,7 +2995,7 @@ impl Gui {
     ) {
         workspace::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.strong("CURRENT EQUIPMENT");
+            ui.heading("Equipped Gear & Slot Locks");
             ui.small("Select a slot to review its item and allowed changes.");
             ui.add_space(6.0);
             let selected_slot = *self.selected_equipment_slot.get_or_insert(Slot::Head);
@@ -3188,7 +3211,7 @@ impl Gui {
                     whole_slot_lock_accessible_name(slot.name()),
                 )
             });
-            if response.changed() {
+            if response.on_hover_text(lock_tooltip(slot_locked)).changed() {
                 if slot_locked {
                     self.locked_slots.push(slot.name().to_string());
                 } else {
@@ -3233,17 +3256,19 @@ impl Gui {
                         if let Some(path) = &value {
                             button.on_hover_text(item_preview(model, path, layer));
                         }
-                        let cell = &mut self.scope.cells[slot_index][part_index];
-                        let mut layer_locked = !*cell;
-                        ui.add_enabled_ui(!slot_locked, |ui| {
-                            if draw_lock_toggle(
-                                ui,
-                                &mut layer_locked,
-                                &format!("{} {}", pretty_slot(slot.name()), layer.label()),
-                            ) {
-                                *cell = !layer_locked;
-                            }
-                        });
+                        if applicable {
+                            let cell = &mut self.scope.cells[slot_index][part_index];
+                            let mut layer_locked = !*cell;
+                            ui.add_enabled_ui(!slot_locked, |ui| {
+                                if draw_lock_toggle(
+                                    ui,
+                                    &mut layer_locked,
+                                    &format!("{} {}", pretty_slot(slot.name()), layer.label()),
+                                ) {
+                                    *cell = !layer_locked;
+                                }
+                            });
+                        }
                     });
                 });
             }
@@ -3476,39 +3501,44 @@ impl Gui {
         });
     }
 
+    fn draw_encounter_choice(&mut self, ui: &mut egui::Ui) {
+        self.ensure_scenario();
+        egui::ComboBox::from_id_salt("encounter")
+            .selected_text(pretty_scenario(&self.encounter))
+            .show_ui(ui, |ui| {
+                for scenario in SCENARIOS {
+                    ui.selectable_value(
+                        &mut self.encounter,
+                        scenario.to_string(),
+                        pretty_scenario(scenario),
+                    );
+                }
+            });
+    }
+
+    fn draw_difficulty_choice(&mut self, ui: &mut egui::Ui) {
+        egui::ComboBox::from_id_salt("difficulty")
+            .selected_text(DIFFICULTIES[self.difficulty.min(3)])
+            .show_ui(ui, |ui| {
+                for (index, label) in DIFFICULTIES.into_iter().enumerate() {
+                    ui.selectable_value(&mut self.difficulty, index, label);
+                }
+            });
+    }
+
     fn draw_encounter(&mut self, ui: &mut egui::Ui) {
         workspace::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.heading("Encounter");
-            self.ensure_scenario();
             ui.label("Selected encounter").on_hover_text(
                 "This encounter provides the survival score. The optional minimum applies only to this encounter.",
             );
-            egui::ComboBox::from_id_salt("encounter")
-                .selected_text(pretty_scenario(&self.encounter))
-                .show_ui(ui, |ui| {
-                    for scenario in SCENARIOS {
-                        ui.selectable_value(
-                            &mut self.encounter,
-                            scenario.to_string(),
-                            pretty_scenario(scenario),
-                        );
-                    }
-                });
+            self.draw_encounter_choice(ui);
             ui.label("Minimum survival (seconds, optional)");
             ui.text_edit_singleline(&mut self.floor);
-            ui.label("Difficulty requirements");
-            ui.small("Recommendations must meet the resistance and build requirements for this difficulty.");
-            egui::ComboBox::from_id_salt("difficulty")
-                .selected_text(["Ascendant", "Ultimate", "Elite", "Normal"][self.difficulty.min(3)])
-                .show_ui(ui, |ui| {
-                    for (index, label) in ["Ascendant", "Ultimate", "Elite", "Normal"]
-                        .iter()
-                        .enumerate()
-                    {
-                        ui.selectable_value(&mut self.difficulty, index, *label);
-                    }
-                });
+            ui.label("Difficulty");
+            self.draw_difficulty_choice(ui);
+            ui.small("Defaults from character level; adjust to match the difficulty you play.");
             egui::CollapsingHeader::new("Advanced encounter settings").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("How survival across encounters is scored");
@@ -3539,7 +3569,7 @@ impl Gui {
     fn draw_scope(&mut self, ui: &mut egui::Ui) {
         workspace::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.heading("Allowed changes");
+            ui.heading("Search Rules & Item Source");
             ui.small("Unchecked systems and locked equipment stay fixed.");
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Lock all").clicked() {
@@ -3888,36 +3918,53 @@ impl Gui {
         workspace::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.heading("Search summary");
-            ui.label(format!("Character: {}", self.character_name));
-            ui.label(if self.owned_sources {
-                "Source: items I own"
-            } else {
-                "Source: any legal item"
-            });
-            ui.label(format!("Encounter: {}", pretty_scenario(&self.encounter)));
-            ui.separator();
             let (item_locks, item_lock_error) = match self.item_lock_specs() {
                 Ok(locks) => (locks, None),
                 Err(error) => (Vec::new(), Some(error.to_string())),
             };
-            for line in self.scope.summary(&self.locked_slots, &item_locks) {
-                ui.label(line);
-            }
-            for (label, value) in [
-                ("Equipment replacements", &self.budget_gear),
-                ("Ascended bonuses", &self.budget_ascended),
-                ("Skill points moved", &self.budget_skills),
-                ("Attribute points moved", &self.budget_attributes),
-                ("Components changed", &self.budget_components),
-                ("Augments changed", &self.budget_augments),
-                ("Devotion points moved", &self.budget_devotions),
-                ("Constellations changed", &self.budget_constellations),
-                ("Buttons changed", &self.budget_buttons),
-            ] {
-                if !value.trim().is_empty() {
-                    ui.small(format!("{label}: at most {}", value.trim()));
-                }
-            }
+            let value_col_width = (ui.available_width() - 165.0).max(200.0);
+            egui::Grid::new("search_summary_details")
+                .num_columns(2)
+                .max_col_width(value_col_width)
+                .spacing([14.0, 5.0])
+                .striped(true)
+                .show(ui, |ui| {
+                    let rows = [
+                        ("Character", self.character_name.clone()),
+                        ("Encounter", pretty_scenario(&self.encounter)),
+                        ("Difficulty", DIFFICULTIES[self.difficulty.min(3)].into()),
+                    ];
+                    for (label, value) in rows
+                        .into_iter()
+                        .chain(self.scope.summary(&self.locked_slots, &item_locks))
+                    {
+                        ui.strong(label);
+                        ui.add(egui::Label::new(value).wrap());
+                        ui.end_row();
+                    }
+                    for (label, value) in [
+                        ("Equipment replacements", &self.budget_gear),
+                        ("Ascended bonuses", &self.budget_ascended),
+                        ("Skill points moved", &self.budget_skills),
+                        ("Attribute points moved", &self.budget_attributes),
+                        ("Components changed", &self.budget_components),
+                        ("Augments changed", &self.budget_augments),
+                        ("Devotion points moved", &self.budget_devotions),
+                        ("Constellations changed", &self.budget_constellations),
+                        ("Buttons changed", &self.budget_buttons),
+                    ] {
+                        if !value.trim().is_empty() {
+                            ui.strong(label);
+                            ui.label(format!("At most {}", value.trim()));
+                            ui.end_row();
+                        }
+                    }
+                });
+
+            ui.separator();
+            ui.add_enabled_ui(self.pending_improvement.is_none(), |ui| {
+                self.draw_item_source_choice(ui);
+            });
 
             if let Some(error) = &item_lock_error {
                 ui.colored_label(
@@ -3994,10 +4041,12 @@ impl Gui {
     }
 
     fn draw_search(&mut self, ui: &mut egui::Ui, wide: bool) {
-        if let Some(reason) = self.search_disabled_reason() {
+        if let Some(reason) = self.search_disabled_reason()
+            && self.pending_improvement.is_none()
+        {
             ui.heading("Search");
             ui.label(reason);
-            if self.app.is_some() && ui.button("Review allowed changes").clicked() {
+            if self.app.is_some() && ui.button("Review gear & changes").clicked() {
                 self.navigate_to(Page::Changes);
                 return;
             }
@@ -4020,7 +4069,7 @@ impl Gui {
             if ui.button("Change character").clicked() {
                 self.navigate_to(Page::Character);
             }
-            if ui.button("Edit allowed changes").clicked() {
+            if ui.button("Edit gear & changes").clicked() {
                 self.navigate_to(Page::Changes);
             }
         });
@@ -4502,7 +4551,7 @@ impl Gui {
             .is_some_and(|result| result.alternatives().is_empty())
         {
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Review allowed changes").clicked() {
+                if ui.button("Review gear & changes").clicked() {
                     self.navigate_to(Page::Changes);
                 }
                 if ui.button("Review search settings").clicked() {
@@ -4824,15 +4873,15 @@ impl eframe::App for Gui {
         egui::TopBottomPanel::top("navigation").show(ctx, |ui| {
             let width = ui.available_width().min(1220.0);
             let margin = ((ui.available_width() - width) / 2.0).max(0.0);
-            ui.add_space(12.0);
+            ui.add_space(3.0);
             ui.horizontal_top(|ui| {
                 ui.add_space(margin);
                 ui.vertical(|ui| {
                     ui.set_width(width);
-                    self.draw_navigation(ui);
+                    self.draw_workspace_navigation(ui);
                 });
             });
-            ui.add_space(12.0);
+            ui.add_space(3.0);
         });
         egui::CentralPanel::default().show(ctx, |ui| {
             let width = (ui.available_width() - 32.0).min(1220.0).max(300.0);
@@ -4842,20 +4891,23 @@ impl eframe::App for Gui {
                 ui.vertical(|ui| {
                     ui.set_width(width);
                     let wide = width >= WIDE_BREAKPOINT;
-                    egui::ScrollArea::vertical()
-                        .id_salt("page_scroll")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.add_space(18.0);
-                            match self.page {
-                                Page::Character => self.draw_configuration(ui, frame),
-                                Page::Changes => self.draw_build_editor(ui, wide),
-                                Page::Search => self.draw_search(ui, wide),
-                                Page::Compare => self.draw_results(ui, wide),
-                                Page::Workbench => self.draw_workbench(ui),
-                            }
-                            ui.add_space(24.0);
-                        });
+                    let mut scroll = egui::ScrollArea::vertical()
+                        .id_salt(("page_scroll", self.page))
+                        .auto_shrink([false, false]);
+                    if self.last_scrolled_page.replace(self.page) != Some(self.page) {
+                        scroll = scroll.vertical_scroll_offset(0.0);
+                    }
+                    scroll.show(ui, |ui| {
+                        ui.add_space(8.0);
+                        match self.page {
+                            Page::Character => self.draw_configuration(ui, frame),
+                            Page::Changes => self.draw_build_editor(ui, wide),
+                            Page::Search => self.draw_search(ui, wide),
+                            Page::Compare => self.draw_results(ui, wide),
+                            Page::Workbench => self.draw_workbench(ui),
+                        }
+                        ui.add_space(24.0);
+                    });
                 });
             });
         });
@@ -4928,7 +4980,13 @@ fn inspect_character_with_model(
 ) -> anyhow::Result<ImportedCharacter> {
     let data = std::fs::read(save_path)
         .with_context(|| format!("reading player save {}", save_path.display()))?;
-    let imported = gd_app::import_save_spec(model, &data, save_path, None)?;
+    let imported = gd_app::import_save_spec(model, &data, save_path, None).map_err(|error| {
+        if let Some(issue) = save_mastery_issue(&error, &data, save_path) {
+            error.context(issue)
+        } else {
+            error
+        }
+    })?;
     let mut vocab = gd_model::vocab::StatVocab::new();
     let mut trees = model.trees.clone();
     let (build, _parsed_skill, _, _) = gd_app::parse_build_spec(
@@ -4998,6 +5056,7 @@ fn allocated_main_skills(
                 path: skill.path.clone(),
                 name: skill.name.clone(),
                 mastery: tree.name.clone(),
+                source: MainSkillSource::Mastery,
                 hard_rank,
                 effective_rank,
                 hard_max: skill.max_level,
@@ -5022,6 +5081,7 @@ fn allocated_main_skills(
             path: grant.skill.clone(),
             name: skill.name.clone(),
             mastery: "Equipped item grants".into(),
+            source: MainSkillSource::ItemGrant,
             hard_rank: 0,
             effective_rank,
             hard_max: skill.max_level,
@@ -5040,6 +5100,7 @@ fn allocated_main_skills(
             path: skill.path.clone(),
             name: skill.name.clone(),
             mastery: "Weapon attacks".into(),
+            source: MainSkillSource::WeaponAttack,
             hard_rank: 0,
             effective_rank: evaluator
                 .effective_skill_level(build, &skill.path)
@@ -5062,6 +5123,30 @@ fn allocated_main_skills(
     });
     choices.dedup_by(|a, b| a.path == b.path);
     choices
+}
+
+fn default_character_difficulty(level: u32) -> usize {
+    match level {
+        ..=50 => 3,
+        51..=75 => 2,
+        _ => 0,
+    }
+}
+
+fn best_main_skill(choices: &[MainSkillChoice]) -> Option<&MainSkillChoice> {
+    let score = |choice: &MainSkillChoice| {
+        let priority = match choice.source {
+            MainSkillSource::Mastery if choice.hard_rank > 0 => 3,
+            MainSkillSource::ItemGrant => 2,
+            MainSkillSource::WeaponAttack => 1,
+            MainSkillSource::Mastery => 0,
+        };
+        (priority, choice.effective_rank)
+    };
+    choices
+        .iter()
+        .filter(|choice| choice.unavailable_reason.is_none())
+        .max_by(|a, b| score(a).cmp(&score(b)).then_with(|| b.path.cmp(&a.path)))
 }
 
 fn skill_up_bitmap_name(store: &gd_model::store::Store, skill_path: &str) -> Option<String> {
@@ -5257,12 +5342,6 @@ fn read_u32_le(data: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_le_bytes(
         data.get(offset..offset.checked_add(4)?)?.try_into().ok()?,
     ))
-}
-
-fn draw_missing_skill_icon(ui: &mut egui::Ui, size: f32) {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    paint_missing_icon(ui.painter(), rect, "?");
-    response.on_hover_text("This installed icon is missing or uses an unsupported texture format.");
 }
 
 fn paint_missing_icon(painter: &egui::Painter, rect: egui::Rect, label: &str) {
@@ -5713,6 +5792,14 @@ fn whole_slot_lock_accessible_name(slot: &str) -> String {
     format!("{} — lock all equipment changes", pretty_slot(slot))
 }
 
+fn lock_tooltip(locked: bool) -> &'static str {
+    if locked {
+        "Locked: Search will keep this unchanged. Click to unlock."
+    } else {
+        "Unlocked: Search may change this. Click to lock."
+    }
+}
+
 fn draw_lock_toggle(ui: &mut egui::Ui, locked: &mut bool, target: &str) -> bool {
     let action = if *locked { "Unlock" } else { "Lock" };
     let label = format!("{action} {target}");
@@ -5725,7 +5812,7 @@ fn draw_lock_toggle(ui: &mut egui::Ui, locked: &mut bool, target: &str) -> bool 
             label.clone(),
         )
     });
-    let response = response.on_hover_text(&label);
+    let response = response.on_hover_text(lock_tooltip(*locked));
     if response.clicked() {
         *locked = !*locked;
         true
@@ -6353,7 +6440,7 @@ fn item_change_group(
     for change in changes {
         let Some((layer, slot)) = item_layer_for_change(group, &change.path) else {
             ui.label(format!(
-                "• {}: {} → {}",
+                "• {}: {} -> {}",
                 readable_identifier(&change.path),
                 item_value_name(model, &change.current),
                 item_value_name(model, &change.candidate)
@@ -6387,7 +6474,7 @@ fn item_change_group(
                     }
                 }
                 if side == 0 {
-                    ui.label("→");
+                    ui.label("->");
                 }
             }
         });
@@ -6459,7 +6546,47 @@ fn strip_game_markup(value: &str) -> String {
     visible.trim().to_string()
 }
 
-fn player_save_recovery_message(error: &anyhow::Error) -> &'static str {
+#[derive(Debug)]
+struct SaveMasteryIssue(String);
+
+impl std::fmt::Display for SaveMasteryIssue {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+fn save_mastery_issue(error: &anyhow::Error, data: &[u8], path: &Path) -> Option<SaveMasteryIssue> {
+    let message = format!("{error:#}").to_ascii_lowercase();
+    if !["classinfo", "one mastery", "not chosen any masteries"]
+        .iter()
+        .any(|reason| message.contains(reason))
+    {
+        return None;
+    }
+    let saved = gd_model::save::parse_save(data).ok();
+    let name = saved
+        .as_ref()
+        .map(|save| format!("“{}”", save.name))
+        .unwrap_or_else(|| format!("The save at {}", path.display()));
+    let detail = match saved
+        .as_ref()
+        .and_then(|save| workspace::saved_mastery_count(&save.class_info))
+    {
+        Some(0) => "hasn't chosen any masteries yet",
+        Some(1) => "has only one mastery",
+        _ if message.contains("not chosen any masteries") => "hasn't chosen any masteries yet",
+        _ if message.contains("one mastery") => "has only one mastery",
+        _ => "has unreadable mastery information",
+    };
+    Some(SaveMasteryIssue(format!(
+        "{name} {detail}. Choose a character with two distinct masteries."
+    )))
+}
+
+fn player_save_recovery_message(error: &anyhow::Error) -> String {
+    if let Some(issue) = error.downcast_ref::<SaveMasteryIssue>() {
+        return issue.to_string();
+    }
     for cause in error.chain() {
         let Some(error) = cause.downcast_ref::<std::io::Error>() else {
             continue;
@@ -6472,9 +6599,10 @@ fn player_save_recovery_message(error: &anyhow::Error) -> &'static str {
                 "Character save is not readable. Check file access and try again."
             }
             _ => "The character save could not be read. Check the selected file and try again.",
-        };
+        }
+        .into();
     }
-    "The save could not be read or is not a supported Grim Dawn save. Choose a supported save and try again."
+    "The save could not be read or is not a supported Grim Dawn save. Choose a supported save and try again.".into()
 }
 
 fn item_value_name(model: &gd_app::LoadedModel, value: &str) -> String {
@@ -6616,7 +6744,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..Default::default()
     };
     eframe::run_native(
-        "gdmm improve",
+        "gdmm — Grim Dawn Build Workbench",
         options,
         Box::new(|cc| {
             workspace::configure_style(&cc.egui_ctx);
@@ -6666,6 +6794,62 @@ fn settings_path_from_args(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_difficulty_follows_character_level() {
+        for (level, difficulty) in [
+            (1, "Normal"),
+            (50, "Normal"),
+            (51, "Elite"),
+            (75, "Elite"),
+            (76, "Ascendant"),
+            (100, "Ascendant"),
+        ] {
+            assert_eq!(
+                DIFFICULTIES[default_character_difficulty(level)],
+                difficulty
+            );
+        }
+    }
+
+    #[test]
+    fn automatic_main_attack_prefers_available_invested_mastery_skills() {
+        let choice =
+            |name: &str, source, hard_rank, effective_rank, unavailable: bool| MainSkillChoice {
+                path: name.into(),
+                name: name.into(),
+                mastery: String::new(),
+                source,
+                hard_rank,
+                effective_rank,
+                hard_max: 16,
+                bitmap: None,
+                unavailable_reason: unavailable.then(|| "Action unavailable".into()),
+            };
+        use MainSkillSource::{ItemGrant, Mastery, WeaponAttack};
+        let choices = [
+            choice("weapon", WeaponAttack, 0, 1, false),
+            choice("item", ItemGrant, 0, 24, false),
+            choice("unsupported", Mastery, 16, 26, true),
+            choice("lower", Mastery, 10, 10, false),
+            choice("best", Mastery, 8, 12, false),
+        ];
+        for (count, expected) in [(1, "weapon"), (3, "item"), (4, "lower"), (5, "best")] {
+            assert_eq!(best_main_skill(&choices[..count]).unwrap().path, expected);
+        }
+        assert!(best_main_skill(&choices[2..3]).is_none());
+    }
+
+    #[test]
+    fn mastery_import_failure_names_the_save_and_required_masteries() {
+        let error = anyhow::anyhow!("Character has one mastery");
+        let path = Path::new("/test/Example/player.gdc");
+        let issue = save_mastery_issue(&error, &[], path).unwrap();
+        assert_eq!(
+            player_save_recovery_message(&error.context(issue)),
+            "The save at /test/Example/player.gdc has only one mastery. Choose a character with two distinct masteries.",
+        );
+    }
 
     #[test]
     fn unchanged_base_preserves_layers_and_item_level_gate_uses_build_level() {

@@ -83,7 +83,7 @@ impl Gui {
             ui.horizontal_wrapped(|ui| {
                 ui.vertical(|ui| {
                     ui.strong("Practical damage");
-                    ui.label(egui::RichText::new(format!("{:.0} → {:.0} DPS", baseline.practical_dps, candidate.practical_dps)).size(21.0));
+                    ui.label(egui::RichText::new(format!("{:.0} -> {:.0} DPS", baseline.practical_dps, candidate.practical_dps)).size(21.0));
                     if baseline.practical_dps > 0.0 {
                         ui.label(format!("{:+.1}% versus your baseline", (candidate.practical_dps / baseline.practical_dps - 1.0) * 100.0));
                     }
@@ -91,7 +91,7 @@ impl Gui {
                 ui.add_space(30.0);
                 ui.vertical(|ui| {
                     ui.strong(format!("{} survival", pretty_scenario(&summary.assumptions.encounter)));
-                    ui.label(egui::RichText::new(format!("{} → {}", format_survival_seconds(baseline.selected_encounter_survival), format_survival_seconds(candidate.selected_encounter_survival))).size(21.0));
+                    ui.label(egui::RichText::new(format!("{} -> {}", format_survival_seconds(baseline.selected_encounter_survival), format_survival_seconds(candidate.selected_encounter_survival))).size(21.0));
                 });
             });
             ui.separator();
@@ -119,7 +119,7 @@ impl Gui {
                             let name = change.path.split_once('.').map_or(change.path.as_str(), |(_, path)| path);
                             let name = self.localized_effect_name(name).unwrap_or_else(|| name.to_string());
                             let value = |text: &str| self.app.as_ref().map(|app| item_value_name(app.model(), text)).unwrap_or_else(|| text.into());
-                            ui.label(format!("{name}: {} → {}", value(&change.current), value(&change.candidate)));
+                            ui.label(format!("{name}: {} -> {}", value(&change.current), value(&change.candidate)));
                         }
                     });
                 }

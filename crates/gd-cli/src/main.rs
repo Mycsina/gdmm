@@ -143,7 +143,7 @@ struct Cli {
 enum Command {
     /// Diagnose damage, defenses, point budgets, and model confidence.
     Diagnose(workbench_cmd::DiagnoseArgs),
-    /// Rank owned gear for a single equipment slot.
+    /// Rank owned gear or game-catalog components & augments (--addons) for one slot.
     Upgrades(workbench_cmd::UpgradesArgs),
     /// Preview the impact and legality of a single build change.
     Preview(workbench_cmd::PreviewArgs),
@@ -187,7 +187,7 @@ enum Command {
         #[arg(long)]
         scenarios: Option<String>,
     },
-    /// Find baseline-relative improvements for an existing build.
+    /// Find gear, skill, devotion, and addon improvements for an existing build (recommended).
     Improve {
         /// Path to a JSON build spec.
         spec: PathBuf,
@@ -772,8 +772,9 @@ enum Command {
         /// Guide topic: optimize, stash, search, names, or results.
         topic: Option<String>,
     },
-    /// Optimize selected domains of an existing build spec. Scope 1 searches
-    /// components and augments; scope 2 adds attributes; scope 3 adds only
+    /// [Legacy] Single-objective gear/addon optimizer; prefer 'improve' or 'upgrades --addons'.
+    ///
+    /// Scope 1 searches components and augments; scope 2 adds attributes; scope 3 adds only
     /// Ring1/Ring2/Medal gear; scope 4 adds devotions with all gear fixed.
     /// Skills, mastery, rotation, and the relic completion bonus stay fixed;
     /// feasibility gates every candidate, so the build stays legal.
