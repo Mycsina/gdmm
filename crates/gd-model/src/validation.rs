@@ -520,51 +520,54 @@ impl<'a> BuildValidator<'a> {
                 format!("devotions cost {cost} points, above the {budget}-point budget"),
             ));
         }
-        if build.devotions.stars.is_empty() {
-            let mut rules = self.devotion_rules;
-            rules.budget = budget;
-            for v in rules.violations(&build.devotions.constellations) {
-                out.push(match v {
-                    crate::devotions::DevotionViolation::Unknown(path) => violation(
+        let mut rules = self.devotion_rules;
+        rules.budget = budget;
+        let rule_violations = if build.devotions.stars.is_empty() {
+            rules.violations(&build.devotions.constellations)
+        } else {
+            rules.violations_for_stars(&build.devotions.stars)
+        };
+        for v in rule_violations {
+            out.push(match v {
+                crate::devotions::DevotionViolation::Unknown(path) => violation(
+                    Severity::Error,
+                    ViolationCode::UnknownDevotion,
+                    format!("devotion {path:?} is not a known constellation"),
+                ),
+                crate::devotions::DevotionViolation::Duplicate(path) => violation(
+                    Severity::Error,
+                    ViolationCode::DuplicateDevotion,
+                    format!("devotion {path:?} is selected more than once"),
+                ),
+                crate::devotions::DevotionViolation::BudgetExceeded(cost, budget) => violation(
+                    Severity::Error,
+                    ViolationCode::DevotionBudgetExceeded,
+                    format!("devotions cost {cost} points, above the {budget}-point budget"),
+                ),
+                crate::devotions::DevotionViolation::AffinityUnmet(path, color, req, pool) => {
+                    violation(
                         Severity::Error,
-                        ViolationCode::UnknownDevotion,
-                        format!("devotion {path:?} is not a known constellation"),
-                    ),
-                    crate::devotions::DevotionViolation::Duplicate(path) => violation(
+                        ViolationCode::DevotionAffinityUnmet,
+                        format!(
+                            "devotion {path:?} requires {req} {} affinity but the layout \
+                             grants only {pool} (a completed constellation supports its own \
+                             affinity)",
+                            crate::devotions::AFFINITY_NAMES[color]
+                        ),
+                    )
+                }
+                crate::devotions::DevotionViolation::CrossroadsColorConflict(a, b, color) => {
+                    violation(
                         Severity::Error,
-                        ViolationCode::DuplicateDevotion,
-                        format!("devotion {path:?} is selected more than once"),
-                    ),
-                    crate::devotions::DevotionViolation::BudgetExceeded(cost, budget) => violation(
-                        Severity::Error,
-                        ViolationCode::DevotionBudgetExceeded,
-                        format!("devotions cost {cost} points, above the {budget}-point budget"),
-                    ),
-                    crate::devotions::DevotionViolation::AffinityUnmet(path, color, req, pool) => {
-                        violation(
-                            Severity::Error,
-                            ViolationCode::DevotionAffinityUnmet,
-                            format!(
-                                "devotion {path:?} requires {req} {} affinity but the layout \
-                                 grants only {pool} (a completed constellation supports its own \
-                                 affinity)",
-                                crate::devotions::AFFINITY_NAMES[color]
-                            ),
-                        )
-                    }
-                    crate::devotions::DevotionViolation::CrossroadsColorConflict(a, b, color) => {
-                        violation(
-                            Severity::Error,
-                            ViolationCode::DevotionCrossroadsConflict,
-                            format!(
-                                "Crossroads variants {a:?} and {b:?} both grant {} affinity; one \
-                                 variant per color is allowed",
-                                crate::devotions::AFFINITY_NAMES[color]
-                            ),
-                        )
-                    }
-                });
-            }
+                        ViolationCode::DevotionCrossroadsConflict,
+                        format!(
+                            "Crossroads variants {a:?} and {b:?} both grant {} affinity; one \
+                             variant per color is allowed",
+                            crate::devotions::AFFINITY_NAMES[color]
+                        ),
+                    )
+                }
+            });
         }
         out
     }

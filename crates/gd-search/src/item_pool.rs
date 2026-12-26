@@ -291,12 +291,14 @@ fn resolve_gdia_pool(
             augment_record: optional_text(entry, index, "augment_record")?,
             ascended_affix_record: optional_text(entry, index, "ascended_affix_record")?,
             ascended_affix_2h_record: optional_text(entry, index, "ascended_affix_2h_record")?,
-            item_seed: optional_u32(entry, index, &["item_seed", "seed"])?,
-            component_seed: optional_u32(entry, index, &["component_seed", "relic_seed"])?,
-            augment_seed: optional_u32(entry, index, &["augment_seed", "enchantment_seed"])?,
+            item_seed: optional_seed_u32(entry, index, &["item_seed", "seed"])?,
+            component_seed: optional_seed_u32(entry, index, &["component_seed", "relic_seed"])?,
+            augment_seed: optional_seed_u32(entry, index, &["augment_seed", "enchantment_seed"])?,
             seed_rerolls: optional_u32(entry, index, &["seed_rerolls"])?,
             affix_rerolls: optional_u32(entry, index, &["affix_rerolls"])?,
             stack_count: optional_u32(entry, index, &["stack_count"])?,
+            is_hardcore: optional_bool(entry, index, &["is_hardcore", "hardcore"])?,
+            mod_name: optional_opt_text(entry, index, &["mod", "mod_name"])?,
         };
         if base.is_empty() {
             push_unresolved(
@@ -422,6 +424,84 @@ fn optional_u32(entry: &serde_json::Value, row: usize, fields: &[&str]) -> Resul
         }
     }
     Ok(selected.unwrap_or(0))
+}
+
+fn optional_seed_u32(
+    entry: &serde_json::Value,
+    row: usize,
+    fields: &[&str],
+) -> Result<u32, String> {
+    let mut selected = None;
+    for field in fields {
+        let Some(value) = entry.get(*field) else {
+            continue;
+        };
+        let parsed = if let Some(u) = value.as_u64() {
+            u32::try_from(u)
+                .map_err(|_| format!("item-pool row {row} field {field} exceeds u32::MAX"))?
+        } else if let Some(i) = value.as_i64() {
+            i32::try_from(i).map(|signed| signed as u32).map_err(|_| {
+                format!("item-pool row {row} field {field} out of 32-bit seed range")
+            })?
+        } else {
+            return Err(format!(
+                "item-pool row {row} field {field} must be an integer seed"
+            ));
+        };
+        if selected.is_none() {
+            selected = Some(parsed);
+        }
+    }
+    Ok(selected.unwrap_or(0))
+}
+
+fn optional_bool(
+    entry: &serde_json::Value,
+    row: usize,
+    fields: &[&str],
+) -> Result<Option<bool>, String> {
+    for field in fields {
+        let Some(value) = entry.get(*field) else {
+            continue;
+        };
+        if value.is_null() {
+            continue;
+        }
+        if let Some(b) = value.as_bool() {
+            return Ok(Some(b));
+        }
+        if let Some(n) = value.as_i64() {
+            return match n {
+                0 => Ok(Some(false)),
+                1 => Ok(Some(true)),
+                _ => Err(format!(
+                    "item-pool row {row} field {field} must be boolean or 0/1"
+                )),
+            };
+        }
+        return Err(format!("item-pool row {row} field {field} must be boolean"));
+    }
+    Ok(None)
+}
+
+fn optional_opt_text(
+    entry: &serde_json::Value,
+    row: usize,
+    fields: &[&str],
+) -> Result<Option<String>, String> {
+    for field in fields {
+        let Some(value) = entry.get(*field) else {
+            continue;
+        };
+        if value.is_null() {
+            continue;
+        }
+        return value
+            .as_str()
+            .map(|s| Some(s.to_string()))
+            .ok_or_else(|| format!("item-pool row {row} field {field} must be a string"));
+    }
+    Ok(None)
 }
 
 fn known_non_candidate_kind(items: &ItemDb, path: &str) -> Option<KnownNonGearKind> {

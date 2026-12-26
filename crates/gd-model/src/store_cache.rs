@@ -47,9 +47,9 @@ use gd_data::provenance::{DataProvenance, sha256_hex, sha256_raw};
 
 use crate::store::Store;
 
-/// Bump whenever the serialized [`Store`] schema changes. The cache key
-/// embeds it, so a bump names new files and forces a re-parse.
-pub const STORE_CACHE_VERSION: u32 = 1;
+/// Bump whenever the serialized [`Store`] schema or ARZ admission semantics
+/// change. The cache key embeds it, so a bump names new files and forces a re-parse.
+pub const STORE_CACHE_VERSION: u32 = 2;
 
 /// File magic and envelope format version (bump only for the envelope
 /// layout, not for Store schema changes).

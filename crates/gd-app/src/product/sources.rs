@@ -21,10 +21,33 @@ pub struct OwnedSources {
     pub gdia: Option<PathBuf>,
 }
 
+/// Extract the character's hardcore mode and mod label from import provenance
+/// metadata (checking both top-level and nested `character` objects).
+pub(super) fn character_scope_from_metadata(
+    source_metadata: Option<&serde_json::Value>,
+) -> (Option<bool>, Option<String>) {
+    let Some(meta) = source_metadata else {
+        return (None, None);
+    };
+    let candidate = meta.get("character").unwrap_or(meta);
+    let hardcore = candidate
+        .get("hardcore")
+        .or_else(|| candidate.get("is_hardcore"))
+        .and_then(serde_json::Value::as_bool);
+    let mod_name = candidate
+        .get("mod")
+        .or_else(|| candidate.get("mod_name"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    (hardcore, mod_name)
+}
+
 impl OwnedSources {
     pub(super) fn resolve_with_reader(
         &self,
         model: &LoadedModel,
+        character_hardcore: Option<bool>,
+        character_mod: Option<&str>,
         read: &mut impl FnMut(&std::path::Path) -> std::io::Result<Vec<u8>>,
     ) -> Result<ResolvedOwnedSources> {
         if self.envelope.is_some() && self.envelope_path.is_some() {
@@ -96,7 +119,14 @@ impl OwnedSources {
                 "owned improve requires an inventory envelope, save, transfer stash, or GDIA source"
             );
         }
+        let (merged, excluded_scope_mismatch) =
+            merged.filter_compatible_scope(character_hardcore, character_mod);
         if merged.items.is_empty() {
+            if excluded_scope_mismatch > 0 {
+                bail!(
+                    "owned improve source has no compatible physical items ({excluded_scope_mismatch} excluded by hardcore/mod scope)"
+                );
+            }
             bail!("owned improve source has no resolved physical items");
         }
         if !merged.unresolved.is_empty() {
@@ -123,6 +153,7 @@ impl OwnedSources {
                 "items": merged.items.len(),
                 "unresolved": merged.unresolved.len(),
                 "deduplicated": deduplicated,
+                "excluded_scope_mismatch": excluded_scope_mismatch,
             },
         });
         Ok(ResolvedOwnedSources {

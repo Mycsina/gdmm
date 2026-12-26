@@ -241,6 +241,22 @@ impl InventorySnapshot {
     ) -> Self {
         let transfer_sha256 = transfer_sha256.into();
         let file_kind = file_kind.into();
+        let lower_kind = file_kind.to_ascii_lowercase();
+        let inferred_hardcore = if lower_kind.ends_with(".gsh")
+            || lower_kind.ends_with(".dsh")
+            || lower_kind.ends_with(".csh")
+            || lower_kind.ends_with(".bsh")
+        {
+            Some(true)
+        } else if lower_kind.ends_with(".gst")
+            || lower_kind.ends_with(".dst")
+            || lower_kind.ends_with(".cst")
+            || lower_kind.ends_with(".bst")
+        {
+            Some(false)
+        } else {
+            None
+        };
         let mut snapshot = Self::default();
         snapshot
             .source_fingerprints
@@ -256,14 +272,17 @@ impl InventorySnapshot {
                     tab: tab.tab,
                     index: entry.index,
                 };
-                snapshot.items.push(OwnedItemInstance::from_save_at(
-                    &entry.item,
-                    source,
-                    Some(InventoryPosition {
-                        x: entry.x,
-                        y: entry.y,
-                    }),
-                ));
+                snapshot.items.push(
+                    OwnedItemInstance::from_save_at(
+                        &entry.item,
+                        source,
+                        Some(InventoryPosition {
+                            x: entry.x,
+                            y: entry.y,
+                        }),
+                    )
+                    .with_scope(inferred_hardcore, Some(stash.mod_label.clone())),
+                );
             }
         }
         snapshot

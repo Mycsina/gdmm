@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail};
 pub mod import;
 pub mod parser;
 pub mod product;
+pub mod workbench;
 pub use import::{character_spec, import_save_spec};
 pub use parser::parse_build_spec;
 pub use product::{
@@ -247,11 +248,14 @@ fn collect_inventory_with_reader(
             .and_then(|name| name.to_str())
             .ok_or_else(|| anyhow::anyhow!("transfer path has no UTF-8 file name"))?;
         if !matches!(
-            path.extension().and_then(|ext| ext.to_str()),
-            Some("gst") | Some("dst") | Some("cst")
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            Some("gst" | "dst" | "cst" | "gsh" | "dsh" | "csh")
         ) {
             bail!(
-                "transfer input {} must have a .gst, .dst, or .cst extension",
+                "transfer input {} must have a .gst, .dst, .cst, .gsh, .dsh, or .csh extension",
                 path.display()
             );
         }

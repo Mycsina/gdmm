@@ -146,6 +146,84 @@ impl<'a> DevotionRules<'a> {
         }
         out
     }
+
+    /// Affinity and Crossroads legality for an exact-star layout.
+    ///
+    /// Unknown stars, duplicate stars, and star-point budget are checked at
+    /// the star level by `BuildValidator::validate_devotions`. Here we map
+    /// selected stars back to their constellations:
+    /// - Only *completed* constellations (every star selected) contribute to
+    ///   the affinity pool (honoring completed-constellation self-support).
+    /// - Every *touched* constellation (completed or partial) must satisfy its
+    ///   required affinity from that completed pool.
+    /// - At most one Crossroads variant per granted color may be touched.
+    pub fn violations_for_stars(&self, selected_stars: &[String]) -> Vec<DevotionViolation> {
+        let mut out = Vec::new();
+        let selected: std::collections::HashSet<&str> =
+            selected_stars.iter().map(String::as_str).collect();
+        if selected.is_empty() {
+            return out;
+        }
+
+        let mut constellation_paths: Vec<&String> = self.constellations.keys().collect();
+        constellation_paths.sort();
+
+        let mut touched: Vec<&String> = Vec::new();
+        let mut pool = [0.0f32; 5];
+        for path in constellation_paths {
+            let stars = &self.constellations[path];
+            if stars.is_empty() {
+                continue;
+            }
+            let selected_count = stars
+                .iter()
+                .filter(|star| selected.contains(star.as_str()))
+                .count();
+            if selected_count == 0 {
+                continue;
+            }
+            touched.push(path);
+            if selected_count == stars.len()
+                && let Some(aff) = self.affinity.get(path)
+            {
+                for k in 0..5 {
+                    pool[k] += aff[k].0;
+                }
+            }
+        }
+
+        for path in &touched {
+            let Some(aff) = self.affinity.get(*path) else {
+                continue;
+            };
+            for k in 0..5 {
+                if aff[k].1 > pool[k] {
+                    out.push(DevotionViolation::AffinityUnmet(
+                        (*path).clone(),
+                        k,
+                        aff[k].1,
+                        pool[k],
+                    ));
+                }
+            }
+        }
+
+        for (i, a) in touched.iter().enumerate() {
+            let Some(color_a) = self.crossroads_color(a) else {
+                continue;
+            };
+            for b in touched.iter().skip(i + 1) {
+                if self.crossroads_color(b) == Some(color_a) {
+                    out.push(DevotionViolation::CrossroadsColorConflict(
+                        (*a).clone(),
+                        (*b).clone(),
+                        color_a,
+                    ));
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Deterministic Zobrist hash of a devotion star set.
@@ -549,5 +627,47 @@ mod tests {
                 .violations(&unknown)
                 .contains(&DevotionViolation::Unknown("nope".to_string()))
         );
+    }
+
+    #[test]
+    fn exact_stars_enforce_completed_affinity_and_crossroads_rules() {
+        let (mut constellations, mut affinity, _) = fixture();
+        let mut names = HashMap::new();
+        for p in ["cross-a", "cross-b"] {
+            constellations.insert(p.to_string(), vec![format!("star/{p}")]);
+            names.insert(p.to_string(), "Crossroads".to_string());
+            affinity.insert(p.to_string(), aff((1.0, 0.0)));
+        }
+        let rules = DevotionRules::new(&constellations, &affinity, &names);
+
+        // Partial star in `dependent` without feeder fails affinity.
+        let partial_dep = ["star/d1".to_string()];
+        assert!(rules.violations_for_stars(&partial_dep).contains(
+            &DevotionViolation::AffinityUnmet("dependent".to_string(), 0, 1.0, 0.0)
+        ));
+
+        // Partial `strong` cannot self-support until completed.
+        let partial_strong = ["star/strong0".to_string(), "star/strong1".to_string()];
+        assert!(rules.violations_for_stars(&partial_strong).contains(
+            &DevotionViolation::AffinityUnmet("strong".to_string(), 0, 1.0, 0.0)
+        ));
+
+        // Completed `strong` (all 8 stars) self-supports cleanly.
+        let full_strong: Vec<String> = (0..8).map(|i| format!("star/strong{i}")).collect();
+        assert!(rules.violations_for_stars(&full_strong).is_empty());
+
+        // Completed feeder + partial dependent is legal.
+        let fed_partial = ["star/f1".to_string(), "star/d1".to_string()];
+        assert!(rules.violations_for_stars(&fed_partial).is_empty());
+
+        // Two Crossroads stars of the same color conflict.
+        let conflict = ["star/cross-a".to_string(), "star/cross-b".to_string()];
+        assert!(rules.violations_for_stars(&conflict).contains(
+            &DevotionViolation::CrossroadsColorConflict(
+                "cross-a".to_string(),
+                "cross-b".to_string(),
+                0
+            )
+        ));
     }
 }

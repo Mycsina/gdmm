@@ -2202,9 +2202,17 @@ impl<'a> SearchEngine<'a> {
     }
 
     /// Return the build form that the evaluator and archive must use.
-    /// Imported seeds are kept only for unchanged base, prefix, and suffix
-    /// records from the injected baseline.
+    /// Validated owned rows supply their own seeds. Inherited imported
+    /// seeds are kept only for unchanged records from the injected baseline.
     pub fn normalize_build_for_evaluation(&self, build: &Build) -> Build {
+        if self.cfg.preserve_initial_build
+            && self.cfg.roll_mode == gd_model::rolls::RollMode::Imported
+            && matches!(self.cfg.search_source, SearchSource::Owned { .. })
+        {
+            return self
+                .resolved_build_for_evaluation(build)
+                .unwrap_or_else(|_| self.normalize_imported_rolls(build));
+        }
         self.normalize_imported_rolls(build)
     }
 
@@ -3923,7 +3931,7 @@ impl<'a> SearchEngine<'a> {
                 }
             }
         }
-        self.eval_raw(build)
+        self.eval_hypothetical(build)
     }
 
     fn evaluate_candidate_outcome(
@@ -3942,17 +3950,14 @@ impl<'a> SearchEngine<'a> {
                 }
             };
             candidate.validate_source_fingerprints(expected)?;
-        }
-        let mut scored = candidate.build.clone();
-        if candidate.is_owned() {
+            let mut scored = candidate.build.clone();
             scored.rolls = candidate.roll_seeds();
+            return Ok(self.eval_raw(&scored));
         }
-        Ok(self.eval_raw(&scored))
+        Ok(self.eval_hypothetical(&candidate.build))
     }
 
-    fn eval_raw(&self, build: &Build) -> EvalOutcome {
-        self.evals_used
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    fn eval_hypothetical(&self, build: &Build) -> EvalOutcome {
         let normalized = self
             .cfg
             .preserve_initial_build
@@ -3973,7 +3978,12 @@ impl<'a> SearchEngine<'a> {
             }
             candidate
         });
-        let build = normalized.as_ref().unwrap_or(build);
+        self.eval_raw(normalized.as_ref().unwrap_or(build))
+    }
+
+    fn eval_raw(&self, build: &Build) -> EvalOutcome {
+        self.evals_used
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Some(error) = self.main_action_error(build) {
             return EvalOutcome::candidate_rejected(error);
         }
@@ -5730,7 +5740,7 @@ impl<'a> SearchEngine<'a> {
         // The returned build is also an application artifact. Remove stale
         // imported seeds before the final evaluation so callers cannot save a
         // candidate whose gear and roll records disagree.
-        build = self.normalize_imported_rolls(&build);
+        build = self.normalize_build_for_evaluation(&build);
         evals += 1;
         let final_out = self.eval(&build);
         let final_dps = final_out.result.dps_total();
@@ -6095,10 +6105,16 @@ impl<'a> SearchEngine<'a> {
                 self.record_pre_evaluation_rejection("owned_source_no_compatible_layer_row");
                 continue;
             }
+            if Instant::now() >= deadline || self.out_of_budget() {
+                break;
+            }
             let original = build.clone();
             let mut best = original.clone();
             let mut best_rank = self.rank(&self.eval(&best));
             for row in rows {
+                if Instant::now() >= deadline || self.out_of_budget() {
+                    break;
+                }
                 let mut candidate = original.clone();
                 Self::apply_owned_row(&mut candidate, *slot, &row);
                 if !self.policy_is_valid(&candidate) {
@@ -13700,6 +13716,8 @@ mod tests {
             seed_rerolls: 0,
             affix_rerolls: 0,
             stack_count: 1,
+            is_hardcore: None,
+            mod_name: None,
         };
         let row_for_cfg = row.clone();
         let mut row2_for_cfg = row_for_cfg.clone();
@@ -13977,6 +13995,8 @@ mod tests {
             seed_rerolls: 0,
             affix_rerolls: 0,
             stack_count: 1,
+            is_hardcore: None,
+            mod_name: None,
         };
         let row1 = row_for(21, 0);
         let mut row2 = row_for(22, 1);
@@ -19473,6 +19493,133 @@ mod tests {
             candidate, repeat,
             "gear repair is deterministic and does not use RNG"
         );
+    }
+
+    #[test]
+    fn owned_replacement_helm_seeds_match_direct_evaluation() {
+        let (mut vocab, trees, mut db, mut baseline) = optimize_fixture();
+        let life = vocab.intern("characterLife");
+        let damage = vocab.intern("offensivePhysicalModifier");
+        db.items[1].stats = vec![(life, 100.0)];
+        db.items[1].jitter = 25.0;
+        let mut replacement = stat_item(
+            "replacement-helm",
+            Slot::Head,
+            vec![(life, 400.0), (damage, 100.0)],
+        );
+        replacement.jitter = 25.0;
+        replacement.id = db.items.len() as u32;
+        db.by_path.insert(replacement.path.clone(), replacement.id);
+        db.items.push(replacement);
+
+        let owned_row = |gdia_id, base: &str, item_seed| {
+            let source = InventorySource::Gdia {
+                db_sha256: "db".into(),
+                gdia_id,
+            };
+            OwnedItemInstance {
+                instance_id: source.instance_id(),
+                source,
+                position: None,
+                base_record: base.into(),
+                prefix_record: String::new(),
+                suffix_record: String::new(),
+                modifier_record: String::new(),
+                transmute_record: String::new(),
+                component_record: String::new(),
+                relic_completion_bonus_record: String::new(),
+                augment_record: String::new(),
+                ascended_affix_record: String::new(),
+                ascended_affix_2h_record: String::new(),
+                item_seed,
+                component_seed: 0,
+                augment_seed: 0,
+                seed_rerolls: 0,
+                affix_rerolls: 0,
+                stack_count: 1,
+                is_hardcore: None,
+                mod_name: None,
+            }
+        };
+        let gun = owned_row(1, "gun", 0);
+        let baseline_helm = owned_row(2, "helm", 11);
+        let replacements = [
+            owned_row(3, "replacement-helm", 0),
+            owned_row(4, "replacement-helm", 1),
+        ];
+        SearchEngine::apply_owned_row(&mut baseline, Slot::Head, &baseline_helm);
+        let fingerprints = BTreeMap::from([("gdia".into(), "db".into())]);
+        let make_cfg = |search_source| SearchConfig {
+            classes: baseline.classes,
+            main_skill: baseline.main_skill.clone(),
+            roll_mode: gd_model::rolls::RollMode::Imported,
+            initial_build: Some(baseline.clone()),
+            preserve_initial_build: true,
+            constraints: noop_constraints(),
+            search_source,
+            ..Default::default()
+        };
+        let sets = HashMap::new();
+        let mut ev = evaluator(trees, &vocab, &sets, &db);
+        ev.imported_slot_rolls =
+            Arc::new(gd_model::build_spec::imported_slot_rolls(&db, &vocab, &baseline).unwrap());
+        let engine = SearchEngine::new(
+            ev,
+            make_cfg(SearchSource::Owned {
+                items: vec![
+                    gun.clone(),
+                    baseline_helm,
+                    replacements[0].clone(),
+                    replacements[1].clone(),
+                ],
+                source_fingerprints: fingerprints.clone(),
+            }),
+        );
+        let mut replacement_build = baseline.clone();
+        replacement_build
+            .gear
+            .items
+            .insert(Slot::Head, "replacement-helm".into());
+        let exact_scores = replacements.map(|helm| {
+            let candidate = CandidateBuild::from_owned_complete(
+                replacement_build.clone(),
+                BTreeMap::from([(Slot::MainHand, gun.clone()), (Slot::Head, helm)]),
+                fingerprints.clone(),
+            )
+            .unwrap();
+            let mut seeded = candidate.build.clone();
+            seeded.rolls = candidate.roll_seeds();
+            let direct = engine.ev.evaluate_target(
+                &seeded,
+                seeded.main_skill.as_deref(),
+                &engine.target(),
+                &engine.char_config(&seeded),
+            );
+            let evaluated = engine.evaluate_candidate_once(&candidate).unwrap();
+            let routed = engine.evaluate_once(&engine.normalize_build_for_evaluation(&seeded));
+            for result in [&evaluated.outcome.result, &routed.result] {
+                assert_eq!(result.sheet.life, direct.sheet.life);
+                assert_eq!(result.dps_total(), direct.dps_total());
+            }
+            assert_eq!(evaluated.candidate.build.rolls, seeded.rolls);
+            (direct.sheet.life, direct.dps_total())
+        });
+        assert_ne!(exact_scores[0].0, exact_scores[1].0);
+        assert_ne!(exact_scores[0].1, exact_scores[1].1);
+
+        let mut hypothetical_ev = evaluator(trees, &vocab, &sets, &db);
+        hypothetical_ev.imported_slot_rolls = engine.ev.imported_slot_rolls.clone();
+        let hypothetical = SearchEngine::new(hypothetical_ev, make_cfg(SearchSource::Hypothetical));
+        let nominal_ev = evaluator(trees, &vocab, &sets, &db);
+        let nominal = nominal_ev.evaluate_target(
+            &replacement_build,
+            replacement_build.main_skill.as_deref(),
+            &hypothetical.target(),
+            &hypothetical.char_config(&replacement_build),
+        );
+        let inherited = hypothetical.evaluate_once(&replacement_build);
+        assert_eq!(inherited.result.sheet.life, nominal.sheet.life);
+        assert_eq!(inherited.result.dps_total(), nominal.dps_total());
     }
 
     #[test]

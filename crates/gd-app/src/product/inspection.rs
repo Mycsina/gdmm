@@ -73,29 +73,50 @@ pub(super) fn named_recommendations(
             .selected_encounter_survival
             .total_cmp(&b.inspection.metrics.selected_encounter_survival)
     });
+    let min_dps = alternatives
+        .iter()
+        .map(|a| a.inspection.metrics.practical_dps)
+        .fold(f32::INFINITY, f32::min);
     let max_dps = alternatives
         .iter()
         .map(|a| a.inspection.metrics.practical_dps)
         .fold(f32::NEG_INFINITY, f32::max);
+    let min_survival = alternatives
+        .iter()
+        .map(|a| a.inspection.metrics.selected_encounter_survival)
+        .fold(f32::INFINITY, f32::min);
     let max_survival = alternatives
         .iter()
         .map(|a| a.inspection.metrics.selected_encounter_survival)
         .fold(f32::NEG_INFINITY, f32::max);
+    let norm = |val: f32, lo: f32, hi: f32| -> f32 {
+        let span = hi - lo;
+        if span > 1e-6 {
+            ((val - lo) / span).clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
+    };
+    // Select the true Pareto knee: maximize the worst normalized axis
+    // (Chebyshev / max-min distance from nadir), breaking ties by smallest
+    // Euclidean distance to the utopia point (1.0, 1.0). Unlike raw ratio
+    // summation, this reliably prefers balanced interior tradeoffs over
+    // endpoints even on concave fronts.
     let balanced = alternatives.iter().max_by(|a, b| {
-        let score = |candidate: &ProductAlternative| {
-            let dps = if max_dps > 0.0 {
-                candidate.inspection.metrics.practical_dps / max_dps
-            } else {
-                0.0
-            };
-            let survival = if max_survival > 0.0 {
-                candidate.inspection.metrics.selected_encounter_survival / max_survival
-            } else {
-                0.0
-            };
-            dps + survival
+        let knee_key = |candidate: &ProductAlternative| {
+            let nd = norm(candidate.inspection.metrics.practical_dps, min_dps, max_dps);
+            let ns = norm(
+                candidate.inspection.metrics.selected_encounter_survival,
+                min_survival,
+                max_survival,
+            );
+            let worst = nd.min(ns);
+            let utopia_dist_sq = (1.0 - nd).powi(2) + (1.0 - ns).powi(2);
+            (worst, -utopia_dist_sq)
         };
-        score(a).total_cmp(&score(b))
+        let (wa, da) = knee_key(a);
+        let (wb, db) = knee_key(b);
+        wa.total_cmp(&wb).then_with(|| da.total_cmp(&db))
     });
     let mut output = vec![("damage".to_string(), damage.clone())];
     if let Some(survival) = survival

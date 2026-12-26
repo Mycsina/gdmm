@@ -130,10 +130,16 @@ fn parse_fields(
     strings: &[String],
     path: &str,
     errors: &mut Vec<String>,
-) -> Vec<Field> {
+) -> (Vec<Field>, bool) {
     let mut fields = Vec::new();
+    let mut had_error = false;
     let mut p = 0usize;
-    while let (Some(a), Some(b)) = (data.get(p..p + 2), data.get(p + 2..p + 4)) {
+    while p < data.len() {
+        let (Some(a), Some(b)) = (data.get(p..p + 2), data.get(p + 2..p + 4)) else {
+            errors.push(format!("{path}: truncated field header at offset {p}"));
+            had_error = true;
+            break;
+        };
         let (typ, count) = (
             i16::from_le_bytes(a.try_into().unwrap()),
             u16::from_le_bytes(b.try_into().unwrap()),
@@ -141,19 +147,28 @@ fn parse_fields(
         p += 4;
         let name_idx = match u32_at(data, p) {
             Some(v) => v,
-            None => break,
+            None => {
+                errors.push(format!("{path}: truncated field name index at offset {p}"));
+                had_error = true;
+                break;
+            }
         };
         p += 4;
-        let name = strings
-            .get(name_idx as usize)
-            .cloned()
-            .unwrap_or_else(|| format!("<string {name_idx}>"));
+        let name = match strings.get(name_idx as usize) {
+            Some(s) => s.clone(),
+            None => {
+                errors.push(format!("{path}: field name index {name_idx} out of range"));
+                had_error = true;
+                format!("<string {name_idx}>")
+            }
+        };
         let mut values = Vec::with_capacity(count as usize);
         for _ in 0..count {
             let v = match u32_at(data, p) {
                 Some(v) => v,
                 None => {
                     errors.push(format!("{path}: field {name} overruns record data"));
+                    had_error = true;
                     break;
                 }
             };
@@ -162,14 +177,20 @@ fn parse_fields(
                 1 => FieldValue::Float(f32::from_bits(v)),
                 2 => match strings.get(v as usize) {
                     Some(s) => FieldValue::Str(s.clone()),
-                    None => FieldValue::Str(format!("<string {v}>")),
+                    None => {
+                        errors.push(format!(
+                            "{path}: field {name} string index {v} out of range"
+                        ));
+                        had_error = true;
+                        FieldValue::Str(format!("<string {v}>"))
+                    }
                 },
                 _ => FieldValue::UInt(v),
             });
         }
         fields.push(Field { name, values });
     }
-    fields
+    (fields, had_error)
 }
 
 pub fn parse_arz(data: &[u8]) -> Result<ArzDatabase, String> {
@@ -214,15 +235,22 @@ pub fn parse_arz(data: &[u8]) -> Result<ArzDatabase, String> {
         let (start, end) = (start as usize, end as usize);
         let path = strings[e.path_idx as usize].clone();
         let uncompressed = if e.comp == 0 {
+            if e.uncomp != 0 {
+                errors.push(format!(
+                    "{path}: zero compressed bytes with non-zero uncompressed length {}",
+                    e.uncomp
+                ));
+                continue;
+            }
             Vec::new()
         } else if end > data.len() {
             errors.push(format!("{path}: record data out of bounds"));
-            Vec::new()
+            continue;
         } else if e.uncomp as u64 > e.comp as u64 * LZ4_MAX_RATIO + LZ4_SLACK {
             errors.push(format!(
                 "{path}: record expands beyond the {LZ4_MAX_RATIO}:1 LZ4 bound"
             ));
-            Vec::new()
+            continue;
         } else {
             match block::decompress(&data[start..end], e.uncomp as usize) {
                 Ok(v) if v.len() == e.uncomp as usize => v,
@@ -232,16 +260,19 @@ pub fn parse_arz(data: &[u8]) -> Result<ArzDatabase, String> {
                         v.len(),
                         e.uncomp
                     ));
-                    Vec::new()
+                    continue;
                 }
                 Err(err) => {
                     errors.push(format!("{path}: LZ4 decode failed: {err}"));
-                    Vec::new()
+                    continue;
                 }
             }
         };
         decompressed_bytes += uncompressed.len() as u64;
-        let fields = parse_fields(&uncompressed, &strings, &path, &mut errors);
+        let (fields, had_error) = parse_fields(&uncompressed, &strings, &path, &mut errors);
+        if had_error {
+            continue;
+        }
         records.push(Record {
             path,
             type_name: e.type_name,
@@ -257,4 +288,77 @@ pub fn parse_arz(data: &[u8]) -> Result<ArzDatabase, String> {
             errors,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_arz(strings: &[&str], entries: &[(&str, &str, Vec<u8>, u32)]) -> Vec<u8> {
+        let mut out = vec![0u8; HEADER_LEN];
+        let mut table = Vec::new();
+        for (path, type_name, compressed, uncomp) in entries {
+            let path_idx = strings.iter().position(|s| s == path).unwrap() as u32;
+            let data_offset = (out.len() - DATA_SKIP as usize) as u32;
+            out.extend_from_slice(compressed);
+            table.extend_from_slice(&path_idx.to_le_bytes());
+            table.extend_from_slice(&(type_name.len() as u32).to_le_bytes());
+            table.extend_from_slice(type_name.as_bytes());
+            table.extend_from_slice(&data_offset.to_le_bytes());
+            table.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+            table.extend_from_slice(&uncomp.to_le_bytes());
+            table.extend_from_slice(&[0u8; 8]);
+        }
+        let record_table_start = out.len() as u32;
+        let record_table_size = table.len() as u32;
+        out.extend_from_slice(&table);
+
+        let string_table_start = out.len() as u32;
+        let mut str_table = Vec::new();
+        str_table.extend_from_slice(&(strings.len() as u32).to_le_bytes());
+        for s in strings {
+            str_table.extend_from_slice(&(s.len() as u32).to_le_bytes());
+            str_table.extend_from_slice(s.as_bytes());
+        }
+        let string_table_size = str_table.len() as u32;
+        out.extend_from_slice(&str_table);
+
+        out[0..2].copy_from_slice(&2u16.to_le_bytes());
+        out[2..4].copy_from_slice(&3u16.to_le_bytes());
+        out[4..8].copy_from_slice(&record_table_start.to_le_bytes());
+        out[8..12].copy_from_slice(&record_table_size.to_le_bytes());
+        out[12..16].copy_from_slice(&(entries.len() as u32).to_le_bytes());
+        out[16..20].copy_from_slice(&string_table_start.to_le_bytes());
+        out[20..24].copy_from_slice(&string_table_size.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn corrupt_lz4_record_is_not_emitted_as_empty_record() {
+        let mut field_bytes = Vec::new();
+        field_bytes.extend_from_slice(&1i16.to_le_bytes()); // Float
+        field_bytes.extend_from_slice(&1u16.to_le_bytes()); // count = 1
+        field_bytes.extend_from_slice(&2u32.to_le_bytes()); // name_idx = "characterLife"
+        field_bytes.extend_from_slice(&100.0f32.to_bits().to_le_bytes());
+        let good_comp = block::compress(&field_bytes);
+        let bad_comp = vec![0xFF, 0xFF, 0xFF, 0xFF];
+
+        let raw = build_arz(
+            &["records/good.dbr", "records/corrupt.dbr", "characterLife"],
+            &[
+                (
+                    "records/good.dbr",
+                    "Item",
+                    good_comp,
+                    field_bytes.len() as u32,
+                ),
+                ("records/corrupt.dbr", "Item", bad_comp, 64),
+            ],
+        );
+        let db = parse_arz(&raw).unwrap();
+        assert_eq!(db.records.len(), 1);
+        assert_eq!(db.records[0].path, "records/good.dbr");
+        assert_eq!(db.stats.errors.len(), 1);
+        assert!(db.stats.errors[0].contains("records/corrupt.dbr"));
+    }
 }

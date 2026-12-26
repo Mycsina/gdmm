@@ -1454,8 +1454,8 @@ pub struct SharedStats {
 /// Run the diverse search: `chain_count` chains (the canonical list first,
 /// the extras as seeded Dirichlet draws) in a worker pool, one
 /// `SearchEngine` per chain, all writing into one shared archive. The base
-/// config's objective/timeout/constraints are inherited; the chain's own
-/// scalarization replaces the objective.
+/// config supplies the timeout and constraints, and its evaluation budget
+/// is split across the chains. Each chain uses its own scalarization.
 pub fn run_diverse_search(
     base: &SearchConfig,
     ev: &Evaluator,
@@ -1536,7 +1536,7 @@ pub fn run_diverse_search_with_policy_and_chains_and_stop_progress(
 ) -> Result<DiverseOutcome, String> {
     use rayon::prelude::*;
     validate_hv_dims(&diverse.hv_dims)?;
-    let custom_budget = custom_chains.is_some();
+    let custom_portfolio = custom_chains.is_some();
     let chains = custom_chains.unwrap_or_else(|| chain_specs(diverse.chain_count, diverse.seed));
     if chains.is_empty() {
         return Err("diverse search requires at least one chain".to_string());
@@ -1562,11 +1562,14 @@ pub fn run_diverse_search_with_policy_and_chains_and_stop_progress(
         .build()
         .map_err(|e| format!("worker pool: {e}"))?;
     let start = Instant::now();
-    let chain_timeout = if custom_budget {
+    let chain_timeout = if custom_portfolio {
         base.timeout.div_f64(chains.len() as f64)
     } else {
         base.timeout
     };
+    let chain_budgets = base
+        .budget_evals
+        .map(|budget| allocate_chain_budget(budget, chains.len()));
     let run = |(i, spec, completed_evals): (usize, &ChainSpec, u64)| {
         run_chain(
             i,
@@ -1578,14 +1581,9 @@ pub fn run_diverse_search_with_policy_and_chains_and_stop_progress(
             shared.clone(),
             stop.clone(),
             policy_override,
-            custom_budget,
+            custom_portfolio,
             chain_timeout,
-            (if custom_budget {
-                base.budget_evals
-            } else {
-                None
-            })
-            .map(|budget| allocate_chain_budget(budget, chains.len())[i]),
+            chain_budgets.as_ref().map(|budgets| budgets[i]),
             completed_evals,
             progress.clone(),
             chains.len(),
@@ -1593,7 +1591,7 @@ pub fn run_diverse_search_with_policy_and_chains_and_stop_progress(
     };
     // Product portfolios deliberately run in chain order. The canonical
     // diverse route retains its legacy parallel worker behavior.
-    let results: Vec<Result<ChainOutcome, String>> = if custom_budget {
+    let results: Vec<Result<ChainOutcome, String>> = if custom_portfolio {
         let mut results = Vec::with_capacity(chains.len());
         for (index, chain) in chains.iter().enumerate() {
             let completed_evals = results
@@ -1808,7 +1806,7 @@ fn run_chain(
         diverse: Some(crate::search::DiverseSink {
             chain: index,
             shared: shared.clone(),
-            stop,
+            stop: stop.clone(),
             repair_interval: diverse.repair_interval,
             recent_window: diverse.recent_window,
             bias_strength: diverse.bias_strength,
@@ -1817,7 +1815,7 @@ fn run_chain(
         }),
         search_source: base.search_source.clone(),
     };
-    let mut engine = SearchEngine::try_new(ev2, cfg)?;
+    let mut engine = SearchEngine::try_new(ev2, cfg)?.with_stop(stop);
     let monitor_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let monitor = progress.map(|progress| {
         let telemetry = Arc::clone(&engine.telemetry);
@@ -1925,6 +1923,25 @@ mod tests {
         ArchiveConfig {
             epsilons: [10.0, 0.1, 10.0, 0.25, 0.1, 1.0, 10.0, 0.25],
         }
+    }
+
+    #[test]
+    fn ordinary_diverse_search_splits_the_evaluation_budget() {
+        let fixture = crate::bench::archive_front_instance();
+        let ev = fixture.evaluator();
+        let mut base = fixture.search_config(Duration::from_secs(5), 42, false);
+        base.budget_evals = Some(1);
+        let diverse = DiverseConfig {
+            chain_count: 2,
+            workers: 1,
+            ..DiverseConfig::default()
+        };
+
+        let outcome = run_diverse_search(&base, &ev, ev.items, &diverse).unwrap();
+        assert_eq!(outcome.chains.len(), 2);
+        assert!(outcome.chains[0].candidate_evals > 0);
+        assert_eq!(outcome.chains[1].initializations_started, 0);
+        assert_eq!(outcome.chains[1].candidate_evals, 0);
     }
 
     #[test]

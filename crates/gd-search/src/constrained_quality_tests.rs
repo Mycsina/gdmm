@@ -42,6 +42,8 @@ fn owned_row(path: &str) -> OwnedItemInstance {
         seed_rerolls: 0,
         affix_rerolls: 0,
         stack_count: 1,
+        is_hardcore: None,
+        mod_name: None,
     }
 }
 

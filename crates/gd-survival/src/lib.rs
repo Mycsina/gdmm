@@ -1581,6 +1581,28 @@ fn onhit_metrics(
     (uptime, (trigger_rate * 60.0) as f32, reduced)
 }
 
+/// Clip active-buff windows and collapse overlapping or adjacent coverage.
+fn union_buff_windows(schedule: &mut Vec<(f64, f64)>, horizon: f64) {
+    schedule.retain_mut(|(start, end)| {
+        if *start < *end && *start < horizon && *end > 0.0 {
+            *start = start.max(0.0);
+            *end = end.min(horizon);
+            true
+        } else {
+            false
+        }
+    });
+    schedule.sort_by(|a, b| a.0.total_cmp(&b.0));
+    schedule.dedup_by(|next, previous| {
+        if next.0 <= previous.1 {
+            previous.1 = previous.1.max(next.1);
+            true
+        } else {
+            false
+        }
+    });
+}
+
 /// Evaluate one scenario end to end: the TTW simulations (no healing and
 /// with sustain), the burst-percentile survival checks, CC exposure, and the
 /// breaker coverage.
@@ -1588,8 +1610,15 @@ pub fn evaluate_scenario(
     scenario: &Scenario,
     defense: &PlayerDefense,
     sustain: SustainInput,
-    breakers: Vec<CircuitBreaker>,
+    mut breakers: Vec<CircuitBreaker>,
 ) -> ScenarioOutcome {
+    let horizon = HORIZON_SECONDS as f64;
+    for breaker in &mut breakers {
+        if matches!(breaker.trigger, CbTrigger::ActiveBuff) {
+            union_buff_windows(&mut breaker.schedule, horizon);
+        }
+    }
+
     let base = incoming_process(scenario, defense, 0.0);
     let landed = base.landed;
     let burst_damage = burst_percentile_damage(
@@ -1656,7 +1685,6 @@ pub fn evaluate_scenario(
     );
 
     // Per-breaker coverage from the with-sustain run.
-    let horizon = HORIZON_SECONDS as f64;
     let mut cb_outcomes = Vec::with_capacity(with_sustain.cbs.len());
     for sim_cb in &with_sustain.cbs {
         let cb = &sim_cb.breaker;
@@ -1666,19 +1694,10 @@ pub fn evaluate_scenario(
                 (reduced, tpm, uptime)
             }
             CbTrigger::ActiveBuff => {
-                let intervals: Vec<(f64, f64)> = cb
-                    .schedule
-                    .iter()
-                    .filter(|&&(s, e)| s < horizon && e > 0.0)
-                    .map(|&(s, e)| (s, e.min(horizon)))
-                    .collect();
-                let contribution = breaker_contribution(scenario, defense, cb, &intervals, horizon);
-                let uptime = (intervals
-                    .iter()
-                    .map(|&(s, e)| (e - s).max(0.0))
-                    .sum::<f64>()
-                    / horizon)
-                    .min(1.0) as f32;
+                let contribution =
+                    breaker_contribution(scenario, defense, cb, &cb.schedule, horizon);
+                let covered: f64 = cb.schedule.iter().map(|&(s, e)| e - s).sum();
+                let uptime = (covered / horizon).min(1.0) as f32;
                 (contribution, 0.0, uptime)
             }
             _ => {
@@ -1946,7 +1965,7 @@ fn cb_payload(refs: &CbRefs, stats: &[SparseStat]) -> CbPayload {
 }
 
 /// The stream-derived window schedule of an active defensive buff: the
-/// action stream's casts of the skill (exact re-press cadence), or
+/// action stream's casts of the skill repeated over the survival horizon, or
 /// the static isolated cadence `max(C, a)` when the stream does not
 /// press the skill — static mode, a buff outside the rotation, or a
 /// DPS-ordered auto-priority that never reaches a defensive button (a
@@ -1962,25 +1981,44 @@ fn active_buff_windows(
     window_seconds: f32,
     rotation: Option<&RotationReport>,
 ) -> Vec<(f64, f64)> {
-    if window_seconds <= 0.0 {
+    if !window_seconds.is_finite() || window_seconds <= 0.0 {
         return Vec::new();
     }
-    if let Some(report) = rotation {
-        let mut windows = Vec::new();
-        for a in &report.actions {
-            if a.kind == ActionKind::Cast && a.skill.as_deref() == Some(skill.path.as_str()) {
-                let end = (a.t + window_seconds as f64).min(report.window);
-                if end > a.t {
-                    windows.push((a.t, end));
-                }
+    let duration = f64::from(window_seconds);
+    let horizon = f64::from(HORIZON_SECONDS);
+    if let Some(report) = rotation.filter(|r| r.window.is_finite() && r.window > 0.0) {
+        let casts: Vec<f64> = report
+            .actions
+            .iter()
+            .filter(|a| {
+                a.kind == ActionKind::Cast && a.skill.as_deref() == Some(skill.path.as_str())
+            })
+            .map(|a| a.t)
+            .filter(|t| (0.0..report.window).contains(t))
+            .collect();
+        if let Some(first) = casts.iter().copied().min_by(f64::total_cmp) {
+            if duration >= report.window {
+                return if first < horizon {
+                    vec![(first, horizon)]
+                } else {
+                    Vec::new()
+                };
             }
-        }
-        if !windows.is_empty() {
+
+            // Repeat cast starts. A buff can stay active across a rotation boundary.
+            let mut windows = Vec::new();
+            let mut offset = 0.0;
+            while offset < horizon {
+                for &cast in &casts {
+                    let start = offset + cast;
+                    if start < horizon {
+                        windows.push((start, (start + duration).min(horizon)));
+                    }
+                }
+                offset += report.window;
+            }
             return windows;
         }
-        // The stream never pressed the buff (defensive buttons sort
-        // last in the DPS-ordered auto-priority): fall through to the
-        // static cadence.
     }
     // Static cadence: the isolated interval `max(C, a)`.
     let local_cdr = stat_sum_idx(stats, refs.cdr) + stat_sum_idx(stats, refs.cdr_mod);
@@ -2001,8 +2039,8 @@ fn active_buff_windows(
     let interval = cooldown.max(cast_time).max(1e-9);
     let mut windows = Vec::new();
     let mut t = 0.0f64;
-    while t < HORIZON_SECONDS as f64 {
-        let end = (t + window_seconds as f64).min(HORIZON_SECONDS as f64);
+    while t < horizon {
+        let end = (t + duration).min(horizon);
         if end > t {
             windows.push((t, end));
         }
@@ -2026,74 +2064,7 @@ pub fn circuit_breakers(
     rotation: Option<&RotationReport>,
 ) -> Vec<CircuitBreaker> {
     let refs = cb_refs(ev.vocab);
-    // The gear skill/mastery bonuses of every equipped piece, accumulated
-    // once: per-skill `gear_skill_bonus` scans all 14 slots and would
-    // dominate this per-candidate extraction.
-    let mut bonus: std::collections::HashMap<String, u8> = std::collections::HashMap::new();
-    let mut tree_bonus: std::collections::HashMap<String, u8> = std::collections::HashMap::new();
-    let mut add_bonuses = |items: &gd_model::items::Item| {
-        for (p, lvl) in &items.skill_bonuses {
-            *bonus.entry(p.clone()).or_insert(0) =
-                u8::saturating_add(*bonus.entry(p.clone()).or_insert(0), *lvl);
-        }
-        for (p, lvl) in &items.mastery_bonuses {
-            *tree_bonus.entry(p.clone()).or_insert(0) =
-                u8::saturating_add(*tree_bonus.entry(p.clone()).or_insert(0), *lvl);
-        }
-    };
-    for slot in gd_model::items::SLOTS {
-        let Some(path) = build.gear.items.get(slot) else {
-            continue;
-        };
-        if let Some(item) = ev
-            .items
-            .by_path
-            .get(path)
-            .and_then(|&id| ev.items.items.get(id as usize))
-        {
-            add_bonuses(item);
-            let affix_eligible = matches!(
-                item.classification,
-                gd_model::items::Classification::Magical | gd_model::items::Classification::Rare
-            );
-            for affix_map in [&build.gear.prefix, &build.gear.suffix] {
-                if let Some(apath) = affix_map.get(slot)
-                    && let Some(affix) = ev.find_affix(apath)
-                    && affix_eligible
-                {
-                    add_bonuses(affix);
-                }
-            }
-            if let Some(path) = build.gear.ascended.get(slot)
-                && let Some(affix) = ev.find_affix(path)
-            {
-                add_bonuses(affix);
-            }
-        }
-        if let Some(apath) = build.gear.augment.get(slot)
-            && let Some(augment) = ev.find_augment(apath)
-        {
-            add_bonuses(augment);
-        }
-        if let Some(cpath) = build.gear.component.get(slot)
-            && let Some(component) = ev.find_component(cpath)
-        {
-            add_bonuses(component);
-        }
-    }
-    let skill_bonus = |self_: &Evaluator, path: &str| -> u8 {
-        let own = bonus.get(path).copied().unwrap_or(0);
-        let tree = self_
-            .skill_index
-            .get(path)
-            .map(|&key| self_.trees[key / 10_000].mastery.path.clone());
-        let from_tree = tree
-            .as_deref()
-            .and_then(|t| tree_bonus.get(t))
-            .copied()
-            .unwrap_or(0);
-        u8::saturating_add(own, from_tree)
-    };
+    let gear_bonuses = ev.prepare_gear_bonuses(build);
     let mut out = Vec::new();
     for (path, &pts) in &build.skills.points {
         if pts == 0 {
@@ -2102,7 +2073,9 @@ pub fn circuit_breakers(
         let Some(skill) = ev.find_skill(path) else {
             continue;
         };
-        let level = (pts + skill_bonus(ev, path)).min(skill.ultimate);
+        let level = pts
+            .saturating_add(gear_bonuses.skill_bonus(path))
+            .min(skill.ultimate);
         let stats = ev.skill_at(skill, level);
         let window = stat_sum_idx(stats, refs.active_duration);
         let cooldown = stat_sum_idx(stats, refs.cooldown_time);
@@ -2432,6 +2405,10 @@ mod tests {
         }
     }
 
+    const DEFENSIVE_BUFF: &str = "skills/defensive_buff.dbr";
+    const RELIC: &str = "items/relic.dbr";
+    const RELIC_COMPLETION: &str = "items/relic_completion.dbr";
+
     fn static_proc_fixture(with_proc: bool) -> (Evaluator<'static>, Build) {
         let mut vocab = StatVocab::new();
         let life = vocab.intern("characterLife");
@@ -2445,11 +2422,22 @@ mod tests {
             "Skill_AttackProjectile",
             vec![(fire_min, 100.0), (fire_max, 100.0)],
         );
+        let duration = vocab.intern("skillActiveDuration");
+        let cooldown = vocab.intern("skillCooldownTime");
+        let absorb = vocab.intern("damageAbsorptionPercent");
+        let mut buff = static_proc_skill(
+            DEFENSIVE_BUFF,
+            "Skill_BuffSelfDuration",
+            vec![(duration, 4.0), (cooldown, 20.0), (absorb, 10.0)],
+        );
+        buff.ultimate = 2;
+        buff.level_stats
+            .push(vec![(duration, 4.0), (cooldown, 20.0), (absorb, 25.0)]);
         let trees = Box::leak(Box::new([ClassTree {
             id: 0,
             name: "Test".to_string(),
             mastery: static_proc_skill("mastery", "Skill_BuffSelfDuration", Vec::new()),
-            skills: vec![main],
+            skills: vec![main, buff],
         }]));
 
         let mut helm = Item {
@@ -2485,14 +2473,26 @@ mod tests {
             two_hand: false,
         };
 
+        let relic = Item {
+            id: 1,
+            path: RELIC.to_string(),
+            slot: Slot::Relic,
+            stats: Vec::new(),
+            ..helm.clone()
+        };
+        let completion = Item {
+            path: RELIC_COMPLETION.to_string(),
+            skill_bonuses: vec![(DEFENSIVE_BUFF.to_string(), 1)],
+            ..relic.clone()
+        };
         let mut items = ItemDb {
-            items: vec![helm.clone()],
-            by_path: HashMap::from([(helm.path.clone(), 0)]),
+            items: vec![helm.clone(), relic],
+            by_path: HashMap::from([(helm.path.clone(), 0), (RELIC.to_string(), 1)]),
             augments: Vec::new(),
             components: Vec::new(),
             prefixes: Vec::new(),
             suffixes: Vec::new(),
-            relic_bonuses: Vec::new(),
+            relic_bonuses: vec![completion],
             relic_bonus_tables: HashMap::new(),
             by_slot: std::array::from_fn(|_| Vec::new()),
             ascended_tables: HashMap::new(),
@@ -2810,6 +2810,100 @@ mod tests {
             (plain.time_to_death_sustain_seconds - 10_000.0 / (incoming - 4_000.0)).abs() < 0.01
         );
         assert!(outcome.time_to_death_sustain_seconds > plain.time_to_death_sustain_seconds);
+    }
+
+    #[test]
+    fn rotation_buff_casts_repeat_through_survival_horizon() {
+        let (ev, mut build) = static_proc_fixture(false);
+        build.skills.points.insert(DEFENSIVE_BUFF.to_string(), 1);
+        let report = RotationReport {
+            execution_profile: Default::default(),
+            window: 30.0,
+            per_target_dps: Vec::new(),
+            actions: [4.0, 28.0]
+                .map(|t| gd_model::rotation_report::Action {
+                    t,
+                    skill: Some(DEFENSIVE_BUFF.to_string()),
+                    kind: ActionKind::Cast,
+                })
+                .to_vec(),
+            energy_trace: Vec::new(),
+            dry_out: None,
+            energy_cost_per_sec: 0.0,
+            skills: Vec::new(),
+            procs: Vec::new(),
+            pet_dps: Vec::new(),
+            pet_uptime: Vec::new(),
+            reset_simulation: Vec::new(),
+            filler: None,
+        };
+        let base = vec![0.0; ev.vocab.len()];
+        let sheet = gd_model::charsheet::compute_sheet_refs(&base, &ev.sheet_refs);
+        let breakers = circuit_breakers(&ev, &build, &base, &sheet, Some(&report));
+        let schedule = &breakers[0].schedule;
+        assert_eq!(schedule.len(), 20);
+        assert_eq!(
+            &schedule[..4],
+            &[(4.0, 8.0), (28.0, 32.0), (34.0, 38.0), (58.0, 62.0)]
+        );
+        assert_eq!(&schedule[18..], &[(274.0, 278.0), (298.0, 300.0)]);
+
+        let outcome = evaluate_scenario(
+            &burst_scenario(),
+            &base_defense(),
+            SustainInput {
+                life_regen: 0.0,
+                leech_per_sec: 0.0,
+            },
+            breakers,
+        );
+        assert_eq!(
+            outcome.circuit_breakers[0].window_uptime,
+            78.0 / HORIZON_SECONDS
+        );
+    }
+
+    #[test]
+    fn overlapping_active_buff_coverage_counts_once() {
+        let scenario = burst_scenario();
+        let defense = base_defense();
+        let cb = CircuitBreaker {
+            trigger: CbTrigger::ActiveBuff,
+            payload: CbPayload {
+                absorb_pct: 100.0,
+                ..CbPayload::default()
+            },
+            schedule: vec![(2.0, 6.0), (-1.0, 4.0), (295.0, 305.0), (1.0, 3.0)],
+            ..blast_shield()
+        };
+        let outcome = evaluate_scenario(
+            &scenario,
+            &defense,
+            SustainInput {
+                life_regen: 0.0,
+                leech_per_sec: 0.0,
+            },
+            vec![cb],
+        );
+        let breaker = &outcome.circuit_breakers[0];
+        let uptime = 11.0 / HORIZON_SECONDS;
+        assert_eq!(breaker.window_uptime, uptime);
+        assert!((breaker.damage_reduced_per_sec - outcome.incoming_dps_base * uptime).abs() < 1e-3);
+        assert!(outcome.time_to_death_seconds > 6.0);
+    }
+
+    #[test]
+    fn relic_completion_bonus_increases_defensive_buff_rank() {
+        let (ev, mut build) = static_proc_fixture(false);
+        build.skills.points.insert(DEFENSIVE_BUFF.to_string(), 1);
+        build.gear.items.insert(Slot::Relic, RELIC.to_string());
+        let base = vec![0.0; ev.vocab.len()];
+        let sheet = gd_model::charsheet::compute_sheet_refs(&base, &ev.sheet_refs);
+        let plain = circuit_breakers(&ev, &build, &base, &sheet, None);
+        build.gear.relic_bonus = Some(RELIC_COMPLETION.to_string());
+        let boosted = circuit_breakers(&ev, &build, &base, &sheet, None);
+        assert_eq!(plain[0].payload.absorb_pct, 10.0);
+        assert_eq!(boosted[0].payload.absorb_pct, 25.0);
     }
 
     /// Active defensive buffs take their windows from the stream: the

@@ -583,3 +583,142 @@ fn selector_policy_mixed_case_parts_and_required_item_survive() {
         assert_policy_accepts(&app, &policy, &candidate, false, selector);
     }
 }
+
+#[test]
+fn owned_sources_filter_hardcore_and_mod_mismatch_for_character_scope() {
+    let app = tiny_application();
+    let pool_json = serde_json::json!({
+        "schema": "gdmm-item-pool-v2",
+        "source_db_sha256": "dbhash",
+        "snapshot_sha256": "snaphash",
+        "items": [
+            {
+                "gdia_id": 1,
+                "base_record": "records/items/gearhead/tiny_head.dbr",
+                "item_seed": 10,
+                "is_hardcore": false,
+                "mod": ""
+            },
+            {
+                "gdia_id": 2,
+                "base_record": "records/items/gearhead/tiny_head_better.dbr",
+                "item_seed": -5,
+                "is_hardcore": true,
+                "mod": ""
+            },
+            {
+                "gdia_id": 3,
+                "base_record": "records/items/gearhead/tiny_head_better.dbr",
+                "item_seed": 20,
+                "is_hardcore": false,
+                "mod": "Grimarillion"
+            }
+        ],
+        "unresolved": []
+    })
+    .to_string();
+    let sources = OwnedSources {
+        envelope: Some(pool_json),
+        ..Default::default()
+    };
+    let resolved = sources
+        .resolve_with_reader(&app.model, Some(false), Some(""), &mut |_| {
+            unreachable!("inline envelope needs no file reads")
+        })
+        .unwrap();
+    assert_eq!(resolved.snapshot.items.len(), 1);
+    assert_eq!(
+        resolved.snapshot.items[0].base_record,
+        "records/items/gearhead/tiny_head.dbr"
+    );
+    assert_eq!(
+        resolved.metadata["inventory_report"]["excluded_scope_mismatch"],
+        2
+    );
+
+    let hc_resolved = sources
+        .resolve_with_reader(&app.model, Some(true), Some(""), &mut |_| {
+            unreachable!("inline envelope needs no file reads")
+        })
+        .unwrap();
+    assert_eq!(hc_resolved.snapshot.items.len(), 1);
+    assert_eq!(hc_resolved.snapshot.items[0].item_seed, (-5i32) as u32);
+}
+
+#[test]
+fn inspect_build_returns_baseline_inspection_without_running_search() {
+    let app = tiny_application();
+    let request = tiny_request();
+    let inspection = app.inspect_build(&request).unwrap();
+    assert_eq!(inspection.build, request.build);
+    assert!(inspection.metrics.practical_dps > 0.0);
+    assert!(!inspection.survival.outcomes.is_empty());
+}
+
+#[test]
+fn named_recommendations_picks_interior_pareto_knee_on_concave_front() {
+    let app = tiny_application();
+    let req = tiny_request();
+    let base_inspection = app.inspect_build(&req).unwrap();
+    let runtime = gd_session::EvaluationRuntime::from_model(
+        &app.model.trees,
+        &app.model.items,
+        &app.model.devotions,
+        &app.model.vocab,
+        app.model.data_fingerprint(),
+        req.roll_mode,
+        &req.build,
+    )
+    .unwrap();
+    let pt = gd_search::archive::ArchivePoint::new([0.0; 8]);
+    let base_delta = gd_search::delta::ActionableDelta::from_evaluated(
+        runtime.evaluator(),
+        &base_inspection.build,
+        &base_inspection.result,
+        pt,
+        &base_inspection.build,
+        &base_inspection.result,
+        pt,
+        None,
+        None,
+        base_inspection.build.main_skill.as_deref(),
+        base_inspection.build.main_skill.as_deref(),
+    );
+    let make_alt = |tag: &str, dps: f32, surv: f32| {
+        let mut inspection = base_inspection.clone();
+        inspection.build.main_skill = Some(tag.into());
+        inspection.metrics.practical_dps = dps;
+        inspection.metrics.selected_encounter_survival = surv;
+        ProductAlternative {
+            identity_hash: gd_data::provenance::sha256_hex(tag.as_bytes())
+                .bytes()
+                .fold(0u64, |acc, b| {
+                    acc.wrapping_mul(31).wrapping_add(u64::from(b))
+                }),
+            objective: dps,
+            inspection,
+            delta: base_delta.clone(),
+        }
+    };
+    // Concave front where raw ratio sum (dps/max + surv/max) would favor an
+    // endpoint (1.0 + 0.5 = 1.50) over the interior balanced knee
+    // (0.72 + 0.72 = 1.44), whereas normalized max-min knee selects `knee`.
+    let alternatives = vec![
+        make_alt("damage_end", 1000.0, 50.0),
+        make_alt("knee", 720.0, 72.0),
+        make_alt("surv_end", 500.0, 100.0),
+    ];
+    let recs = inspection::named_recommendations(&alternatives);
+    let names: Vec<(&str, Option<&str>)> = recs
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.inspection.build.main_skill.as_deref()))
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            ("damage", Some("damage_end")),
+            ("survival", Some("surv_end")),
+            ("balanced", Some("knee")),
+        ]
+    );
+}

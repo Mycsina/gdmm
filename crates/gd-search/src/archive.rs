@@ -1717,6 +1717,18 @@ pub struct TargetJson {
     pub armor: f32,
     pub absorption: f32,
     pub freeze_eligible: bool,
+    #[serde(default = "default_pack_size")]
+    pub pack_size: f32,
+    #[serde(default = "default_pack_radius")]
+    pub pack_radius: f32,
+}
+
+fn default_pack_size() -> f32 {
+    TargetProfile::default().pack_size
+}
+
+fn default_pack_radius() -> f32 {
+    TargetProfile::default().pack_radius
 }
 
 impl From<TargetProfile> for TargetJson {
@@ -1727,6 +1739,8 @@ impl From<TargetProfile> for TargetJson {
             armor: t.armor,
             absorption: t.absorption,
             freeze_eligible: t.freeze_eligible,
+            pack_size: t.pack_size,
+            pack_radius: t.pack_radius,
         }
     }
 }
@@ -1739,7 +1753,8 @@ impl From<TargetJson> for TargetProfile {
             armor: t.armor,
             absorption: t.absorption,
             freeze_eligible: t.freeze_eligible,
-            ..TargetProfile::default()
+            pack_size: t.pack_size,
+            pack_radius: t.pack_radius,
         }
     }
 }
@@ -2900,6 +2915,50 @@ mod tests {
 
     fn point(v: [f32; 8]) -> ArchivePoint {
         ArchivePoint::new(v)
+    }
+
+    #[test]
+    fn archive_target_round_trips_pack_geometry_and_reads_legacy_json() {
+        use gd_model::clear::{ClearMeta, Pack, clear_score};
+
+        let target = TargetProfile {
+            resists: [15.0; gd_model::damage::N_TYPES],
+            da: 2_500.0,
+            armor: 1_000.0,
+            absorption: 80.0,
+            freeze_eligible: true,
+            pack_size: 12.0,
+            pack_radius: 8.0,
+        };
+        let mut json = serde_json::to_value(TargetJson::from(target)).unwrap();
+        let replayed =
+            TargetProfile::from(serde_json::from_value::<TargetJson>(json.clone()).unwrap());
+        assert_eq!(replayed, target);
+        assert_eq!(
+            gd_evaluator::hashes::hash_target(&replayed),
+            gd_evaluator::hashes::hash_target(&target)
+        );
+        let meta = ClearMeta {
+            radius: 4.0,
+            ..ClearMeta::default()
+        };
+        let expected = clear_score(&meta, &Pack::from_target(&target));
+        assert!(expected.score > 0.0);
+        assert_eq!(clear_score(&meta, &Pack::from_target(&replayed)), expected);
+
+        let fields = json.as_object_mut().unwrap();
+        fields.remove("pack_size");
+        fields.remove("pack_radius");
+        let legacy = TargetProfile::from(serde_json::from_value::<TargetJson>(json).unwrap());
+        let defaults = TargetProfile::default();
+        assert_eq!(
+            legacy,
+            TargetProfile {
+                pack_size: defaults.pack_size,
+                pack_radius: defaults.pack_radius,
+                ..target
+            }
+        );
     }
 
     #[test]

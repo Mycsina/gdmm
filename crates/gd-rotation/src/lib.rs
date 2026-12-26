@@ -197,25 +197,17 @@ impl RotationConfig {
     /// Sanity-validate the configuration (returns a readable problem,
     /// `None` when the config is usable).
     pub fn validate(&self) -> Option<String> {
-        if let Some(profile) = &self.execution_profile {
-            return profile.validate().err();
+        let profile = self.effective_execution_profile();
+        if let Err(error) = profile.validate() {
+            return Some(error);
         }
-        if self.duration_seconds <= 0.0 {
-            return Some("duration_seconds must be positive".into());
+        if !self.movement_pause_seconds.is_finite() {
+            return Some("movement_pause_seconds must be finite".into());
         }
-        if !(0.0..1.0).contains(&self.movement_uptime_loss) {
-            return Some("movement_uptime_loss must be in [0, 1)".into());
-        }
-        if self.movement_uptime_loss > 0.0 && self.movement_pause_seconds <= 0.0 {
+        if profile.movement_loss > 0.0 && self.movement_pause_seconds <= 0.0 {
             return Some(
                 "movement_pause_seconds must be positive when movement_uptime_loss > 0".into(),
             );
-        }
-        if self
-            .max_actions_per_minute
-            .is_some_and(|m| !m.is_finite() || m <= 0.0)
-        {
-            return Some("max_actions_per_minute must be a positive finite number".into());
         }
         None
     }
@@ -2781,6 +2773,68 @@ mod tests {
     use gd_model::skills::ClassTree;
     use gd_model::vocab::StatVocab;
     use std::collections::HashMap;
+
+    #[test]
+    fn legacy_rotation_config_rejects_non_finite_durations() {
+        for duration_seconds in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let config = RotationConfig {
+                duration_seconds,
+                ..RotationConfig::default()
+            };
+            assert!(config.validate().unwrap().contains("duration_seconds"));
+        }
+    }
+
+    #[test]
+    fn rotation_config_validates_overrides_to_embedded_profile() {
+        let profile = ExecutionProfile::preset("practical").unwrap();
+        let valid = RotationConfig::for_profile(profile);
+        assert!(valid.validate().is_none());
+
+        for (invalid, field) in [
+            (
+                RotationConfig {
+                    duration_seconds: f64::NAN,
+                    ..valid.clone()
+                },
+                "duration_seconds",
+            ),
+            (
+                RotationConfig {
+                    movement_uptime_loss: 1.0,
+                    ..valid.clone()
+                },
+                "movement_loss",
+            ),
+            (
+                RotationConfig {
+                    max_actions_per_minute: Some(0.0),
+                    ..valid.clone()
+                },
+                "max_apm",
+            ),
+            (
+                RotationConfig {
+                    movement_pause_seconds: 0.0,
+                    ..valid
+                },
+                "movement_pause_seconds",
+            ),
+        ] {
+            assert!(invalid.validate().unwrap().contains(field));
+        }
+
+        let no_movement = RotationConfig {
+            movement_pause_seconds: f32::NAN,
+            ..RotationConfig::default()
+        };
+        assert!(
+            no_movement
+                .validate()
+                .unwrap()
+                .contains("movement_pause_seconds")
+        );
+    }
 
     #[test]
     fn combo_pool_generates_with_gate_caps_and_expiry() {

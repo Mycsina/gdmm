@@ -42,8 +42,8 @@ pub use recommendation::{
     CurrencyCost, PhysicalAvailability, PhysicalRequirement, RecommendationSummary,
 };
 pub use request::ProductImproveRequest;
-use sources::resolved_source_metadata;
 pub use sources::{OwnedSources, resolve_owned_baseline_candidate};
+use sources::{character_scope_from_metadata, resolved_source_metadata};
 
 #[derive(Clone, Copy)]
 enum ProductObjective {
@@ -93,6 +93,162 @@ impl Application {
         self.run_product_with_reader(request, cancel, progress, &mut |path| std::fs::read(path))
     }
 
+    /// Inspect a single build directly without running search or blocking on
+    /// unsupported headline mechanics. Returns the complete sheet, survival,
+    /// constraint, and itemized confidence report so interactive planners can
+    /// diagnose partially modeled characters (such as Thermite Mine builds).
+    pub fn inspect_build(&self, request: &ProductImproveRequest) -> Result<ProductInspection> {
+        self.inspect_build_with_reader(request, &mut |path| std::fs::read(path))
+    }
+
+    pub fn inspect_build_with_reader(
+        &self,
+        request: &ProductImproveRequest,
+        read: &mut impl FnMut(&std::path::Path) -> std::io::Result<Vec<u8>>,
+    ) -> Result<ProductInspection> {
+        let (char_hardcore, char_mod) =
+            character_scope_from_metadata(request.source_metadata.as_ref());
+        let resolved = request
+            .owned
+            .as_ref()
+            .map(|sources| {
+                sources.resolve_with_reader(&self.model, char_hardcore, char_mod.as_deref(), read)
+            })
+            .transpose()?;
+        let source = resolved.as_ref().map(|resolved| &resolved.snapshot);
+        let candidate = source
+            .as_ref()
+            .map(|snapshot| {
+                resolve_owned_baseline_candidate(
+                    &request.build,
+                    &snapshot.items,
+                    &snapshot.source_fingerprints,
+                )
+            })
+            .transpose()?;
+        let policy = compile_product_policy(
+            &request.policy,
+            request.only.as_deref(),
+            &request.build,
+            &self.model,
+        )?;
+        let mut survival = request.survival.clone();
+        survival.scenarios = gd_survival::default_scenarios();
+        if let Some(primary) = request.selected_encounter.clone() {
+            survival.primary = Some(primary);
+        }
+        let selected_encounter = survival
+            .primary
+            .clone()
+            .or_else(|| survival.scenarios.first().map(|s| s.name.to_string()))
+            .ok_or_else(|| anyhow::anyhow!("survival requires a selected encounter"))?;
+        if survival.index_of(&selected_encounter).is_none() {
+            bail!(
+                "selected encounter {selected_encounter:?} is not one of the six supported scenarios"
+            );
+        }
+        let main_skill = request
+            .build
+            .main_skill
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("build inspection requires build.main_skill"))?;
+        self.model
+            .validate_main_action(&request.build, &main_skill)
+            .context("validating main action")?;
+        let practical = request
+            .context
+            .rotation
+            .clone()
+            .or_else(|| {
+                request
+                    .context
+                    .execution
+                    .clone()
+                    .map(gd_rotation::RotationConfig::for_profile)
+            })
+            .or_else(|| {
+                gd_model::execution::ExecutionProfile::preset("practical")
+                    .map(gd_rotation::RotationConfig::for_profile)
+            });
+        let execution_profiles = if request.context.execution_profiles.is_empty() {
+            vec![
+                gd_evaluator::ensemble::ExecutionSpec::preset("practical")
+                    .context("practical execution profile")?,
+            ]
+        } else {
+            request.context.execution_profiles.clone()
+        };
+        let execution_aggregation = request
+            .context
+            .execution_aggregation
+            .or(Some(gd_evaluator::ensemble::Aggregation::WeightedAverage));
+        let schema = FrontierSchema::new(vec![
+            FrontierAxis::new(FrontierMetric::PracticalDps, true, 500.0)
+                .map_err(anyhow::Error::msg)?,
+            FrontierAxis::new(FrontierMetric::Survival, true, 3.0).map_err(anyhow::Error::msg)?,
+        ])
+        .map_err(anyhow::Error::msg)?;
+        let search_source = source
+            .as_ref()
+            .map_or(SearchSource::Hypothetical, |snapshot| SearchSource::Owned {
+                items: snapshot.items.clone(),
+                source_fingerprints: snapshot.source_fingerprints.clone(),
+            });
+        let projection_cfg = product_config(
+            request,
+            &survival,
+            &main_skill,
+            practical.clone(),
+            execution_profiles,
+            execution_aggregation,
+            schema,
+            policy,
+            candidate.clone(),
+            search_source,
+            request.context.target,
+            ProductObjective::Projection,
+        )?;
+        let mut runtime = gd_session::EvaluationRuntime::from_model(
+            &self.model.trees,
+            &self.model.items,
+            &self.model.devotions,
+            &self.model.vocab,
+            self.model.data_fingerprint(),
+            request.roll_mode,
+            &request.build,
+        )
+        .map_err(anyhow::Error::msg)?;
+        runtime.set_proc_credit_enabled(!request.no_proc_credit);
+        let projection = SearchEngine::try_new(runtime.fork_evaluator(), projection_cfg)
+            .map_err(anyhow::Error::msg)?;
+        let baseline_eval = if let Some(candidate) = &candidate {
+            projection
+                .evaluate_candidate_once(candidate)
+                .map_err(anyhow::Error::msg)?
+        } else {
+            let candidate = CandidateBuild::new(request.build.clone());
+            let build_hash = projection.ev.build_hash(&candidate.build);
+            gd_search::search::CandidateEvaluation {
+                outcome: projection.evaluate_once(&candidate.build),
+                identity: format!("{build_hash:016x}:{}", candidate.provenance_identity()),
+                identity_hash: gd_evaluator::hashes::combine(
+                    build_hash,
+                    candidate.provenance_hash(),
+                ),
+                candidate,
+            }
+        };
+        make_inspection(
+            &projection,
+            &baseline_eval.candidate,
+            &baseline_eval.outcome,
+            &survival,
+            &selected_encounter,
+            practical.as_ref(),
+            &main_skill,
+        )
+    }
+
     fn run_product_with_reader(
         &self,
         request: ProductImproveRequest,
@@ -116,10 +272,14 @@ impl Application {
             }
         };
         update("preparing", 0, 0, 5);
+        let (char_hardcore, char_mod) =
+            character_scope_from_metadata(request.source_metadata.as_ref());
         let resolved = request
             .owned
             .as_ref()
-            .map(|sources| sources.resolve_with_reader(&self.model, read))
+            .map(|sources| {
+                sources.resolve_with_reader(&self.model, char_hardcore, char_mod.as_deref(), read)
+            })
             .transpose()?;
         let source_metadata =
             resolved_source_metadata(request.source_metadata.as_ref(), resolved.as_ref());
@@ -278,15 +438,14 @@ impl Application {
             .map_err(anyhow::Error::msg)?;
         let projection_work_start = projection.work_snapshot();
         let session_work_start = runtime.evaluator().cache.work_snapshot();
-        let mut session = EvaluationSession::new(
+        let session = EvaluationSession::new(
             &mut runtime,
             request.build.clone(),
             operation_context.clone(),
             Some(policy.clone()),
         )
         .map_err(anyhow::Error::msg)?;
-        let mut baseline_candidate_evals = 1u64;
-        let _session_baseline = session.evaluate().map_err(anyhow::Error::msg)?;
+        let mut baseline_candidate_evals = 0u64;
         let session_work = session
             .runtime()
             .evaluator()
@@ -629,6 +788,39 @@ impl Application {
                 .or_else(|| serde_json::to_value(&request.policy).ok()),
             &deltas,
         );
+        let target_json = serde_json::json!({
+            "resists": target.resists,
+            "da": target.da,
+            "armor": target.armor,
+            "absorption": target.absorption,
+            "freeze_eligible": target.freeze_eligible,
+            "pack_size": target.pack_size,
+            "pack_radius": target.pack_radius,
+        });
+        let execution_json = serde_json::json!({
+            "profiles": operation_context.execution_profiles.iter().map(|profile| serde_json::json!({
+                "name": profile.name,
+                "weight": profile.weight,
+                "duration_seconds": profile.profile.duration_seconds,
+                "movement_loss": profile.profile.movement_loss,
+                "max_apm": profile.profile.max_apm,
+                "ready_delay_seconds": profile.profile.ready_delay_seconds,
+                "cooldown_utilization": profile.profile.cooldown_utilization,
+            })).collect::<Vec<_>>(),
+            "aggregation": operation_context.execution_aggregation.map(|value| format!("{:?}", value)),
+            "rotation": operation_context.rotation.as_ref().map(|rotation| {
+                let effective = rotation.effective_execution_profile();
+                serde_json::json!({
+                    "duration_seconds": effective.duration_seconds,
+                    "max_actions_per_minute": effective.max_apm,
+                    "movement_uptime_loss": effective.movement_loss,
+                    "movement_pause_seconds": rotation.movement_pause_seconds,
+                    "ready_delay_seconds": effective.ready_delay_seconds,
+                    "cooldown_utilization": effective.cooldown_utilization,
+                    "use_filler": rotation.use_filler,
+                })
+            }),
+        });
         // Keep the outer ImprovementFile format at v1; this marker versions
         // only the accounting semantics in product metadata.
         let mut product = serde_json::json!({
@@ -670,16 +862,7 @@ impl Application {
                 "evaluator_semantic_identity": assumptions.evaluator_semantic_identity,
                 "roll_identity": assumptions.roll_identity,
             },
-            "execution": {
-                "profiles": operation_context.execution_profiles.iter().map(|profile| format!("{:?}", profile)).collect::<Vec<_>>(),
-                "aggregation": operation_context.execution_aggregation.map(|value| format!("{:?}", value)),
-                "rotation": operation_context.rotation.as_ref().map(|rotation| serde_json::json!({
-                    "duration_seconds": rotation.duration_seconds,
-                    "max_actions_per_minute": rotation.max_actions_per_minute,
-                    "movement_uptime_loss": rotation.movement_uptime_loss,
-                    "use_filler": rotation.use_filler,
-                })),
-            },
+            "execution": execution_json,
             "chains": diverse_outcome.chains.iter().map(|chain| serde_json::json!({
                 "name": chain.name,
                 "evals": chain.evals,
@@ -725,10 +908,11 @@ impl Application {
                 "legacy_lock_count": policy.gear.legacy_locks.len(),
             },
         });
-        product
+        let product_obj = product
             .as_object_mut()
-            .expect("product metadata is a JSON object")
-            .insert("accounting_version".into(), serde_json::Value::from(2));
+            .expect("product metadata is a JSON object");
+        product_obj.insert("accounting_version".into(), serde_json::Value::from(2));
+        product_obj.insert("target".into(), target_json);
         file.product = Some(product);
         Ok(ProductImproveResult {
             outcome: ProductOutcome::Completed(Box::new(CompletedImprovement {

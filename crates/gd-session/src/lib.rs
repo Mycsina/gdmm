@@ -2522,6 +2522,8 @@ mod tests {
                     seed_rerolls: 0,
                     affix_rerolls: 0,
                     stack_count: 1,
+                    is_hardcore: None,
+                    mod_name: None,
                 },
             )]),
             BTreeMap::from([(String::from("gdia"), String::from("session-source"))]),

@@ -12878,6 +12878,8 @@ mod tests {
             seed_rerolls: 5,
             affix_rerolls: 6,
             stack_count: 1,
+            is_hardcore: None,
+            mod_name: None,
         };
         let rows = [row(1, 1), row(2, 2)];
         let fingerprints =

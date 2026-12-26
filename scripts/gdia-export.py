@@ -31,10 +31,35 @@ LEFT JOIN DatabaseItem_v2 d ON d.baserecord = pi.baserecord
 """
 
 
+def _file_sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def export(db_path: str, out_path: str) -> None:
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    wal_path = db_path + "-wal"
+    con = sqlite3.connect(
+        f"file:{db_path}?mode=ro",
+        uri=True,
+        isolation_level=None,
+        timeout=5.0,
+    )
     try:
-        rows = list(con.execute(QUERY))
+        con.execute("PRAGMA query_only = ON")
+        con.execute("PRAGMA busy_timeout = 5000")
+        con.execute("BEGIN DEFERRED")
+        try:
+            rows = list(con.execute(QUERY))
+            # Observe raw file hashes while the read transaction still pins
+            # the WAL snapshot; snapshot_sha256 below is the canonical content
+            # identity of the exact rows consumed.
+            db_sha256 = _file_sha256(db_path)
+            wal_sha256 = _file_sha256(wal_path) if os.path.isfile(wal_path) else None
+        finally:
+            con.execute("ROLLBACK")
     finally:
         con.close()
 
@@ -79,6 +104,7 @@ def export(db_path: str, out_path: str) -> None:
             }
         )
     items.sort(key=lambda e: e["gdia_id"])
+    unresolved.sort(key=lambda e: e["gdia_id"])
     base_counts = {}
     for entry in items:
         base_counts[entry["base_record"]] = base_counts.get(entry["base_record"], 0) + 1
@@ -96,16 +122,6 @@ def export(db_path: str, out_path: str) -> None:
         "with_augment": sum(bool(e["augment_record"]) for e in items),
         "with_affix": sum(bool(e["prefix_record"] or e["suffix_record"]) for e in items),
     }
-    def file_sha256(path):
-        digest = hashlib.sha256()
-        with open(path, "rb") as fh:
-            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-                digest.update(chunk)
-        return digest.hexdigest()
-
-    db_sha256 = file_sha256(db_path)
-    wal_path = db_path + "-wal"
-    wal_sha256 = file_sha256(wal_path) if os.path.isfile(wal_path) else None
 
     content = {"items": items, "unresolved": unresolved}
     snapshot_sha256 = hashlib.sha256(
@@ -122,9 +138,11 @@ def export(db_path: str, out_path: str) -> None:
         "unresolved": unresolved,
         "stats": stats,
     }
-    with open(out_path, "w", encoding="utf-8") as fh:
+    tmp_path = f"{out_path}.tmp.{os.getpid()}"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
         json.dump(doc, fh, indent=2, sort_keys=False)
         fh.write("\n")
+    os.replace(tmp_path, out_path)
 
     print(f"rows read: {stats['rows']}")
     print(f"physical rows exported: {stats['resolved_rows']}")

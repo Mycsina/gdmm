@@ -139,9 +139,50 @@ pub struct OwnedItemInstance {
     pub seed_rerolls: u32,
     pub affix_rerolls: u32,
     pub stack_count: u32,
+    #[serde(default)]
+    pub is_hardcore: Option<bool>,
+    #[serde(default)]
+    pub mod_name: Option<String>,
+}
+
+/// Normalize a Grim Dawn mod label for scope matching: `None`, empty, and
+/// whitespace-only labels all represent the base/vanilla game.
+pub fn normalize_mod_label(label: Option<&str>) -> &str {
+    label.map(str::trim).unwrap_or("")
 }
 
 impl OwnedItemInstance {
+    /// Attach character-mode and mod compatibility metadata to this copy.
+    pub fn with_scope(mut self, is_hardcore: Option<bool>, mod_name: Option<String>) -> Self {
+        self.is_hardcore = is_hardcore;
+        self.mod_name = mod_name;
+        self
+    }
+
+    /// Whether this physical copy is accessible to a character in the given
+    /// hardcore mode and mod namespace. Unknown item metadata stays compatible
+    /// only when the caller does not require an incompatible scope; known
+    /// mismatches are always rejected.
+    pub fn is_compatible_with_scope(
+        &self,
+        character_hardcore: Option<bool>,
+        character_mod: Option<&str>,
+    ) -> bool {
+        if let (Some(char_hc), Some(item_hc)) = (character_hardcore, self.is_hardcore)
+            && char_hc != item_hc
+        {
+            return false;
+        }
+        if let Some(char_mod) = character_mod
+            && let Some(item_mod) = self.mod_name.as_deref()
+            && !normalize_mod_label(Some(char_mod))
+                .eq_ignore_ascii_case(normalize_mod_label(Some(item_mod)))
+        {
+            return false;
+        }
+        true
+    }
+
     /// Whether this source identifies a concrete owned copy rather than a
     /// legacy base-path-only candidate.
     pub fn is_exact_physical(&self) -> bool {
@@ -191,6 +232,8 @@ impl OwnedItemInstance {
             seed_rerolls: item.seed_rerolls,
             affix_rerolls: item.affix_rerolls,
             stack_count: item.stack_size,
+            is_hardcore: None,
+            mod_name: None,
         }
     }
 }
@@ -431,69 +474,109 @@ impl InventorySnapshot {
         Ok(normalized)
     }
 
+    /// Return a filtered snapshot containing only physical copies compatible
+    /// with the character's hardcore mode and mod namespace, plus the count of
+    /// excluded scope-mismatched rows.
+    pub fn filter_compatible_scope(
+        &self,
+        character_hardcore: Option<bool>,
+        character_mod: Option<&str>,
+    ) -> (Self, usize) {
+        let mut compatible = Vec::with_capacity(self.items.len());
+        let mut excluded = 0usize;
+        for item in &self.items {
+            if item.is_compatible_with_scope(character_hardcore, character_mod) {
+                compatible.push(item.clone());
+            } else {
+                excluded += 1;
+            }
+        }
+        (
+            Self {
+                source_fingerprints: self.source_fingerprints.clone(),
+                items: compatible,
+                unresolved: self.unresolved.clone(),
+            },
+            excluded,
+        )
+    }
+
     pub fn from_save(save: &SaveCharacter, save_sha256: impl Into<String>) -> Self {
         let save_sha256 = save_sha256.into();
         let mut snapshot = Self::default();
         snapshot
             .source_fingerprints
             .insert("player.gdc".into(), save_sha256.clone());
+        let hc = Some(save.hardcore);
         for (slot, entry) in crate::save::SAVE_SLOT_ORDER.iter().zip(&save.equipment) {
             if entry.used && !entry.item.base_name.is_empty() {
-                snapshot.items.push(OwnedItemInstance::from_save(
-                    &entry.item,
-                    InventorySource::Equipped {
-                        save_sha256: save_sha256.clone(),
-                        slot: (*slot).into(),
-                    },
-                ));
+                snapshot.items.push(
+                    OwnedItemInstance::from_save(
+                        &entry.item,
+                        InventorySource::Equipped {
+                            save_sha256: save_sha256.clone(),
+                            slot: (*slot).into(),
+                        },
+                    )
+                    .with_scope(hc, None),
+                );
             }
         }
         for (set_name, entries) in [("primary", &save.weapons1), ("alternate", &save.weapons2)] {
             for (index, entry) in entries.iter().enumerate() {
                 if entry.used && !entry.item.base_name.is_empty() {
-                    snapshot.items.push(OwnedItemInstance::from_save(
-                        &entry.item,
-                        InventorySource::Equipped {
-                            save_sha256: save_sha256.clone(),
-                            slot: format!("{set_name} weapon {index}"),
-                        },
-                    ));
+                    snapshot.items.push(
+                        OwnedItemInstance::from_save(
+                            &entry.item,
+                            InventorySource::Equipped {
+                                save_sha256: save_sha256.clone(),
+                                slot: format!("{set_name} weapon {index}"),
+                            },
+                        )
+                        .with_scope(hc, None),
+                    );
                 }
             }
         }
         for bag in &save.inventory_bags {
             for entry in &bag.items {
                 if !entry.item.base_name.is_empty() {
-                    snapshot.items.push(OwnedItemInstance::from_save_at(
-                        &entry.item,
-                        InventorySource::SaveInventory {
-                            save_sha256: save_sha256.clone(),
-                            bag: bag.bag,
-                            index: entry.index,
-                        },
-                        Some(InventoryPosition {
-                            x: entry.x as f32,
-                            y: entry.y as f32,
-                        }),
-                    ));
+                    snapshot.items.push(
+                        OwnedItemInstance::from_save_at(
+                            &entry.item,
+                            InventorySource::SaveInventory {
+                                save_sha256: save_sha256.clone(),
+                                bag: bag.bag,
+                                index: entry.index,
+                            },
+                            Some(InventoryPosition {
+                                x: entry.x as f32,
+                                y: entry.y as f32,
+                            }),
+                        )
+                        .with_scope(hc, None),
+                    );
                 }
             }
         }
         for tab in &save.stash_tabs {
             for entry in &tab.items {
                 if !entry.item.base_name.is_empty() {
-                    snapshot.items.push(OwnedItemInstance::from_save_at(
-                        &entry.item,
-                        InventorySource::SaveStash {
-                            save_sha256: save_sha256.clone(),
-                            tab: tab.tab,
-                            index: entry.index,
-                        },
-                        Some(InventoryPosition {
-                            x: entry.x,
-                            y: entry.y,
-                        }),
-                    ));
+                    snapshot.items.push(
+                        OwnedItemInstance::from_save_at(
+                            &entry.item,
+                            InventorySource::SaveStash {
+                                save_sha256: save_sha256.clone(),
+                                tab: tab.tab,
+                                index: entry.index,
+                            },
+                            Some(InventoryPosition {
+                                x: entry.x,
+                                y: entry.y,
+                            }),
+                        )
+                        .with_scope(hc, None),
+                    );
                 }
             }
         }
@@ -537,7 +620,56 @@ mod tests {
             seed_rerolls: 0,
             affix_rerolls: 0,
             stack_count: 1,
+            is_hardcore: None,
+            mod_name: None,
         }
+    }
+
+    #[test]
+    fn scope_filter_separates_hardcore_and_mod_items() {
+        let mut snap = InventorySnapshot::default();
+        snap.add_item(
+            instance(
+                InventorySource::Gdia {
+                    db_sha256: "db".into(),
+                    gdia_id: 1,
+                },
+                "sc-vanilla",
+                1,
+            )
+            .with_scope(Some(false), Some(String::new())),
+        );
+        snap.add_item(
+            instance(
+                InventorySource::Gdia {
+                    db_sha256: "db".into(),
+                    gdia_id: 2,
+                },
+                "hc-vanilla",
+                2,
+            )
+            .with_scope(Some(true), Some(String::new())),
+        );
+        snap.add_item(
+            instance(
+                InventorySource::Gdia {
+                    db_sha256: "db".into(),
+                    gdia_id: 3,
+                },
+                "sc-modded",
+                3,
+            )
+            .with_scope(Some(false), Some("Grimarillion".into())),
+        );
+        let (sc_vanilla, excluded) = snap.filter_compatible_scope(Some(false), Some(""));
+        assert_eq!(excluded, 2);
+        assert_eq!(sc_vanilla.items.len(), 1);
+        assert_eq!(sc_vanilla.items[0].base_record, "sc-vanilla");
+
+        let (hc_vanilla, excluded_hc) = snap.filter_compatible_scope(Some(true), Some(""));
+        assert_eq!(excluded_hc, 2);
+        assert_eq!(hc_vanilla.items.len(), 1);
+        assert_eq!(hc_vanilla.items[0].base_record, "hc-vanilla");
     }
 
     #[test]
