@@ -7824,7 +7824,7 @@ fn search(
                     );
                 } else {
                     println!(
-                        "selection ({}) = entry #{}  dps {:.0}  clear {:.3}  survival {:.1}s  burst {:.2}  energy {:.2}  buttons {:.0}  apm {:.0}  farm {:.2}  hash {:016x}",
+                        "selection ({}) = entry #{}  dps {:.0}  clear {:.3}  ehp {:.1}  burst {:.2}  energy {:.2}  buttons {:.0}  apm {:.0}  farm {:.2}  hash {:016x}",
                         chosen_preset.name(),
                         idx + 1,
                         e.point.dps(),
@@ -8168,7 +8168,7 @@ fn search_diverse(
                 );
             } else {
                 println!(
-                    "selection ({}) = entry #{}  dps {:.0}  clear {:.3}  survival {:.1}s  burst {:.2}  energy {:.2}  buttons {:.0}  apm {:.0}  farm {:.2}  hash {:016x}",
+                    "selection ({}) = entry #{}  dps {:.0}  clear {:.3}  ehp {:.1}  burst {:.2}  energy {:.2}  buttons {:.0}  apm {:.0}  farm {:.2}  hash {:016x}",
                     chosen_preset.name(),
                     idx + 1,
                     e.point.dps(),

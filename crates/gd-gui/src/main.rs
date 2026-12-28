@@ -3220,16 +3220,16 @@ impl Gui {
                     let progress_label = self.progress.as_ref().map_or_else(
                         || {
                             if search.unlimited {
-                                format!("Brute-forcing… {time_str}")
+                                format!("Searching… {time_str}")
                             } else {
                                 format!("Optimizing… {time_str}")
                             }
                         },
                         |p| {
                             if search.unlimited {
-                                format!("Brute-forcing · {} evals · {time_str}", p.evals)
+                                format!("Searching · {} checked · {time_str}", p.evals)
                             } else if p.chains_total > 0 {
-                                format!("Optimizing · {} evals · {time_str}", p.evals)
+                                format!("Optimizing · {} checked · {time_str}", p.evals)
                             } else {
                                 format!("Optimizing… {time_str}")
                             }
@@ -4119,24 +4119,26 @@ impl Gui {
             ui.small(
                 "Longer searches explore more combinations. Unlimited runs all CPU cores continuously until you click Stop & Keep Best.",
             );
-            ui.horizontal_wrapped(|ui| {
-                for (label, seconds, unlimited) in [
-                    ("Quick (15s)", "15", false),
-                    ("Standard (60s)", "60", false),
-                    ("Deep (3 min)", "180", false),
-                    ("Unlimited", "0", true),
-                ] {
-                    let active = if unlimited {
-                        self.unlimited
-                    } else {
-                        !self.unlimited && self.timeout == seconds
-                    };
-                    let btn =
-                        egui::Button::new(egui::RichText::new(label).strong().color(if active {
-                            workspace::ACCENT
+            let effort_presets = [
+                [("Quick (15s)", "15", false), ("Standard (60s)", "60", false)],
+                [("Deep (3 min)", "180", false), ("Unlimited", "0", true)],
+            ];
+            let btn_width = ((ui.available_width() - 8.0) / 2.0).clamp(118.0, 210.0);
+            for row in effort_presets {
+                ui.horizontal(|ui| {
+                    for (label, seconds, unlimited) in row {
+                        let active = if unlimited {
+                            self.unlimited
                         } else {
-                            workspace::TEXT
-                        }))
+                            !self.unlimited && self.timeout == seconds
+                        };
+                        let btn = egui::Button::new(egui::RichText::new(label).strong().color(
+                            if active {
+                                workspace::ACCENT
+                            } else {
+                                workspace::TEXT
+                            },
+                        ))
                         .fill(if active {
                             workspace::SELECTED
                         } else {
@@ -4150,14 +4152,15 @@ impl Gui {
                                 workspace::BORDER
                             },
                         ))
-                        .min_size(egui::vec2(118.0, 32.0));
-                    if ui.add(btn).clicked() {
-                        self.budget.clear();
-                        self.timeout = seconds.into();
-                        self.unlimited = unlimited;
+                        .min_size(egui::vec2(btn_width, 32.0));
+                        if ui.add(btn).clicked() {
+                            self.budget.clear();
+                            self.timeout = seconds.into();
+                            self.unlimited = unlimited;
+                        }
                     }
-                }
-            });
+                });
+            }
             ui.add_space(6.0);
             self.draw_item_source_choice(ui);
             if self.owned_sources {
@@ -4612,14 +4615,14 @@ impl Gui {
                     ui.colored_label(
                         workspace::ACCENT,
                         egui::RichText::new(format!(
-                            "Unlimited brute-force · {evals} evaluations · {time_str} elapsed"
+                            "Continuous search · {evals} builds checked · {time_str} elapsed"
                         ))
                         .strong(),
                     );
                 } else {
                     ui.add(
                         egui::ProgressBar::new(search.progress_high_water)
-                            .text(format!("{evals} evaluations · {time_str}")),
+                            .text(format!("{evals} builds checked · {time_str}")),
                     );
                 }
                 ui.horizontal(|ui| {
@@ -4630,6 +4633,11 @@ impl Gui {
                         ui.label("Collecting the best upgrades found so far…");
                     } else {
                         ui.label("Exploring damage, defense, and resistance upgrades…");
+                    }
+                });
+                if !search.operation.is_cancelled() && !search.operation.is_stopping() {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
                         if ui
                             .add(workspace::primary_button("Stop & Keep Best"))
                             .clicked()
@@ -4642,8 +4650,8 @@ impl Gui {
                             search.operation.cancel();
                             self.status = "Canceling search…".into();
                         }
-                    }
-                });
+                    });
+                }
             }
             if self.scope.canonical().is_none() {
                 ui.colored_label(egui::Color32::YELLOW, "Select at least one allowed change.");

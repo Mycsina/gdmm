@@ -1194,7 +1194,7 @@ fn damage_type_label(ty: usize) -> &'static str {
 
 fn conversion_label(conversion: &DamageConversion) -> String {
     format!(
-        "{}% {} → {}",
+        "{}% {} -> {}",
         conversion.percent,
         damage_type_label(usize::from(conversion.from)),
         damage_type_label(usize::from(conversion.to)),
@@ -1213,7 +1213,7 @@ fn draw_resistance_shred(ui: &mut egui::Ui, rows: &[ResistanceReduction]) {
             format!("{:+.2}%", row.damage_gain_pct),
         )
         .on_hover_text(format!(
-            "Target resistance: {:.2}% → {:.2}%",
+            "Target resistance: {:.2}% -> {:.2}%",
             row.target_resist, row.effective_resist,
         ));
     };
@@ -2187,7 +2187,7 @@ mod tests {
                     });
                 },
             );
-            for label in ["45.25% Physical → Fire", "Final Effective DPS"] {
+            for label in ["45.25% Physical -> Fire", "Final Effective DPS"] {
                 assert!(output.shapes.iter().any(|clipped| {
                     matches!(&clipped.shape, egui::Shape::Text(text)
                         if text.galley.text() == label && viewport.contains_rect(text.visual_bounding_rect()))
