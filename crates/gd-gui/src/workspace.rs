@@ -89,10 +89,131 @@ pub(super) fn configure_style(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
+fn is_valid_game_dir(path: &Path) -> bool {
+    path.join("database").join("database.arz").is_file()
+}
+
+/// Extract library root paths listed in Steam's `steamapps/libraryfolders.vdf`.
+fn parse_steam_library_folders(steam_root: &Path) -> Vec<PathBuf> {
+    let mut libs = vec![steam_root.to_path_buf()];
+    let vdf_path = steam_root.join("steamapps").join("libraryfolders.vdf");
+    let Ok(text) = std::fs::read_to_string(&vdf_path) else {
+        return libs;
+    };
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let mut parts = trimmed.split('"');
+        let _ = parts.next();
+        let Some(key) = parts.next() else { continue };
+        if !key.eq_ignore_ascii_case("path") {
+            continue;
+        }
+        let _ = parts.next();
+        let Some(raw_path) = parts.next() else {
+            continue;
+        };
+        if raw_path.is_empty() {
+            continue;
+        }
+        let unescaped = raw_path.replace("\\\\", "\\");
+        let candidate = PathBuf::from(unescaped);
+        if !libs.contains(&candidate) {
+            libs.push(candidate);
+        }
+    }
+    libs
+}
+
+fn known_steam_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let mut push_unique = |p: PathBuf| {
+        if !roots.contains(&p) {
+            roots.push(p);
+        }
+    };
+    for env_key in [
+        "ProgramFiles(x86)",
+        "ProgramFiles",
+        "PROGRAMFILES(X86)",
+        "PROGRAMFILES",
+    ] {
+        if let Some(dir) = std::env::var_os(env_key).filter(|v| !v.is_empty()) {
+            push_unique(PathBuf::from(dir).join("Steam"));
+        }
+    }
+    for fixed in [
+        r"C:\Program Files (x86)\Steam",
+        r"C:\Program Files\Steam",
+        r"C:\Steam",
+        r"D:\Steam",
+        r"E:\Steam",
+        r"F:\Steam",
+    ] {
+        push_unique(PathBuf::from(fixed));
+    }
+    if let Some(home) = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+    {
+        // macOS CrossOver bottles (all bottles, preferring Steam first)
+        let bottles = home.join("Library/Application Support/CrossOver/Bottles");
+        push_unique(bottles.join("Steam/drive_c/Program Files (x86)/Steam"));
+        if let Ok(entries) = std::fs::read_dir(&bottles) {
+            for entry in entries.flatten() {
+                push_unique(entry.path().join("drive_c/Program Files (x86)/Steam"));
+                push_unique(entry.path().join("drive_c/Program Files/Steam"));
+            }
+        }
+        // Native macOS & Linux Steam
+        push_unique(home.join("Library/Application Support/Steam"));
+        push_unique(home.join(".local/share/Steam"));
+        push_unique(home.join(".steam/steam"));
+        push_unique(home.join(".var/app/com.valvesoftware.Steam/data/Steam"));
+    }
+    roots
+}
+
 fn detected_game_directory() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    let path = PathBuf::from(home).join("Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn");
-    path.join("database/database.arz").is_file().then_some(path)
+    if let Some(override_dir) = std::env::var_os("GDMM_GAME_DIR").filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(override_dir);
+        if is_valid_game_dir(&p) {
+            return Some(p);
+        }
+    }
+    // 1. Check all Steam roots and every Steam library folder listed in libraryfolders.vdf
+    for steam in known_steam_roots() {
+        for library in parse_steam_library_folders(&steam) {
+            let candidate = library.join("steamapps").join("common").join("Grim Dawn");
+            if is_valid_game_dir(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    // 2. Check common Windows standalone / GOG / multi-drive SteamLibrary locations
+    let mut direct_candidates = Vec::new();
+    for env_key in [
+        "ProgramFiles(x86)",
+        "ProgramFiles",
+        "PROGRAMFILES(X86)",
+        "PROGRAMFILES",
+    ] {
+        if let Some(dir) = std::env::var_os(env_key).filter(|v| !v.is_empty()) {
+            let base = PathBuf::from(dir);
+            direct_candidates.push(base.join("GOG Galaxy/Games/Grim Dawn"));
+            direct_candidates.push(base.join("Grim Dawn"));
+        }
+    }
+    for drive in ['C', 'D', 'E', 'F', 'G'] {
+        direct_candidates.push(PathBuf::from(format!(
+            r"{drive}:\SteamLibrary\steamapps\common\Grim Dawn"
+        )));
+        direct_candidates.push(PathBuf::from(format!(
+            r"{drive}:\Games\Steam\steamapps\common\Grim Dawn"
+        )));
+        direct_candidates.push(PathBuf::from(format!(r"{drive}:\GOG Games\Grim Dawn")));
+        direct_candidates.push(PathBuf::from(format!(r"{drive}:\Games\Grim Dawn")));
+    }
+    direct_candidates.into_iter().find(|p| is_valid_game_dir(p))
 }
 
 fn saved_masteries(class_info: &str) -> Option<Vec<u8>> {
@@ -145,50 +266,96 @@ fn mastery_names(ids: Option<&[u8]>, model: Option<&gd_app::LoadedModel>) -> Str
     }
 }
 
+fn collect_characters_in_save_dir(
+    saves: &Path,
+    account_label: &str,
+    seen: &mut std::collections::HashSet<PathBuf>,
+    characters: &mut Vec<DetectedCharacter>,
+) {
+    let Ok(entries) = std::fs::read_dir(saves) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path().join("player.gdc");
+        if !path.is_file() {
+            continue;
+        }
+        let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if !seen.insert(canonical) {
+            continue;
+        }
+        let folder = entry.file_name().to_string_lossy().to_string();
+        let parsed = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| gd_model::save::parse_save(&bytes).ok());
+        let name = parsed
+            .as_ref()
+            .map(|save| save.name.clone())
+            .unwrap_or_else(|| folder.strip_prefix('_').unwrap_or(&folder).to_string());
+        let level = parsed.as_ref().map(|save| save.level);
+        let masteries = parsed
+            .as_ref()
+            .and_then(|save| saved_masteries(&save.class_info));
+        characters.push(DetectedCharacter {
+            path,
+            name,
+            steam_account: account_label.to_string(),
+            folder,
+            level,
+            masteries,
+        });
+    }
+}
+
 fn discover_characters(game_dir: &Path) -> Vec<DetectedCharacter> {
-    // The current character source is Steam Cloud, not the unrelated
-    // Documents/My Games copy. Inspect/import still validates original bytes.
-    let Some(steam) = game_dir
+    let mut characters = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    // 1. Steam Cloud saves (ancestor of game_dir first, plus all detected Steam roots
+    //    so secondary Steam libraries on D:/E: still find userdata on C:).
+    let mut steam_roots = Vec::new();
+    if let Some(steam) = game_dir
         .ancestors()
         .find(|path| path.join("userdata").is_dir())
-    else {
-        return Vec::new();
-    };
-    let mut characters = Vec::new();
-    if let Ok(accounts) = std::fs::read_dir(steam.join("userdata")) {
-        for account in accounts.flatten() {
-            let saves = account.path().join("219990/remote/save/main");
-            if let Ok(entries) = std::fs::read_dir(saves) {
-                for entry in entries.flatten() {
-                    let path = entry.path().join("player.gdc");
-                    if path.is_file() {
-                        let folder = entry.file_name().to_string_lossy().to_string();
-                        let parsed = std::fs::read(&path)
-                            .ok()
-                            .and_then(|bytes| gd_model::save::parse_save(&bytes).ok());
-                        let name = parsed
-                            .as_ref()
-                            .map(|save| save.name.clone())
-                            .unwrap_or_else(|| {
-                                folder.strip_prefix('_').unwrap_or(&folder).to_string()
-                            });
-                        let level = parsed.as_ref().map(|save| save.level);
-                        let masteries = parsed
-                            .as_ref()
-                            .and_then(|save| saved_masteries(&save.class_info));
-                        characters.push(DetectedCharacter {
-                            path,
-                            name,
-                            steam_account: account.file_name().to_string_lossy().to_string(),
-                            folder,
-                            level,
-                            masteries,
-                        });
-                    }
-                }
+    {
+        steam_roots.push(steam.to_path_buf());
+    }
+    for root in known_steam_roots() {
+        if root.join("userdata").is_dir() && !steam_roots.contains(&root) {
+            steam_roots.push(root);
+        }
+    }
+    for steam in &steam_roots {
+        if let Ok(accounts) = std::fs::read_dir(steam.join("userdata")) {
+            for account in accounts.flatten() {
+                let label = account.file_name().to_string_lossy().to_string();
+                let saves = account.path().join("219990/remote/save/main");
+                collect_characters_in_save_dir(&saves, &label, &mut seen, &mut characters);
             }
         }
     }
+
+    // 2. Local saves (Windows Documents / OneDrive Documents, Linux/Proton, CrossOver bottles)
+    //    when Steam Cloud is turned off or no Steam Cloud saves are present.
+    if let Some(home) = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+    {
+        for local_saves in [
+            home.join("Documents/My Games/Grim Dawn/save/main"),
+            home.join("OneDrive/Documents/My Games/Grim Dawn/save/main"),
+        ] {
+            collect_characters_in_save_dir(&local_saves, "Local", &mut seen, &mut characters);
+        }
+        // Only check Steam Proton local saves when running on Linux
+        for steam in &steam_roots {
+            let proton_saves = steam.join(
+                "steamapps/compatdata/219990/pfx/drive_c/users/steamuser/Documents/My Games/Grim Dawn/save/main",
+            );
+            collect_characters_in_save_dir(&proton_saves, "Proton", &mut seen, &mut characters);
+        }
+    }
+
     characters.sort_by(|a, b| {
         a.name
             .to_lowercase()

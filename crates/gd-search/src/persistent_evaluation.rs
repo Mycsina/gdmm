@@ -25,9 +25,10 @@ use gd_model::skills::ButtonMetrics;
 use gd_rotation::{EnergyModel, RotationConfig};
 
 const MAGIC: &[u8] = b"GDMMEVAL\x02";
-const MAX_EXEC_ENTRIES: usize = 131_072;
-const MAX_BUILD_ENTRIES: usize = 131_072;
-const MAX_PAYLOAD: usize = 64 * 1024 * 1024;
+const MAX_EXEC_ENTRIES: usize = 500_000;
+const MAX_BUILD_ENTRIES: usize = 1_000_000;
+const MAX_PAYLOAD: usize = 256 * 1024 * 1024;
+const MAX_DISK_BYTES: usize = 100 * 1024 * 1024;
 type Key = (u64, u64);
 type Scores = (f32, f32);
 
@@ -526,34 +527,44 @@ impl DiskCache {
         if !self.dirty {
             return Ok(());
         }
-        let exec_keys: Vec<Key> = self
+        let mut exec_keys: Vec<Key> = self
             .exec_order
             .iter()
             .copied()
             .filter(|k| self.exec_scores.contains_key(k))
             .collect();
-        let build_keys: Vec<Key> = self
+        let mut build_keys: Vec<Key> = self
             .build_order
             .iter()
             .copied()
             .filter(|k| self.build_evals.contains_key(k))
             .collect();
-        let mut payload =
-            Vec::with_capacity(8 + exec_keys.len() * 24 + build_keys.len() * BUILD_EVAL_BYTES);
-        payload.extend_from_slice(&(exec_keys.len() as u32).to_le_bytes());
-        payload.extend_from_slice(&(build_keys.len() as u32).to_le_bytes());
-        for key in exec_keys {
-            let (s0, s1) = self.exec_scores[&key];
-            payload.extend_from_slice(&key.0.to_le_bytes());
-            payload.extend_from_slice(&key.1.to_le_bytes());
-            payload.extend_from_slice(&s0.to_le_bytes());
-            payload.extend_from_slice(&s1.to_le_bytes());
-        }
-        for key in build_keys {
-            self.build_evals[&key].write_to(key, &mut payload);
-        }
-        let mut binary = MAGIC.to_vec();
-        binary.extend(lz4_flex::compress_prepend_size(&payload));
+        let binary = loop {
+            let mut payload =
+                Vec::with_capacity(8 + exec_keys.len() * 24 + build_keys.len() * BUILD_EVAL_BYTES);
+            payload.extend_from_slice(&(exec_keys.len() as u32).to_le_bytes());
+            payload.extend_from_slice(&(build_keys.len() as u32).to_le_bytes());
+            for &key in &exec_keys {
+                let (s0, s1) = self.exec_scores[&key];
+                payload.extend_from_slice(&key.0.to_le_bytes());
+                payload.extend_from_slice(&key.1.to_le_bytes());
+                payload.extend_from_slice(&s0.to_le_bytes());
+                payload.extend_from_slice(&s1.to_le_bytes());
+            }
+            for &key in &build_keys {
+                self.build_evals[&key].write_to(key, &mut payload);
+            }
+            let mut out = MAGIC.to_vec();
+            out.extend(lz4_flex::compress_prepend_size(&payload));
+            if out.len() <= MAX_DISK_BYTES || (build_keys.len() <= 1 && exec_keys.len() <= 1) {
+                break out;
+            }
+            // Trim oldest 15% of entries to stay within the ~100 MB disk budget.
+            let drop_builds = (build_keys.len() / 7).max(1).min(build_keys.len());
+            build_keys.drain(..drop_builds);
+            let drop_execs = (exec_keys.len() / 7).min(exec_keys.len());
+            exec_keys.drain(..drop_execs);
+        };
         if let Some(parent) = self.file.parent() {
             std::fs::create_dir_all(parent)?;
         }

@@ -1278,32 +1278,48 @@ fn draw_resistance_shred(ui: &mut egui::Ui, rows: &[ResistanceReduction]) {
 
 type DamageAmounts = [f32; damage::N_TYPES];
 type DamageLinks = [DamageAmounts; damage::N_TYPES];
-type FlowBand = [Option<egui::Rect>; damage::N_TYPES];
+type FlowColumn = [Option<egui::Rect>; damage::N_TYPES];
 
-fn flow_band(ui: &mut egui::Ui, amounts: &DamageAmounts) -> FlowBand {
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
-    let total: f32 = amounts.iter().copied().filter(|v| *v > 0.0).sum();
-    let count = amounts.iter().filter(|&&value| value > 0.0).count() as f32;
-    let gap = 2.0_f32.min(rect.width() / (2.0 * count.max(1.0)));
-    let usable = (rect.width() - gap * (count - 1.0).max(0.0)).max(0.0);
-    let mut x = rect.left();
-    std::array::from_fn(|ty| {
-        let value = amounts[ty];
-        if value <= 0.0 {
-            return None;
-        }
-        let width = usable * value / total;
-        let segment =
-            egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(width, rect.height()));
-        x += width + gap;
-        ui.painter()
-            .rect_filled(segment, 1.0, palette::damage_color(damage_type_label(ty)));
-        Some(segment)
-    })
+/// Build vertical stacked node rectangles inside one column of the horizontal
+/// Sankey canvas. Zero/non-finite entries are skipped cleanly so ratios never
+/// produce `NaN`.
+fn layout_sankey_column(column_rect: egui::Rect, amounts: &DamageAmounts) -> FlowColumn {
+    let active: Vec<(usize, f32)> = amounts
+        .iter()
+        .enumerate()
+        .filter_map(|(ty, &v)| (v.is_finite() && v > 0.0).then_some((ty, v)))
+        .collect();
+    if active.is_empty() || column_rect.height() <= 1.0 {
+        return [None; damage::N_TYPES];
+    }
+    let total: f32 = active.iter().map(|(_, v)| *v).sum();
+    if !total.is_finite() || total <= 0.0 {
+        return [None; damage::N_TYPES];
+    }
+    let count = active.len() as f32;
+    let gap = 4.0_f32.min((column_rect.height() / (count.max(1.0) * 3.0)).max(1.0));
+    let usable = (column_rect.height() - gap * (count - 1.0).max(0.0)).max(1.0);
+    let min_bar = (6.0_f32).min(usable / count);
+
+    // Reserve minimum height for every active lane, then distribute surplus proportionally.
+    let surplus = (usable - min_bar * count).max(0.0);
+    let mut y = column_rect.top();
+    let mut rects = [None; damage::N_TYPES];
+    for (ty, value) in active {
+        let h = min_bar + surplus * (value / total);
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(column_rect.left(), y),
+            egui::vec2(column_rect.width(), h.max(1.0)),
+        );
+        rects[ty] = Some(rect);
+        y += h + gap;
+    }
+    rects
 }
 
-fn paint_ribbon(
+/// Paint a smooth horizontal left-to-right Sankey Bézier ribbon between two
+/// vertical node sub-spans.
+fn paint_horizontal_ribbon(
     painter: &egui::Painter,
     from: egui::Rect,
     to: egui::Rect,
@@ -1311,24 +1327,30 @@ fn paint_ribbon(
     to_color: egui::Color32,
     opacity: f32,
 ) {
-    // Triangle strip with independently interpolated ribbon edges.
-    const SLICES: u32 = 16;
+    if !from.is_finite() || !to.is_finite() || from.height() <= 0.0 || to.height() <= 0.0 {
+        return;
+    }
+    const SLICES: u32 = 20;
+    let x0 = from.right();
+    let x1 = to.left();
+    if x1 <= x0 {
+        return;
+    }
     let mut mesh = egui::Mesh::default();
+    let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
     for step in 0..=SLICES {
         let t = step as f32 / SLICES as f32;
-        let smooth = t * t * (3.0 - 2.0 * t);
-        let y = egui::lerp(from.bottom()..=to.top(), t);
-        let color = egui::lerp(egui::Rgba::from(from_color)..=egui::Rgba::from(to_color), t)
-            .multiply(opacity)
-            .into();
-        mesh.colored_vertex(
-            egui::pos2(egui::lerp(from.left()..=to.left(), smooth), y),
-            color,
-        );
-        mesh.colored_vertex(
-            egui::pos2(egui::lerp(from.right()..=to.right(), smooth), y),
-            color,
-        );
+        // Smoothstep S-curve for classic Sankey horizontal tangents
+        let s = t * t * (3.0 - 2.0 * t);
+        let x = egui::lerp(x0..=x1, t);
+        let y_top = egui::lerp(from.top()..=to.top(), s);
+        let y_bot = egui::lerp(from.bottom()..=to.bottom(), s);
+        let r = egui::lerp(f32::from(from_color.r())..=f32::from(to_color.r()), t).round() as u8;
+        let g = egui::lerp(f32::from(from_color.g())..=f32::from(to_color.g()), t).round() as u8;
+        let b = egui::lerp(f32::from(from_color.b())..=f32::from(to_color.b()), t).round() as u8;
+        let color = egui::Color32::from_rgba_unmultiplied(r, g, b, alpha);
+        mesh.colored_vertex(egui::pos2(x, y_top), color);
+        mesh.colored_vertex(egui::pos2(x, y_bot), color);
         if step > 0 {
             let i = step * 2;
             mesh.add_triangle(i - 2, i - 1, i);
@@ -1338,87 +1360,74 @@ fn paint_ribbon(
     painter.add(egui::Shape::mesh(mesh));
 }
 
-fn connect_bands(
-    ui: &egui::Ui,
-    from: &FlowBand,
-    to: &FlowBand,
+fn connect_sankey_columns(
+    painter: &egui::Painter,
+    from: &FlowColumn,
+    to: &FlowColumn,
     links: &DamageLinks,
     highlighted: Option<(usize, usize)>,
 ) {
-    let mut incoming = [0.0; damage::N_TYPES];
-    let mut target_offsets = [0.0; damage::N_TYPES];
-    for row in links {
-        for (total, &value) in incoming.iter_mut().zip(row) {
-            *total += value;
+    let mut incoming = [0.0f32; damage::N_TYPES];
+    let mut target_offsets = [0.0f32; damage::N_TYPES];
+    for (src, row) in links.iter().enumerate() {
+        if from[src].is_none() {
+            continue;
+        }
+        for (dst, &value) in row.iter().enumerate() {
+            if to[dst].is_some() && value.is_finite() && value > 0.0 {
+                incoming[dst] += value;
+            }
         }
     }
-    for (src, (from, row)) in from.iter().zip(links).enumerate() {
-        let Some(from) = from else { continue };
-        let outgoing: f32 = row.iter().sum();
-        let mut source_offset = 0.0;
-        for (dst, (&value, to)) in row.iter().zip(to).enumerate() {
-            let Some(to) = to.filter(|_| value > 0.0) else {
+    for (src, (from_rect, row)) in from.iter().zip(links).enumerate() {
+        let Some(from_rect) = from_rect else {
+            continue;
+        };
+        let outgoing: f32 = row
+            .iter()
+            .enumerate()
+            .filter(|(dst, v)| to[*dst].is_some() && v.is_finite() && **v > 0.0)
+            .map(|(_, v)| *v)
+            .sum();
+        if outgoing <= 0.0 {
+            continue;
+        }
+        let mut source_offset = 0.0f32;
+        for (dst, (&value, to_rect)) in row.iter().zip(to).enumerate() {
+            let Some(to_rect) = to_rect else {
                 continue;
             };
-            let width_from = from.width() * value / outgoing;
-            let width_to = to.width() * value / incoming[dst];
+            if !value.is_finite() || value <= 0.0 || incoming[dst] <= 0.0 {
+                continue;
+            }
+            let h_from = from_rect.height() * (value / outgoing);
+            let h_to = to_rect.height() * (value / incoming[dst]);
             let start = egui::Rect::from_min_size(
-                egui::pos2(from.left() + source_offset, from.top()),
-                egui::vec2(width_from, from.height()),
+                egui::pos2(from_rect.left(), from_rect.top() + source_offset),
+                egui::vec2(from_rect.width(), h_from),
             );
             let end = egui::Rect::from_min_size(
-                egui::pos2(to.left() + target_offsets[dst], to.top()),
-                egui::vec2(width_to, to.height()),
+                egui::pos2(to_rect.left(), to_rect.top() + target_offsets[dst]),
+                egui::vec2(to_rect.width(), h_to),
             );
             let opacity = match highlighted {
-                Some(pair) if pair == (src, dst) => 0.85,
-                Some(_) => 0.12,
-                None if src == dst => 0.23,
-                None => 0.59,
+                Some(pair) if pair == (src, dst) => 0.82,
+                Some(_) => 0.14,
+                None if src == dst => 0.30,
+                None => 0.62,
             };
-            paint_ribbon(
-                ui.painter(),
+            paint_horizontal_ribbon(
+                painter,
                 start,
                 end,
                 palette::damage_color(damage_type_label(src)),
                 palette::damage_color(damage_type_label(dst)),
                 opacity,
             );
-            source_offset += width_from;
-            target_offsets[dst] += width_to;
+            source_offset += h_from;
+            target_offsets[dst] += h_to;
         }
     }
-}
-
-fn flow_stage<R>(
-    ui: &mut egui::Ui,
-    label_width: f32,
-    amounts: &DamageAmounts,
-    title: &str,
-    details: impl FnOnce(&mut egui::Ui) -> R,
-) -> (FlowBand, R) {
-    ui.horizontal_top(|ui| {
-        let details = ui
-            .allocate_ui_with_layout(
-                egui::vec2(label_width, 44.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_width(label_width);
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.strong(title);
-                    details(ui)
-                },
-            )
-            .inner;
-        let band = ui
-            .vertical(|ui| {
-                ui.add_space(5.0);
-                flow_band(ui, amounts)
-            })
-            .inner;
-        (band, details)
-    })
-    .inner
 }
 
 fn same_type_links(amounts: &DamageAmounts) -> DamageLinks {
@@ -1427,6 +1436,21 @@ fn same_type_links(amounts: &DamageAmounts) -> DamageLinks {
         row[ty] = amounts[ty].max(0.0);
         row
     })
+}
+
+fn format_compact_num(v: f32) -> String {
+    if !v.is_finite() {
+        return "—".into();
+    }
+    if v >= 1_000_000.0 {
+        format!("{:.2}M", v / 1_000_000.0)
+    } else if v >= 10_000.0 {
+        format!("{:.1}k", v / 1_000.0)
+    } else if v >= 100.0 {
+        format!("{:.0}", v)
+    } else {
+        format!("{:.1}", v)
+    }
 }
 
 fn draw_damage_flow(
@@ -1441,48 +1465,48 @@ fn draw_damage_flow(
                 .get(damage::field_name(ty as u8))
                 .copied()
                 .unwrap_or_default()
+                .max(0.0)
         })
     };
     let hit = by_type(&calcs.hit_by_type);
     let after_resist = by_type(&calcs.final_by_type);
-    ui.small(
-        "Selected attack against the current enemy. Band widths show the damage mix at each step.",
-    );
-    let label_width = (ui.available_width() * 0.42).clamp(125.0, 320.0);
-    let (base, ()) = flow_stage(
-        ui,
-        label_width,
-        &walkthrough.base,
-        "Base Flat Damage",
-        |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (ty, &amount) in walkthrough
-                    .base
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, amount)| **amount > 0.0)
-                {
-                    let name = damage_type_label(ty);
-                    ui.colored_label(palette::damage_color(name), format!("{name} {amount:.1}"));
-                }
-            });
-        },
-    );
-    let (converted, highlighted) = flow_stage(
-        ui,
-        label_width,
-        &walkthrough.converted,
-        "Conversions",
-        |ui| {
-            if walkthrough.conversions.is_empty() {
-                ui.small("No damage conversions.");
-            }
-            let mut highlighted = None;
+    let hit_dps =
+        after_resist.map(|amount| amount * calcs.rate.max(0.0) * calcs.crit_mult.max(0.0));
+
+    // Fall back gracefully if flat base is empty (e.g. non-weapon DoT/proc skills)
+    let base_stage = if walkthrough.base.iter().any(|&v| v > 0.0) {
+        walkthrough.base
+    } else {
+        hit
+    };
+    let converted_stage = if walkthrough.converted.iter().any(|&v| v > 0.0) {
+        walkthrough.converted
+    } else {
+        base_stage
+    };
+    let conv_links = if walkthrough
+        .conversion_flow
+        .iter()
+        .flat_map(|r| r.iter())
+        .any(|&v| v > 0.0)
+    {
+        walkthrough.conversion_flow
+    } else {
+        same_type_links(&converted_stage)
+    };
+
+    ui.small("Damage flow from flat base damage through conversions, % multipliers, resistance shred, and crit/speed.");
+
+    // Interactive conversion chips above/below so hovering highlights the matching Sankey ribbon
+    let mut highlighted: Option<(usize, usize)> = None;
+    if !walkthrough.conversions.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.small(egui::RichText::new("Conversions:").strong());
             for conversion in &walkthrough.conversions {
                 let scope = match conversion.scope {
-                    ConversionScope::Weapon => "Weapon only, included in base damage",
-                    ConversionScope::Skill => "Selected attack",
-                    ConversionScope::Gear => "Gear bonus",
+                    ConversionScope::Weapon => "Weapon only (included in base)",
+                    ConversionScope::Skill => "Skill conversion",
+                    ConversionScope::Gear => "Global gear conversion",
                     ConversionScope::ArmorPiercing => "Armor piercing",
                 };
                 let source = conversion
@@ -1490,127 +1514,245 @@ fn draw_damage_flow(
                     .as_deref()
                     .map(&mut *display_name)
                     .unwrap_or_default();
-                let name = damage_type_label(usize::from(conversion.to));
-                let label = if conversion.scope == ConversionScope::Weapon {
-                    format!("{} · weapon only", conversion_label(conversion))
+                let to_name = damage_type_label(usize::from(conversion.to));
+                let text = if conversion.scope == ConversionScope::Weapon {
+                    format!("{} (weapon)", conversion_label(conversion))
                 } else {
                     conversion_label(conversion)
                 };
-                let response = ui.colored_label(palette::damage_color(name), label);
-                if response.hovered() && conversion.scope != ConversionScope::Weapon {
+                let resp = ui.colored_label(palette::damage_color(to_name), text);
+                if resp.hovered() && conversion.scope != ConversionScope::Weapon {
                     highlighted = Some((usize::from(conversion.from), usize::from(conversion.to)));
                 }
-                response.on_hover_text(if source.is_empty() {
+                resp.on_hover_text(if source.is_empty() {
                     scope.to_owned()
                 } else {
                     format!("{scope} · {source}")
                 });
             }
-            highlighted
-        },
-    );
-    connect_bands(
-        ui,
-        &base,
-        &converted,
-        &walkthrough.conversion_flow,
-        highlighted,
-    );
-
-    let (bonused, ()) = flow_stage(ui, label_width, &hit, "% Damage Multipliers", |ui| {
-        ui.horizontal_wrapped(|ui| {
-            for (ty, &multiplier) in walkthrough
-                .multipliers
-                .iter()
-                .enumerate()
-                .filter(|(ty, _)| hit[*ty] > 0.0)
-            {
-                let name = damage_type_label(ty);
-                ui.colored_label(
-                    palette::damage_color(name),
-                    format!("{name} ×{multiplier:.3}"),
-                );
-            }
         });
-    });
-    connect_bands(ui, &converted, &bonused, &same_type_links(&hit), None);
+    }
 
-    let (mitigated, ()) = flow_stage(
-        ui,
-        label_width,
-        &after_resist,
-        "Resistance Shred (% RR)",
-        |ui| {
-            ui.small("Hit damage after enemy resistances and armor");
-        },
+    // Horizontal left-to-right Sankey diagram inside a dedicated framed canvas
+    let avail_w = ui.available_width().max(260.0);
+    let canvas_h = if avail_w < 540.0 { 190.0 } else { 225.0 };
+    let (canvas_rect, response) =
+        ui.allocate_exact_size(egui::vec2(avail_w, canvas_h), egui::Sense::hover());
+    let painter = ui.painter().with_clip_rect(canvas_rect);
+
+    painter.rect_filled(canvas_rect, 4.0, egui::Color32::from_rgb(19, 24, 33));
+    painter.rect_stroke(canvas_rect, 4.0, egui::Stroke::new(1.0, workspace::BORDER));
+
+    let pad_x = 12.0;
+    let header_h = 34.0;
+    let footer_h = 12.0;
+    let inner = egui::Rect::from_min_max(
+        egui::pos2(canvas_rect.left() + pad_x, canvas_rect.top() + header_h),
+        egui::pos2(canvas_rect.right() - pad_x, canvas_rect.bottom() - footer_h),
     );
-    connect_bands(
-        ui,
-        &bonused,
-        &mitigated,
+
+    let bar_w = (avail_w * 0.032).clamp(12.0, 22.0);
+    let stage_count = 5usize;
+    let step_x = if stage_count > 1 {
+        ((inner.width() - bar_w).max(0.0)) / (stage_count - 1) as f32
+    } else {
+        0.0
+    };
+    let col_rect = |idx: usize| {
+        let x = inner.left() + step_x * idx as f32;
+        egui::Rect::from_min_size(
+            egui::pos2(x, inner.top()),
+            egui::vec2(bar_w, inner.height()),
+        )
+    };
+
+    let c_base = layout_sankey_column(col_rect(0), &base_stage);
+    let c_conv = layout_sankey_column(col_rect(1), &converted_stage);
+    let c_mult = layout_sankey_column(col_rect(2), &hit);
+    let c_rr = layout_sankey_column(col_rect(3), &after_resist);
+    let sink_rect = col_rect(4);
+
+    // Stage headers & subtotals along top of canvas
+    let base_sum: f32 = base_stage.iter().sum();
+    let conv_sum: f32 = converted_stage.iter().sum();
+    let hit_sum: f32 = hit.iter().sum();
+    let rr_sum: f32 = after_resist.iter().sum();
+    let headers = [
+        ("Base Flat", format_compact_num(base_sum)),
+        ("Converted", format_compact_num(conv_sum)),
+        ("After % Mult", format_compact_num(hit_sum)),
+        ("After RR", format_compact_num(rr_sum)),
+        ("Final DPS", format_compact_num(calcs.dps)),
+    ];
+    for (idx, (title, sub)) in headers.iter().enumerate() {
+        let rect = col_rect(idx);
+        let align = if idx == 0 {
+            egui::Align2::LEFT_TOP
+        } else if idx == stage_count - 1 {
+            egui::Align2::RIGHT_TOP
+        } else {
+            egui::Align2::CENTER_TOP
+        };
+        let x = if idx == 0 {
+            rect.left()
+        } else if idx == stage_count - 1 {
+            rect.right()
+        } else {
+            rect.center().x
+        };
+        painter.text(
+            egui::pos2(x, canvas_rect.top() + 5.0),
+            align,
+            *title,
+            egui::FontId::proportional(11.0),
+            workspace::TEXT,
+        );
+        painter.text(
+            egui::pos2(x, canvas_rect.top() + 18.0),
+            align,
+            sub,
+            egui::FontId::proportional(10.5),
+            if idx == stage_count - 1 {
+                workspace::ACCENT
+            } else {
+                workspace::MUTED
+            },
+        );
+    }
+
+    // Check hovered node for interactive highlight + tooltip
+    let hover_pos = response.hover_pos();
+    let mut hover_tip: Option<String> = None;
+    let stage_sets: [(&str, &FlowColumn, &DamageAmounts, f32); 4] = [
+        ("Base Flat", &c_base, &base_stage, base_sum),
+        ("Converted", &c_conv, &converted_stage, conv_sum),
+        ("After % Multipliers", &c_mult, &hit, hit_sum),
+        ("After Resist & RR", &c_rr, &after_resist, rr_sum),
+    ];
+    for (stage_name, col, amounts, total) in &stage_sets {
+        for (ty, rect_opt) in col.iter().enumerate() {
+            let Some(rect) = rect_opt else { continue };
+            if hover_pos.is_some_and(|p| rect.expand(3.0).contains(p)) {
+                let name = damage_type_label(ty);
+                let pct = if *total > 0.0 {
+                    amounts[ty] / *total * 100.0
+                } else {
+                    0.0
+                };
+                hover_tip = Some(format!(
+                    "{stage_name} · {name}: {:.1} ({pct:.1}%)",
+                    amounts[ty]
+                ));
+            }
+        }
+    }
+    if hover_pos.is_some_and(|p| sink_rect.expand(3.0).contains(p)) {
+        hover_tip = Some(format!(
+            "Final Effective DPS: {:.1} (×{:.2} crit · {:.2} uses/s)",
+            calcs.dps, calcs.crit_mult, calcs.rate
+        ));
+    }
+
+    // Paint Sankey ribbons between columns 0->1, 1->2, 2->3
+    connect_sankey_columns(&painter, &c_base, &c_conv, &conv_links, highlighted);
+    connect_sankey_columns(&painter, &c_conv, &c_mult, &same_type_links(&hit), None);
+    connect_sankey_columns(
+        &painter,
+        &c_mult,
+        &c_rr,
         &same_type_links(&after_resist),
         None,
     );
 
-    let hit_dps = after_resist.map(|amount| amount * calcs.rate * calcs.crit_mult);
-    let (scaled, ()) = flow_stage(
-        ui,
-        label_width,
-        &hit_dps,
-        "Crit & Attack / Cast Speed",
-        |ui| {
-            ui.small(format!(
-                "×{:.3} average crit · {:.2} uses/s",
-                calcs.crit_mult, calcs.rate
-            ));
-        },
-    );
-    connect_bands(ui, &mitigated, &scaled, &same_type_links(&hit_dps), None);
+    // Paint ribbons from column 3 (After RR) into column 4 (Final DPS sink)
+    let hit_dps_total: f32 = hit_dps.iter().sum();
+    if hit_dps_total > 0.0 {
+        let mut y = sink_rect.top();
+        let active_dps: Vec<(usize, egui::Rect, f32)> = c_rr
+            .iter()
+            .enumerate()
+            .filter_map(|(ty, r)| {
+                r.filter(|_| hit_dps[ty] > 0.0)
+                    .map(|r| (ty, r, hit_dps[ty]))
+            })
+            .collect();
+        let sink_total_h = sink_rect.height();
+        for (ty, start, value) in active_dps {
+            let h = sink_total_h * (value / hit_dps_total);
+            let end = egui::Rect::from_min_size(
+                egui::pos2(sink_rect.left(), y),
+                egui::vec2(sink_rect.width(), h.max(1.0)),
+            );
+            paint_horizontal_ribbon(
+                &painter,
+                start,
+                end,
+                palette::damage_color(damage_type_label(ty)),
+                workspace::ACCENT,
+                0.42,
+            );
+            y += h;
+        }
+    }
 
-    ui.horizontal_top(|ui| {
-        ui.allocate_ui_with_layout(
-            egui::vec2(label_width, 0.0),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.set_width(label_width);
-                ui.strong("Final Effective DPS");
-                ui.colored_label(
-                    workspace::ACCENT,
-                    egui::RichText::new(format!("{:.1}", calcs.dps))
-                        .size(20.0)
-                        .strong(),
-                );
-            },
-        );
-        ui.vertical(|ui| {
-            ui.add_space(5.0);
-            let (sink, _) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
-            ui.painter().rect_filled(sink, 1.0, workspace::ACCENT);
-            let mut x = sink.left();
-            for (ty, start) in scaled
-                .iter()
-                .enumerate()
-                .filter_map(|(ty, start)| start.map(|start| (ty, start)))
-            {
-                let width = sink.width() * (hit_dps[ty] / calcs.dps.max(1e-6)).clamp(0.0, 1.0);
-                let end = egui::Rect::from_min_size(
-                    egui::pos2(x, sink.top()),
-                    egui::vec2(width.min(sink.right() - x), sink.height()),
-                );
-                paint_ribbon(
-                    ui.painter(),
-                    start,
-                    end,
-                    palette::damage_color(damage_type_label(ty)),
-                    workspace::ACCENT,
-                    0.35,
-                );
-                x = end.right();
+    // Paint node bars + concise inline labels for larger slices
+    for (stage_idx, (_, col, amounts, total)) in stage_sets.iter().enumerate() {
+        for (ty, rect_opt) in col.iter().enumerate() {
+            let Some(rect) = rect_opt else { continue };
+            let name = damage_type_label(ty);
+            let color = palette::damage_color(name);
+            painter.rect_filled(*rect, 2.0, color);
+            if rect.height() >= 15.0 && *total > 0.0 && avail_w >= 460.0 {
+                let pct = amounts[ty] / *total * 100.0;
+                if pct >= 8.0 {
+                    let label = format!("{name} {pct:.0}%");
+                    let (pos, align) = if stage_idx == 0 {
+                        (
+                            egui::pos2(rect.right() + 4.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                        )
+                    } else {
+                        (
+                            egui::pos2(rect.left() - 4.0, rect.center().y),
+                            egui::Align2::RIGHT_CENTER,
+                        )
+                    };
+                    painter.text(
+                        pos,
+                        align,
+                        label,
+                        egui::FontId::proportional(10.0),
+                        workspace::TEXT,
+                    );
+                }
             }
-        });
+        }
+    }
+    painter.rect_filled(sink_rect, 2.0, workspace::ACCENT);
+
+    if let Some(tip) = hover_tip {
+        response.on_hover_text(tip);
+    }
+
+    // Compact summary strip beneath the Sankey canvas
+    ui.horizontal_wrapped(|ui| {
+        for (ty, &multiplier) in walkthrough
+            .multipliers
+            .iter()
+            .enumerate()
+            .filter(|(ty, _)| hit[*ty] > 0.0)
+        {
+            let name = damage_type_label(ty);
+            ui.colored_label(
+                palette::damage_color(name),
+                format!("{name} ×{multiplier:.2}"),
+            );
+        }
+        ui.small(format!(
+            "· Crit ×{:.2} · {:.2} uses/s (ribbons track hit damage; Final DPS includes DoT & procs)",
+            calcs.crit_mult, calcs.rate
+        ));
     });
-    ui.small("Final DPS includes modeled damage over time and triggered effects. The ribbons track hit damage.");
 }
 
 fn draw_calcs(
@@ -2187,7 +2329,7 @@ mod tests {
                     });
                 },
             );
-            for label in ["45.25% Physical -> Fire", "Final Effective DPS"] {
+            for label in ["45.25% Physical -> Fire", "Final DPS"] {
                 assert!(output.shapes.iter().any(|clipped| {
                     matches!(&clipped.shape, egui::Shape::Text(text)
                         if text.galley.text() == label && viewport.contains_rect(text.visual_bounding_rect()))
@@ -2201,7 +2343,11 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            assert!(ribbons.len() >= 10);
+            assert!(
+                ribbons.len() >= 8,
+                "expected >= 8 Sankey ribbons, got {}",
+                ribbons.len()
+            );
             assert!(
                 ribbons
                     .iter()

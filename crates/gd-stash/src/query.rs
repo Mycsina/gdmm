@@ -270,12 +270,25 @@ impl Vault {
 
 fn home() -> Result<PathBuf> {
     std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
-        .context("HOME is unset")
+        .context("HOME/USERPROFILE is unset")
 }
 
 pub fn default_vault_path() -> Result<PathBuf> {
-    Ok(home()?.join("Library/Application Support/gdmm/inventory/vault.sqlite3"))
+    if cfg!(target_os = "windows") {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            return Ok(PathBuf::from(local).join("gdmm/inventory/vault.sqlite3"));
+        }
+        return Ok(home()?.join("AppData/Local/gdmm/inventory/vault.sqlite3"));
+    }
+    if cfg!(target_os = "macos") {
+        return Ok(home()?.join("Library/Application Support/gdmm/inventory/vault.sqlite3"));
+    }
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(xdg).join("gdmm/inventory/vault.sqlite3"));
+    }
+    Ok(home()?.join(".local/share/gdmm/inventory/vault.sqlite3"))
 }
 
 fn crossover_drives() -> Result<Vec<PathBuf>> {
@@ -300,19 +313,49 @@ pub fn discover_crossover_gdia_db() -> Result<Vec<PathBuf>> {
             }
         }
     }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        let local = PathBuf::from(local);
+        for relative in [
+            "EvilSoft/IAGD/data/userdata.db",
+            "EvilSoft/IAGD/userdata.db",
+        ] {
+            add_if_file(&local.join(relative), &mut result)?;
+        }
+    }
     Ok(result.into_iter().collect())
 }
 
-/// Find the shared stash in CrossOver, native Steam, and the Steam Proton prefix.
+/// Find the shared stash in Windows Steam/local saves, CrossOver, native macOS/Linux Steam,
+/// and the Steam Proton prefix.
 pub fn discover_game_transfer_stashes() -> Result<Vec<PathBuf>> {
     let home = home()?;
     let mut result: BTreeSet<_> = discover_crossover_transfer_stashes()?.into_iter().collect();
-    for steam in [
+    let mut steam_roots = vec![
         home.join("Library/Application Support/Steam"),
         home.join(".local/share/Steam"),
         home.join(".steam/steam"),
         home.join(".var/app/com.valvesoftware.Steam/data/Steam"),
+    ];
+    for env_key in [
+        "ProgramFiles(x86)",
+        "ProgramFiles",
+        "PROGRAMFILES(X86)",
+        "PROGRAMFILES",
     ] {
+        if let Some(dir) = std::env::var_os(env_key).filter(|v| !v.is_empty()) {
+            steam_roots.push(PathBuf::from(dir).join("Steam"));
+        }
+    }
+    for fixed in [
+        r"C:\Program Files (x86)\Steam",
+        r"C:\Program Files\Steam",
+        r"C:\Steam",
+        r"D:\Steam",
+        r"E:\Steam",
+    ] {
+        steam_roots.push(PathBuf::from(fixed));
+    }
+    for steam in steam_roots {
         for account in children(&steam.join("userdata"))? {
             collect_stashes(&account.join("219990/remote/save"), &mut result)?;
         }
@@ -322,7 +365,15 @@ pub fn discover_game_transfer_stashes() -> Result<Vec<PathBuf>> {
             &mut result,
         )?;
     }
-    collect_stashes(&home.join("Documents/My Games/Grim Dawn/save"), &mut result)?;
+    for doc_root in [
+        home.join("Documents/My Games/Grim Dawn/save"),
+        home.join("OneDrive/Documents/My Games/Grim Dawn/save"),
+    ] {
+        collect_stashes(&doc_root, &mut result)?;
+        for mod_dir in children(&doc_root.join("mods"))? {
+            collect_stashes(&mod_dir, &mut result)?;
+        }
+    }
     result.retain(|path| {
         path.file_name()
             .and_then(|name| name.to_str())

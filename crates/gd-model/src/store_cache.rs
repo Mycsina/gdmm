@@ -109,8 +109,19 @@ pub fn resolve_cache_dir(
 }
 
 fn default_cache_dir() -> Option<PathBuf> {
+    if cfg!(target_os = "windows") {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(local).join("gdmm").join("cache"));
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(profile).join(".cache").join("gdmm"));
+        }
+    }
     resolve_cache_dir(
-        std::env::var_os("HOME").as_deref().map(Path::new),
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .as_deref()
+            .map(Path::new),
         std::env::var_os("XDG_CACHE_HOME").as_deref().map(Path::new),
         cfg!(target_os = "macos"),
     )
