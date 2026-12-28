@@ -271,11 +271,28 @@ impl Application {
                 "selected encounter {selected_encounter:?} is not one of the six supported scenarios"
             );
         }
-        let main_skill = request
-            .build
-            .main_skill
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("build inspection requires build.main_skill"))?;
+        let main_skill = match request.build.main_skill.clone() {
+            Some(skill) => skill,
+            None => {
+                let ev = self.model.evaluator();
+                let char_cfg = gd_model::charsheet::CharConfig::from_allocations(
+                    request.build.level,
+                    request.build.attributes,
+                    request.build.mastery,
+                );
+                gd_rotation::auto_main_skill(
+                    &ev,
+                    &request.build,
+                    &request.context.target,
+                    &char_cfg,
+                )
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "no eligible active attack skill found in this build's rotation"
+                    )
+                })?
+            }
+        };
         let practical = request
             .context
             .rotation
@@ -402,7 +419,7 @@ impl Application {
 
     fn run_product_with_reader(
         &self,
-        request: ProductImproveRequest,
+        mut request: ProductImproveRequest,
         vault_path: Option<&std::path::Path>,
         cancel: Arc<AtomicBool>,
         search_stop: Arc<AtomicBool>,
@@ -511,11 +528,29 @@ impl Application {
                 .map(|snapshot| snapshot.source_fingerprints.clone())
                 .unwrap_or_default(),
         };
-        let main_skill = request
-            .build
-            .main_skill
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("product improve requires build.main_skill"))?;
+        let main_skill = match request.build.main_skill.clone() {
+            Some(skill) => skill,
+            None => {
+                let ev = self.model.evaluator();
+                let char_cfg = gd_model::charsheet::CharConfig::from_allocations(
+                    request.build.level,
+                    request.build.attributes,
+                    request.build.mastery,
+                );
+                gd_rotation::auto_main_skill(
+                    &ev,
+                    &request.build,
+                    &request.context.target,
+                    &char_cfg,
+                )
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "no eligible active attack skill found in this build's rotation"
+                    )
+                })?
+            }
+        };
+        request.build.main_skill = Some(main_skill.clone());
         self.model
             .validate_main_action(&request.build, &main_skill)
             .context("validating product main action")?;

@@ -339,12 +339,12 @@ impl Gui {
                                     ui.small(format!("{} · {title}", palette::slot_label(slot)));
                                     ui.label(before.map_or_else(
                                         || "—".into(),
-                                        |path| item_name(&model, path),
+                                        |path| format_bonus_label(&model, path),
                                     ));
                                     ui.label("->");
                                     ui.label(after.map_or_else(
                                         || "—".into(),
-                                        |path| item_name(&model, path),
+                                        |path| format_bonus_label(&model, path),
                                     ));
                                     ui.end_row();
                                 }

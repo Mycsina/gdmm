@@ -1796,6 +1796,16 @@ fn secondary_stems(path: &str, stem: &dyn Fn(&str) -> String) -> Vec<String> {
 }
 
 pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
+    let mastery_tiers: Vec<u8> = store
+        .get("records/game/gameengine.dbr")
+        .map(|rec| {
+            float_values(rec, "skillMasteryTierLevel")
+                .into_iter()
+                .map(|v| v.round().clamp(0.0, 255.0) as u8)
+                .collect::<Vec<u8>>()
+        })
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| vec![1, 5, 10, 15, 20, 25, 32, 40, 50]);
     let mut trees = Vec::new();
     for id in 1..=10 {
         let tree_path = format!("records/skills/playerclass{id:02}/_classtree_class{id:02}.dbr");
@@ -1840,7 +1850,14 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
                 continue;
             }
             let Some(rec) = store.get(path) else { continue };
-            skills.push(parse_skill(rec, store, vocab));
+            let mut skill = parse_skill(rec, store, vocab);
+            if skill.tier >= 1
+                && skill.max_level > 0
+                && let Some(&req) = mastery_tiers.get((skill.tier - 1) as usize)
+            {
+                skill.mastery_req = skill.mastery_req.max(req);
+            }
+            skills.push(skill);
         }
         // Modifier/transmuter skills attach to the main skill they share a
         // base name with (e.g. blastshield2 -> blastshield1, grenado2 ->

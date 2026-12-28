@@ -6,6 +6,7 @@ use crate::identity::allocated_id;
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_vault.sql"),
     include_str!("../migrations/0002_operations.sql"),
+    include_str!("../migrations/0003_offline_transfer.sql"),
 ];
 
 pub(crate) fn migrate(connection: &mut Connection) -> Result<()> {

@@ -51,7 +51,7 @@ pub(super) fn primary_button(label: &str) -> egui::Button<'static> {
 pub(super) fn configure_style(ctx: &egui::Context) {
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-    style.spacing.button_padding = egui::vec2(12.0, 6.0);
+    style.spacing.button_padding = egui::vec2(10.0, 5.0);
     style.spacing.interact_size.y = 30.0;
     style.spacing.window_margin = egui::Margin::same(18.0);
     for (text, size) in [
@@ -78,7 +78,7 @@ pub(super) fn configure_style(ctx: &egui::Context) {
         &mut style.visuals.widgets.hovered,
         &mut style.visuals.widgets.active,
     ] {
-        widget.rounding = egui::Rounding::same(7.0);
+        widget.rounding = egui::Rounding::same(3.0);
         widget.fg_stroke = egui::Stroke::new(1.0, TEXT);
         widget.bg_stroke = egui::Stroke::new(1.0, BORDER);
     }
@@ -236,12 +236,7 @@ impl Gui {
     }
 
     pub(super) fn has_ready_character(&self) -> bool {
-        self.workbench_save().is_some_and(|save| {
-            save.main_skills.iter().any(|choice| {
-                self.selected_main_skill.as_deref() == Some(choice.path.as_str())
-                    && choice.unavailable_reason.is_none()
-            })
-        })
+        self.workbench_save().is_some()
     }
 
     pub(super) fn open_workspace_page(&mut self, page: Page) {
@@ -274,6 +269,7 @@ impl Gui {
             self.invalidate_context();
         }
         self.save_path = save_path;
+        self.transfer_path.clear();
         self.settings_dirty = true;
         self.inspection = None;
         self.selected_main_skill = None;
@@ -508,23 +504,14 @@ impl Gui {
         let title = format!("{name} · level {}", build.level);
         let caps = build.resolved_point_budgets();
         let saved_limits = build.point_budgets.is_some();
-        let ready = inspected.map_or(self.import_stale_reason.is_none(), |save| {
-            save.main_skills.iter().any(|choice| {
-                Some(choice.path.as_str()) == self.selected_main_skill.as_deref()
-                    && choice.unavailable_reason.is_none()
-            })
-        });
+        let ready = importing || self.import_stale_reason.is_none();
         let mut destination = None;
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 5.0;
             ui.horizontal_wrapped(|ui| {
                 ui.heading(title);
-                let reason = if importing {
-                    "Choose an available main attack first."
-                } else {
-                    "Read the updated save before continuing."
-                };
+                let reason = "Read the updated save before continuing.";
                 if ui
                     .add_enabled(ready, primary_button("Open in Lab & Calcs"))
                     .on_disabled_hover_text(reason)
@@ -569,24 +556,13 @@ impl Gui {
             return;
         };
         let choices = save.main_skills.clone();
-        let (available, unavailable): (Vec<_>, Vec<_>) = choices
+        let available: Vec<_> = choices
             .iter()
-            .partition(|choice| choice.unavailable_reason.is_none());
-        ui.strong("Main attack");
-        if available.is_empty() {
-            ui.small("No main attack is available for this character.");
-        } else {
-            self.draw_skill_cards(ui, &available);
-        }
-        if !unavailable.is_empty() {
-            ui.collapsing("Other skills", |ui| {
-                ui.small("These skills can’t be selected as your main attack.");
-                for choice in unavailable {
-                    let name = strip_game_markup(&choice.name);
-                    if !name.to_ascii_lowercase().contains(".dbr") {
-                        ui.label(name);
-                    }
-                }
+            .filter(|choice| choice.unavailable_reason.is_none())
+            .collect();
+        if !available.is_empty() {
+            ui.collapsing("Skill priority focus", |ui| {
+                self.draw_skill_cards(ui, &available)
             });
         }
     }
@@ -623,41 +599,13 @@ impl Gui {
             if self.owned_sources {
                 ui.small("Uses the items and bonuses you actually own.");
             }
-            ui.collapsing("Additional inventory sources", |ui| {
-                self.settings_dirty |=
-                    Self::path_row(ui, "Transfer stash", &mut self.transfer_path, false, "gst");
-                self.settings_dirty |= Self::path_row(
-                    ui,
-                    "GD Item Assistant export",
-                    &mut self.gdia_path,
-                    false,
-                    "json",
-                );
-                self.settings_dirty |= Self::path_row(
-                    ui,
-                    "Saved inventory export",
-                    &mut self.envelope_path,
-                    false,
-                    "json",
-                );
-            });
-        });
-    }
-
-    pub(super) fn draw_change_limits(&mut self, ui: &mut egui::Ui) {
-        card_frame().show(ui, |ui| {
-            ui.strong("How much may change?");
-            ui.small("Leave a limit blank to allow as many changes as your character can make. Enter 0 to keep that part of your build as it is.");
-            egui::Grid::new("change_limits").num_columns(2).show(ui, |ui| {
-                for (name, value) in [
-                    ("Equipment replacements", &mut self.budget_gear),
-                    ("Skill points moved", &mut self.budget_skills),
-                    ("Attribute points moved", &mut self.budget_attributes),
-                    ("Devotion points moved", &mut self.budget_devotions),
-                    ("Components changed", &mut self.budget_components),
-                    ("Augments changed", &mut self.budget_augments),
-                ] { ui.label(name); ui.add(egui::TextEdit::singleline(value).desired_width(80.0)); ui.end_row(); }
-            });
+            if self.owned_sources && !self.save_path.is_empty() {
+                ui.small(if self.transfer_path.is_empty() {
+                    "No matching transfer stash found."
+                } else {
+                    "Matching transfer stash detected."
+                });
+            }
         });
     }
 }
@@ -714,6 +662,8 @@ mod tests {
             .collect::<Vec<_>>();
         gui.selected_main_skill = Some(skills[0].path.clone());
         let inspected = || ImportedCharacter {
+            transfer_path: None,
+
             character_name: "Test character".into(),
             source_metadata: serde_json::Value::Null,
             build: Build {
@@ -754,7 +704,7 @@ mod tests {
             "Test character · level 42",
             "Open in Lab & Calcs",
             "Open Build & Gear",
-            "Main attack 12",
+            "Skill priority focus",
         ] {
             assert!(
                 frame.shapes.iter().any(|shape| {

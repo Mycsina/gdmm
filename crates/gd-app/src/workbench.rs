@@ -148,6 +148,59 @@ pub struct CalcsBreakdown {
     pub lines: Vec<CalcsLine>,
 }
 
+pub struct WorkbenchDiagnostics {
+    pub build: BuildDiagnostics,
+    pub attribute_values: Vec<AttributeValue>,
+    pub damage_walkthrough: Option<DamageWalkthrough>,
+}
+
+pub struct AttributeValue {
+    pub attribute: &'static str,
+    pub points: u16,
+    pub change: Option<AttributeChange>,
+}
+
+pub struct AttributeChange {
+    pub dps: f32,
+    pub ehp: Option<f64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ConversionScope {
+    Weapon,
+    Skill,
+    Gear,
+    ArmorPiercing,
+}
+
+pub struct DamageConversion {
+    pub from: u8,
+    pub to: u8,
+    pub percent: f32,
+    pub scope: ConversionScope,
+    pub source: Option<String>,
+}
+
+pub struct ResistanceReduction {
+    pub damage_type: u8,
+    pub flat: f32,
+    pub stacking: f32,
+    pub relative: f32,
+    pub target_resist: f32,
+    pub effective_resist: f32,
+    pub damage_gain_pct: f32,
+}
+
+pub struct DamageWalkthrough {
+    pub base: [f32; N_TYPES],
+    pub converted: [f32; N_TYPES],
+    pub multipliers: [f32; N_TYPES],
+    pub conversions: Vec<DamageConversion>,
+    /// Hit-stage damage moved between types, including the unconverted remainder.
+    pub conversion_flow: [[f32; N_TYPES]; N_TYPES],
+    pub resistance_reductions: Vec<ResistanceReduction>,
+}
+
 /// Complete Solved Exile "Lab" + PoB "Calcs" diagnostic snapshot of one build.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BuildDiagnostics {
@@ -367,8 +420,42 @@ impl Application {
         overcap_target: f32,
     ) -> Result<BuildDiagnostics> {
         let inspection = self.inspect_build(request)?;
+        let runtime = workbench_runtime(&self.model, request, &inspection.build)?;
+        Ok(self.build_diagnostics(request, &inspection, overcap_target, runtime.evaluator()))
+    }
+
+    pub fn diagnose_workbench(
+        &self,
+        request: &ProductImproveRequest,
+        overcap_target: f32,
+    ) -> Result<WorkbenchDiagnostics> {
+        let inspection = self.inspect_build(request)?;
+        let build = &inspection.build;
+        let runtime = workbench_runtime(&self.model, request, build)?;
+        let evaluator = runtime.evaluator();
+        let diagnostics = self.build_diagnostics(request, &inspection, overcap_target, evaluator);
+        let walkthrough = damage_walkthrough(
+            evaluator,
+            build,
+            &request.context.target,
+            diagnostics.calcs.as_ref(),
+        );
+        Ok(WorkbenchDiagnostics {
+            build: diagnostics,
+            attribute_values: measure_attribute_values(request, evaluator, build)?,
+            damage_walkthrough: walkthrough,
+        })
+    }
+
+    fn build_diagnostics(
+        &self,
+        request: &ProductImproveRequest,
+        inspection: &ProductInspection,
+        overcap_target: f32,
+        evaluator: &Evaluator<'_>,
+    ) -> BuildDiagnostics {
         let difficulty = request.survival.difficulty;
-        let resistance_gaps = compute_resistance_gaps(&inspection, difficulty, overcap_target);
+        let resistance_gaps = compute_resistance_gaps(inspection, difficulty, overcap_target);
 
         let sheet = &inspection.result.sheet;
         let defense_breakdown = gd_survival::defense_breakdown(
@@ -417,9 +504,9 @@ impl Application {
         };
 
         let legality_errors = self.validate_build_errors(&inspection.build);
-        let calcs = self.compute_calcs_breakdown(request, &inspection.build)?;
+        let calcs = self.compute_calcs_breakdown(request, &inspection.build, evaluator);
 
-        Ok(BuildDiagnostics {
+        BuildDiagnostics {
             canonical_build_hash: format!("{:016x}", inspection.canonical_build_hash),
             practical_dps: inspection.metrics.practical_dps,
             selected_encounter_survival: inspection.metrics.selected_encounter_survival,
@@ -431,7 +518,7 @@ impl Application {
             confidence,
             legality_errors,
             calcs,
-        })
+        }
     }
 
     /// Preview a single typed mutation against the baseline build, returning
@@ -529,7 +616,7 @@ impl Application {
         ));
         Ok(StatWeightsReport {
             baseline_dps: baseline.dps,
-            baseline_ehp: baseline.ehp,
+            baseline_ehp: baseline.finite_ehp(),
             baseline_survival: baseline.survival,
             primary_damage_type: damage_name.into(),
             confidence: inspection.confidence.absolute().label().into(),
@@ -946,14 +1033,12 @@ impl Application {
         &self,
         request: &ProductImproveRequest,
         build: &Build,
-    ) -> Result<Option<CalcsBreakdown>> {
-        let Some(main_skill) = build.main_skill.as_deref() else {
-            return Ok(None);
-        };
-        let runtime = workbench_runtime(&self.model, request, build)?;
+        evaluator: &Evaluator<'_>,
+    ) -> Option<CalcsBreakdown> {
+        let main_skill = build.main_skill.as_deref()?;
         let cfg = CharConfig::from_allocations(build.level, build.attributes, build.mastery);
         let Ok(dmg_ledger) = ledger::build_ledger_cached(
-            runtime.evaluator(),
+            evaluator,
             build,
             main_skill,
             &request.context.target,
@@ -961,7 +1046,7 @@ impl Application {
             true,
             &cfg,
         ) else {
-            return Ok(None);
+            return None;
         };
 
         let mut hit_by_type = BTreeMap::new();
@@ -986,7 +1071,7 @@ impl Application {
                 *subtotals
                     .entry((stage_title, unit, damage_type.clone()))
                     .or_insert(0.0) += f64::from(line.value);
-                let source = self.calcs_source(runtime.evaluator(), &line, stage_title);
+                let source = self.calcs_source(evaluator, &line, stage_title);
                 CalcsLine {
                     stage: line.stage.to_string(),
                     stage_title,
@@ -1004,7 +1089,7 @@ impl Application {
                 subtotals[&(line.stage_title, line.unit, line.damage_type.clone())];
         }
 
-        Ok(Some(CalcsBreakdown {
+        Some(CalcsBreakdown {
             main_skill: main_skill.to_string(),
             dps: dmg_ledger.dps,
             crit_mult: dmg_ledger.crit_mult,
@@ -1012,7 +1097,7 @@ impl Application {
             hit_by_type,
             final_by_type,
             lines,
-        }))
+        })
     }
 
     fn calcs_source(
@@ -1137,6 +1222,175 @@ fn calcs_stage(line: &ledger::LedgerLine) -> (&'static str, &'static str) {
         ("dps", _) => ("Total damage per second", "DPS"),
         _ => ("Damage contribution", "flat"),
     }
+}
+
+fn damage_walkthrough(
+    ev: &Evaluator<'_>,
+    build: &Build,
+    target: &damage::TargetProfile,
+    calcs: Option<&CalcsBreakdown>,
+) -> Option<DamageWalkthrough> {
+    let skill = ev.find_action_skill(build.main_skill.as_deref()?)?;
+    let cfg = CharConfig::from_allocations(build.level, build.attributes, build.mastery);
+    let (mut base, mut min_only, combat_stats) =
+        gd_evaluator::build::fold_build_base(ev, build, &cfg);
+    let gear_terms = ev.gear_conversions(build, true);
+    let mut scratch = Vec::new();
+
+    // Use the isolated attack's unbuffed rate to credit proc windows, as the
+    // damage ledger does. All hit and resistance rules stay in the evaluator.
+    let proc_fold = ev.has_foldable_payloads(build).then(|| {
+        let inputs = ev.collect_skill_inputs(&base, build, skill, &combat_stats, &mut scratch);
+        let hit = ev.compute_hit(
+            &scratch,
+            &min_only,
+            &inputs,
+            &gear_terms,
+            build,
+            inputs.level,
+            skill,
+        );
+        let sheet = gd_model::charsheet::compute_sheet_refs(&scratch, &ev.sheet_refs);
+        let cdr = scratch
+            .get(usize::from(ev.refs.cooldown_reduction))
+            .copied()
+            .unwrap_or_default();
+        let rate = ev.compute_rate(
+            &sheet,
+            &inputs.stats,
+            build,
+            skill,
+            hit.is_weapon_skill,
+            hit.base_aps,
+            cdr,
+        );
+        let raw_sheet = gd_model::charsheet::compute_sheet_refs(&base, &ev.sheet_refs);
+        ev.static_buff_fold(build, target, &raw_sheet, f64::from(rate.rate))
+    });
+    if ev.has_timed_buffs(build) {
+        ev.apply_timed_buff_fold(&ev.timed_buff_fold(build), &mut base, &mut min_only);
+    }
+    if let Some(fold) = proc_fold.filter(|fold| fold.has_stats()) {
+        (base, min_only) = fold.combat_vectors(&base, &min_only);
+    }
+    let inputs = ev.collect_skill_inputs(&base, build, skill, &combat_stats, &mut scratch);
+    let hit = ev.compute_hit(
+        &scratch,
+        &min_only,
+        &inputs,
+        &gear_terms,
+        build,
+        inputs.level,
+        skill,
+    );
+    let rr = ev.compute_rr(&scratch, build, target.freeze_eligible);
+
+    let mut conversions = Vec::new();
+    if let Some(path) = build.gear.items.get(&Slot::MainHand)
+        && let Some(item) = ev
+            .items
+            .by_path
+            .get(path)
+            .and_then(|&index| ev.items.items.get(index as usize))
+    {
+        conversions.extend(
+            item.conversions
+                .iter()
+                .map(|&(from, to, percent)| DamageConversion {
+                    from,
+                    to,
+                    percent,
+                    scope: ConversionScope::Weapon,
+                    source: Some(path.clone()),
+                }),
+        );
+    }
+    conversions.extend(inputs.skill_conversions.iter().map(|&(from, to, percent)| {
+        DamageConversion {
+            from,
+            to,
+            percent,
+            scope: ConversionScope::Skill,
+            source: None,
+        }
+    }));
+    conversions.extend(
+        ledger::gear_conversions_sourced(ev, build, true)
+            .into_iter()
+            .map(|(source, from, to, percent)| DamageConversion {
+                from,
+                to,
+                percent,
+                scope: ConversionScope::Gear,
+                source: Some(source),
+            }),
+    );
+    if hit.ap_pct > 0.0 {
+        conversions.push(DamageConversion {
+            from: damage::PHYS,
+            to: damage::PIERCE,
+            percent: hit.ap_pct,
+            scope: ConversionScope::ArmorPiercing,
+            source: build.gear.items.get(&Slot::MainHand).cloned(),
+        });
+    }
+
+    let resistance_reductions = (0..N_TYPES)
+        .filter(|&t| rr.flat[t] != 0.0 || rr.stack[t] != 0.0 || rr.reduced[t] != 0.0)
+        .map(|t| {
+            let resist = target.resists[t];
+            let with_shred =
+                damage::effective_resist(resist, rr.stack[t], rr.reduced[t], rr.flat[t]);
+            let without_shred = damage::effective_resist(resist, 0.0, 0.0, 0.0);
+            ResistanceReduction {
+                damage_type: t as u8,
+                flat: rr.flat[t],
+                stacking: rr.stack[t],
+                relative: rr.reduced[t],
+                target_resist: resist,
+                effective_resist: with_shred * 100.0,
+                damage_gain_pct: ((1.0 - with_shred) / (1.0 - without_shred) - 1.0) * 100.0,
+            }
+        })
+        .collect();
+    let base =
+        std::array::from_fn(|t| hit.flat[t] + hit.global_flat[t] + hit.weapon[t] * hit.wpct_factor);
+    let mut conversion_flow = [[0.0; N_TYPES]; N_TYPES];
+    for line in calcs
+        .into_iter()
+        .flat_map(|calcs| &calcs.lines)
+        .filter(|line| line.stage == "conversion" && line.value > 0.0)
+    {
+        let mut key = line.key.split(':').skip(1);
+        if let Some((from, to)) = key
+            .next()
+            .zip(key.next())
+            .and_then(|(src, dst)| Some((src.parse::<usize>().ok()?, dst.parse::<usize>().ok()?)))
+            .filter(|&(from, to)| from < N_TYPES && to < N_TYPES)
+        {
+            conversion_flow[from][to] += line.value;
+        }
+    }
+    for (ty, row) in conversion_flow.iter_mut().enumerate() {
+        row[ty] += hit.pre_pct[ty].max(0.0);
+    }
+    Some(DamageWalkthrough {
+        base,
+        // The evaluator's pre_pct is the unconverted remainder. Its hit
+        // already includes incoming conversions and the per-type multiplier.
+        converted: std::array::from_fn(|ty| {
+            let multiplier = hit.combat_mult[ty];
+            if multiplier != 0.0 {
+                hit.hit[ty] / multiplier
+            } else {
+                conversion_flow.iter().map(|row| row[ty]).sum()
+            }
+        }),
+        multipliers: hit.combat_mult,
+        conversions,
+        conversion_flow,
+        resistance_reductions,
+    })
 }
 
 /// The product inspection projection, kept warm for one scan. Owned sources
@@ -1482,6 +1736,38 @@ struct StatWeightEvaluation {
     survival: gd_survival::SurvivalConfig,
 }
 
+fn measure_attribute_values(
+    request: &ProductImproveRequest,
+    evaluator: &Evaluator<'_>,
+    build: &Build,
+) -> Result<Vec<AttributeValue>> {
+    let evaluation = StatWeightEvaluation::new(request)?;
+    let baseline = evaluation.measure(evaluator, build);
+    let mut values = Vec::with_capacity(6);
+    for (index, attribute) in ["Physique", "Cunning", "Spirit"].into_iter().enumerate() {
+        for points in [1, 10] {
+            let change = build.attributes[index]
+                .checked_add(points)
+                .map(|allocation| {
+                    let mut sample = build.clone();
+                    sample.attributes[index] = allocation;
+                    let after = evaluation.measure(evaluator, &sample);
+                    let ehp = after.ehp - baseline.ehp;
+                    AttributeChange {
+                        dps: after.dps - baseline.dps,
+                        ehp: ehp.is_finite().then_some(ehp),
+                    }
+                });
+            values.push(AttributeValue {
+                attribute,
+                points,
+                change,
+            });
+        }
+    }
+    Ok(values)
+}
+
 impl StatWeightEvaluation {
     fn new(request: &ProductImproveRequest) -> Result<Self> {
         let context = &request.context;
@@ -1562,7 +1848,7 @@ impl StatWeightEvaluation {
         };
         StatWeightMeasurement {
             dps,
-            ehp,
+            ehp: breakdown.ehp_reference,
             survival: ehp,
             life: results[0].sheet.life,
         }
@@ -1571,12 +1857,20 @@ impl StatWeightEvaluation {
 
 struct StatWeightMeasurement {
     dps: f32,
-    ehp: f32,
+    ehp: f64,
     survival: f32,
     life: f32,
 }
 
 impl StatWeightMeasurement {
+    fn finite_ehp(&self) -> f32 {
+        if self.ehp.is_finite() {
+            self.ehp as f32
+        } else {
+            0.0
+        }
+    }
+
     fn delta(&self, after: &Self, stat_label: String, delta_amount: f32) -> StatWeightEntry {
         let dps_delta = after.dps - self.dps;
         let dps_delta_pct = dps_delta_percent(self.dps, dps_delta);
@@ -1585,7 +1879,7 @@ impl StatWeightMeasurement {
             delta_amount,
             dps_delta,
             dps_delta_pct,
-            ehp_delta: after.ehp - self.ehp,
+            ehp_delta: after.finite_ehp() - self.finite_ehp(),
             survival_delta: after.survival - self.survival,
             life_delta: after.life - self.life,
             amount_for_plus_5pct_dps: (dps_delta_pct > 0.01)
@@ -2548,6 +2842,76 @@ mod tests {
         assert_eq!(base.unit, "flat");
         assert!(base.damage_type.is_some());
         assert!(calcs.lines.iter().all(|line| !line.source.contains(".dbr")));
+    }
+
+    #[test]
+    fn walkthrough_preserves_fractional_conversion_and_all_three_resistance_reductions() {
+        let (mut app, mut request) = workbench_fixture();
+        let model = std::sync::Arc::get_mut(&mut app.model).unwrap();
+        model.trees[0].skills[0].conversions = vec![(damage::PHYS, damage::FIRE, 45.25)];
+        model.items.items[0].conversions = vec![(damage::PHYS, damage::COLD, 12.5)];
+        for (stat, value) in [
+            ("offensiveFireResistanceReductionAbsolute", 8.0),
+            ("offensiveFireReductionPercent", 20.0),
+            ("offensiveFireResistanceReductionPercent", 15.0),
+        ] {
+            model.items.items[0]
+                .stats
+                .push((model.vocab.intern(stat), value));
+        }
+        request.context.target.resists[damage::FIRE as usize] = 50.0;
+        let report = app.diagnose_workbench(&request, 25.0).unwrap();
+        let flow = report.damage_walkthrough.unwrap();
+        assert_eq!(flow.conversions.len(), 2);
+        for (conversion, (destination, percent, scope)) in flow.conversions.iter().zip([
+            (damage::FIRE, 45.25, ConversionScope::Skill),
+            (damage::COLD, 12.5, ConversionScope::Gear),
+        ]) {
+            assert_eq!(conversion.from, damage::PHYS);
+            assert_eq!(conversion.to, destination);
+            assert_eq!(conversion.percent, percent);
+            assert!(conversion.scope == scope);
+            assert_close(
+                flow.conversion_flow[damage::PHYS as usize][destination as usize],
+                flow.converted[destination as usize],
+            );
+        }
+        let [rr] = flow.resistance_reductions.as_slice() else {
+            panic!("expected only Fire resistance reduction");
+        };
+        assert_eq!(rr.damage_type, damage::FIRE);
+        assert_eq!((rr.flat, rr.stacking, rr.relative), (8.0, 20.0, 15.0));
+        assert_close(rr.effective_resist, 17.5);
+        assert_close(rr.damage_gain_pct, 65.0);
+    }
+
+    #[test]
+    fn attribute_values_compare_each_allocation_with_the_same_build() {
+        let (app, mut request) = workbench_fixture();
+        request.build.attributes = [12, 8, 3];
+        request.context.target.da = 700.0;
+        let report = app.diagnose_workbench(&request, 25.0).unwrap();
+        assert_eq!(report.attribute_values.len(), 6);
+        for (index, attribute) in ["Physique", "Cunning", "Spirit"].into_iter().enumerate() {
+            for (offset, points) in [1, 10].into_iter().enumerate() {
+                let row = &report.attribute_values[index * 2 + offset];
+                assert_eq!((row.attribute, row.points), (attribute, points));
+                let change = row.change.as_ref().unwrap();
+                let mut sample = request.clone();
+                sample.build.attributes[index] += points;
+                let after = app.inspect_build(&sample).unwrap();
+                assert_close(
+                    change.dps,
+                    after.metrics.practical_dps - report.build.practical_dps,
+                );
+                assert_close(
+                    change.ehp.unwrap() as f32,
+                    after.metrics.ehp_reference
+                        - report.build.defense_breakdown.ehp_reference as f32,
+                );
+            }
+        }
+        assert_eq!(request.build.attributes, [12, 8, 3]);
     }
 
     #[test]

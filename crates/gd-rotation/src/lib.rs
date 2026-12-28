@@ -1206,6 +1206,65 @@ enum ScanResult {
     Deferred(f64),
 }
 
+/// Select the highest isolated-DPS attack available to this build.
+pub fn auto_main_skill(
+    ev: &Evaluator<'_>,
+    build: &Build,
+    target: &TargetProfile,
+    char_cfg: &CharConfig,
+) -> Option<String> {
+    let castables = rotation_castables(ev, build);
+    let mut base = vec![0.0; ev.vocab.len()];
+    let mut min_only = vec![0.0; ev.vocab.len()];
+    gd_model::charsheet::fold_character(&mut base, ev.vocab, char_cfg);
+    ev.fold_gear(&mut base, &mut min_only, build);
+    ev.fold_sets(&mut base, &mut min_only, build);
+    let skill_fold = ev.fold_skills_scoped(&mut base, &mut min_only, build);
+    ev.fold_devotions(&mut base, &mut min_only, build);
+    let sheet = gd_model::charsheet::compute_sheet_refs(&base, &ev.sheet_refs);
+    let mut scratch = Vec::new();
+    let mut ranked: Vec<_> = castables
+        .into_iter()
+        .filter(|skill| !skills::is_timed_self_buff(&skill.type_name))
+        .filter(|skill| {
+            matches!(
+                ev.main_action_role(Some(build), build.classes, &skill.path, true),
+                Ok(skills::MainActionRole::DirectDamage
+                    | skills::MainActionRole::DefaultWeaponStream)
+            )
+        })
+        .filter_map(|skill| {
+            let dps = ev
+                .main_skill_dps_inner(
+                    &base,
+                    &min_only,
+                    &sheet,
+                    build,
+                    skill,
+                    &skill_fold.combat_stats,
+                    DpsContext {
+                        target,
+                        include_set_bonuses: true,
+                    },
+                    &mut scratch,
+                )
+                .dps;
+            dps.is_finite().then_some((skill, dps))
+        })
+        .collect();
+    ranked
+        .sort_by(|(a, a_dps), (b, b_dps)| b_dps.total_cmp(a_dps).then_with(|| a.path.cmp(&b.path)));
+    let fallback = gd_model::items::NATIVE_DEFAULT_ATTACK_PATH;
+    ranked
+        .first()
+        .map(|(skill, _)| skill.path.clone())
+        .or_else(|| {
+            ev.main_action_role(Some(build), build.classes, fallback, true)
+                .ok()
+                .map(|_| fallback.to_string())
+        })
+}
+
 pub fn evaluate_rotation_targets(
     ev: &Evaluator<'_>,
     build: &Build,
@@ -1245,14 +1304,7 @@ pub fn evaluate_rotation_targets(
     // first.
     let castables = rotation_castables(ev, build);
     let mut skills: Vec<&Skill> = if rot.priority.is_empty() {
-        let mut skills = castables.clone();
-        if let Some(main) = main_skill
-            && let Some(pos) = skills.iter().position(|s| s.path == main)
-        {
-            let main_skill = skills.remove(pos);
-            skills.insert(0, main_skill);
-        }
-        skills
+        castables.clone()
     } else {
         let mut skills = Vec::new();
         for path in &rot.priority {
@@ -1300,23 +1352,13 @@ pub fn evaluate_rotation_targets(
             ev, build, skill, &inputs, &base, &min_only, &sheet,
         ));
     }
-    // Auto-priority: the first position (the main skill when one is
-    // set) stays; the rest order by isolated DPS descending.
-    if rot.priority.is_empty() && sim_skills.len() > 1 {
-        let keep_first = main_skill.is_some();
-        let first = sim_skills.remove(0);
+    if rot.priority.is_empty() {
         sim_skills.sort_by(|a, b| {
-            b.isolated_dps
-                .partial_cmp(&a.isolated_dps)
-                .unwrap_or(std::cmp::Ordering::Equal)
+            (main_skill == Some(b.path.as_str()))
+                .cmp(&(main_skill == Some(a.path.as_str())))
+                .then_with(|| b.isolated_dps.total_cmp(&a.isolated_dps))
+                .then_with(|| a.path.cmp(&b.path))
         });
-        if keep_first {
-            sim_skills.insert(0, first);
-        } else {
-            sim_skills.insert(0, first);
-            // Without a main skill the first castable also leads (it
-            // was already at the front of the castables list).
-        }
     }
 
     // The default-attack filler plan. Enabled when configured
@@ -1326,13 +1368,14 @@ pub fn evaluate_rotation_targets(
     // model and the mix rows from `default_attack_mix`.
     let filler_plan: Option<FillerPlan> = if rot.use_filler {
         let main_is_wps = main_skill
+            .or_else(|| sim_skills.first().map(|skill| skill.path.as_str()))
             .and_then(|p| ev.find_action_skill(p))
             .map(|s| {
                 s.type_name.starts_with("Skill_WeaponPool")
                     || s.type_name.starts_with("Skill_WPAttack")
             })
             .unwrap_or(false);
-        if main_skill.is_some() && !main_is_wps {
+        if !main_is_wps {
             let gear_convs = ev.gear_conversions(build, true);
             let mix = ev.default_attack_mix(&base, &min_only, build, combat_stats, &gear_convs);
             if !mix.is_empty() {
@@ -3616,6 +3659,92 @@ mod tests {
     }
 
     #[test]
+    fn auto_main_skill_prefers_highest_isolated_dps_and_breaks_ties_by_path() {
+        let vocab = test_vocab();
+        let attack = |path, damage| {
+            dmg_skill(
+                path,
+                "Skill_AttackProjectile",
+                damage,
+                3.0,
+                0.5,
+                0.0,
+                &vocab,
+            )
+        };
+        let mut buff = attack("duration-buff", 1000.0);
+        buff.type_name = "Skill_BuffSelfDuration".into();
+        buff.duration_seconds = 5.0;
+        let procs = HashMap::new();
+        let ev = test_evaluator(
+            &vocab,
+            vec![
+                attack("weak", 25.0),
+                attack("strong-z", 100.0),
+                buff,
+                attack("strong-a", 100.0),
+            ],
+            &procs,
+        );
+        let target = TargetProfile::default();
+        let cfg = CharConfig::default();
+        let build = build_with(&["weak", "strong-z", "duration-buff", "strong-a"]);
+        assert_eq!(
+            auto_main_skill(&ev, &build, &target, &cfg).as_deref(),
+            Some("strong-a")
+        );
+        let buff_only = build_with(&["duration-buff"]);
+        assert_eq!(auto_main_skill(&ev, &buff_only, &target, &cfg), None);
+    }
+
+    #[test]
+    fn no_main_skill_schedules_highest_isolated_dps_first_and_fills_idle_time() {
+        let vocab = test_vocab();
+        let attack = |path, damage| {
+            dmg_skill(
+                path,
+                "Skill_AttackProjectile",
+                damage,
+                3.0,
+                0.5,
+                0.0,
+                &vocab,
+            )
+        };
+        let procs = HashMap::new();
+        let ev = test_evaluator(
+            &vocab,
+            vec![attack("weak", 25.0), attack("strong", 100.0)],
+            &procs,
+        );
+        let build = build_with(&["weak", "strong"]);
+        let result = evaluate_rotation_targets(
+            &ev,
+            &build,
+            None,
+            &[TargetProfile::default()],
+            &CharConfig::default(),
+            &RotationConfig {
+                duration_seconds: 10.0,
+                ..Default::default()
+            },
+        );
+        let report = result[0].rotation.as_ref().unwrap();
+        let first = report
+            .actions
+            .iter()
+            .find(|action| action.kind == ActionKind::Cast)
+            .unwrap();
+        assert_eq!(first.skill.as_deref(), Some("strong"));
+        assert!(
+            report
+                .actions
+                .iter()
+                .any(|action| action.kind == ActionKind::FillerAttack)
+        );
+    }
+
+    #[test]
     fn isolated_perfect_schedules_only_the_selected_main_skill() {
         let vocab = test_vocab();
         let a = dmg_skill(
@@ -5733,7 +5862,7 @@ mod tests {
         let press = dmg_skill(
             press_path,
             "Skill_AttackProjectile",
-            250.0,
+            450.0,
             3.0,
             0.3,
             15.0,
@@ -5785,6 +5914,16 @@ mod tests {
             .gear
             .items
             .insert(gd_model::items::Slot::Head, "items/helm.dbr".to_string());
+        assert_eq!(
+            auto_main_skill(
+                &ev,
+                &build,
+                &TargetProfile::default(),
+                &CharConfig::default()
+            )
+            .as_deref(),
+            Some(press_path)
+        );
         let rot = run_rotation(
             &ev,
             &build,

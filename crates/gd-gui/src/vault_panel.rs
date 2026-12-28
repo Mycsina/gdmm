@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
@@ -6,7 +7,7 @@ use gd_model::inventory::{InventorySource, OwnedItemInstance};
 use gd_model::items::{Classification, item_fills_slot};
 use gd_stash::{
     ItemState, MigrationReport, Vault, VaultFilter, VaultItem, VaultSummary, default_vault_path,
-    discover_crossover_gdia_db,
+    discover_crossover_gdia_db, discover_game_transfer_stashes,
 };
 
 use super::*;
@@ -121,6 +122,8 @@ struct BrowserItem {
     title: String,
     search_text: String,
     stats: Vec<String>,
+    source: String,
+    nominal_stats: bool,
     tooltip: Vec<String>,
     rarity: palette::Rarity,
     level: Option<f64>,
@@ -132,6 +135,7 @@ struct VaultSnapshotData {
     summary: VaultSummary,
     items: Vec<BrowserItem>,
     discovered_gdia: Option<PathBuf>,
+    game_stashes: Vec<PathBuf>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -156,6 +160,7 @@ pub(super) struct VaultPanelState {
     slot: Option<Slot>,
     mode: Mode,
     rarity: Option<palette::Rarity>,
+    source: Option<String>,
     stat: usize,
     sort: Sort,
     min_level: String,
@@ -168,6 +173,10 @@ pub(super) struct VaultPanelState {
     load_rx: Option<Receiver<anyhow::Result<VaultSnapshotData>>>,
     migrate_rx: Option<Receiver<Result<MigrationReport, ()>>>,
     last_migration: Option<Result<MigrationReport, ()>>,
+    stash_override: Option<PathBuf>,
+    gdia_override: Option<PathBuf>,
+    game_rx: Option<Receiver<Result<String, String>>>,
+    game_status: Option<Result<String, String>>,
     selected_id: Option<String>,
     preview_rx: Option<Receiver<PreviewOutcome>>,
     preview: Option<PreviewOutcome>,
@@ -188,7 +197,71 @@ impl VaultPanelState {
     }
 
     pub(super) fn is_busy(&self) -> bool {
-        self.load_rx.is_some() || self.migrate_rx.is_some() || self.preview_rx.is_some()
+        self.load_rx.is_some()
+            || self.migrate_rx.is_some()
+            || self.preview_rx.is_some()
+            || self.game_rx.is_some()
+    }
+
+    fn draw_filter_chips(&mut self, ui: &mut egui::Ui) {
+        let mut chips: Vec<(String, fn(&mut Self))> = Vec::new();
+        if !self.query.trim().is_empty() {
+            chips.push((format!("Search · {}", self.query.trim()), |f| {
+                f.query.clear()
+            }));
+        }
+        if let Some(slot) = self.slot {
+            let label = BROWSER_SLOTS
+                .iter()
+                .find(|(value, _)| *value == slot)
+                .map_or(slot.name(), |(_, label)| label);
+            chips.push((label.into(), |f| f.slot = None));
+        }
+        if let Some(rarity) = self.rarity {
+            chips.push((rarity.label().into(), |f| f.rarity = None));
+        }
+        if self.stat != 0 {
+            chips.push((STAT_FILTERS[self.stat].0.into(), |f| f.stat = 0));
+        }
+        if let Some(source) = &self.source {
+            chips.push((source.clone(), |f| f.source = None));
+        }
+        if self.mode != Mode::All {
+            chips.push((self.mode.label().into(), |f| f.mode = Mode::All));
+        }
+        if !self.min_level.trim().is_empty() {
+            chips.push((format!("Min level {}", self.min_level), |f| {
+                f.min_level.clear()
+            }));
+        }
+        if !self.max_level.trim().is_empty() {
+            chips.push((format!("Max level {}", self.max_level), |f| {
+                f.max_level.clear()
+            }));
+        }
+        if self.equippable {
+            chips.push(("Usable by current character".into(), |f| {
+                f.equippable = false
+            }));
+        }
+        if self.show_review {
+            chips.push(("Needs review".into(), |f| f.show_review = false));
+        }
+        if !chips.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                let clear_all = ui.button("Clear all filters").clicked();
+                for (label, clear) in chips {
+                    if ui
+                        .button(format!("{label} ×"))
+                        .on_hover_text(format!("Clear {label} filter"))
+                        .clicked()
+                        || clear_all
+                    {
+                        clear(self);
+                    }
+                }
+            });
+        }
     }
 
     pub(super) fn refresh_items(&mut self) {
@@ -230,6 +303,23 @@ impl Gui {
                 Err(TryRecvError::Empty) => {}
             }
         }
+        if let Some(rx) = &self.vault.game_rx {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.vault.game_status = Some(result);
+                    self.vault.game_rx = None;
+                    self.owned_catalog_dirty = true;
+                    self.vault.refresh_items();
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.vault.game_status =
+                        Some(Err("The game stash operation stopped unexpectedly.".into()));
+                    self.vault.game_rx = None;
+                    self.vault.refresh_items();
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
         if let Some(rx) = &self.vault.preview_rx {
             match rx.try_recv() {
                 Ok(outcome) => {
@@ -246,7 +336,11 @@ impl Gui {
                 Err(TryRecvError::Empty) => {}
             }
         }
-        if self.vault.load_rx.is_none() && (!self.vault.initialized || self.vault.refresh_pending) {
+        if self.vault.load_rx.is_none()
+            && self.vault.game_rx.is_none()
+            && self.vault.migrate_rx.is_none()
+            && (!self.vault.initialized || self.vault.refresh_pending)
+        {
             self.vault.initialized = true;
             self.vault.refresh_pending = false;
             self.start_vault_load(ctx);
@@ -264,7 +358,11 @@ impl Gui {
                 let summary = vault.summary()?;
                 let mut items = Vec::new();
                 // Load every visible item so filters and sorting apply to the entire stash.
-                for state in [ItemState::Available, ItemState::Quarantined] {
+                for state in [
+                    ItemState::Available,
+                    ItemState::Quarantined,
+                    ItemState::GameOwned,
+                ] {
                     let mut offset = 0;
                     loop {
                         let page = vault.query_items(&VaultFilter {
@@ -275,12 +373,28 @@ impl Gui {
                         })?;
                         let count = page.len();
                         for item in page {
+                            let origin = vault.item_source(&item.item_id)?;
+                            let from_game_stash = origin
+                                .as_deref()
+                                .is_some_and(|id| id.starts_with("game-stash:"));
+                            if state == ItemState::GameOwned && !from_game_stash {
+                                continue;
+                            }
+                            let source = if from_game_stash {
+                                "Game Stash".into()
+                            } else if origin.as_deref() == Some("gdia-local") {
+                                "Item Assistant".into()
+                            } else if origin.as_deref().is_some_and(|id| id.starts_with("game:")) {
+                                "Grim Dawn".into()
+                            } else {
+                                origin.unwrap_or_else(|| "Vault".into())
+                            };
                             let tooltip = vault
                                 .replica_lines(&item.item_id)?
                                 .into_iter()
                                 .filter_map(|(_, text)| text.and_then(clean_tooltip_line))
                                 .collect();
-                            items.push(browser_item(item, tooltip, model.as_deref()));
+                            items.push(browser_item(item, source, tooltip, model.as_deref()));
                         }
                         if count < 1024 {
                             break;
@@ -296,6 +410,7 @@ impl Gui {
                         .unwrap_or_default()
                         .into_iter()
                         .next(),
+                    game_stashes: discover_game_transfer_stashes().unwrap_or_default(),
                 })
             })();
             let _ = tx.send(result);
@@ -321,6 +436,115 @@ impl Gui {
             let _ = tx.send(result.map_err(|_| ()));
             ctx.request_repaint();
         });
+    }
+
+    fn start_game_stash_operation(
+        &mut self,
+        ctx: &egui::Context,
+        path: PathBuf,
+        outgoing: Option<(String, String)>,
+    ) {
+        let model = self.app.as_ref().map(|app| app.model_handle());
+        let archives = self.item_archives.clone();
+        let ctx = ctx.clone();
+        let (tx, rx) = mpsc::channel();
+        self.vault.game_rx = Some(rx);
+        self.vault.game_status = None;
+        std::thread::spawn(move || {
+            let result = (|| -> anyhow::Result<String> {
+                let mut vault = Vault::open(default_vault_path()?)?;
+                if let Some((id, title)) = outgoing {
+                    let mut sizes = HashMap::new();
+                    let report = vault.transfer_item_to_game_stash(&id, &path, |record| {
+                        *sizes.entry(record.to_owned()).or_insert_with(|| {
+                            let record = model.as_ref()?.store.get(record)?;
+                            let icon = icons::item_bitmaps(record)
+                                .find_map(|bitmap| load_item_icon(&archives, bitmap).ok())?;
+                            // Grim Dawn's unscaled inventory art uses 32 pixels per grid cell.
+                            Some((
+                                icon.width.div_ceil(32) as u32,
+                                icon.height.div_ceil(32) as u32,
+                            ))
+                        })
+                    })?;
+                    Ok(format!(
+                        "{title} sent to tab {}. A backup was saved beside the game stash.",
+                        report.tab
+                    ))
+                } else {
+                    let count = vault.import_game_stash(&path)?;
+                    Ok(format!(
+                        "{count} new game stash items added to the browser. The items stay in Grim Dawn."
+                    ))
+                }
+            })();
+            let _ = tx.send(result.map_err(|error| error.to_string()));
+            ctx.request_repaint();
+        });
+    }
+
+    fn game_stash_path(
+        &self,
+        data: &VaultSnapshotData,
+        hardcore: bool,
+        mod_name: &str,
+    ) -> Option<PathBuf> {
+        if let Some(path) = self.vault.stash_override.as_ref() {
+            return Some(path.clone());
+        }
+        let name = if hardcore {
+            "transfer.gsh"
+        } else {
+            "transfer.gst"
+        };
+        let save = Path::new(&self.save_path);
+        let installation = Path::new(&self.game_dir);
+        let bottle = installation
+            .ancestors()
+            .find(|ancestor| ancestor.ends_with("drive_c"));
+        let mut candidates: Vec<_> = data
+            .game_stashes
+            .iter()
+            .filter(|path| {
+                let matches_name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|value| value.eq_ignore_ascii_case(name));
+                let directory = path.parent();
+                matches_name
+                    && if mod_name.is_empty() {
+                        !directory.is_some_and(|dir| {
+                            dir.parent().is_some_and(|root| root.ends_with("mods"))
+                        })
+                    } else {
+                        directory
+                            .and_then(Path::file_name)
+                            .and_then(|dir| dir.to_str())
+                            .is_some_and(|dir| dir.eq_ignore_ascii_case(mod_name))
+                    }
+            })
+            .map(|path| {
+                let score = (
+                    path.parent().is_some_and(|root| save.starts_with(root)),
+                    bottle.is_some_and(|root| path.starts_with(root)),
+                    path.components()
+                        .any(|component| component.as_os_str() == "Bottles")
+                        && path
+                            .ancestors()
+                            .any(|root| root.ends_with("Bottles/Steam/drive_c")),
+                );
+                (score, path)
+            })
+            .collect();
+        candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        let (best_score, path) = candidates.first()?;
+        if candidates
+            .get(1)
+            .is_some_and(|(score, _)| score == best_score)
+        {
+            return None;
+        }
+        Some((*path).clone())
     }
 
     fn vault_preview_is_current(&self, outcome: &PreviewOutcome) -> bool {
@@ -384,38 +608,121 @@ impl Gui {
     }
 
     pub(super) fn draw_vault(&mut self, ui: &mut egui::Ui, wide: bool) {
+        ui.scope(|ui| {
+            let visuals = ui.visuals_mut();
+            for widgets in [
+                &mut visuals.widgets.inactive,
+                &mut visuals.widgets.hovered,
+                &mut visuals.widgets.active,
+                &mut visuals.widgets.open,
+                &mut visuals.widgets.noninteractive,
+            ] {
+                widgets.rounding = egui::Rounding::same(3.0);
+            }
+            self.draw_vault_contents(ui, wide);
+        });
+    }
+
+    fn draw_vault_contents(&mut self, ui: &mut egui::Ui, wide: bool) {
+        let busy = self.vault.is_busy();
+        let mode = self
+            .source_metadata
+            .as_ref()
+            .and_then(|source| source.get("hardcore"))
+            .and_then(serde_json::Value::as_bool);
+        let mod_name = self
+            .source_metadata
+            .as_ref()
+            .and_then(|source| source.get("mod_name"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let game_stash = self.vault.data.as_ref().and_then(|data| {
+            self.game_stash_path(data, mode.unwrap_or(false), mod_name)
+                .or_else(|| {
+                    mode.is_none()
+                        .then(|| self.game_stash_path(data, true, mod_name))
+                        .flatten()
+                })
+        });
+        let gdia = self.vault.gdia_override.clone().or_else(|| {
+            self.vault
+                .data
+                .as_ref()
+                .and_then(|data| data.discovered_gdia.clone())
+        });
         ui.horizontal_wrapped(|ui| {
-            ui.heading("Stash");
-            if ui.add_enabled(self.vault.load_rx.is_none(), egui::Button::new("Refresh")).clicked() {
+            ui.heading("Vault");
+            if ui
+                .add_enabled(
+                    !busy && game_stash.is_some(),
+                    workspace::primary_button("Import from Game Stash"),
+                )
+                .on_hover_text("Add game stash items to the browser. They stay in Grim Dawn.")
+                .on_disabled_hover_text(
+                    "If your game stash is missing, select it in Folder settings.",
+                )
+                .clicked()
+                && let Some(path) = game_stash.clone()
+            {
+                self.start_game_stash_operation(ui.ctx(), path, None);
+            }
+            if ui
+                .add_enabled(
+                    !busy && gdia.is_some(),
+                    egui::Button::new("Import from Item Assistant"),
+                )
+                .on_disabled_hover_text("Select the Item Assistant database in Folder settings.")
+                .clicked()
+                && let Some(path) = gdia.clone()
+            {
+                self.start_gdia_migration(ui.ctx(), path);
+            }
+            if ui
+                .add_enabled(!busy, egui::Button::new("Refresh"))
+                .clicked()
+            {
                 self.vault.refresh_items();
             }
-            let discovered = self.vault.data.as_ref().and_then(|d| d.discovered_gdia.clone());
-            if ui.add_enabled(self.vault.migrate_rx.is_none(), egui::Button::new("Import from GD Item Assistant…"))
-                .on_hover_text("Copies stored items into your Stash. Your original items stay in Item Assistant.")
-                .clicked()
-                && let Some(path) = discovered.or_else(|| rfd::FileDialog::new()
-                    .add_filter("GD Item Assistant collection", &["db", "sqlite", "sqlite3"]).pick_file())
-            {
-                self.start_gdia_migration(ui.ctx(), path);
-            }
-            if self.vault.data.as_ref().is_some_and(|data| data.discovered_gdia.is_some())
-                && ui.add_enabled(self.vault.migrate_rx.is_none(), egui::Button::new("Choose another collection…")).clicked()
-                && let Some(path) = rfd::FileDialog::new().add_filter("GD Item Assistant collection", &["db", "sqlite", "sqlite3"]).pick_file()
-            {
-                self.start_gdia_migration(ui.ctx(), path);
-            }
         });
-        ui.label("Browse your stored items and preview swaps on your character.");
-        if self.vault.is_busy() && (self.vault.load_rx.is_some() || self.vault.migrate_rx.is_some())
+        egui::CollapsingHeader::new("Folder settings").show(ui, |ui| {
+            folder_setting(
+                ui,
+                "Game stash",
+                game_stash.as_deref(),
+                &mut self.vault.stash_override,
+                &["gst", "gsh"],
+            );
+            folder_setting(
+                ui,
+                "Item Assistant database",
+                gdia.as_deref(),
+                &mut self.vault.gdia_override,
+                &["db", "sqlite", "sqlite3"],
+            );
+        });
+        if self.vault.game_rx.is_some()
+            || self.vault.load_rx.is_some()
+            || self.vault.migrate_rx.is_some()
         {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(if self.vault.migrate_rx.is_some() {
+                ui.label(if self.vault.game_rx.is_some() {
+                    "Working with the game stash…"
+                } else if self.vault.migrate_rx.is_some() {
                     "Importing items…"
                 } else {
-                    "Reading your Stash…"
+                    "Reading the Vault…"
                 });
             });
+        }
+        match &self.vault.game_status {
+            Some(Ok(message)) => {
+                ui.label(message);
+            }
+            Some(Err(message)) => {
+                ui.colored_label(ui.visuals().error_fg_color, message);
+            }
+            None => {}
         }
         match &self.vault.last_migration {
             Some(Ok(report)) => {
@@ -426,7 +733,7 @@ impl Gui {
                 ));
             }
             Some(Err(())) => {
-                ui.colored_label(ui.visuals().error_fg_color, "The collection could not be imported. Check that you selected a GD Item Assistant collection and try again.");
+                ui.colored_label(ui.visuals().error_fg_color, "The Item Assistant database could not be imported. Check the file in Folder settings.");
             }
             None => {}
         }
@@ -480,7 +787,7 @@ impl Gui {
             }
         });
         ui.add_space(8.0);
-        self.draw_stash_filters(ui, data.summary.quarantined);
+        self.draw_stash_filters(ui, data);
         let build = self.build.as_ref();
         let query = self.vault.query.trim().to_lowercase();
         let min_level = self.vault.min_level.trim().parse::<f64>().ok();
@@ -496,6 +803,11 @@ impl Gui {
                     && (self.vault.mode == Mode::All || mode == Some(self.vault.mode))
                     && self.vault.slot.is_none_or(|slot| row.slots.contains(&slot))
                     && self.vault.rarity.is_none_or(|rarity| row.rarity == rarity)
+                    && self
+                        .vault
+                        .source
+                        .as_ref()
+                        .is_none_or(|source| &row.source == source)
                     && min_level.is_none_or(|min| lvl >= min)
                     && max_level.is_none_or(|max| lvl <= max)
                     && (query.is_empty() || row.search_text.contains(&query))
@@ -556,16 +868,15 @@ impl Gui {
         }
     }
 
-    fn draw_stash_filters(&mut self, ui: &mut egui::Ui, needs_review: u64) {
-        if needs_review == 0 {
-            self.vault.show_review = false;
-        }
+    fn draw_stash_filters(&mut self, ui: &mut egui::Ui, data: &VaultSnapshotData) {
+        let needs_review = data.summary.quarantined;
+        let sources: BTreeSet<_> = data.items.iter().map(|row| row.source.as_str()).collect();
         workspace::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.vault.query)
-                        .hint_text("Search names, affixes, or stats…")
+                        .hint_text("Search names or stats…")
                         .desired_width(230.0),
                 );
                 egui::ComboBox::from_id_salt("stash_slot")
@@ -587,6 +898,18 @@ impl Gui {
                     .show_ui(ui, |ui| {
                         for (index, (label, _)) in STAT_FILTERS.iter().enumerate() {
                             ui.selectable_value(&mut self.vault.stat, index, *label);
+                        }
+                    });
+                egui::ComboBox::from_id_salt("stash_source")
+                    .selected_text(self.vault.source.as_deref().unwrap_or("All sources"))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.vault.source, None, "All sources");
+                        for source in sources {
+                            ui.selectable_value(
+                                &mut self.vault.source,
+                                Some(source.into()),
+                                source,
+                            );
                         }
                     });
                 egui::ComboBox::from_id_salt("stash_mode")
@@ -617,25 +940,33 @@ impl Gui {
                 );
             });
             ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut self.vault.rarity, None, "All");
-                for rarity in [
-                    palette::Rarity::Set,
-                    palette::Rarity::Legendary,
-                    palette::Rarity::Epic,
-                    palette::Rarity::Rare,
-                    palette::Rarity::Magical,
-                    palette::Rarity::Common,
-                ] {
-                    ui.selectable_value(
-                        &mut self.vault.rarity,
-                        Some(rarity),
-                        egui::RichText::new(rarity.label()).color(rarity.color()),
-                    );
-                }
+                egui::ComboBox::from_id_salt("stash_rarity")
+                    .selected_text(
+                        self.vault
+                            .rarity
+                            .map_or("All rarities", palette::Rarity::label),
+                    )
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.vault.rarity, None, "All rarities");
+                        for rarity in [
+                            palette::Rarity::Set,
+                            palette::Rarity::Legendary,
+                            palette::Rarity::Epic,
+                            palette::Rarity::Rare,
+                            palette::Rarity::Magical,
+                            palette::Rarity::Common,
+                        ] {
+                            ui.selectable_value(
+                                &mut self.vault.rarity,
+                                Some(rarity),
+                                egui::RichText::new(rarity.label()).color(rarity.color()),
+                            );
+                        }
+                    });
                 if self.build.is_some() {
                     ui.checkbox(&mut self.vault.equippable, "Usable by current character");
                 }
-                if needs_review > 0 {
+                if needs_review > 0 || self.vault.show_review {
                     ui.checkbox(
                         &mut self.vault.show_review,
                         format!("Needs review ({needs_review})"),
@@ -643,6 +974,7 @@ impl Gui {
                     .on_hover_text(REVIEW_HELP);
                 }
             });
+            self.vault.draw_filter_chips(ui);
         });
         ui.add_space(8.0);
     }
@@ -691,7 +1023,7 @@ impl Gui {
                                     egui::Color32::from_rgb(32, 41, 54)
                                 },
                             );
-                            ui.painter().rect(rect, 6.0, fill, stroke);
+                            ui.painter().rect(rect, 3.0, fill, stroke);
                             let inner = rect.shrink2(egui::vec2(8.0, 3.0));
                             ui.allocate_new_ui(
                                 egui::UiBuilder::new()
@@ -807,20 +1139,28 @@ impl Gui {
                     }
                 });
             });
-            for (label, path) in [
-                ("Prefix", &descriptor.prefix_record), ("Suffix", &descriptor.suffix_record),
-                ("Component", &descriptor.component_record), ("Augment", &descriptor.augment_record),
-            ] {
-                if let Some(path) = path.as_deref().filter(|path| !path.is_empty()) {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong(label);
-                        ui.label(model.map_or_else(|| "Name unavailable".into(), |model| item_name(model, path)));
-                    });
+            ui.small(&row.source);
+            if row.item.state == ItemState::Available {
+                let path = descriptor.hardcore.and_then(|hardcore| {
+                    self.game_stash_path(data, hardcore, &descriptor.normalized_mod())
+                });
+                if ui.add_enabled(
+                    !self.vault.is_busy() && path.is_some(),
+                    workspace::primary_button("Send to Game Stash"),
+                )
+                    .on_disabled_hover_text("Select a matching transfer.gst or transfer.gsh in Folder settings.")
+                    .clicked() && let Some(path) = path
+                {
+                    self.start_game_stash_operation(ui.ctx(), path,
+                        Some((row.item.item_id.clone(), row.title.clone())));
                 }
             }
             ui.separator();
             if row.item.state == ItemState::Quarantined {
                 ui.colored_label(workspace::ACCENT, "Needs review").on_hover_text(REVIEW_HELP);
+            }
+            if row.nominal_stats && !row.tooltip.is_empty() {
+                ui.small("Base stat values");
             }
             for line in &row.tooltip {
                 ui.colored_label(tooltip_color(line), line);
@@ -830,6 +1170,7 @@ impl Gui {
             }
 
             ui.separator();
+            if row.item.state == ItemState::GameOwned { return; }
             if self.build.is_none() {
                 if ui.link("Load a character to preview swaps").clicked() { self.navigate_to(Page::Character); }
                 return;
@@ -961,6 +1302,31 @@ impl Gui {
     }
 }
 
+fn folder_setting(
+    ui: &mut egui::Ui,
+    label: &str,
+    path: Option<&Path>,
+    override_path: &mut Option<PathBuf>,
+    extensions: &[&str],
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(label);
+        if ui.button("Browse…").clicked()
+            && let Some(path) = rfd::FileDialog::new()
+                .add_filter(label, extensions)
+                .pick_file()
+        {
+            *override_path = Some(path);
+        }
+        if override_path.is_some() && ui.button("Use detected path").clicked() {
+            *override_path = None;
+        }
+        if let Some(path) = path {
+            ui.small(path.display().to_string());
+        }
+    });
+}
+
 fn base_item<'a>(model: &'a gd_app::LoadedModel, item: &VaultItem) -> Option<&'a Item> {
     let index = model
         .items
@@ -975,7 +1341,8 @@ fn player_mode_matches(row: &BrowserItem, character_mode: Option<bool>) -> bool 
 
 fn browser_item(
     item: VaultItem,
-    tooltip: Vec<String>,
+    source: String,
+    mut tooltip: Vec<String>,
     model: Option<&gd_app::LoadedModel>,
 ) -> BrowserItem {
     let base = model.and_then(|m| base_item(m, &item));
@@ -994,11 +1361,28 @@ fn browser_item(
             .filter_map(|path| item_for_path(model, path.as_deref()?))
         })
         .collect();
-    let title = item
-        .display_name
-        .as_deref()
-        .map(strip_game_markup)
-        .filter(|name| !name.is_empty() && !name.contains(".dbr"))
+    let title = model
+        .zip(base)
+        .filter(|_| {
+            [d.prefix_record.as_deref(), d.suffix_record.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|record| !record.is_empty())
+        })
+        .map(|(model, base)| {
+            full_item_name(
+                model,
+                &base.path,
+                d.prefix_record.as_deref(),
+                d.suffix_record.as_deref(),
+            )
+        })
+        .or_else(|| {
+            item.display_name
+                .as_deref()
+                .map(strip_game_markup)
+                .filter(|name| !name.is_empty() && !name.contains(".dbr"))
+        })
         .or_else(|| {
             let model = model?;
             let base = base?;
@@ -1025,6 +1409,33 @@ fn browser_item(
                 .map(|item| palette::Rarity::from(item.classification))
                 .fold(base_rarity, palette::Rarity::max)
         });
+    tooltip.retain(|line| !line.eq_ignore_ascii_case(&title));
+    let nominal_stats = tooltip.is_empty();
+    if nominal_stats && let Some(model) = model {
+        let mut totals = BTreeMap::new();
+        let mut skills = BTreeMap::new();
+        for entry in base.into_iter().chain(addons.iter().copied()) {
+            for &(index, value) in &entry.stats {
+                *totals.entry(index).or_insert(0.0) += value;
+            }
+            for (path, rank) in &entry.skill_bonuses {
+                *skills.entry(path).or_insert(0_u32) += u32::from(*rank);
+            }
+        }
+        tooltip.extend(totals.into_iter().filter(|(_, value)| *value != 0.0).map(
+            |(index, value)| {
+                format!(
+                    "{value:+.1} {}",
+                    readable_identifier(model.vocab.name(index))
+                )
+            },
+        ));
+        tooltip.extend(
+            skills.into_iter().map(|(path, rank)| {
+                format!("+{rank} to {}", devotion_star_name(&model.store, path))
+            }),
+        );
+    }
     let mut stats = tooltip
         .iter()
         .map(|line| line.to_lowercase())
@@ -1078,6 +1489,8 @@ fn browser_item(
         title,
         search_text,
         stats,
+        source,
+        nominal_stats,
         tooltip,
         rarity,
         level,

@@ -421,11 +421,6 @@ pub struct PortfolioProgress {
     pub active_chain: Option<usize>,
 }
 
-#[inline]
-fn portfolio_evals(completed_chain_evals: u64, active_chain_evals: u64) -> u64 {
-    completed_chain_evals.saturating_add(active_chain_evals)
-}
-
 impl Default for DiverseConfig {
     fn default() -> Self {
         Self {
@@ -1568,7 +1563,11 @@ pub fn run_diverse_search_with_policy_and_chains_and_stop_progress(
         .budget_evals
         .map(|budget| allocate_chain_budget(budget, chains.len()));
     let chains_done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let total_evals = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let per_chain_evals: Arc<Vec<std::sync::atomic::AtomicU64>> = Arc::new(
+        (0..chains.len())
+            .map(|_| std::sync::atomic::AtomicU64::new(0))
+            .collect(),
+    );
     let results: Vec<Result<ChainOutcome, String>> = pool.install(|| {
         chains
             .par_iter()
@@ -1587,15 +1586,16 @@ pub fn run_diverse_search_with_policy_and_chains_and_stop_progress(
                     custom_portfolio,
                     chain_timeout,
                     chain_budgets.as_ref().map(|budgets| budgets[index]),
-                    0,
+                    Arc::clone(&per_chain_evals),
+                    Arc::clone(&chains_done),
                     progress.clone(),
                     chains.len(),
                 );
                 if let Ok(report) = &result {
+                    per_chain_evals[index]
+                        .store(report.candidate_evals, std::sync::atomic::Ordering::Relaxed);
                     let done = chains_done.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
-                    let evals = total_evals
-                        .fetch_add(report.candidate_evals, std::sync::atomic::Ordering::AcqRel)
-                        + report.candidate_evals;
+                    let evals = sum_chain_evals(&per_chain_evals);
                     if let Some(progress) = &progress
                         && let Ok(mut snapshot) = progress.lock()
                     {
@@ -1711,6 +1711,12 @@ fn chain_specs(count: usize, seed: u64) -> Vec<ChainSpec> {
     out
 }
 
+fn sum_chain_evals(counters: &[std::sync::atomic::AtomicU64]) -> u64 {
+    counters.iter().fold(0u64, |acc, c| {
+        acc.saturating_add(c.load(std::sync::atomic::Ordering::Relaxed))
+    })
+}
+
 /// Run one chain: its own evaluator clone (fresh cache), its own
 /// scalarization, and its own sink into the shared archive.
 #[allow(clippy::too_many_arguments)]
@@ -1727,7 +1733,8 @@ fn run_chain(
     confidence_gate: bool,
     timeout: Duration,
     budget_evals: Option<u64>,
-    completed_evals: u64,
+    per_chain_evals: Arc<Vec<std::sync::atomic::AtomicU64>>,
+    chains_done: Arc<std::sync::atomic::AtomicUsize>,
     progress: Option<Arc<Mutex<Option<PortfolioProgress>>>>,
     chains_total: usize,
 ) -> Result<ChainOutcome, String> {
@@ -1804,17 +1811,21 @@ fn run_chain(
     let mut engine = SearchEngine::try_new(ev2, cfg)?.with_stop(stop);
     let monitor_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let monitor = progress.map(|progress| {
-        let telemetry = Arc::clone(&engine.telemetry);
+        let engine_evals = engine.evals_used_counter();
+        let per_chain_evals = Arc::clone(&per_chain_evals);
+        let chains_done = Arc::clone(&chains_done);
         let done = Arc::clone(&monitor_done);
         std::thread::spawn(move || {
             while !done.load(std::sync::atomic::Ordering::Acquire) {
-                if let Ok(current) = telemetry.lock()
-                    && let Ok(mut snapshot) = progress.lock()
-                {
+                let current = engine_evals.load(std::sync::atomic::Ordering::Relaxed);
+                per_chain_evals[index].store(current, std::sync::atomic::Ordering::Relaxed);
+                let total_evals = sum_chain_evals(&per_chain_evals);
+                let completed = chains_done.load(std::sync::atomic::Ordering::Acquire);
+                if let Ok(mut snapshot) = progress.lock() {
                     *snapshot = Some(PortfolioProgress {
-                        chains_completed: index,
+                        chains_completed: completed,
                         chains_total,
-                        evals: portfolio_evals(completed_evals, current.evaluation_requests),
+                        evals: total_evals,
                         active_chain: Some(index),
                     });
                 }

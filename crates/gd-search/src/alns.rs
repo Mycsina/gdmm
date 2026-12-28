@@ -13,6 +13,21 @@ use rand::{Rng, SeedableRng};
 
 use crate::archive::FrontierMetric;
 
+/// The addon destroy leaves gear equipped. Capture its selected sockets
+/// before restoring the complete incumbent for repair and scoring.
+pub(crate) fn destroyed_addon_slots<'a>(
+    incumbent: &'a gd_model::build_spec::Build,
+    candidate: &'a gd_model::build_spec::Build,
+) -> impl Iterator<Item = gd_model::items::Slot> + 'a {
+    gd_model::items::SLOTS.iter().copied().filter(move |slot| {
+        incumbent.gear.items.get(slot) == candidate.gear.items.get(slot)
+            && ((incumbent.gear.component.contains_key(slot)
+                && !candidate.gear.component.contains_key(slot))
+                || (incumbent.gear.augment.contains_key(slot)
+                    && !candidate.gear.augment.contains_key(slot)))
+    })
+}
+
 /// Why a row in the static destroy/repair matrix was not offered to a
 /// controller.  These reasons describe search-domain applicability only;
 /// they are not kernel or evaluator failures.

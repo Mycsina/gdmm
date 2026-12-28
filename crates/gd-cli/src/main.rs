@@ -6405,24 +6405,25 @@ fn select_tradeoff_choices(
 
 fn print_tradeoff_run(run: &TradeoffRun, top: usize) -> Result<()> {
     println!("== improve portfolio ==");
-    println!(
-        "encounter: {}  improvements: {}",
-        run.encounter,
-        run.front.len()
-    );
-    println!("choices: damage, balanced (default), survival");
+    println!("improvements: {}", run.front.len());
+    println!("choices: damage, balanced (default), defense");
     for (name, entry) in run.selected.iter().take(top.max(3)) {
         let values = entry.point.frontier.map(|p| p.values).unwrap_or_default();
+        let label = if name == "survival" {
+            "defense"
+        } else {
+            name.as_str()
+        };
         println!(
-            "{name}: hash {:016x}  practical_dps {:.1}  survival {:.1}s",
+            "{label}: hash {:016x}  practical_dps {:.1}  ehp {:.1}",
             entry.hash, values[0], values[1]
         );
         if let Some(delta) = run.deltas.get(&entry.hash) {
             print!("{}", delta.render_text());
         }
-        if let Some(scenarios) = run.diagnostics.get(&format!("{:016x}", entry.hash)) {
-            for (scenario, score) in scenarios {
-                println!("  scenario {scenario}: {score:.1}s");
+        if let Some(metrics) = run.diagnostics.get(&format!("{:016x}", entry.hash)) {
+            for (metric, score) in metrics {
+                println!("  {metric}: {score:.1}");
             }
         }
     }
@@ -13486,9 +13487,10 @@ mod tests {
             b
         };
         let dps = |b: &gd_model::build_spec::Build| {
+            let bcfg = gd_model::charsheet::CharConfig::from_allocations(100, [0; 3], b.mastery);
             evaluator
-                .evaluate_target(b, Some(grenado), &target, &cfg)
-                .dps
+                .evaluate_target(b, Some(grenado), &target, &bcfg)
+                .dps_total()
         };
         let rate = |b: &gd_model::build_spec::Build| {
             evaluator
@@ -13570,18 +13572,20 @@ mod tests {
                 )
             };
 
-        // Rank-1 end-to-end: with Grenado 16 and its modifiers at their
-        // caps (41 points) the second charge is the best single remaining
+        // Rank-1 end-to-end: with 50 Demolitionist mastery + Grenado 16 and
+        // its modifiers at their caps (91 points) the second charge from
+        // Ulzuin's Chosen (tier 9 = 50 mastery) is the best single remaining
         // point (+33% rate on the whole hit); every alternative first point
         // adds far less. The allocator must spend its point on Ulzuin.
         let hi = "records/skills/playerclass02/grenado2.dbr";
         let sb = "records/skills/playerclass02/grenado3.dbr";
         let transmuter = "records/skills/playerclass02/grenado1b.dbr";
         let mut capped = build(0, false);
+        capped.mastery = [50, 0];
         capped.skills.points.insert(hi.to_string(), 12);
         capped.skills.points.insert(sb.to_string(), 12);
         capped.skills.points.insert(transmuter.to_string(), 1);
-        let allocated = run_allocator(&capped, 42);
+        let allocated = run_allocator(&capped, 92);
         let ulzuin_rank = allocated.skills.points.get(ulzuin).copied().unwrap_or(0);
         assert!(
             ulzuin_rank >= 1,

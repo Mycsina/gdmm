@@ -3,8 +3,10 @@ use super::{
     load_owned_inventory, owned_catalog_stamp, palette, workspace,
 };
 use gd_app::workbench::{
-    AddonUpgradeScan, BuildDiagnostics, CalcsLine, ChangePreview, DEFENSE_DAMAGE_TYPES,
-    DefensiveDiagnostics, ResistanceGap, SkillPointScan, SlotUpgradeScan, StatWeightsReport,
+    AddonUpgradeScan, AttributeValue, BuildDiagnostics, CalcsBreakdown, CalcsLine, ChangePreview,
+    ConversionScope, DEFENSE_DAMAGE_TYPES, DamageConversion, DamageWalkthrough,
+    DefensiveDiagnostics, ResistanceGap, ResistanceReduction, SkillPointScan, SlotUpgradeScan,
+    StatWeightsReport, WorkbenchDiagnostics,
 };
 use gd_model::{damage, items::ItemDb};
 use std::collections::BTreeMap;
@@ -130,7 +132,7 @@ enum ScanResult {
 }
 
 struct LabReport {
-    diagnostics: BuildDiagnostics,
+    diagnostics: WorkbenchDiagnostics,
     weights: JobResult<StatWeightsReport>,
     skills: JobResult<SkillPointScan>,
 }
@@ -302,7 +304,7 @@ impl Gui {
             && let Some((app, request)) = self.workbench_request(key)
         {
             self.workbench.diagnostics.start(ctx, move || {
-                let diagnostics = app.diagnose_build(&request, 25.0)?;
+                let diagnostics = app.diagnose_workbench(&request, 25.0)?;
                 let weights = app
                     .stat_weights(&request)
                     .map_err(|error| format!("{error:#}"));
@@ -367,6 +369,23 @@ impl Gui {
     }
 
     pub(super) fn draw_workbench(&mut self, ui: &mut egui::Ui) {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(12.0, 8.0);
+            let widgets = &mut ui.visuals_mut().widgets;
+            for widget in [
+                &mut widgets.inactive,
+                &mut widgets.hovered,
+                &mut widgets.active,
+                &mut widgets.open,
+                &mut widgets.noninteractive,
+            ] {
+                widget.rounding = egui::Rounding::same(4.0);
+            }
+            self.draw_workbench_content(ui);
+        });
+    }
+
+    fn draw_workbench_content(&mut self, ui: &mut egui::Ui) {
         let title = self.workbench.diagnostics.key.as_ref().and_then(|key| {
             let inspected = key
                 .inspected_save
@@ -438,39 +457,40 @@ impl Gui {
                 return;
             }
         };
-        let diagnostics = &report.diagnostics;
+        let diagnostics = &report.diagnostics.build;
         let mut scan_action = None;
         match self.workbench.tab {
             Tab::Lab => {
                 ui.small(rolls);
                 draw_headline_metrics(ui, diagnostics);
                 draw_confidence(ui, diagnostics);
-                let wide = ui.available_width() >= 900.0;
                 let left = |ui: &mut egui::Ui| {
                     draw_resistances(ui, diagnostics);
                     draw_defenses(ui, diagnostics);
-                    draw_budgets(ui, diagnostics);
                 };
-                let mut right = |ui: &mut egui::Ui| {
+                let right = |ui: &mut egui::Ui| {
+                    draw_attribute_values(ui, &report.diagnostics.attribute_values);
                     draw_stat_weights(ui, report);
                     draw_skill_power(ui, &report.skills);
-                    scan_action = draw_slot_scan(
-                        ui,
-                        &mut self.workbench.slot,
-                        &mut self.workbench.scan,
-                        inventory.is_some(),
-                        self.app.as_ref().map(|app| &app.model().items),
-                    );
                 };
-                if wide {
+                if ui.available_width() >= 680.0 {
                     ui.columns(2, |columns| {
                         left(&mut columns[0]);
                         right(&mut columns[1]);
                     });
                 } else {
+                    draw_attribute_values(ui, &report.diagnostics.attribute_values);
                     left(ui);
-                    right(ui);
+                    draw_stat_weights(ui, report);
+                    draw_skill_power(ui, &report.skills);
                 }
+                scan_action = draw_slot_scan(
+                    ui,
+                    &mut self.workbench.slot,
+                    &mut self.workbench.scan,
+                    inventory.is_some(),
+                    self.app.as_ref().map(|app| &app.model().items),
+                );
             }
             Tab::Calcs => {
                 ui.small(rolls);
@@ -490,7 +510,14 @@ impl Gui {
                 // The ledger controls are the only mutable state during this render.
                 let mut stage = self.workbench.stage;
                 let mut query = self.workbench.ledger_query.clone();
-                draw_calcs(ui, diagnostics, &mut stage, &mut query, &mut display_name);
+                draw_calcs(
+                    ui,
+                    diagnostics,
+                    report.diagnostics.damage_walkthrough.as_ref(),
+                    &mut stage,
+                    &mut query,
+                    &mut display_name,
+                );
                 self.workbench.stage = stage;
                 self.workbench.ledger_query = query;
             }
@@ -553,7 +580,7 @@ fn draw_slot_scan(
     items: Option<&ItemDb>,
 ) -> Option<SlotScanAction> {
     let mut action = None;
-    card(ui, "Slot Upgrades", |ui| {
+    egui::CollapsingHeader::new(egui::RichText::new("Slot Upgrades").strong()).show(ui, |ui| {
         let mut slot = *selected_slot;
         ui.horizontal_wrapped(|ui| {
             ui.label("Equipment slot");
@@ -636,117 +663,39 @@ fn card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     workspace::card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.heading(title);
-        ui.add_space(4.0);
         body(ui);
     });
-    ui.add_space(8.0);
 }
 
 fn draw_headline_metrics(ui: &mut egui::Ui, diagnostics: &BuildDiagnostics) {
-    let defenses = &diagnostics.defenses;
-    let breakdown = &diagnostics.defense_breakdown;
-    let blocked = diagnostics.confidence.blocks_dps_ranking;
-    let (resist_color, resist_value, resist_note) =
-        resistance_summary(&diagnostics.resistance_gaps);
-    let (energy_color, energy_value) = energy_status(defenses);
-    let worst_max_hit = DEFENSE_DAMAGE_TYPES
-        .iter()
-        .zip(breakdown.max_hit_by_type)
-        .filter(|(_, value)| value.is_finite())
-        .min_by(|a, b| a.1.total_cmp(&b.1));
-    let ehp_note = match worst_max_hit {
-        Some((&ty, value)) => format!(
-            "Lowest max hit · {:.0} ({})",
-            value,
-            damage_label(damage::type_name(ty))
-        ),
-        None => "Analytical defense pool".into(),
-    };
-    let ehp_color = if worst_max_hit.is_some_and(|(_, value)| value <= f64::from(defenses.life)) {
-        AMBER
-    } else {
-        GREEN
-    };
-    let cards = [
-        (
-            "Damage",
-            if diagnostics.practical_dps >= 1000.0 {
-                format!("{:.0}", diagnostics.practical_dps)
-            } else {
-                format!("{:.1}", diagnostics.practical_dps)
-            },
-            if blocked {
-                "Modeled DPS · Incomplete".into()
-            } else {
-                "Practical DPS".into()
-            },
-            workspace::ACCENT,
-            if blocked { AMBER } else { workspace::MUTED },
-        ),
-        (
-            "Effective Hit Pool",
-            format!("{:.0}", breakdown.ehp_reference),
-            ehp_note,
-            ehp_color,
-            workspace::MUTED,
-        ),
-        (
-            "Life & Recovery",
-            format!("{:.0}", defenses.life),
-            format!(
-                "{:.0}/s ({:.0} regen + {:.0} leech)",
-                breakdown.total_recovery_per_sec,
-                breakdown.life_regen_per_sec,
-                breakdown.leech_per_sec
+    ui.columns(2, |columns| {
+        for (index, (title, value, color)) in [
+            (
+                "Practical DPS",
+                diagnostics.practical_dps as f64,
+                workspace::ACCENT,
             ),
-            palette::damage_color("Vitality"),
-            workspace::MUTED,
-        ),
-        (
-            "Resistances",
-            resist_value,
-            resist_note,
-            resist_color,
-            workspace::MUTED,
-        ),
-        (
-            "Energy",
-            energy_value,
-            if defenses.energy_sustained_feasible {
-                "Sustained attack".into()
-            } else {
-                format!(
-                    "Burst · {}",
-                    energy_time(defenses.energy_burst_seconds, "Sustained")
-                )
-            },
-            energy_color,
-            workspace::MUTED,
-        ),
-    ];
-    let columns = if ui.available_width() >= 960.0 { 5 } else { 3 };
-    for chunk in cards.chunks(columns) {
-        ui.columns(chunk.len(), |cols| {
-            for (ui, (title, value, note, color, note_color)) in cols.iter_mut().zip(chunk) {
-                workspace::card_frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.set_min_height(78.0);
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.label(
-                        egui::RichText::new(*title)
-                            .small()
-                            .strong()
-                            .color(workspace::MUTED),
-                    );
-                    ui.label(egui::RichText::new(value).size(18.0).strong().color(*color));
-                    if !note.is_empty() {
-                        ui.label(egui::RichText::new(note).small().color(*note_color));
-                    }
-                });
-            }
-        });
-        ui.add_space(4.0);
-    }
+            (
+                "Effective Hit Pool",
+                diagnostics.defense_breakdown.ehp_reference,
+                GREEN,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            workspace::card_frame().show(&mut columns[index], |ui| {
+                ui.set_width(ui.available_width());
+                ui.small(title);
+                ui.label(
+                    egui::RichText::new(format!("{value:.1}"))
+                        .size(22.0)
+                        .strong()
+                        .color(color),
+                );
+            });
+        }
+    });
 }
 
 fn resistance_summary(gaps: &[ResistanceGap]) -> (egui::Color32, String, String) {
@@ -838,18 +787,20 @@ fn resistance_status(gap: &ResistanceGap) -> (egui::Color32, String) {
 }
 
 fn draw_resistances(ui: &mut egui::Ui, diagnostics: &BuildDiagnostics) {
-    card(ui, "Resistance Cap & Overcap Gaps", |ui| {
+    card(ui, "Resistances", |ui| {
+        let (color, summary, detail) = resistance_summary(&diagnostics.resistance_gaps);
+        ui.colored_label(color, egui::RichText::new(summary).strong())
+            .on_hover_text(detail);
         ui.small(format!(
             "{} · +25 percentage points over cap target",
             diagnostics.difficulty
         ));
         egui::Grid::new("workbench_resistances")
-            .num_columns(5)
-            .min_col_width(((ui.available_width() - 24.0) / 5.0).min(64.0))
+            .num_columns(4)
             .spacing([6.0, 4.0])
             .striped(true)
             .show(ui, |ui| {
-                for header in ["Resistance", "Sheet", "To cap", "Overcap", "Status"] {
+                for header in ["Type", "Sheet", "Overcap", "Status"] {
                     ui.strong(header);
                 }
                 ui.end_row();
@@ -862,13 +813,6 @@ fn draw_resistances(ui: &mut egui::Ui, diagnostics: &BuildDiagnostics) {
                         if gap.cap_deficit > 0.0 { RED } else { GREEN },
                         format!("{:.1}%", gap.displayed),
                     );
-                    ui.add(
-                        egui::ProgressBar::new((gap.displayed / gap.cap.max(1.0)).clamp(0.0, 1.0))
-                            .desired_width(54.0)
-                            .desired_height(5.0)
-                            .fill(type_color),
-                    )
-                    .on_hover_text(format!("{:.1}% cap", gap.cap));
                     let overcap_color = if gap.overcap_deficit == 0.0 {
                         GREEN
                     } else if gap.overcap < 0.0 {
@@ -969,7 +913,7 @@ fn draw_defenses(ui: &mut egui::Ui, diagnostics: &BuildDiagnostics) {
             .copied()
             .filter(|v| v.is_finite())
             .fold(1.0f64, f64::max);
-        let bar_width = (ui.available_width() - 220.0).clamp(60.0, 220.0);
+        let bar_width = (ui.available_width() - 206.0).clamp(20.0, 180.0);
         egui::Grid::new("workbench_one_shot")
             .num_columns(3)
             .spacing([10.0, 5.0])
@@ -1008,58 +952,49 @@ fn draw_defenses(ui: &mut egui::Ui, diagnostics: &BuildDiagnostics) {
     });
 }
 
-fn draw_budgets(ui: &mut egui::Ui, diagnostics: &BuildDiagnostics) {
-    let points = &diagnostics.point_headroom;
-    card(ui, "Available Points", |ui| {
-        ui.small(if points.from_save_ceilings {
-            "Points earned by this character"
-        } else {
-            "Includes all quest reward points"
-        });
-        egui::Grid::new("workbench_points")
+fn draw_attribute_values(ui: &mut egui::Ui, values: &[AttributeValue]) {
+    card(ui, "Attribute Value (EV)", |ui| {
+        ui.small("Change in practical DPS and effective hit pool (EHP) from adding points to this build.");
+        egui::Grid::new("workbench_attribute_values")
             .num_columns(4)
-            .min_col_width(((ui.available_width() - 24.0) / 4.0).min(93.0))
-            .spacing([8.0, 4.0])
+            .spacing([10.0, 5.0])
             .striped(true)
             .show(ui, |ui| {
-                for label in ["Points", "Spent", "Total", "Remaining"] {
-                    ui.strong(label);
+                for heading in ["Attribute", "Points", "DPS", "EHP"] {
+                    ui.strong(heading);
                 }
                 ui.end_row();
-                for (label, spent, ceiling, remaining) in [
-                    (
-                        "Skills",
-                        points.skills_spent,
-                        points.skills_budget,
-                        points.skills_remaining,
-                    ),
-                    (
-                        "Attributes",
-                        points.attributes_spent,
-                        points.attributes_budget,
-                        points.attributes_remaining,
-                    ),
-                    (
-                        "Devotions",
-                        points.devotions_spent,
-                        points.devotions_budget,
-                        points.devotions_remaining,
-                    ),
-                ] {
-                    ui.label(label);
-                    ui.label(spent.to_string());
-                    ui.label(ceiling.to_string());
-                    ui.label(remaining.to_string());
+                for value in values {
+                    ui.label(value.attribute);
+                    ui.label(format!("+{}", value.points));
+                    if let Some(change) = &value.change {
+                        ui.colored_label(
+                            palette::delta_color(change.dps),
+                            format!("{:+.3}", change.dps),
+                        );
+                        if let Some(ehp) = change.ehp {
+                            ui.colored_label(
+                                palette::delta_color(ehp as f32),
+                                format!("{ehp:+.3}"),
+                            );
+                        } else {
+                            ui.label("—");
+                        }
+                    } else {
+                        ui.label("—")
+                            .on_hover_text("Attribute allocation limit reached");
+                        ui.label("—");
+                    }
                     ui.end_row();
                 }
             });
+        ui.small("Each row adds points independently, even if all earned points are spent.");
     });
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LedgerStage {
     Base,
-    Conversions,
     Multipliers,
     CritSpeed,
     Resistance,
@@ -1067,19 +1002,17 @@ enum LedgerStage {
 }
 
 impl LedgerStage {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 5] = [
         Self::Base,
-        Self::Conversions,
         Self::Multipliers,
-        Self::CritSpeed,
         Self::Resistance,
+        Self::CritSpeed,
         Self::Final,
     ];
 
     fn labels(self) -> (&'static str, &'static str) {
         match self {
             Self::Base => ("Base", "Base Damage"),
-            Self::Conversions => ("Conversions", "Conversions"),
             Self::Multipliers => ("Multipliers", "Damage Multipliers"),
             Self::CritSpeed => ("Crit & Speed", "Crit & Speed"),
             Self::Resistance => ("Resist Shred", "Resistance Shred"),
@@ -1090,7 +1023,6 @@ impl LedgerStage {
     fn includes(self, stage: &str) -> bool {
         match self {
             Self::Base => stage == "base",
-            Self::Conversions => stage == "conversion",
             Self::Multipliers => stage == "pct",
             Self::CritSpeed => matches!(stage, "crit" | "rate"),
             Self::Resistance => stage == "resist",
@@ -1124,8 +1056,6 @@ fn ledger_source(line: &CalcsLine, display_name: &mut impl FnMut(&str) -> String
         "base" if key.contains(":itemmod:") => "Item bonus",
         "base" if key.contains(":global:") => "Gear & bonuses",
         "base" => "Main attack",
-        "conversion" if key.ends_with(":armorpiercing") => "Armor piercing",
-        "conversion" => "Conversion bonus",
         "pct" => "Damage bonus",
         "hit" => "Hit damage",
         "resist" if key.ends_with(":effective") => "Enemy defenses",
@@ -1155,7 +1085,7 @@ fn ledger_contribution(line: &CalcsLine) -> String {
             format!("{:+.1} pp", -value)
         }
         "resist" if key.starts_with("resist:reduced:") => format!("{value:.1}%"),
-        "base" | "conversion" => format!("{value:+.1}"),
+        "base" => format!("{value:+.1}"),
         _ => format!("{value:.1}"),
     }
 }
@@ -1166,27 +1096,6 @@ fn ledger_breakdown(line: &CalcsLine) -> String {
         "base" if key.contains(":weapon:") => "Base weapon damage per hit",
         "base" if line.source.contains("1/3 each") => "One third of a flat elemental bonus",
         "base" => "Flat damage added per hit",
-        "conversion" => {
-            let from = line
-                .damage_type
-                .as_deref()
-                .map(damage_label)
-                .unwrap_or("damage");
-            let to = key
-                .split(':')
-                .nth(2)
-                .and_then(|part| part.parse::<usize>().ok())
-                .and_then(|index| damage::TYPE_NAMES.get(index))
-                .map_or("another type", |name| damage_label(name));
-            let percent = line.source.split_whitespace().find_map(|part| {
-                part.strip_suffix('%')
-                    .and_then(|part| part.parse::<f32>().ok())
-            });
-            return match percent {
-                Some(percent) => format!("{percent:.1}% of {from} becomes {to}"),
-                None => format!("{from} becomes {to}"),
-            };
-        }
         "pct" if key.contains(":chance") => "Average bonus from an effect with a chance to trigger",
         "pct" if key.contains(":elemental:") => "Elemental damage bonus",
         "pct" => "Added to the total percent damage bonus",
@@ -1228,7 +1137,6 @@ fn draw_damage_split(ui: &mut egui::Ui, calcs: &gd_app::workbench::CalcsBreakdow
         .filter(|(_, dps)| *dps > 0.0)
         .collect();
     rows.sort_by(|a, b| b.1.total_cmp(&a.1));
-    ui.strong("Damage Split by Type");
     ui.small("Shares for this attack and its triggered effects.");
     if rows.is_empty() || calcs.dps <= 0.0 {
         ui.small("No damage to split.");
@@ -1280,9 +1188,435 @@ fn format_stage_summary(stage: LedgerStage, lines: &[&CalcsLine]) -> String {
     }
 }
 
+fn damage_type_label(ty: usize) -> &'static str {
+    damage_label(damage::type_name(ty as u8))
+}
+
+fn conversion_label(conversion: &DamageConversion) -> String {
+    format!(
+        "{}% {} → {}",
+        conversion.percent,
+        damage_type_label(usize::from(conversion.from)),
+        damage_type_label(usize::from(conversion.to)),
+    )
+}
+
+fn draw_resistance_shred(ui: &mut egui::Ui, rows: &[ResistanceReduction]) {
+    if rows.is_empty() {
+        ui.small("This build applies no modeled resistance reduction.");
+        return;
+    }
+    ui.small("Damage gain uses the build’s target settings and shows the effect of resistance reduction before armor.");
+    let gain = |ui: &mut egui::Ui, row: &ResistanceReduction| {
+        ui.colored_label(
+            palette::delta_color(row.damage_gain_pct),
+            format!("{:+.2}%", row.damage_gain_pct),
+        )
+        .on_hover_text(format!(
+            "Target resistance: {:.2}% → {:.2}%",
+            row.target_resist, row.effective_resist,
+        ));
+    };
+    let show_row = |ui: &mut egui::Ui, row: &ResistanceReduction| {
+        let name = damage_type_label(usize::from(row.damage_type));
+        ui.colored_label(
+            palette::damage_color(name),
+            egui::RichText::new(name).strong(),
+        );
+        ui.label(format!("{}", row.flat));
+        let stacking = if row.stacking == 0.0 {
+            0.0
+        } else {
+            -row.stacking
+        };
+        ui.label(format!("{stacking}%"));
+        ui.label(format!("{}%", row.relative));
+        gain(ui, row);
+    };
+    if ui.available_width() >= 525.0 {
+        egui::Grid::new("workbench_resistance_shred")
+            .num_columns(5)
+            .striped(true)
+            .show(ui, |ui| {
+                ui.strong("Damage type");
+                ui.strong("Flat RR")
+                    .on_hover_text("Strongest flat reduction in percentage points.");
+                ui.strong("−X% RR")
+                    .on_hover_text("Stacking reduction in percentage points.");
+                ui.strong("% Reduced Target’s Resistances");
+                ui.strong("Damage gain");
+                ui.end_row();
+                for row in rows {
+                    show_row(ui, row);
+                    ui.end_row();
+                }
+            });
+    } else {
+        for row in rows {
+            let name = damage_type_label(usize::from(row.damage_type));
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    palette::damage_color(name),
+                    egui::RichText::new(name).strong(),
+                );
+                ui.label(format!(
+                    "{} flat · {}% stacking · {}% reduced",
+                    row.flat,
+                    if row.stacking == 0.0 {
+                        0.0
+                    } else {
+                        -row.stacking
+                    },
+                    row.relative,
+                ));
+                ui.label("Damage gain");
+                gain(ui, row);
+            });
+        }
+    }
+}
+
+type DamageAmounts = [f32; damage::N_TYPES];
+type DamageLinks = [DamageAmounts; damage::N_TYPES];
+type FlowBand = [Option<egui::Rect>; damage::N_TYPES];
+
+fn flow_band(ui: &mut egui::Ui, amounts: &DamageAmounts) -> FlowBand {
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
+    let total: f32 = amounts.iter().copied().filter(|v| *v > 0.0).sum();
+    let count = amounts.iter().filter(|&&value| value > 0.0).count() as f32;
+    let gap = 2.0_f32.min(rect.width() / (2.0 * count.max(1.0)));
+    let usable = (rect.width() - gap * (count - 1.0).max(0.0)).max(0.0);
+    let mut x = rect.left();
+    std::array::from_fn(|ty| {
+        let value = amounts[ty];
+        if value <= 0.0 {
+            return None;
+        }
+        let width = usable * value / total;
+        let segment =
+            egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(width, rect.height()));
+        x += width + gap;
+        ui.painter()
+            .rect_filled(segment, 1.0, palette::damage_color(damage_type_label(ty)));
+        Some(segment)
+    })
+}
+
+fn paint_ribbon(
+    painter: &egui::Painter,
+    from: egui::Rect,
+    to: egui::Rect,
+    from_color: egui::Color32,
+    to_color: egui::Color32,
+    opacity: f32,
+) {
+    // Triangle strip with independently interpolated ribbon edges.
+    const SLICES: u32 = 16;
+    let mut mesh = egui::Mesh::default();
+    for step in 0..=SLICES {
+        let t = step as f32 / SLICES as f32;
+        let smooth = t * t * (3.0 - 2.0 * t);
+        let y = egui::lerp(from.bottom()..=to.top(), t);
+        let color = egui::lerp(egui::Rgba::from(from_color)..=egui::Rgba::from(to_color), t)
+            .multiply(opacity)
+            .into();
+        mesh.colored_vertex(
+            egui::pos2(egui::lerp(from.left()..=to.left(), smooth), y),
+            color,
+        );
+        mesh.colored_vertex(
+            egui::pos2(egui::lerp(from.right()..=to.right(), smooth), y),
+            color,
+        );
+        if step > 0 {
+            let i = step * 2;
+            mesh.add_triangle(i - 2, i - 1, i);
+            mesh.add_triangle(i - 1, i + 1, i);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+fn connect_bands(
+    ui: &egui::Ui,
+    from: &FlowBand,
+    to: &FlowBand,
+    links: &DamageLinks,
+    highlighted: Option<(usize, usize)>,
+) {
+    let mut incoming = [0.0; damage::N_TYPES];
+    let mut target_offsets = [0.0; damage::N_TYPES];
+    for row in links {
+        for (total, &value) in incoming.iter_mut().zip(row) {
+            *total += value;
+        }
+    }
+    for (src, (from, row)) in from.iter().zip(links).enumerate() {
+        let Some(from) = from else { continue };
+        let outgoing: f32 = row.iter().sum();
+        let mut source_offset = 0.0;
+        for (dst, (&value, to)) in row.iter().zip(to).enumerate() {
+            let Some(to) = to.filter(|_| value > 0.0) else {
+                continue;
+            };
+            let width_from = from.width() * value / outgoing;
+            let width_to = to.width() * value / incoming[dst];
+            let start = egui::Rect::from_min_size(
+                egui::pos2(from.left() + source_offset, from.top()),
+                egui::vec2(width_from, from.height()),
+            );
+            let end = egui::Rect::from_min_size(
+                egui::pos2(to.left() + target_offsets[dst], to.top()),
+                egui::vec2(width_to, to.height()),
+            );
+            let opacity = match highlighted {
+                Some(pair) if pair == (src, dst) => 0.85,
+                Some(_) => 0.12,
+                None if src == dst => 0.23,
+                None => 0.59,
+            };
+            paint_ribbon(
+                ui.painter(),
+                start,
+                end,
+                palette::damage_color(damage_type_label(src)),
+                palette::damage_color(damage_type_label(dst)),
+                opacity,
+            );
+            source_offset += width_from;
+            target_offsets[dst] += width_to;
+        }
+    }
+}
+
+fn flow_stage<R>(
+    ui: &mut egui::Ui,
+    label_width: f32,
+    amounts: &DamageAmounts,
+    title: &str,
+    details: impl FnOnce(&mut egui::Ui) -> R,
+) -> (FlowBand, R) {
+    ui.horizontal_top(|ui| {
+        let details = ui
+            .allocate_ui_with_layout(
+                egui::vec2(label_width, 44.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(label_width);
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.strong(title);
+                    details(ui)
+                },
+            )
+            .inner;
+        let band = ui
+            .vertical(|ui| {
+                ui.add_space(5.0);
+                flow_band(ui, amounts)
+            })
+            .inner;
+        (band, details)
+    })
+    .inner
+}
+
+fn same_type_links(amounts: &DamageAmounts) -> DamageLinks {
+    std::array::from_fn(|ty| {
+        let mut row = [0.0; damage::N_TYPES];
+        row[ty] = amounts[ty].max(0.0);
+        row
+    })
+}
+
+fn draw_damage_flow(
+    ui: &mut egui::Ui,
+    calcs: &CalcsBreakdown,
+    walkthrough: &DamageWalkthrough,
+    display_name: &mut impl FnMut(&str) -> String,
+) {
+    let by_type = |values: &BTreeMap<String, f32>| {
+        std::array::from_fn(|ty| {
+            values
+                .get(damage::field_name(ty as u8))
+                .copied()
+                .unwrap_or_default()
+        })
+    };
+    let hit = by_type(&calcs.hit_by_type);
+    let after_resist = by_type(&calcs.final_by_type);
+    ui.small(
+        "Selected attack against the current enemy. Band widths show the damage mix at each step.",
+    );
+    let label_width = (ui.available_width() * 0.42).clamp(125.0, 320.0);
+    let (base, ()) = flow_stage(
+        ui,
+        label_width,
+        &walkthrough.base,
+        "Base Flat Damage",
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (ty, &amount) in walkthrough
+                    .base
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, amount)| **amount > 0.0)
+                {
+                    let name = damage_type_label(ty);
+                    ui.colored_label(palette::damage_color(name), format!("{name} {amount:.1}"));
+                }
+            });
+        },
+    );
+    let (converted, highlighted) = flow_stage(
+        ui,
+        label_width,
+        &walkthrough.converted,
+        "Conversions",
+        |ui| {
+            if walkthrough.conversions.is_empty() {
+                ui.small("No damage conversions.");
+            }
+            let mut highlighted = None;
+            for conversion in &walkthrough.conversions {
+                let scope = match conversion.scope {
+                    ConversionScope::Weapon => "Weapon only, included in base damage",
+                    ConversionScope::Skill => "Selected attack",
+                    ConversionScope::Gear => "Gear bonus",
+                    ConversionScope::ArmorPiercing => "Armor piercing",
+                };
+                let source = conversion
+                    .source
+                    .as_deref()
+                    .map(&mut *display_name)
+                    .unwrap_or_default();
+                let name = damage_type_label(usize::from(conversion.to));
+                let label = if conversion.scope == ConversionScope::Weapon {
+                    format!("{} · weapon only", conversion_label(conversion))
+                } else {
+                    conversion_label(conversion)
+                };
+                let response = ui.colored_label(palette::damage_color(name), label);
+                if response.hovered() && conversion.scope != ConversionScope::Weapon {
+                    highlighted = Some((usize::from(conversion.from), usize::from(conversion.to)));
+                }
+                response.on_hover_text(if source.is_empty() {
+                    scope.to_owned()
+                } else {
+                    format!("{scope} · {source}")
+                });
+            }
+            highlighted
+        },
+    );
+    connect_bands(
+        ui,
+        &base,
+        &converted,
+        &walkthrough.conversion_flow,
+        highlighted,
+    );
+
+    let (bonused, ()) = flow_stage(ui, label_width, &hit, "% Damage Multipliers", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (ty, &multiplier) in walkthrough
+                .multipliers
+                .iter()
+                .enumerate()
+                .filter(|(ty, _)| hit[*ty] > 0.0)
+            {
+                let name = damage_type_label(ty);
+                ui.colored_label(
+                    palette::damage_color(name),
+                    format!("{name} ×{multiplier:.3}"),
+                );
+            }
+        });
+    });
+    connect_bands(ui, &converted, &bonused, &same_type_links(&hit), None);
+
+    let (mitigated, ()) = flow_stage(
+        ui,
+        label_width,
+        &after_resist,
+        "Resistance Shred (% RR)",
+        |ui| {
+            ui.small("Hit damage after enemy resistances and armor");
+        },
+    );
+    connect_bands(
+        ui,
+        &bonused,
+        &mitigated,
+        &same_type_links(&after_resist),
+        None,
+    );
+
+    let hit_dps = after_resist.map(|amount| amount * calcs.rate * calcs.crit_mult);
+    let (scaled, ()) = flow_stage(
+        ui,
+        label_width,
+        &hit_dps,
+        "Crit & Attack / Cast Speed",
+        |ui| {
+            ui.small(format!(
+                "×{:.3} average crit · {:.2} uses/s",
+                calcs.crit_mult, calcs.rate
+            ));
+        },
+    );
+    connect_bands(ui, &mitigated, &scaled, &same_type_links(&hit_dps), None);
+
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(label_width, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(label_width);
+                ui.strong("Final Effective DPS");
+                ui.colored_label(
+                    workspace::ACCENT,
+                    egui::RichText::new(format!("{:.1}", calcs.dps))
+                        .size(20.0)
+                        .strong(),
+                );
+            },
+        );
+        ui.vertical(|ui| {
+            ui.add_space(5.0);
+            let (sink, _) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
+            ui.painter().rect_filled(sink, 1.0, workspace::ACCENT);
+            let mut x = sink.left();
+            for (ty, start) in scaled
+                .iter()
+                .enumerate()
+                .filter_map(|(ty, start)| start.map(|start| (ty, start)))
+            {
+                let width = sink.width() * (hit_dps[ty] / calcs.dps.max(1e-6)).clamp(0.0, 1.0);
+                let end = egui::Rect::from_min_size(
+                    egui::pos2(x, sink.top()),
+                    egui::vec2(width.min(sink.right() - x), sink.height()),
+                );
+                paint_ribbon(
+                    ui.painter(),
+                    start,
+                    end,
+                    palette::damage_color(damage_type_label(ty)),
+                    workspace::ACCENT,
+                    0.35,
+                );
+                x = end.right();
+            }
+        });
+    });
+    ui.small("Final DPS includes modeled damage over time and triggered effects. The ribbons track hit damage.");
+}
+
 fn draw_calcs(
     ui: &mut egui::Ui,
     diagnostics: &BuildDiagnostics,
+    walkthrough: Option<&DamageWalkthrough>,
     stage: &mut Option<LedgerStage>,
     query: &mut String,
     display_name: &mut impl FnMut(&str) -> String,
@@ -1306,20 +1640,28 @@ fn draw_calcs(
                 ui.label(egui::RichText::new(value).strong().size(21.0));
             }
         });
-        if let Some(calcs) = calcs {
-            ui.separator();
-            draw_damage_split(ui, calcs);
-        } else {
+        if calcs.is_none() {
             ui.small("A damage breakdown is unavailable for this attack.");
         }
     });
 
+    if let Some(walkthrough) = walkthrough {
+        card(ui, "Resistance Shred (% RR)", |ui| {
+            draw_resistance_shred(ui, &walkthrough.resistance_reductions);
+        });
+    }
     let Some(calcs) = &diagnostics.calcs else {
         return;
     };
-    card(ui, "Damage Walkthrough", |ui| {
-        ui.small("Step-by-step calculation from base damage through conversions, bonuses, crits, and enemy resistance.");
-        ui.add_space(4.0);
+    if let Some(walkthrough) = walkthrough {
+        card(ui, "Damage Walkthrough", |ui| {
+            draw_damage_flow(ui, calcs, walkthrough, display_name);
+        });
+    }
+    card(ui, "Damage Sources", |ui| {
+        egui::CollapsingHeader::new("Damage Split by Type").show(ui, |ui| {
+            draw_damage_split(ui, calcs);
+        });
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(stage, None, "All Stages");
             for value in LedgerStage::ALL {
@@ -1456,7 +1798,11 @@ fn strongest_dps_lever(weights: &StatWeightsReport) -> Option<String> {
     let entry = weights
         .entries
         .iter()
-        .filter(|entry| entry.dps_delta_pct.is_finite() && entry.dps_delta_pct >= 0.05)
+        .filter(|entry| {
+            entry.delta_amount > 0.0
+                && entry.dps_delta_pct.is_finite()
+                && entry.dps_delta_pct >= 0.05
+        })
         .max_by(|a, b| a.dps_delta_pct.total_cmp(&b.dps_delta_pct))?;
     Some(format!(
         "Largest DPS gain · {} ({:+.1}% DPS)",
@@ -1466,7 +1812,7 @@ fn strongest_dps_lever(weights: &StatWeightsReport) -> Option<String> {
 
 fn draw_stat_weights(ui: &mut egui::Ui, report: &LabReport) {
     card(ui, "Stat Weights", |ui| {
-        if report.diagnostics.confidence.blocks_dps_ranking {
+        if report.diagnostics.build.confidence.blocks_dps_ranking {
             ui.colored_label(AMBER, "DPS changes are estimates.");
         }
         let weights = match &report.weights {
@@ -1482,27 +1828,19 @@ fn draw_stat_weights(ui: &mut egui::Ui, report: &LabReport) {
             ui.small("No tested stat bonus shows a measurable DPS gain.");
         }
         egui::Grid::new("workbench_stat_weights")
-            .num_columns(5)
+            .num_columns(4)
             .spacing([8.0, 4.0])
             .striped(true)
             .show(ui, |ui| {
-                for heading in ["Stat", "Test", "DPS Δ", "EHP Δ"] {
+                for heading in ["Tested bonus", "DPS Δ", "EHP Δ"] {
                     ui.strong(heading);
                 }
-                ui.strong("For +5% DPS").on_hover_text(
+                ui.strong("For +5%").on_hover_text(
                     "Estimated from a small change to this build. Actual gains can vary at caps and breakpoints.",
                 );
                 ui.end_row();
-                for entry in &weights.entries {
-                    let (amount, stat) = entry.stat_label.split_once(' ')
-                        .filter(|(amount, _)| amount.starts_with(['+', '-']))
-                        .unwrap_or(("", entry.stat_label.as_str()));
-                    ui.label(stat);
-                    ui.label(if amount.is_empty() {
-                        format!("{:+.2}", entry.delta_amount)
-                    } else {
-                        amount.into()
-                    });
+                for entry in weights.entries.iter().filter(|entry| entry.delta_amount > 0.0) {
+                    ui.label(&entry.stat_label);
                     if weights.baseline_dps > 1e-4 && entry.dps_delta_pct.is_finite() {
                         ui.colored_label(palette::delta_color(entry.dps_delta_pct), format!("{:+.1}%", entry.dps_delta_pct));
                     } else {
@@ -1798,6 +2136,78 @@ mod tests {
         assert_eq!(ledger_contribution(&line), "+55.0");
         assert_eq!(ledger_breakdown(&line), "Flat damage added per hit");
         assert_eq!(ledger_source(&line, &mut str::to_owned), "Main attack");
+    }
+
+    #[test]
+    fn damage_flow_keeps_conversion_labels_and_ribbons_inside_compact_and_wide_panels() {
+        let calcs = CalcsBreakdown {
+            main_skill: "Test attack".into(),
+            dps: 610.0,
+            crit_mult: 1.1,
+            rate: 2.0,
+            hit_by_type: BTreeMap::from([("Physical".into(), 179.0), ("Fire".into(), 181.0)]),
+            final_by_type: BTreeMap::from([("Physical".into(), 149.0), ("Fire".into(), 121.0)]),
+            lines: Vec::new(),
+        };
+        let phys = damage::PHYS as usize;
+        let fire = damage::FIRE as usize;
+        let mut walkthrough = DamageWalkthrough {
+            base: [0.0; damage::N_TYPES],
+            converted: [0.0; damage::N_TYPES],
+            multipliers: [1.0; damage::N_TYPES],
+            conversions: vec![DamageConversion {
+                from: damage::PHYS,
+                to: damage::FIRE,
+                percent: 45.25,
+                scope: ConversionScope::Skill,
+                source: None,
+            }],
+            conversion_flow: [[0.0; damage::N_TYPES]; damage::N_TYPES],
+            resistance_reductions: Vec::new(),
+        };
+        walkthrough.base[phys] = 200.0;
+        walkthrough.converted[phys] = 109.5;
+        walkthrough.converted[fire] = 90.5;
+        walkthrough.conversion_flow[phys][phys] = 109.5;
+        walkthrough.conversion_flow[phys][fire] = 90.5;
+
+        for width in [460.0, 1100.0] {
+            let ctx = egui::Context::default();
+            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 630.0));
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(viewport),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        card(ui, "Damage Walkthrough", |ui| {
+                            draw_damage_flow(ui, &calcs, &walkthrough, &mut str::to_owned);
+                        });
+                    });
+                },
+            );
+            for label in ["45.25% Physical → Fire", "Final Effective DPS"] {
+                assert!(output.shapes.iter().any(|clipped| {
+                    matches!(&clipped.shape, egui::Shape::Text(text)
+                        if text.galley.text() == label && viewport.contains_rect(text.visual_bounding_rect()))
+                }), "missing or clipped {label:?} at width {width}");
+            }
+            let ribbons: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Mesh(mesh) => Some(mesh),
+                    _ => None,
+                })
+                .collect();
+            assert!(ribbons.len() >= 10);
+            assert!(
+                ribbons
+                    .iter()
+                    .all(|mesh| viewport.contains_rect(mesh.calc_bounds()))
+            );
+        }
     }
 
     #[test]

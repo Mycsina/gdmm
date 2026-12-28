@@ -245,6 +245,18 @@ impl Vault {
         Ok((snapshot, vault_id, revision))
     }
 
+    pub fn item_source(&self, item_id: &str) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT source_id FROM item_origin WHERE item_id = ?1 ORDER BY source_id LIMIT 1",
+                [item_id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Retained legacy tooltip lines, in source order.
     pub fn replica_lines(&self, item_id: &str) -> Result<Vec<(Option<i64>, Option<String>)>> {
         let mut statement = self.connection.prepare(
@@ -288,6 +300,37 @@ pub fn discover_crossover_gdia_db() -> Result<Vec<PathBuf>> {
             }
         }
     }
+    Ok(result.into_iter().collect())
+}
+
+/// Find the shared stash in CrossOver, native Steam, and the Steam Proton prefix.
+pub fn discover_game_transfer_stashes() -> Result<Vec<PathBuf>> {
+    let home = home()?;
+    let mut result: BTreeSet<_> = discover_crossover_transfer_stashes()?.into_iter().collect();
+    for steam in [
+        home.join("Library/Application Support/Steam"),
+        home.join(".local/share/Steam"),
+        home.join(".steam/steam"),
+        home.join(".var/app/com.valvesoftware.Steam/data/Steam"),
+    ] {
+        for account in children(&steam.join("userdata"))? {
+            collect_stashes(&account.join("219990/remote/save"), &mut result)?;
+        }
+        let proton = steam.join("steamapps/compatdata/219990/pfx/drive_c/users/steamuser");
+        collect_stashes(
+            &proton.join("Documents/My Games/Grim Dawn/save"),
+            &mut result,
+        )?;
+    }
+    collect_stashes(&home.join("Documents/My Games/Grim Dawn/save"), &mut result)?;
+    result.retain(|path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.eq_ignore_ascii_case("transfer.gst")
+                    || name.eq_ignore_ascii_case("transfer.gsh")
+            })
+    });
     Ok(result.into_iter().collect())
 }
 

@@ -1,4 +1,4 @@
-//! Grim Dawn shared transfer-stash (`transfer.*`) reader.
+//! Grim Dawn shared transfer-stash (`transfer.*`) reader and writer.
 //!
 //! Transfer files use the same byte-wise key stream as character saves. The
 //! outer block has result 18 and each tab block has result 0. Block lengths
@@ -112,7 +112,7 @@ pub fn parse_transfer(data: &[u8]) -> Result<TransferStash, TransferError> {
             )));
         }
         let item_count = r.read_u32(true)? as usize;
-        let minimum_item_size = if version == 11 { 64 } else { 52 };
+        let minimum_item_size = if version == 11 { 80 } else { 64 };
         if item_count > (tab_end.saturating_sub(r.offset) / minimum_item_size) {
             return Err(TransferError::Format(format!(
                 "tab {tab} item count {item_count} cannot fit in its block"
@@ -123,13 +123,6 @@ pub fn parse_transfer(data: &[u8]) -> Result<TransferStash, TransferError> {
             let item = read_item(&mut r, version, tab_end)?;
             let x = r.read_float(tab_end)?;
             let y = r.read_float(tab_end)?;
-            let unknown_post_coordinate = if version == 11 {
-                r.read_u32_bounded(true, tab_end)?
-            } else {
-                0
-            };
-            let mut item = item;
-            item.unknown_post_coordinate = unknown_post_coordinate;
             items.push(TransferItem { item, index, x, y });
         }
         let theme = if version == 11 {
@@ -168,6 +161,209 @@ pub fn parse_transfer(data: &[u8]) -> Result<TransferStash, TransferError> {
     })
 }
 
+/// Encode a shared stash using a default file header key.
+pub fn encode_transfer(stash: &TransferStash) -> Result<Vec<u8>, TransferError> {
+    encode_with_key(stash, 0x7942_6f31)
+}
+
+/// Encode an edited stash using the original file's header key.
+pub fn encode_transfer_with_original_key(
+    stash: &TransferStash,
+    original: &[u8],
+) -> Result<Vec<u8>, TransferError> {
+    let key = original
+        .get(..4)
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(u32::from_le_bytes)
+        .ok_or_else(|| TransferError::Format("missing file header key".into()))?;
+    encode_with_key(stash, key ^ HEADER_MASK)
+}
+
+fn encode_with_key(stash: &TransferStash, key: u32) -> Result<Vec<u8>, TransferError> {
+    let modern = match stash.version {
+        5 => false,
+        11 => true,
+        version => {
+            return Err(TransferError::Unsupported(format!(
+                "transfer stash version {version}"
+            )));
+        }
+    };
+    if stash.tabs.len() > 100 {
+        return Err(TransferError::Format("too many stash tabs".into()));
+    }
+
+    let mut w = TransferWriter::new(key);
+    w.word(2);
+    let outer = w.start_block(18);
+    w.word(stash.version);
+    w.marker(0);
+    w.string(&stash.mod_label)?;
+    w.byte(stash.expansion);
+    w.count(stash.tabs.len())?;
+    for (tab_index, tab) in stash.tabs.iter().enumerate() {
+        if tab.tab != tab_index
+            || !(1..=1000).contains(&tab.width)
+            || !(1..=1000).contains(&tab.height)
+            || tab.theme.is_some() != modern
+        {
+            return Err(TransferError::Format(format!(
+                "invalid layout for tab {tab_index}"
+            )));
+        }
+        let block = w.start_block(0);
+        w.word(tab.width);
+        w.word(tab.height);
+        w.count(tab.items.len())?;
+        for (index, entry) in tab.items.iter().enumerate() {
+            if index != entry.index {
+                return Err(TransferError::Format(format!(
+                    "invalid item index in tab {tab_index}"
+                )));
+            }
+            w.item(&entry.item, modern)?;
+            w.word(entry.x.to_bits());
+            w.word(entry.y.to_bits());
+        }
+        if let Some(theme) = &tab.theme {
+            for word in [theme.border, theme.background, theme.icon, theme.foreground] {
+                w.word(word);
+            }
+            w.count(theme.title.encode_utf16().count())?;
+            for unit in theme.title.encode_utf16() {
+                for byte in unit.to_le_bytes() {
+                    w.byte(byte);
+                }
+            }
+        }
+        w.end_block(block)?;
+    }
+    w.end_block(outer)?;
+    Ok(w.bytes)
+}
+
+const HEADER_MASK: u32 = 0x5555_5555;
+
+fn key_table(mut key: u32) -> [u32; 256] {
+    std::array::from_fn(|_| {
+        key = key.rotate_right(1).wrapping_mul(39_916_801);
+        key
+    })
+}
+
+struct TransferWriter {
+    bytes: Vec<u8>,
+    key: u32,
+    table: [u32; 256],
+}
+
+impl TransferWriter {
+    fn new(key: u32) -> Self {
+        Self {
+            bytes: (key ^ HEADER_MASK).to_le_bytes().to_vec(),
+            key,
+            table: key_table(key),
+        }
+    }
+
+    fn emit(&mut self, byte: u8) {
+        self.bytes.push(byte);
+        self.key ^= self.table[byte as usize];
+    }
+
+    fn byte(&mut self, value: u8) {
+        self.emit(value ^ self.key as u8);
+    }
+
+    fn word(&mut self, value: u32) {
+        for byte in (value ^ self.key).to_le_bytes() {
+            self.emit(byte);
+        }
+    }
+
+    fn count(&mut self, value: usize) -> Result<(), TransferError> {
+        self.word(field_length(value)?);
+        Ok(())
+    }
+
+    fn marker(&mut self, value: u32) {
+        self.bytes
+            .extend_from_slice(&(value ^ self.key).to_le_bytes());
+    }
+
+    fn start_block(&mut self, result: u32) -> (usize, u32) {
+        self.word(result);
+        let location = (self.bytes.len(), self.key);
+        self.marker(0);
+        location
+    }
+
+    fn end_block(&mut self, (offset, key): (usize, u32)) -> Result<(), TransferError> {
+        let length = field_length(self.bytes.len() - offset - 4)?;
+        self.bytes[offset..offset + 4].copy_from_slice(&(length ^ key).to_le_bytes());
+        self.marker(0);
+        Ok(())
+    }
+
+    fn string(&mut self, value: &str) -> Result<(), TransferError> {
+        self.count(value.len())?;
+        for byte in value.bytes() {
+            self.byte(byte);
+        }
+        Ok(())
+    }
+
+    fn item(&mut self, item: &SaveItem, modern: bool) -> Result<(), TransferError> {
+        if !item.unknown2.is_empty()
+            || item.unknown_post_coordinate != 0
+            || (!modern
+                && (!item.ascended_name.is_empty()
+                    || !item.ascended_2h_name.is_empty()
+                    || item.seed_rerolls != 0
+                    || item.affix_rerolls != 0))
+        {
+            return Err(TransferError::Unsupported(
+                "this stash version cannot store all fields of the item".into(),
+            ));
+        }
+        for record in [
+            &item.base_name,
+            &item.prefix_name,
+            &item.suffix_name,
+            &item.modifier_name,
+            &item.transmute_name,
+        ] {
+            self.string(record)?;
+        }
+        self.word(item.seed);
+        self.string(&item.component_name)?;
+        self.string(&item.relic_bonus)?;
+        self.word(item.component_seed);
+        self.string(&item.augment_name)?;
+        if modern {
+            self.string(&item.ascended_name)?;
+            self.string(&item.ascended_2h_name)?;
+        }
+        for word in [
+            item.unknown1,
+            item.augment_seed,
+            item.completion,
+            item.stack_size,
+        ] {
+            self.word(word);
+        }
+        if modern {
+            self.word(item.seed_rerolls);
+            self.word(item.affix_rerolls);
+        }
+        Ok(())
+    }
+}
+
+fn field_length(value: usize) -> Result<u32, TransferError> {
+    u32::try_from(value).map_err(|_| TransferError::Format("field is too large".into()))
+}
+
 /// Parse a shared transfer stash. This name is equivalent to
 /// [`parse_transfer`] and makes the file role explicit at call sites.
 pub fn parse_transfer_stash(data: &[u8]) -> Result<TransferStash, TransferError> {
@@ -198,15 +394,14 @@ fn read_item(
     let augment_seed = r.read_u32_bounded(true, limit)?;
     let completion = r.read_u32_bounded(true, limit)?;
     let stack_size = r.read_u32_bounded(true, limit)?;
-    // The observed v11 transfer record has one reroll counter here. Keep it
-    // in SaveItem's seed-rerolls slot; the separate affix counter is not
-    // serialized by this transfer layout and remains zero.
-    let seed_rerolls = if version == 11 {
-        r.read_u32_bounded(true, limit)?
+    let (seed_rerolls, affix_rerolls) = if version == 11 {
+        (
+            r.read_u32_bounded(true, limit)?,
+            r.read_u32_bounded(true, limit)?,
+        )
     } else {
-        0
+        (0, 0)
     };
-    let affix_rerolls = 0;
     Ok(SaveItem {
         base_name,
         prefix_name,
@@ -302,18 +497,12 @@ impl<'a> TransferReader<'a> {
             .get(..4)
             .and_then(|b| b.try_into().ok())
             .unwrap_or([0; 4]);
-        let key = u32::from_le_bytes(raw) ^ 0x5555_5555;
-        let mut next = key;
-        let mut table = [0; 256];
-        for slot in &mut table {
-            next = next.rotate_right(1).wrapping_mul(39_916_801);
-            *slot = next;
-        }
+        let key = u32::from_le_bytes(raw) ^ HEADER_MASK;
         Self {
             data,
             offset: if data.len() >= 4 { 4 } else { data.len() },
             key,
-            table,
+            table: key_table(key),
         }
     }
 
@@ -449,5 +638,106 @@ impl<'a> TransferReader<'a> {
             )));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stash(version: u32) -> TransferStash {
+        let modern = version == 11;
+        TransferStash {
+            version,
+            expansion: 7,
+            mod_label: "custom world".into(),
+            tabs: vec![TransferTab {
+                tab: 0,
+                width: 10,
+                height: 19,
+                theme: modern.then(|| SaveStashTheme {
+                    border: 1,
+                    background: 2,
+                    icon: 3,
+                    foreground: 4,
+                    title: "Équipement ⚔ 🛡".into(),
+                }),
+                items: vec![TransferItem {
+                    item: SaveItem {
+                        base_name: "records/item.dbr".into(),
+                        prefix_name: "records/prefix.dbr".into(),
+                        suffix_name: "records/suffix.dbr".into(),
+                        modifier_name: "records/modifier.dbr".into(),
+                        transmute_name: "records/transmute.dbr".into(),
+                        seed: u32::MAX,
+                        component_name: "records/component.dbr".into(),
+                        relic_bonus: "records/completion.dbr".into(),
+                        component_seed: 25,
+                        augment_name: "records/augment.dbr".into(),
+                        unknown1: 42,
+                        augment_seed: 99,
+                        completion: 3,
+                        stack_size: 17,
+                        ascended_name: if modern {
+                            "records/ascended.dbr".into()
+                        } else {
+                            String::new()
+                        },
+                        ascended_2h_name: if modern {
+                            "records/ascended2h.dbr".into()
+                        } else {
+                            String::new()
+                        },
+                        seed_rerolls: if modern { 2 } else { 0 },
+                        affix_rerolls: if modern { 3 } else { 0 },
+                        ..Default::default()
+                    },
+                    index: 0,
+                    x: 2.0,
+                    y: 13.0,
+                }],
+            }],
+        }
+    }
+
+    #[test]
+    fn transfer_round_trips_supported_layouts_and_preserves_every_original_byte() {
+        for version in [5, 11] {
+            let expected = stash(version);
+            let original = encode_with_key(&expected, 0x7aff_c109).unwrap();
+            let decoded = parse_transfer(&original).unwrap();
+            assert_eq!(decoded, expected);
+            assert_eq!(
+                encode_transfer_with_original_key(&decoded, &original).unwrap(),
+                original
+            );
+        }
+    }
+
+    #[test]
+    fn transfer_added_item_round_trips_without_changing_original_items() {
+        for version in [5, 11] {
+            let original = encode_transfer(&stash(version)).unwrap();
+            let mut edited = parse_transfer(&original).unwrap();
+            let mut item = edited.tabs[0].items[0].clone();
+            item.index = 1;
+            item.x = 6.0;
+            item.y = 3.0;
+            item.item.seed = 123456;
+            edited.tabs[0].items.push(item);
+            let encoded = encode_transfer_with_original_key(&edited, &original).unwrap();
+            assert_eq!(parse_transfer(&encoded).unwrap(), edited);
+            assert_eq!(&encoded[..4], &original[..4]);
+        }
+    }
+
+    #[test]
+    fn transfer_writer_rejects_fields_that_v5_cannot_store() {
+        let mut old = stash(5);
+        old.tabs[0].items[0].item.affix_rerolls = 1;
+        assert!(matches!(
+            encode_transfer(&old),
+            Err(TransferError::Unsupported(_))
+        ));
     }
 }
