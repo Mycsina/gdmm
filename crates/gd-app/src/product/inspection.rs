@@ -70,8 +70,14 @@ pub(super) fn named_recommendations(
     let survival = alternatives.iter().max_by(|a, b| {
         a.inspection
             .metrics
-            .selected_encounter_survival
-            .total_cmp(&b.inspection.metrics.selected_encounter_survival)
+            .ehp_reference
+            .total_cmp(&b.inspection.metrics.ehp_reference)
+            .then_with(|| {
+                a.inspection
+                    .metrics
+                    .worst_max_hit
+                    .total_cmp(&b.inspection.metrics.worst_max_hit)
+            })
     });
     let min_dps = alternatives
         .iter()
@@ -81,13 +87,13 @@ pub(super) fn named_recommendations(
         .iter()
         .map(|a| a.inspection.metrics.practical_dps)
         .fold(f32::NEG_INFINITY, f32::max);
-    let min_survival = alternatives
+    let min_ehp = alternatives
         .iter()
-        .map(|a| a.inspection.metrics.selected_encounter_survival)
+        .map(|a| a.inspection.metrics.ehp_reference)
         .fold(f32::INFINITY, f32::min);
-    let max_survival = alternatives
+    let max_ehp = alternatives
         .iter()
-        .map(|a| a.inspection.metrics.selected_encounter_survival)
+        .map(|a| a.inspection.metrics.ehp_reference)
         .fold(f32::NEG_INFINITY, f32::max);
     let norm = |val: f32, lo: f32, hi: f32| -> f32 {
         let span = hi - lo;
@@ -97,21 +103,13 @@ pub(super) fn named_recommendations(
             1.0
         }
     };
-    // Select the true Pareto knee: maximize the worst normalized axis
-    // (Chebyshev / max-min distance from nadir), breaking ties by smallest
-    // Euclidean distance to the utopia point (1.0, 1.0). Unlike raw ratio
-    // summation, this reliably prefers balanced interior tradeoffs over
-    // endpoints even on concave fronts.
+    // Select the true Pareto knee on (Practical DPS, Analytical Reference EHP).
     let balanced = alternatives.iter().max_by(|a, b| {
         let knee_key = |candidate: &ProductAlternative| {
             let nd = norm(candidate.inspection.metrics.practical_dps, min_dps, max_dps);
-            let ns = norm(
-                candidate.inspection.metrics.selected_encounter_survival,
-                min_survival,
-                max_survival,
-            );
-            let worst = nd.min(ns);
-            let utopia_dist_sq = (1.0 - nd).powi(2) + (1.0 - ns).powi(2);
+            let ne = norm(candidate.inspection.metrics.ehp_reference, min_ehp, max_ehp);
+            let worst = nd.min(ne);
+            let utopia_dist_sq = (1.0 - nd).powi(2) + (1.0 - ne).powi(2);
             (worst, -utopia_dist_sq)
         };
         let (wa, da) = knee_key(a);
@@ -165,6 +163,33 @@ pub(super) fn make_inspection(
         .and_then(|i| scores.outcomes.get(i))
         .map(|o| o.score)
         .unwrap_or(0.0);
+    let leech_per_sec = survival
+        .index_of(selected)
+        .and_then(|i| scores.outcomes.get(i))
+        .map(|o| o.leech_per_sec)
+        .unwrap_or(0.0);
+    let breakdown = gd_survival::defense_breakdown(
+        &outcome.result.sheet,
+        engine.cfg.constraints.difficulty,
+        leech_per_sec,
+    );
+    let max_hit_by_type = breakdown.max_hit_by_type.map(|v| v as f32);
+    let worst_max_hit = max_hit_by_type
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(f32::INFINITY, f32::min);
+    let worst_max_hit = if worst_max_hit.is_finite() {
+        worst_max_hit
+    } else {
+        0.0
+    };
+    let resistance_effective = engine
+        .cfg
+        .constraints
+        .difficulty
+        .sheet_resistances(&outcome.result.sheet)
+        .effective_uncapped;
     let constraint = engine.constraint_report(outcome);
     let confidence = gd_evaluator::confidence::ConfidenceReport::new(
         gd_evaluator::confidence::build_confidence_components(
@@ -186,6 +211,13 @@ pub(super) fn make_inspection(
         metrics: ProductPlotMetrics {
             practical_dps: practical_dps(&point),
             selected_encounter_survival,
+            ehp_reference: breakdown.ehp_reference as f32,
+            worst_max_hit,
+            max_hit_by_type,
+            life_regen_per_sec: breakdown.life_regen_per_sec as f32,
+            leech_per_sec: breakdown.leech_per_sec as f32,
+            total_recovery_per_sec: breakdown.total_recovery_per_sec as f32,
+            resistance_effective,
         },
     })
 }

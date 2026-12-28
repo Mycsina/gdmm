@@ -109,6 +109,11 @@ pub fn defense_breakdown(
 ) -> DefenseBreakdown {
     let mut defense = PlayerDefense::from_sheet(sheet);
     defense.resists = difficulty.sheet_resistances(sheet).effective_uncapped;
+    // Ignore 100% temporary invulnerability buffs (e.g. Blade Barrier, Mirror of Ereoctes)
+    // folded onto the static sheet so analytical EHP and Max Hit Taken remain finite and meaningful.
+    if defense.damage_absorbed_pct >= 99.0 {
+        defense.damage_absorbed_pct = 0.0;
+    }
     let life = f64::from(defense.life.max(0.0));
     let armor = f64::from(defense.armor.max(0.0));
     let armor_absorption = f64::from(defense.absorption / 100.0).clamp(0.0, 1.0);

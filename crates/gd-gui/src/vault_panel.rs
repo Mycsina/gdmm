@@ -11,7 +11,7 @@ use gd_stash::{
 
 use super::*;
 
-const REVIEW_HELP: &str = "Items imported without complete roll info — view them in-game or re-import to use them in upgrade searches";
+const REVIEW_HELP: &str = "Some items were imported without full stat rolls. Inspect them in-game or re-import to include them in upgrade searches.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Mode {
@@ -39,55 +39,14 @@ impl Mode {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Rarity {
-    Common,
-    Magic,
-    Rare,
-    Epic,
-    Legendary,
-}
-
-impl Rarity {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Common => "Common",
-            Self::Magic => "Magic",
-            Self::Rare => "Rare",
-            Self::Epic => "Epic",
-            Self::Legendary => "Legendary",
-        }
-    }
-
-    fn color(self) -> egui::Color32 {
-        match self {
-            Self::Common => egui::Color32::from_rgb(220, 226, 234),
-            Self::Magic => egui::Color32::from_rgb(255, 224, 102),
-            Self::Rare => egui::Color32::from_rgb(92, 224, 123),
-            Self::Epic => egui::Color32::from_rgb(93, 169, 255),
-            Self::Legendary => egui::Color32::from_rgb(179, 136, 255),
-        }
-    }
-}
-
-fn classification_rarity(class: Classification) -> Rarity {
-    match class {
-        Classification::Legendary => Rarity::Legendary,
-        Classification::Epic => Rarity::Epic,
-        Classification::Rare | Classification::Set => Rarity::Rare,
-        Classification::Magical => Rarity::Magic,
-        Classification::Common | Classification::Other => Rarity::Common,
-    }
-}
-
 pub(super) fn item_rarity_color(
     item: &Item,
     affixes: impl IntoIterator<Item = Classification>,
 ) -> egui::Color32 {
     affixes
         .into_iter()
-        .map(classification_rarity)
-        .fold(classification_rarity(item.classification), Rarity::max)
+        .map(palette::Rarity::from)
+        .fold(palette::Rarity::for_item(item), palette::Rarity::max)
         .color()
 }
 
@@ -163,7 +122,7 @@ struct BrowserItem {
     search_text: String,
     stats: Vec<String>,
     tooltip: Vec<String>,
-    rarity: Rarity,
+    rarity: palette::Rarity,
     level: Option<f64>,
     slots: Vec<Slot>,
 }
@@ -196,9 +155,11 @@ pub(super) struct VaultPanelState {
     query: String,
     slot: Option<Slot>,
     mode: Mode,
-    rarity: Option<Rarity>,
+    rarity: Option<palette::Rarity>,
     stat: usize,
     sort: Sort,
+    min_level: String,
+    max_level: String,
     equippable: bool,
     show_review: bool,
     refresh_pending: bool,
@@ -515,33 +476,34 @@ impl Gui {
                                 .any(|slot| build.gear.items.contains_key(slot))
                     })
                     .count();
-                vault_metric(
-                    &mut columns[2],
-                    "Equipped-Slot Matches",
-                    &matches.to_string(),
-                );
+                vault_metric(&mut columns[2], "Fits Your Slots", &matches.to_string());
             }
         });
         ui.add_space(8.0);
         self.draw_stash_filters(ui, data.summary.quarantined);
         let build = self.build.as_ref();
         let query = self.vault.query.trim().to_lowercase();
+        let min_level = self.vault.min_level.trim().parse::<f64>().ok();
+        let max_level = self.vault.max_level.trim().parse::<f64>().ok();
         let mut items: Vec<_> = data
             .items
             .iter()
             .filter(|row| {
                 let reviewed = row.item.state == ItemState::Quarantined;
                 let mode = row.item.descriptor.hardcore.map(Mode::from_hardcore);
+                let lvl = row.level.unwrap_or(0.0);
                 reviewed == self.vault.show_review
                     && (self.vault.mode == Mode::All || mode == Some(self.vault.mode))
                     && self.vault.slot.is_none_or(|slot| row.slots.contains(&slot))
                     && self.vault.rarity.is_none_or(|rarity| row.rarity == rarity)
+                    && min_level.is_none_or(|min| lvl >= min)
+                    && max_level.is_none_or(|max| lvl <= max)
                     && (query.is_empty() || row.search_text.contains(&query))
                     && matches_stat(row, self.vault.stat)
                     && (!self.vault.equippable
                         || build.is_none_or(|build| {
                             row.level
-                                .is_some_and(|level| level <= f64::from(build.level))
+                                .is_none_or(|level| level <= f64::from(build.level))
                                 && !row.slots.is_empty()
                                 && player_mode_matches(row, character_mode)
                         }))
@@ -611,7 +573,7 @@ impl Gui {
                         if slot == Slot::Ring1 {
                             "Ring"
                         } else {
-                            slot.name()
+                            palette::slot_label(slot)
                         }
                     }))
                     .show_ui(ui, |ui| {
@@ -641,10 +603,29 @@ impl Gui {
                             ui.selectable_value(&mut self.vault.sort, sort, sort.label());
                         }
                     });
+                ui.label(egui::RichText::new("Lvl").small().color(workspace::MUTED));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.vault.min_level)
+                        .hint_text("Min")
+                        .desired_width(42.0),
+                );
+                ui.label("–");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.vault.max_level)
+                        .hint_text("Max")
+                        .desired_width(42.0),
+                );
             });
             ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut self.vault.rarity, None, "All");
-                for rarity in [Rarity::Legendary, Rarity::Epic, Rarity::Rare, Rarity::Magic] {
+                for rarity in [
+                    palette::Rarity::Set,
+                    palette::Rarity::Legendary,
+                    palette::Rarity::Epic,
+                    palette::Rarity::Rare,
+                    palette::Rarity::Magical,
+                    palette::Rarity::Common,
+                ] {
                     ui.selectable_value(
                         &mut self.vault.rarity,
                         Some(rarity),
@@ -652,10 +633,7 @@ impl Gui {
                     );
                 }
                 if self.build.is_some() {
-                    ui.checkbox(
-                        &mut self.vault.equippable,
-                        "Equippable by current character",
-                    );
+                    ui.checkbox(&mut self.vault.equippable, "Usable by current character");
                 }
                 if needs_review > 0 {
                     ui.checkbox(
@@ -682,16 +660,18 @@ impl Gui {
             if items.is_empty() {
                 ui.label("No items match these filters.");
             }
+            let list_height = (ui.available_height() - 48.0).clamp(380.0, 680.0);
+            ui.spacing_mut().item_spacing.y = 4.0;
             egui::ScrollArea::vertical()
                 .id_salt("stash_items")
-                .max_height(460.0)
+                .max_height(list_height)
                 .show_rows(ui, 38.0, items.len(), |ui, range| {
                     for row in &items[range] {
                         let active =
                             self.vault.selected_id.as_deref() == Some(row.item.item_id.as_str());
                         ui.push_id(&row.item.item_id, |ui| {
                             let (rect, response) = ui.allocate_exact_size(
-                                egui::vec2(ui.available_width(), 36.0),
+                                egui::vec2(ui.available_width(), 38.0),
                                 egui::Sense::click(),
                             );
                             let fill = if active {
@@ -731,7 +711,7 @@ impl Gui {
                                         if *slot == Slot::Ring1 {
                                             "Ring"
                                         } else {
-                                            slot.name()
+                                            palette::slot_label(*slot)
                                         }
                                     });
                                     let meta = match (
@@ -811,7 +791,14 @@ impl Gui {
                     if let Some(level) = row.level.filter(|level| *level > 0.0) { detail.push(format!("Level {level:.0}")); }
                     detail.push(row.rarity.label().into());
                     if let Some(slot) = row.slots.first() {
-                        detail.push(if *slot == Slot::Ring1 { "Ring" } else { slot.name() }.into());
+                        detail.push(
+                            if *slot == Slot::Ring1 {
+                                "Ring"
+                            } else {
+                                palette::slot_label(*slot)
+                            }
+                            .into(),
+                        );
                     }
                     ui.small(detail.join(" · "));
                     if let Some(mode) = descriptor.hardcore {
@@ -865,7 +852,7 @@ impl Gui {
                 ui.add_enabled_ui(enabled, |ui| {
                     ui.menu_button(format!("Preview swap on {}", self.character_name), |ui| {
                         for &slot in &row.slots {
-                            if ui.button(slot.name()).clicked() {
+                            if ui.button(palette::slot_label(slot)).clicked() {
                                 self.start_vault_swap_preview(ui.ctx(), &data.vault_id, &row.item, slot);
                                 ui.close_menu();
                             }
@@ -881,24 +868,63 @@ impl Gui {
                 return;
             };
             let slot = outcome.slot;
-            ui.strong(format!("Swap preview · {}", slot.name()));
+            ui.strong(format!("Swap preview · {}", palette::slot_label(slot)));
             ui.columns(5, |cols| {
-                for (col, (label, value)) in cols.iter_mut().zip([
-                    ("DPS", preview.practical_dps_delta), ("Life", preview.life_delta),
-                    ("OA", preview.oa_delta), ("DA", preview.da_delta),
-                    ("Resist gaps", preview.resist_deficit_before - preview.resist_deficit_after),
+                for (col, (label, text, value)) in cols.iter_mut().zip([
+                    (
+                        "DPS",
+                        format!("{:+.1}%", preview.practical_dps_delta_pct),
+                        preview.practical_dps_delta,
+                    ),
+                    (
+                        "EHP",
+                        format!("{:+.0}", preview.ehp_delta),
+                        preview.ehp_delta,
+                    ),
+                    (
+                        "Life",
+                        format!("{:+.0}", preview.life_delta),
+                        preview.life_delta,
+                    ),
+                    (
+                        "OA / DA",
+                        format!("{:+.0} / {:+.0}", preview.oa_delta, preview.da_delta),
+                        preview.oa_delta + preview.da_delta,
+                    ),
+                    (
+                        "Resists",
+                        format!(
+                            "{:+.0}%",
+                            preview.resist_deficit_before - preview.resist_deficit_after
+                        ),
+                        preview.resist_deficit_before - preview.resist_deficit_after,
+                    ),
                 ]) {
                     col.small(label);
-                    col.colored_label(delta_color(value), format!("{value:+.0}"));
+                    col.colored_label(
+                        palette::delta_color(value),
+                        egui::RichText::new(text).strong(),
+                    );
                 }
             });
-            if !preview.is_legal { ui.small("Your character cannot equip this item in the selected slot."); }
-            let draft_ready = self.draft.as_ref().is_none_or(|draft| Some(&draft.build) == self.build.as_ref());
-            if ui.add_enabled(preview.is_legal && draft_ready && self.pending_improvement.is_none(),
-                workspace::primary_button("Equip in Build Draft"))
-                .on_disabled_hover_text(if !draft_ready { "Apply or discard your existing draft edits first." }
-                    else if self.pending_improvement.is_some() { "Wait for the current search to finish." }
-                    else { "This swap is unavailable." }).clicked()
+            if !preview.is_legal {
+                ui.small("Your character cannot equip this item in the selected slot.");
+            }
+            let draft_ready = self
+                .draft
+                .as_ref()
+                .is_none_or(|draft| Some(&draft.build) == self.build.as_ref());
+            if ui
+                .add_enabled(
+                    preview.is_legal && draft_ready,
+                    workspace::primary_button("Equip in Build Draft"),
+                )
+                .on_disabled_hover_text(if !draft_ready {
+                    "Apply or discard your existing draft edits first."
+                } else {
+                    "This swap is unavailable."
+                })
+                .clicked()
             {
                 self.equip_stash_draft(slot, &row.item);
             }
@@ -928,7 +954,10 @@ impl Gui {
         }
         self.draft = Some(BuildDraft::from_build(build));
         self.navigate_to(Page::Changes);
-        self.status = format!("{} swap added to your build draft.", slot.name());
+        self.status = format!(
+            "{} swap added to your build draft.",
+            palette::slot_label(slot)
+        );
     }
 }
 
@@ -981,29 +1010,20 @@ fn browser_item(
             ))
         })
         .unwrap_or_else(|| "Unnamed item".into());
-    let rarity = item
-        .rarity
-        .as_deref()
-        .and_then(|rarity| match rarity.to_ascii_lowercase().trim() {
-            "legendary" => Some(Rarity::Legendary),
-            "epic" => Some(Rarity::Epic),
-            "rare" | "set" => Some(Rarity::Rare),
-            "magic" | "magical" => Some(Rarity::Magic),
-            "common" => Some(Rarity::Common),
-            _ => None,
-        })
+    let rarity = base
+        .filter(|item| item.set.as_deref().is_some_and(|s| !s.trim().is_empty()))
+        .map(|_| palette::Rarity::Set)
+        .or_else(|| item.rarity.as_deref().and_then(palette::Rarity::from_label))
         .unwrap_or_else(|| {
-            let base_rarity = base.map_or(Rarity::Common, |item| {
-                classification_rarity(item.classification)
-            });
+            let base_rarity = base.map_or(palette::Rarity::Common, palette::Rarity::for_item);
             addons
                 .iter()
                 .filter(|item| {
                     d.prefix_record.as_deref() == Some(item.path.as_str())
                         || d.suffix_record.as_deref() == Some(item.path.as_str())
                 })
-                .map(|item| classification_rarity(item.classification))
-                .fold(base_rarity, Rarity::max)
+                .map(|item| palette::Rarity::from(item.classification))
+                .fold(base_rarity, palette::Rarity::max)
         });
     let mut stats = tooltip
         .iter()
@@ -1091,32 +1111,44 @@ fn clean_tooltip_line(raw: String) -> Option<String> {
 }
 
 fn tooltip_color(line: &str) -> egui::Color32 {
-    let line = line.to_lowercase();
-    if line.contains("granted skill")
-        || line.contains("skill granted")
-        || line.contains("grants skill")
+    let lower = line.to_lowercase();
+    if lower.contains("granted skill")
+        || lower.contains("skill granted")
+        || lower.contains("grants skill")
     {
         return workspace::ACCENT;
     }
-    for (index, color) in [
-        (1, [255, 160, 82]),
-        (2, [113, 229, 242]),
-        (3, [113, 153, 255]),
-        (4, [225, 214, 175]),
-        (5, [255, 218, 125]),
-        (6, [132, 220, 105]),
-        (7, [237, 130, 216]),
-        (8, [107, 221, 193]),
-        (9, [246, 122, 116]),
-        (10, [236, 107, 145]),
-        (11, [141, 206, 192]),
-        (12, [230, 177, 93]),
-        (13, [135, 205, 255]),
-        (14, [131, 215, 184]),
+    for (kind, keywords) in [
+        (palette::DamageKind::Fire, &["fire", "burn"][..]),
+        (
+            palette::DamageKind::Cold,
+            &["cold", "frostburn", "freeze"][..],
+        ),
+        (
+            palette::DamageKind::Lightning,
+            &["lightning", "electrocute"][..],
+        ),
+        (palette::DamageKind::Physical, &["physical", "trauma"][..]),
+        (palette::DamageKind::Pierce, &["pierce", "piercing"][..]),
+        (palette::DamageKind::Acid, &["acid", "poison"][..]),
+        (palette::DamageKind::Vitality, &["vitality"][..]),
+        (palette::DamageKind::Aether, &["aether"][..]),
+        (palette::DamageKind::Chaos, &["chaos"][..]),
+        (palette::DamageKind::Bleeding, &["bleed"][..]),
+        (palette::DamageKind::Elemental, &["elemental"][..]),
     ] {
-        if STAT_FILTERS[index].1.iter().any(|word| line.contains(word)) {
-            return egui::Color32::from_rgb(color[0], color[1], color[2]);
+        if keywords.iter().any(|word| lower.contains(word)) {
+            return palette::item_stat_color(Some(kind), palette::StatTone::Neutral);
         }
+    }
+    if lower.contains("resist") || lower.contains("armor") || lower.contains("health") {
+        return palette::POSITIVE;
+    }
+    if lower.contains("offensive ability") || lower.contains("defensive ability") {
+        return egui::Color32::from_rgb(135, 205, 255);
+    }
+    if lower.contains("speed") || lower.contains("skill") {
+        return workspace::ACCENT;
     }
     workspace::TEXT
 }

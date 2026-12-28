@@ -39,6 +39,13 @@ impl StdError for ProductError {}
 pub struct ProductPlotMetrics {
     pub practical_dps: f32,
     pub selected_encounter_survival: f32,
+    pub ehp_reference: f32,
+    pub worst_max_hit: f32,
+    pub max_hit_by_type: [f32; gd_model::damage::N_TYPES],
+    pub life_regen_per_sec: f32,
+    pub leech_per_sec: f32,
+    pub total_recovery_per_sec: f32,
+    pub resistance_effective: [f32; gd_model::damage::N_TYPES],
 }
 
 /// Inspectable build record. Candidate and provenance are always present;

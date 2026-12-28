@@ -256,16 +256,9 @@ impl CandidateBuild {
                     item.instance_id
                 ));
             }
-            // Relic save rows may retain cosmetic/legacy fields; their
-            // gameplay completion bonus is checked against the canonical layer below.
-            if *slot != Slot::Relic
-                && (!item.modifier_record.is_empty() || !item.transmute_record.is_empty())
-            {
-                return Err(format!(
-                    "owned item {} carries modifier/transmute data that Build cannot represent",
-                    item.instance_id
-                ));
-            }
+            // Owned items may retain cosmetic Illusionist transmog (`transmute_record`)
+            // or blacksmith crafting bonus metadata (`modifier_record`); gameplay
+            // affixes, addons, and relic completion bonuses are checked below.
             if item.base_record != self.build.gear.items.get(slot).map_or("", String::as_str)
                 || item.prefix_record != self.build.gear.prefix.get(slot).map_or("", String::as_str)
                 || item.suffix_record != self.build.gear.suffix.get(slot).map_or("", String::as_str)
@@ -742,13 +735,17 @@ mod candidate_tests {
 
         let mut row = owned("head", 1);
         row.modifier_record = "modifier".into();
-        let error = CandidateBuild::from_owned(
+        row.transmute_record = "illusion".into();
+        let accepted = CandidateBuild::from_owned(
             build,
             BTreeMap::from([(Slot::Head, row)]),
             BTreeMap::from([(String::from("gdia"), String::from("db"))]),
         )
-        .unwrap_err();
-        assert!(error.contains("modifier/transmute"));
+        .expect("cosmetic transmute and blacksmith modifier records should be accepted");
+        assert_eq!(
+            accepted.owned_items[&Slot::Head].transmute_record,
+            "illusion"
+        );
     }
 
     #[test]

@@ -717,11 +717,12 @@ fn named_recommendations_picks_interior_pareto_knee_on_concave_front() {
         base_inspection.build.main_skill.as_deref(),
         base_inspection.build.main_skill.as_deref(),
     );
-    let make_alt = |tag: &str, dps: f32, surv: f32| {
+    let make_alt = |tag: &str, dps: f32, defense: f32| {
         let mut inspection = base_inspection.clone();
         inspection.build.main_skill = Some(tag.into());
         inspection.metrics.practical_dps = dps;
-        inspection.metrics.selected_encounter_survival = surv;
+        inspection.metrics.selected_encounter_survival = defense;
+        inspection.metrics.ehp_reference = defense * 1000.0;
         ProductAlternative {
             identity_hash: gd_data::provenance::sha256_hex(tag.as_bytes())
                 .bytes()

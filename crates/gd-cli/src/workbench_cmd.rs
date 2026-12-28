@@ -447,10 +447,22 @@ fn write_diagnostics(
     } else {
         writeln!(out, "Practical DPS       {:.2}", report.practical_dps)?;
     }
+    let db = &report.defense_breakdown;
+    let worst_max_hit = db
+        .max_hit_by_type
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(f64::INFINITY, f64::min);
     writeln!(
         out,
-        "Selected Survival  {:.2}",
-        report.selected_encounter_survival
+        "Effective Hit Pool  {:.0} (lowest max hit {:.0})",
+        db.ehp_reference,
+        if worst_max_hit.is_finite() {
+            worst_max_hit
+        } else {
+            0.0
+        }
     )?;
 
     writeln!(out, "\nResistance Gaps (%)")?;
@@ -476,20 +488,29 @@ fn write_diagnostics(
     }
 
     let d = &report.defenses;
+    let db = &report.defense_breakdown;
     writeln!(out, "\nDefense & Energy")?;
     writeln!(
         out,
-        "Life {:.1} | OA {:.1} | DA {:.1} | Armor {:.1} | Absorption {:.1}% (gap {:.1} pp)",
-        d.life, d.oa, d.da, d.armor, d.absorption, d.absorption_gap
+        "Life {:.1} | EHP {:.0} | Recovery {:.1}/s (Regen {:.1}/s + Leech {:.1}/s)",
+        d.life,
+        db.ehp_reference,
+        db.total_recovery_per_sec,
+        db.life_regen_per_sec,
+        db.leech_per_sec
     )?;
-    if let Some(weakest) = &d.weakest_scenario {
-        writeln!(
-            out,
-            "Weakest scenario: {weakest} ({:.2})",
-            d.weakest_scenario_score
-        )?;
+    writeln!(
+        out,
+        "OA {:.1} | DA {:.1} | Armor {:.1} | Absorption {:.1}% (gap {:.1} pp)",
+        d.oa, d.da, d.armor, d.absorption, d.absorption_gap
+    )?;
+    writeln!(out, "Max Hit Taken (full life, unbuffed):")?;
+    for (name, max_hit) in gd_survival::DEFENSE_DAMAGE_TYPES
+        .iter()
+        .zip(db.max_hit_by_type)
+    {
+        writeln!(out, "  {:<12} {:>10.0}", name, max_hit)?;
     }
-    write_list(out, "Burst failures", &d.burst_failures)?;
     let burst = if d.energy_sustained_feasible && d.energy_burst_seconds == f32::INFINITY {
         "sustained".into()
     } else {
@@ -781,7 +802,7 @@ fn write_stat_weights(out: &mut impl Write, report: &StatWeightsReport) -> io::R
     )?;
     writeln!(
         out,
-        "Stat | Delta | DPS % | Survival delta | Local amount for +5% DPS"
+        "Stat | Delta | DPS % | EHP delta | Local amount for +5% DPS"
     )?;
     for row in &report.entries {
         let threshold = row
@@ -789,8 +810,8 @@ fn write_stat_weights(out: &mut impl Write, report: &StatWeightsReport) -> io::R
             .map_or_else(|| "—".into(), |amount| format!("{amount:+.2}"));
         writeln!(
             out,
-            "{} | {:+.2} | {:+.2}% | {:+.2} | {threshold}",
-            row.stat_label, row.delta_amount, row.dps_delta_pct, row.survival_delta
+            "{} | {:+.2} | {:+.2}% | {:+.0} | {threshold}",
+            row.stat_label, row.delta_amount, row.dps_delta_pct, row.ehp_delta
         )?;
     }
     Ok(())
@@ -812,16 +833,16 @@ fn write_skill_power(
     if provisional {
         writeln!(out, "Modeled DPS comparisons are provisional.")?;
     }
-    writeln!(out, "Skill | Points | DPS % | Survival delta")?;
+    writeln!(out, "Skill | Points | DPS % | EHP delta")?;
     for row in &scan.candidates {
         writeln!(
             out,
-            "{} | {} → {} | {:+.2}% | {:+.2}",
+            "{} | {} → {} | {:+.2}% | {:+.0}",
             strip_markup(&row.display_name),
             row.current_points,
             row.next_points,
             row.dps_delta_pct,
-            row.survival_delta
+            row.ehp_delta
         )?;
     }
     Ok(())
@@ -830,8 +851,8 @@ fn write_skill_power(
 fn write_addon_upgrades(out: &mut impl Write, report: &AddonUpgradeScan) -> io::Result<()> {
     writeln!(
         out,
-        "{} | Baseline DPS {:.2} | Selected Survival {:.2}",
-        report.slot, report.baseline_dps, report.baseline_survival
+        "{} | Baseline DPS {:.2} | Effective Hit Pool {:.0}",
+        report.slot, report.baseline_dps, report.baseline_ehp
     )?;
     write_upgrade_funnel(out, &report.funnel)?;
     if report.candidates.is_empty() {
@@ -844,18 +865,18 @@ fn write_addon_upgrades(out: &mut impl Write, report: &AddonUpgradeScan) -> io::
     writeln!(out, "\nRanked Components & Augments")?;
     writeln!(
         out,
-        "Rank | Kind | Addon | DPS % | Survival delta | Life delta | Fixes Resist Gap | DPS confidence"
+        "Rank | Kind | Addon | DPS % | EHP delta | Life delta | Fixes Resist Gap | DPS confidence"
     )?;
     for (index, row) in report.candidates.iter().enumerate() {
         let preview = &row.preview;
         writeln!(
             out,
-            "{} | {} | {} | {:+.2}% | {:+.2} | {:+.1} | {} | {} → {}",
+            "{} | {} | {} | {:+.2}% | {:+.0} | {:+.1} | {} | {} → {}",
             index + 1,
             row.kind,
             strip_markup(&row.display_name),
             preview.practical_dps_delta_pct,
-            preview.survival_delta,
+            preview.ehp_delta,
             preview.life_delta,
             if row.fixes_resist_gap { "yes" } else { "no" },
             preview.confidence_before,
@@ -888,8 +909,8 @@ fn write_upgrade_funnel(out: &mut impl Write, f: &UpgradeFunnel) -> io::Result<(
 fn write_upgrades(out: &mut impl Write, report: &SlotUpgradeScan) -> io::Result<()> {
     writeln!(
         out,
-        "{} | Baseline DPS {:.2} | Selected Survival {:.2}",
-        report.slot, report.baseline_dps, report.baseline_survival
+        "{} | Baseline DPS {:.2} | Effective Hit Pool {:.0}",
+        report.slot, report.baseline_dps, report.baseline_ehp
     )?;
     write_upgrade_funnel(out, &report.funnel)?;
     if report.candidates.is_empty() {
@@ -898,18 +919,18 @@ fn write_upgrades(out: &mut impl Write, report: &SlotUpgradeScan) -> io::Result<
     writeln!(out, "\nRanked Candidates")?;
     writeln!(
         out,
-        "Rank | Item | Instance ID | Seed | DPS delta (%) | Survival delta | Life delta | Fixes Resist Gap | Source"
+        "Rank | Item | Instance ID | Seed | DPS delta (%) | EHP delta | Life delta | Fixes Resist Gap | Source"
     )?;
     for (index, row) in report.candidates.iter().enumerate() {
         writeln!(
             out,
-            "{} | {} | {} | {} | {:+.2}% | {:+.2} | {:+.1} | {} | {}",
+            "{} | {} | {} | {} | {:+.2}% | {:+.0} | {:+.1} | {} | {}",
             index + 1,
             strip_markup(&row.display_name),
             row.instance_id,
             row.item_seed,
             row.preview.practical_dps_delta_pct,
-            row.preview.survival_delta,
+            row.preview.ehp_delta,
             row.preview.life_delta,
             if row.fixes_resist_gap { "yes" } else { "no" },
             row.source_kind
@@ -935,8 +956,8 @@ fn write_preview(out: &mut impl Write, p: &ChangePreview) -> io::Result<()> {
     )?;
     writeln!(
         out,
-        "{:<20} {:>13.3} {:>13.3} {:>+13.3}",
-        "Selected Survival", p.survival_before, p.survival_after, p.survival_delta
+        "{:<20} {:>13.0} {:>13.0} {:>+13.0}",
+        "Effective Hit Pool", p.ehp_before, p.ehp_after, p.ehp_delta
     )?;
     writeln!(out, "\nSheet Changes")?;
     for (name, delta) in [
@@ -1447,6 +1468,9 @@ mod tests {
             practical_dps_after: 120.0,
             practical_dps_delta: 20.0,
             practical_dps_delta_pct: 20.0,
+            ehp_before: 40000.0,
+            ehp_after: 46000.0,
+            ehp_delta: 6000.0,
             survival_before: 3.0,
             survival_after: 4.0,
             survival_delta: 1.0,
@@ -1482,7 +1506,7 @@ mod tests {
             "100.000",
             "120.000",
             "+20.00%",
-            "Selected Survival",
+            "Effective Hit Pool",
             "Absorption (pp)",
             "fire",
             "supported → approximate",
@@ -1506,6 +1530,7 @@ mod tests {
         let scan = SlotUpgradeScan {
             slot: "Head".into(),
             baseline_dps: 100.0,
+            baseline_ehp: 40000.0,
             baseline_survival: 3.0,
             funnel: UpgradeFunnel {
                 total_inventory_rows: 5,
@@ -1537,7 +1562,7 @@ mod tests {
         assert!(text.contains("illegal_for_character: 1"));
         assert!(
             text.contains(
-                "1 | Test Helm | gdia:test:4 | 123 | +20.00% | +1.00 | +50.0 | yes | gdia"
+                "1 | Test Helm | gdia:test:4 | 123 | +20.00% | +6000 | +50.0 | yes | gdia"
             )
         );
     }

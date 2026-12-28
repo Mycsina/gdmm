@@ -12362,14 +12362,40 @@ impl<'a> SearchEngine<'a> {
         let mut stars = self.ev.star_stats.keys().cloned().collect::<Vec<_>>();
         stars.sort();
         let validator = BuildValidator::new(self.ev.trees, self.ev.items, self.devotion_rules);
+        // Map each star to (constellation_path, index_in_constellation) so we only
+        // propose moves that preserve a contiguous prefix from star 0 (always root).
+        let mut star_constellation: HashMap<&str, (&str, usize)> = HashMap::new();
+        for (cons, cons_stars) in self.ev.constellations {
+            for (idx, s) in cons_stars.iter().enumerate() {
+                star_constellation.insert(s.as_str(), (cons.as_str(), idx));
+            }
+        }
         for star in stars {
             if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
+            let Some(&(cons, idx)) = star_constellation.get(star.as_str()) else {
+                continue;
+            };
+            let cons_stars = &self.ev.constellations[cons];
             let mut cand = original.clone();
             if let Some(pos) = cand.devotions.stars.iter().position(|s| s == &star) {
+                // Only remove if no higher-indexed star in this constellation stays selected.
+                if cons_stars[idx + 1..]
+                    .iter()
+                    .any(|later| cand.devotions.stars.iter().any(|s| s == later))
+                {
+                    continue;
+                }
                 cand.devotions.stars.remove(pos);
             } else {
+                // Only add if all lower-indexed stars in this constellation are already selected.
+                if cons_stars[..idx]
+                    .iter()
+                    .any(|earlier| !cand.devotions.stars.iter().any(|s| s == earlier))
+                {
+                    continue;
+                }
                 cand.devotions.stars.push(star);
                 cand.devotions.stars.sort();
             }
@@ -19252,7 +19278,7 @@ mod tests {
     #[test]
     fn owned_constraint_repair_selects_the_exact_socketed_copy() {
         let (vocab, trees, db, baseline) = optimize_fixture();
-        let row = |id, base: &str, component: &str, seed| {
+        let row = |id: u32, base: &str, component: &str, seed| {
             OwnedItemInstance::from_save(
                 &gd_model::save::SaveItem {
                     base_name: base.into(),
@@ -19326,7 +19352,7 @@ mod tests {
             SearchConfig {
                 classes: [0, 1],
                 main_skill: baseline.main_skill.clone(),
-                rotation: Some(RotationConfig::default()),
+                rotation: Some(gd_rotation::RotationConfig::default()),
                 ..Default::default()
             },
         );

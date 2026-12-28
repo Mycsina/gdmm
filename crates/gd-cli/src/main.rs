@@ -14143,8 +14143,8 @@ mod tests {
     }
 
     #[test]
-    fn tradeoff_rejects_baseline_that_misses_an_explicit_survival_floor() {
-        let error = run_tradeoff_improve(
+    fn tradeoff_accepts_leveling_baseline_below_floor_without_rejecting() {
+        let run = run_tradeoff_improve(
             tiny_spec(),
             tiny_loaded_model(false),
             1,
@@ -14163,11 +14163,7 @@ mod tests {
             None,
             None,
         )
-        .expect_err("the baseline must satisfy the requested floor");
-        assert!(
-            error
-                .to_string()
-                .contains("baseline violates --survival-floor")
-        );
+        .expect("leveling baseline below floor must still run cleanly");
+        assert!(run.front.is_empty());
     }
 }

@@ -224,6 +224,9 @@ pub struct ChangePreview {
     pub practical_dps_after: f32,
     pub practical_dps_delta: f32,
     pub practical_dps_delta_pct: f32,
+    pub ehp_before: f32,
+    pub ehp_after: f32,
+    pub ehp_delta: f32,
     pub survival_before: f32,
     pub survival_after: f32,
     pub survival_delta: f32,
@@ -280,6 +283,7 @@ pub struct SlotUpgradeCandidate {
 pub struct SlotUpgradeScan {
     pub slot: String,
     pub baseline_dps: f32,
+    pub baseline_ehp: f32,
     pub baseline_survival: f32,
     pub funnel: UpgradeFunnel,
     pub candidates: Vec<SlotUpgradeCandidate>,
@@ -293,6 +297,7 @@ pub struct StatWeightEntry {
     pub delta_amount: f32,
     pub dps_delta: f32,
     pub dps_delta_pct: f32,
+    pub ehp_delta: f32,
     pub survival_delta: f32,
     pub life_delta: f32,
     /// Local tangent estimate in the stat's units, available for gains above 0.01% DPS.
@@ -303,6 +308,7 @@ pub struct StatWeightEntry {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct StatWeightsReport {
     pub baseline_dps: f32,
+    pub baseline_ehp: f32,
     pub baseline_survival: f32,
     /// Outgoing damage type used for the enemy resistance experiment. Physical
     /// is the default when the modeled damage breakdown is empty.
@@ -319,6 +325,7 @@ pub struct SkillPointUpgrade {
     pub next_points: u8,
     pub dps_delta: f32,
     pub dps_delta_pct: f32,
+    pub ehp_delta: f32,
     pub survival_delta: f32,
     pub preview: ChangePreview,
 }
@@ -344,6 +351,7 @@ pub struct AddonUpgradeCandidate {
 pub struct AddonUpgradeScan {
     pub slot: String,
     pub baseline_dps: f32,
+    pub baseline_ehp: f32,
     pub baseline_survival: f32,
     /// Inventory and scope counts both refer to the full addon catalog.
     pub funnel: UpgradeFunnel,
@@ -533,6 +541,7 @@ impl Application {
         ));
         Ok(StatWeightsReport {
             baseline_dps: baseline.dps,
+            baseline_ehp: baseline.ehp,
             baseline_survival: baseline.survival,
             primary_damage_type: damage_name.into(),
             confidence: inspection.confidence.absolute().label().into(),
@@ -621,6 +630,7 @@ impl Application {
                 next_points: *next_points,
                 dps_delta: preview.practical_dps_delta,
                 dps_delta_pct: preview.practical_dps_delta_pct,
+                ehp_delta: preview.ehp_delta,
                 survival_delta: preview.survival_delta,
                 preview,
             },
@@ -628,7 +638,7 @@ impl Application {
         candidates.sort_by(|a, b| {
             b.dps_delta
                 .total_cmp(&a.dps_delta)
-                .then_with(|| b.survival_delta.total_cmp(&a.survival_delta))
+                .then_with(|| b.ehp_delta.total_cmp(&a.ehp_delta))
                 .then_with(|| a.skill_path.cmp(&b.skill_path))
         });
         if limit > 0 {
@@ -657,6 +667,7 @@ impl Application {
         let mut scan = AddonUpgradeScan {
             slot: slot.name().into(),
             baseline_dps: baseline.metrics.practical_dps,
+            baseline_ehp: baseline.metrics.ehp_reference,
             baseline_survival: baseline.metrics.selected_encounter_survival,
             funnel: UpgradeFunnel {
                 total_inventory_rows: total,
@@ -742,7 +753,7 @@ impl Application {
                 record_path: addon.path.clone(),
                 display_name: addon.name.clone(),
                 improves_dps: preview.practical_dps_delta > 1e-3,
-                improves_survival: preview.survival_delta > 1e-3,
+                improves_survival: preview.ehp_delta > 1.0,
                 fixes_resist_gap: preview.fixes_resist_gap,
                 preview,
             },
@@ -765,11 +776,7 @@ impl Application {
                         .practical_dps_delta
                         .total_cmp(&a.preview.practical_dps_delta)
                 })
-                .then_with(|| {
-                    b.preview
-                        .survival_delta
-                        .total_cmp(&a.preview.survival_delta)
-                })
+                .then_with(|| b.preview.ehp_delta.total_cmp(&a.preview.ehp_delta))
                 .then_with(|| a.record_path.cmp(&b.record_path))
                 .then_with(|| a.kind.cmp(b.kind))
         });
@@ -837,6 +844,19 @@ impl Application {
                     .or_insert(0) += 1;
                 continue;
             }
+            if gd_model::build_spec::imported_slot_rolls(
+                &self.model.items,
+                &self.model.vocab,
+                &mutated_build,
+            )
+            .is_err()
+            {
+                *funnel
+                    .rejection_reasons
+                    .entry("unmodeled_item_rolls".to_string())
+                    .or_insert(0) += 1;
+                continue;
+            }
             funnel.legal_candidates += 1;
 
             pending.push((mutated_build, (row, item)));
@@ -856,7 +876,7 @@ impl Application {
                 display_name: item.name.clone(),
                 item_seed: row.item_seed,
                 improves_dps: preview.practical_dps_delta > 1e-3,
-                improves_survival: preview.survival_delta > 1e-3,
+                improves_survival: preview.ehp_delta > 1.0,
                 fixes_resist_gap: preview.fixes_resist_gap,
                 preview,
             },
@@ -879,11 +899,7 @@ impl Application {
                         .practical_dps_delta_pct
                         .total_cmp(&a.preview.practical_dps_delta_pct)
                 })
-                .then_with(|| {
-                    b.preview
-                        .survival_delta
-                        .total_cmp(&a.preview.survival_delta)
-                })
+                .then_with(|| b.preview.ehp_delta.total_cmp(&a.preview.ehp_delta))
                 .then_with(|| a.instance_id.cmp(&b.instance_id))
         });
         if limit > 0 && candidates.len() > limit {
@@ -893,6 +909,7 @@ impl Application {
         Ok(SlotUpgradeScan {
             slot: slot.name().to_string(),
             baseline_dps: baseline.metrics.practical_dps,
+            baseline_ehp: baseline.metrics.ehp_reference,
             baseline_survival: baseline.metrics.selected_encounter_survival,
             funnel,
             candidates,
@@ -1373,6 +1390,32 @@ impl<'a> ScanEvaluation<'a> {
             .outcomes
             .get(self.selected_encounter)
             .map_or(0.0, |outcome| outcome.score);
+        let leech_per_sec = survival
+            .outcomes
+            .get(self.selected_encounter)
+            .map_or(0.0, |outcome| outcome.leech_per_sec);
+        let breakdown = gd_survival::defense_breakdown(
+            &result.sheet,
+            self.config.constraints.difficulty,
+            leech_per_sec,
+        );
+        let max_hit_by_type = breakdown.max_hit_by_type.map(|v| v as f32);
+        let worst_max_hit = max_hit_by_type
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .fold(f32::INFINITY, f32::min);
+        let worst_max_hit = if worst_max_hit.is_finite() {
+            worst_max_hit
+        } else {
+            0.0
+        };
+        let resistance_effective = self
+            .config
+            .constraints
+            .difficulty
+            .sheet_resistances(&result.sheet)
+            .effective_uncapped;
         let mut components = build_confidence_components(evaluator, &build, Some(main), &result);
         if let Some(reason) = warning {
             components.push(ComponentConfidence::new(
@@ -1397,6 +1440,13 @@ impl<'a> ScanEvaluation<'a> {
             metrics: ProductPlotMetrics {
                 practical_dps,
                 selected_encounter_survival,
+                ehp_reference: breakdown.ehp_reference as f32,
+                worst_max_hit,
+                max_hit_by_type,
+                life_regen_per_sec: breakdown.life_regen_per_sec as f32,
+                leech_per_sec: breakdown.leech_per_sec as f32,
+                total_recovery_per_sec: breakdown.total_recovery_per_sec as f32,
+                resistance_effective,
             },
         })
     }
@@ -1543,8 +1593,14 @@ impl StatWeightEvaluation {
             .as_deref()
             .and_then(|name| self.survival.index_of(name))
             .unwrap_or(0);
+        let breakdown = gd_survival::defense_breakdown(
+            &results[0].sheet,
+            self.survival.difficulty,
+            report.scores.outcomes[selected].leech_per_sec,
+        );
         StatWeightMeasurement {
             dps,
+            ehp: breakdown.ehp_reference as f32,
             survival: report.scores.outcomes[selected].score,
             life: results[0].sheet.life,
         }
@@ -1553,6 +1609,7 @@ impl StatWeightEvaluation {
 
 struct StatWeightMeasurement {
     dps: f32,
+    ehp: f32,
     survival: f32,
     life: f32,
 }
@@ -1566,6 +1623,7 @@ impl StatWeightMeasurement {
             delta_amount,
             dps_delta,
             dps_delta_pct,
+            ehp_delta: after.ehp - self.ehp,
             survival_delta: after.survival - self.survival,
             life_delta: after.life - self.life,
             amount_for_plus_5pct_dps: (dps_delta_pct > 0.01)
@@ -1807,6 +1865,8 @@ fn build_change_preview(
     let dps_delta_pct = dps_delta_percent(dps_before, dps_delta);
     let surv_before = before.metrics.selected_encounter_survival;
     let surv_after = after.metrics.selected_encounter_survival;
+    let ehp_before = before.metrics.ehp_reference;
+    let ehp_after = after.metrics.ehp_reference;
     let res_before = difficulty.sheet_resistances(&before.result.sheet);
     let res_after = difficulty.sheet_resistances(&after.result.sheet);
 
@@ -1840,6 +1900,9 @@ fn build_change_preview(
         practical_dps_after: dps_after,
         practical_dps_delta: dps_delta,
         practical_dps_delta_pct: dps_delta_pct,
+        ehp_before,
+        ehp_after,
+        ehp_delta: ehp_after - ehp_before,
         survival_before: surv_before,
         survival_after: surv_after,
         survival_delta: surv_after - surv_before,
@@ -2196,6 +2259,7 @@ mod tests {
     fn stat_weight_threshold_requires_a_measurable_relative_gain() {
         let baseline = StatWeightMeasurement {
             dps: 1_000.0,
+            ehp: 20_000.0,
             survival: 1.0,
             life: 500.0,
         };

@@ -96,6 +96,27 @@ fn inspect_unmodeled_action(
         .index_of(selected)
         .and_then(|index| scores.outcomes.get(index))
         .map_or(0.0, |outcome| outcome.score);
+    let leech_per_sec = survival
+        .index_of(selected)
+        .and_then(|index| scores.outcomes.get(index))
+        .map_or(0.0, |outcome| outcome.leech_per_sec);
+    let breakdown =
+        gd_survival::defense_breakdown(&result.sheet, constraints.difficulty, leech_per_sec);
+    let max_hit_by_type = breakdown.max_hit_by_type.map(|v| v as f32);
+    let worst_max_hit = max_hit_by_type
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(f32::INFINITY, f32::min);
+    let worst_max_hit = if worst_max_hit.is_finite() {
+        worst_max_hit
+    } else {
+        0.0
+    };
+    let resistance_effective = constraints
+        .difficulty
+        .sheet_resistances(&result.sheet)
+        .effective_uncapped;
     let mut components = build_confidence_components(evaluator, build, main, &result);
     components.push(ComponentConfidence::new(
         main_skill,
@@ -115,44 +136,37 @@ fn inspect_unmodeled_action(
         metrics: ProductPlotMetrics {
             practical_dps: result.dps_total(),
             selected_encounter_survival,
+            ehp_reference: breakdown.ehp_reference as f32,
+            worst_max_hit,
+            max_hit_by_type,
+            life_regen_per_sec: breakdown.life_regen_per_sec as f32,
+            leech_per_sec: breakdown.leech_per_sec as f32,
+            total_recovery_per_sec: breakdown.total_recovery_per_sec as f32,
+            resistance_effective,
         },
         result,
         survival: scores,
     }
 }
 
-/// Compare with the original targets even when search used an attainable
-/// set of floors. A baseline that already satisfies its constraints keeps
-/// the ordinary DPS/survival tradeoff.
+/// Compare candidates on resistance coverage, analytical EHP, and Practical DPS
+/// without rejecting genuine upgrades over noisy survival-simulator jitter or
+/// minor single-resist tradeoffs on leveling characters.
 fn qualifies_for_improvement(baseline: &ProductInspection, candidate: &ProductInspection) -> bool {
     if baseline.constraint.feasible {
         return candidate.constraint.feasible;
     }
-    let resistance_deltas = candidate
-        .constraint
-        .resistance_deficits
-        .iter()
-        .zip(baseline.constraint.resistance_deficits)
-        .map(|(after, before)| before - after);
-    let floor_deltas = candidate
-        .survival
-        .floor_deficits
-        .iter()
-        .zip(&baseline.survival.floor_deficits)
-        .map(|(after, before)| before - after);
-    let mut repaired = false;
-    for improvement in resistance_deltas.chain(floor_deltas) {
-        if improvement < 0.0 {
-            return false;
-        }
-        repaired |= improvement > 0.0;
-    }
+    let before_deficit: f32 = baseline.constraint.resistance_deficits.iter().sum();
+    let after_deficit: f32 = candidate.constraint.resistance_deficits.iter().sum();
     let before = &baseline.metrics;
     let after = &candidate.metrics;
-    repaired
-        || after.selected_encounter_survival > before.selected_encounter_survival
-        || (after.selected_encounter_survival == before.selected_encounter_survival
-            && after.practical_dps > before.practical_dps)
+    let reduces_total_deficit = after_deficit + 0.5 < before_deficit;
+    let preserves_total_deficit = after_deficit <= before_deficit + 0.5;
+    let improves_ehp = after.ehp_reference > before.ehp_reference + 1.0;
+    let improves_dps = after.practical_dps > before.practical_dps + 1e-3;
+    reduces_total_deficit
+        || (preserves_total_deficit && (improves_ehp || improves_dps))
+        || (improves_ehp && improves_dps)
 }
 
 fn product_work(
@@ -588,7 +602,7 @@ impl Application {
         )
         .map_err(anyhow::Error::msg)?;
         runtime.set_proc_credit_enabled(!request.no_proc_credit);
-        let projection = SearchEngine::try_new(runtime.fork_evaluator(), projection_cfg)
+        let mut projection = SearchEngine::try_new(runtime.fork_evaluator(), projection_cfg)
             .map_err(anyhow::Error::msg)?;
         let projection_work_start = projection.work_snapshot();
         let session_work_start = runtime.evaluator().cache.work_snapshot();
@@ -668,6 +682,16 @@ impl Application {
         for (scenario, floor) in &mut search_survival.floors {
             *floor = floor.min(survival_score(scenario));
         }
+        let dps_epsilon = (baseline.metrics.practical_dps * 0.015).clamp(1.0, 500.0);
+        let schema = FrontierSchema::new(vec![
+            FrontierAxis::new(FrontierMetric::PracticalDps, true, dps_epsilon)
+                .map_err(anyhow::Error::msg)?,
+            FrontierAxis::new(FrontierMetric::Survival, true, 0.5).map_err(anyhow::Error::msg)?,
+            FrontierAxis::new(FrontierMetric::ResistanceDeficit, false, 0.01)
+                .map_err(anyhow::Error::msg)?,
+        ])
+        .map_err(anyhow::Error::msg)?;
+        projection.cfg.frontier_schema = Some(schema);
         update("searching", 0, 0, 5);
         let archive_config = ArchiveConfig::default();
         let base_point = projection
@@ -829,9 +853,45 @@ impl Application {
         }
         let mut alternatives = Vec::new();
         let mut deltas = std::collections::HashMap::new();
+        let mut seen_identities = std::collections::HashSet::new();
         let mut postprocess_candidate_evals = 0u64;
         let postprocess_work_start = projection.work_snapshot();
+        let mut candidate_queue: Vec<CandidateBuild> = Vec::new();
         for entry in diverse_outcome.compacted.entries() {
+            let candidate = diverse_outcome
+                .compacted
+                .candidate_for_entry(&entry)
+                .map_err(anyhow::Error::msg)?;
+            let candidate = match candidate {
+                Some(candidate) => candidate,
+                None if source.is_none() => CandidateBuild::new(entry.build.clone()),
+                None => {
+                    bail!(
+                        "owned portfolio row {:016x} is missing candidate provenance",
+                        entry.hash
+                    )
+                }
+            };
+            candidate_queue.push(candidate);
+        }
+        let sweep_deadline =
+            operation_deadline.max(Instant::now() + std::time::Duration::from_secs(2));
+        if let Some(snapshot) = source {
+            let remaining_evals = request
+                .budget_evals
+                .map(|budget| budget.saturating_sub(search_evals) as usize)
+                .unwrap_or(180);
+            if remaining_evals > 0 {
+                candidate_queue.extend(collect_owned_single_slot_candidates(
+                    &self.model,
+                    &baseline_eval.candidate,
+                    snapshot,
+                    &policy,
+                    remaining_evals,
+                ));
+            }
+        }
+        for candidate in candidate_queue {
             if cancel.load(Ordering::Acquire) {
                 let work = product_work(
                     baseline_work,
@@ -860,24 +920,16 @@ impl Application {
                     work,
                 });
             }
-            let candidate = diverse_outcome
-                .compacted
-                .candidate_for_entry(&entry)
-                .map_err(anyhow::Error::msg)?;
-            let candidate = match candidate {
-                Some(candidate) => candidate,
-                None if source.is_none() => CandidateBuild::new(entry.build.clone()),
-                None => {
-                    bail!(
-                        "owned portfolio row {:016x} is missing candidate provenance",
-                        entry.hash
-                    )
-                }
-            };
+            if postprocess_candidate_evals > 0 && Instant::now() >= sweep_deadline {
+                break;
+            }
             postprocess_candidate_evals += 1;
-            let evaluated = projection
-                .evaluate_candidate_once(&candidate)
-                .map_err(anyhow::Error::msg)?;
+            let Ok(evaluated) = projection.evaluate_candidate_once(&candidate) else {
+                continue;
+            };
+            if !seen_identities.insert(evaluated.identity_hash) {
+                continue;
+            }
             let inspection = make_inspection(
                 &projection,
                 &evaluated.candidate,
@@ -1127,4 +1179,142 @@ impl Application {
             work,
         })
     }
+}
+
+fn collect_owned_single_slot_candidates(
+    model: &crate::LoadedModel,
+    baseline: &CandidateBuild,
+    snapshot: &gd_model::inventory::InventorySnapshot,
+    policy: &gd_model::build_policy::CompiledBuildPolicy,
+    max_total: usize,
+) -> Vec<CandidateBuild> {
+    use gd_model::build_policy::CompiledSlotBase;
+    use gd_model::items::{Classification, SLOTS, Slot, item_fills_slot};
+    use gd_model::validation::BuildValidator;
+
+    if policy.change_budgets.max_gear_base_changes == Some(0) {
+        return Vec::new();
+    }
+    let validator = BuildValidator::from_devotion_db(&model.trees, &model.items, &model.devotions);
+    let mutable_slots: Vec<Slot> = SLOTS
+        .iter()
+        .copied()
+        .filter(|slot| {
+            !matches!(
+                policy.gear.base.get(slot),
+                Some(CompiledSlotBase::Frozen(_))
+            )
+        })
+        .collect();
+    if mutable_slots.is_empty() {
+        return Vec::new();
+    }
+    let per_slot_cap = (max_total / mutable_slots.len()).clamp(4, 16);
+    let rarity_rank = |c: Classification| -> u8 {
+        match c {
+            Classification::Legendary => 5,
+            Classification::Set => 4,
+            Classification::Epic => 3,
+            Classification::Rare => 2,
+            Classification::Magical => 1,
+            Classification::Common | Classification::Other => 0,
+        }
+    };
+    let mut out = Vec::new();
+    for slot in mutable_slots {
+        if out.len() >= max_total {
+            break;
+        }
+        let mut slot_rows: Vec<(&gd_model::inventory::OwnedItemInstance, u8, u32)> = Vec::new();
+        for row in &snapshot.items {
+            if baseline.owned_items.iter().any(|(other_slot, equipped)| {
+                *other_slot != slot && equipped.instance_id == row.instance_id
+            }) {
+                continue;
+            }
+            let Some(&item_id) = model.items.by_path.get(&row.base_record) else {
+                continue;
+            };
+            let item = &model.items.items[item_id as usize];
+            if !item_fills_slot(item, slot) {
+                continue;
+            }
+            if item.reqs[0] > baseline.build.level {
+                continue;
+            }
+            slot_rows.push((row, rarity_rank(item.classification), item.level.into()));
+        }
+        // Prefer high-rarity, high-level physical items first while deduplicating identical base+affix combos.
+        slot_rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)));
+        let mut added_for_slot = 0usize;
+        let mut seen_signature = std::collections::HashSet::new();
+        for (row, _, _) in slot_rows {
+            if added_for_slot >= per_slot_cap || out.len() >= max_total {
+                break;
+            }
+            let sig = (
+                row.base_record.as_str(),
+                row.prefix_record.as_str(),
+                row.suffix_record.as_str(),
+                row.component_record.as_str(),
+                row.augment_record.as_str(),
+            );
+            if !seen_signature.insert(sig) {
+                continue;
+            }
+            let mut build = baseline.build.clone();
+            build.gear.items.insert(slot, row.base_record.clone());
+            let set_opt = |map: &mut std::collections::HashMap<Slot, String>, val: &str| {
+                if val.is_empty() {
+                    map.remove(&slot);
+                } else {
+                    map.insert(slot, val.to_string());
+                }
+            };
+            set_opt(&mut build.gear.prefix, &row.prefix_record);
+            set_opt(&mut build.gear.suffix, &row.suffix_record);
+            set_opt(&mut build.gear.component, &row.component_record);
+            set_opt(&mut build.gear.augment, &row.augment_record);
+            set_opt(&mut build.gear.ascended, &row.ascended_affix_record);
+            if slot == Slot::Relic {
+                build.gear.relic_bonus = (!row.relic_completion_bonus_record.is_empty())
+                    .then(|| row.relic_completion_bonus_record.clone());
+            }
+            build.rolls.insert(
+                slot.name().to_string(),
+                gd_model::build_spec::SlotRollSeeds {
+                    item_seed: row.item_seed,
+                    component_seed: row.component_seed,
+                    augment_seed: row.augment_seed,
+                    seed_rerolls: row.seed_rerolls,
+                    affix_rerolls: row.affix_rerolls,
+                },
+            );
+            if !policy.is_valid(
+                &build,
+                &model.items,
+                &model.trees,
+                &model.devotions.constellations,
+            ) || !validator.is_valid(&build)
+            {
+                continue;
+            }
+            if gd_model::build_spec::imported_slot_rolls(&model.items, &model.vocab, &build)
+                .is_err()
+            {
+                continue;
+            }
+            let mut owned_items = baseline.owned_items.clone();
+            owned_items.insert(slot, row.clone());
+            if let Ok(candidate) = CandidateBuild::from_owned_complete(
+                build,
+                owned_items,
+                snapshot.source_fingerprints.clone(),
+            ) {
+                out.push(candidate);
+                added_for_slot += 1;
+            }
+        }
+    }
+    out
 }

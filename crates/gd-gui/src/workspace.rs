@@ -27,39 +27,7 @@ pub(super) const BORDER: egui::Color32 = egui::Color32::from_rgb(45, 57, 72);
 pub(super) const TEXT: egui::Color32 = egui::Color32::from_rgb(225, 232, 241);
 pub(super) const MUTED: egui::Color32 = egui::Color32::from_rgb(151, 165, 184);
 
-pub(super) const GAIN: egui::Color32 = egui::Color32::from_rgb(107, 217, 138);
-pub(super) const LOSS: egui::Color32 = egui::Color32::from_rgb(242, 116, 116);
-
-pub(super) fn damage_color(name: &str) -> egui::Color32 {
-    let (r, g, b) = match name {
-        "Physical" => (221, 229, 238),
-        "Pierce" => (216, 199, 155),
-        "Fire" | "Burn" => (255, 122, 61),
-        "Cold" | "Frostburn" => (92, 200, 255),
-        "Lightning" | "Electrocute" => (126, 168, 255),
-        "Poison" | "Acid" | "Poison & Acid" => (107, 217, 104),
-        "Vitality" | "Life" => (217, 83, 143),
-        "Aether" => (92, 230, 200),
-        "Chaos" => (232, 74, 95),
-        "Bleeding" | "Bleed" => (232, 93, 117),
-        _ => return MUTED,
-    };
-    egui::Color32::from_rgb(r, g, b)
-}
-
-pub(super) fn rarity_color(classification: gd_model::items::Classification) -> egui::Color32 {
-    classification_color(classification)
-}
-
-pub(super) fn delta_color(value: f32) -> egui::Color32 {
-    if !value.is_finite() || value == 0.0 {
-        MUTED
-    } else if value > 0.0 {
-        GAIN
-    } else {
-        LOSS
-    }
-}
+pub(super) const LOSS: egui::Color32 = palette::NEGATIVE;
 
 pub(super) fn card_frame() -> egui::Frame {
     egui::Frame::none()
@@ -77,14 +45,14 @@ pub(super) fn primary_button(label: &str) -> egui::Button<'static> {
     )
     .fill(ACCENT)
     .stroke(egui::Stroke::NONE)
-    .min_size(egui::vec2(0.0, 33.0))
+    .min_size(egui::vec2(0.0, 32.0))
 }
 
 pub(super) fn configure_style(ctx: &egui::Context) {
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
     style.spacing.button_padding = egui::vec2(12.0, 6.0);
-    style.spacing.interact_size.y = 32.0;
+    style.spacing.interact_size.y = 30.0;
     style.spacing.window_margin = egui::Margin::same(18.0);
     for (text, size) in [
         (egui::TextStyle::Heading, 21.0),
