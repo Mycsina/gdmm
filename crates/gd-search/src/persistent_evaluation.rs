@@ -1,4 +1,4 @@
-//! Optional disk tier for execution matrix aggregates. Full evaluator
+//! Persistent disk tier for execution matrix aggregates. Full evaluator
 //! reports stay in the in-memory cache and are rebuilt on disk-tier hits.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -19,6 +19,7 @@ const MAX_ENTRIES: usize = 4096;
 const MAX_PAYLOAD: usize = 16 * 1024 * 1024;
 type Scores = (f32, f32);
 
+#[derive(Clone)]
 struct DiskCache {
     file: PathBuf,
     values: BTreeMap<String, Scores>,
@@ -113,8 +114,22 @@ impl DiskCache {
 static CACHE: OnceLock<Option<Mutex<DiskCache>>> = OnceLock::new();
 
 pub fn flush() {
-    if let Some(Some(cache)) = CACHE.get() {
-        let _ = cache.lock().unwrap().flush();
+    static FLUSH: Mutex<()> = Mutex::new(());
+    let Some(Some(cache)) = CACHE.get() else {
+        return;
+    };
+    let _flush = FLUSH.lock().unwrap();
+    let mut snapshot = {
+        let mut cache = cache.lock().unwrap();
+        if !cache.dirty {
+            return;
+        }
+        let snapshot = cache.clone();
+        cache.dirty = false;
+        snapshot
+    };
+    if snapshot.flush().is_err() {
+        cache.lock().unwrap().dirty = true;
     }
 }
 
@@ -128,16 +143,13 @@ pub(crate) fn execution_scores(
     rotation: &RotationConfig,
     clear: bool,
     compute: impl FnOnce() -> Scores,
-) -> Scores {
+) -> (Scores, bool) {
     let Some(cache) = CACHE.get_or_init(|| {
-        if std::env::var("GDMM_PERSIST_EVAL_CACHE").as_deref() != Ok("1") {
-            return None;
-        }
         let config = gd_model::store_cache::CacheConfig::from_env();
         let dir = config.dir.filter(|_| config.enabled)?;
         Some(Mutex::new(DiskCache::open(dir.join("eval-cache-v1.bin"))))
     }) else {
-        return compute();
+        return (compute(), false);
     };
 
     let identity = ev.eval_identity();
@@ -230,11 +242,11 @@ pub(crate) fn execution_scores(
         ]
     }).to_string();
     if let Some(scores) = cache.lock().unwrap().values.get(&key).copied() {
-        return scores;
+        return (scores, true);
     }
     let scores = compute();
     cache.lock().unwrap().insert(key, scores);
-    scores
+    (scores, false)
 }
 
 #[cfg(test)]

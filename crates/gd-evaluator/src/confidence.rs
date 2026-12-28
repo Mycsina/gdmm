@@ -710,6 +710,23 @@ fn build_confidence_components_prepared(
         let support = gd_model::audit::skill_template_support(&skill.type_name);
         let max_charge =
             ev.max_charge_scale(skill, ev.effective_skill_level_prepared(prepared, skill));
+        let finale = skill.charged_finale_weight();
+        if let Some(weight) = finale {
+            components.push(ComponentConfidence::new(
+                skill.path.clone(),
+                "selected main action mechanics",
+                Relevance::Headline,
+                Confidence::Approximate,
+                format!(
+                    concat!(
+                        "One finale every {:.0} attacks, with normal strikes and weapon-pool skills between finales. ",
+                        "Deadly Momentum uses a steady-state uptime estimate. ",
+                        "Charge resets, hand-specific behavior, and multi-target overlap are approximate."
+                    ),
+                    1.0 / weight
+                ),
+            ));
+        }
         if let Some(scale) = max_charge {
             components.push(ComponentConfidence::new(
                 skill.path.clone(),
@@ -731,7 +748,8 @@ fn build_confidence_components_prepared(
             gd_model::audit::SkillSupport::Partial
                 if role == Ok(gd_model::skills::MainActionRole::DefaultWeaponStream)
                     && skill.type_name.starts_with("Skill_WeaponPool_Charged")
-                    && max_charge.is_none() =>
+                    && max_charge.is_none()
+                    && finale.is_none() =>
             {
                 Some(format!(
                     "selected charged weapon-pool action {} has a partial practical attack stream",

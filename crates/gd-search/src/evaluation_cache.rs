@@ -111,7 +111,7 @@ pub(crate) fn has_data_identity(fingerprint: u64) -> bool {
 pub(crate) fn evaluate(
     key: EvaluationKey<'_>,
     compute: impl FnOnce() -> EvalOutcome,
-) -> EvalOutcome {
+) -> (EvalOutcome, bool) {
     let entry = {
         let mut guard = SHARED.lock().unwrap();
         let cache = guard.get_or_insert_with(Cache::default);
@@ -153,5 +153,10 @@ pub(crate) fn evaluate(
             }
         }
     };
-    entry.get_or_init(compute).clone()
+    let mut hit = true;
+    let outcome = entry.get_or_init(|| {
+        hit = false;
+        compute()
+    });
+    (outcome.clone(), hit)
 }

@@ -1592,32 +1592,36 @@ pub fn run_diverse_search_with_policy_and_chains_and_stop_progress(
     // Product portfolios deliberately run in chain order. The canonical
     // diverse route retains its legacy parallel worker behavior.
     let results: Vec<Result<ChainOutcome, String>> = if custom_portfolio {
-        let mut results = Vec::with_capacity(chains.len());
-        for (index, chain) in chains.iter().enumerate() {
-            let completed_evals = results
-                .iter()
-                .filter_map(|result: &Result<ChainOutcome, String>| result.as_ref().ok())
-                .map(|report| report.candidate_evals)
-                .sum::<u64>();
-            let result = run((index, chain, completed_evals));
-            if let (Some(progress), Ok(report)) = (&progress, &result)
-                && let Ok(mut snapshot) = progress.lock()
-            {
-                *snapshot = Some(PortfolioProgress {
-                    chains_completed: index + 1,
-                    chains_total: chains.len(),
-                    active_chain: None,
-                    evals: results
-                        .iter()
-                        .filter_map(|result: &Result<ChainOutcome, String>| result.as_ref().ok())
-                        .map(|report| report.candidate_evals)
-                        .sum::<u64>()
-                        + report.candidate_evals,
-                });
+        pool.install(|| {
+            let mut results = Vec::with_capacity(chains.len());
+            for (index, chain) in chains.iter().enumerate() {
+                let completed_evals = results
+                    .iter()
+                    .filter_map(|result: &Result<ChainOutcome, String>| result.as_ref().ok())
+                    .map(|report| report.candidate_evals)
+                    .sum::<u64>();
+                let result = run((index, chain, completed_evals));
+                if let (Some(progress), Ok(report)) = (&progress, &result)
+                    && let Ok(mut snapshot) = progress.lock()
+                {
+                    *snapshot = Some(PortfolioProgress {
+                        chains_completed: index + 1,
+                        chains_total: chains.len(),
+                        active_chain: None,
+                        evals: results
+                            .iter()
+                            .filter_map(|result: &Result<ChainOutcome, String>| {
+                                result.as_ref().ok()
+                            })
+                            .map(|report| report.candidate_evals)
+                            .sum::<u64>()
+                            + report.candidate_evals,
+                    });
+                }
+                results.push(result);
             }
-            results.push(result);
-        }
-        results
+            results
+        })
     } else {
         pool.install(|| {
             chains
@@ -1629,6 +1633,7 @@ pub fn run_diverse_search_with_policy_and_chains_and_stop_progress(
     };
     let elapsed = start.elapsed();
     let _ = elapsed;
+    crate::flush_evaluation_cache();
     let results = results.into_iter().collect::<Result<Vec<_>, _>>()?;
 
     let shared_guard = shared.lock().unwrap();
@@ -1837,8 +1842,8 @@ fn run_chain(
         })
     });
     let outcome = if confidence_gate {
-        // Product chains run in order, leaving the CPU budget available
-        // for independent candidate batches inside each chain.
+        // Product chains run in order inside the portfolio pool. Their
+        // independent candidate evaluations use that same worker budget.
         engine.run(items)
     } else {
         rayon::ThreadPoolBuilder::new()

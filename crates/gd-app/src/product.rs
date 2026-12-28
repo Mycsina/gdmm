@@ -42,7 +42,10 @@ pub use recommendation::{
     CurrencyCost, PhysicalAvailability, PhysicalRequirement, RecommendationSummary,
 };
 pub use request::ProductImproveRequest;
-pub use sources::{OwnedSources, resolve_owned_baseline_candidate};
+pub use sources::{
+    OwnedSources, ResolvedOwnedSources, resolve_owned_baseline_candidate,
+    resolve_owned_sources_with_vault, verify_owned_sources_with_vault,
+};
 use sources::{character_scope_from_metadata, resolved_source_metadata};
 
 #[derive(Clone, Copy)]
@@ -188,10 +191,13 @@ impl Application {
     fn run_product(
         &self,
         request: ProductImproveRequest,
+        vault_path: Option<&std::path::Path>,
         cancel: Arc<AtomicBool>,
         progress: Option<Arc<Mutex<Option<ProductTelemetry>>>>,
     ) -> Result<ProductImproveResult> {
-        self.run_product_with_reader(request, cancel, progress, &mut |path| std::fs::read(path))
+        self.run_product_with_reader(request, vault_path, cancel, progress, &mut |path| {
+            std::fs::read(path)
+        })
     }
 
     /// Inspect a single build directly without running search or blocking on
@@ -380,6 +386,7 @@ impl Application {
     fn run_product_with_reader(
         &self,
         request: ProductImproveRequest,
+        vault_path: Option<&std::path::Path>,
         cancel: Arc<AtomicBool>,
         progress: Option<Arc<Mutex<Option<ProductTelemetry>>>>,
         read: &mut impl FnMut(&std::path::Path) -> std::io::Result<Vec<u8>>,
@@ -402,11 +409,20 @@ impl Application {
         update("preparing", 0, 0, 5);
         let (char_hardcore, char_mod) =
             character_scope_from_metadata(request.source_metadata.as_ref());
-        let resolved = request
+        let default_sources = OwnedSources::default();
+        let sources = request
             .owned
             .as_ref()
+            .or(vault_path.map(|_| &default_sources));
+        let resolved = sources
             .map(|sources| {
-                sources.resolve_with_reader(&self.model, char_hardcore, char_mod.as_deref(), read)
+                sources.resolve_with_reader_and_vault(
+                    &self.model,
+                    char_hardcore,
+                    char_mod.as_deref(),
+                    vault_path,
+                    read,
+                )
             })
             .transpose()?;
         let source_metadata =
@@ -936,6 +952,20 @@ impl Application {
                 product_assumptions,
                 work,
             });
+        }
+        if let (Some(path), Some(sources), Some(resolved)) =
+            (vault_path, sources, resolved.as_ref())
+        {
+            let current = sources.resolve_with_reader_and_vault(
+                &self.model,
+                char_hardcore,
+                char_mod.as_deref(),
+                Some(path),
+                read,
+            )?;
+            if current.snapshot.source_fingerprints != resolved.snapshot.source_fingerprints {
+                bail!("owned inventory changed during Improve; run the search again");
+            }
         }
         let mut file = gd_search::archive::ImprovementFile::from_front_with_deltas(
             &front,

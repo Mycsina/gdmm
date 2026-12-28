@@ -27,6 +27,17 @@ pub fn map_ordered<T: Sync, R: Send, E: Send, State>(
     if workers == 1 {
         return run(inputs);
     }
+    if rayon::current_thread_index().is_some() {
+        use rayon::prelude::*;
+        let batches: Vec<Result<Vec<R>, E>> = inputs
+            .par_chunks(inputs.len().div_ceil(workers))
+            .map(run)
+            .collect();
+        return batches
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+            .map(|batches| batches.into_iter().flatten().collect());
+    }
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(workers);
         let mut remaining = inputs;

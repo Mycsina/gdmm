@@ -9,7 +9,7 @@ use gd_model::{
     inventory::{InventorySnapshot, InventorySource, UnresolvedItem, normalize_mod_label},
     items::{ItemDb, Slot, item_fills_slot},
 };
-use rusqlite::params;
+use rusqlite::{Connection, OpenFlags, params};
 
 use crate::{
     database::{ITEM_FIELDS, Vault, read_item},
@@ -45,6 +45,13 @@ pub struct VaultSummary {
 
 impl Vault {
     pub fn query_items(&self, filter: &VaultFilter<'_>) -> Result<Vec<VaultItem>> {
+        Self::query_items_from(&self.connection, filter)
+    }
+
+    fn query_items_from(
+        connection: &Connection,
+        filter: &VaultFilter<'_>,
+    ) -> Result<Vec<VaultItem>> {
         let mut predicates = Vec::new();
         let mut values: Vec<rusqlite::types::Value> = Vec::new();
         if let Some(mode) = filter.hardcore {
@@ -108,7 +115,7 @@ impl Vault {
             "SELECT {ITEM_FIELDS} FROM vault_item v WHERE {predicate}
                            ORDER BY v.item_id LIMIT ? OFFSET ?"
         );
-        let mut statement = self.connection.prepare(&sql)?;
+        let mut statement = connection.prepare(&sql)?;
         let rows = statement.query_map(rusqlite::params_from_iter(values), read_item)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -162,17 +169,30 @@ impl Vault {
         hardcore: Option<bool>,
         mod_name: Option<&str>,
     ) -> Result<InventorySnapshot> {
-        let items = self.query_items(&VaultFilter {
-            hardcore,
-            mod_name,
-            state: Some(ItemState::Available),
-            ..Default::default()
-        })?;
+        Self::inventory_snapshot(&self.connection, self.vault_id(), db, hardcore, mod_name)
+    }
+
+    fn inventory_snapshot(
+        connection: &Connection,
+        vault_id: &str,
+        db: &ItemDb,
+        hardcore: Option<bool>,
+        mod_name: Option<&str>,
+    ) -> Result<InventorySnapshot> {
+        let items = Self::query_items_from(
+            connection,
+            &VaultFilter {
+                hardcore,
+                mod_name,
+                state: Some(ItemState::Available),
+                ..Default::default()
+            },
+        )?;
         let mut snapshot = InventorySnapshot::default();
-        snapshot.add_source("vault", self.vault_id());
+        snapshot.add_source("vault", vault_id);
         for item in items {
             let source = InventorySource::Vault {
-                vault_id: self.vault_id().into(),
+                vault_id: vault_id.into(),
                 item_id: item.item_id,
             };
             let base = item.descriptor.base_record.as_deref().unwrap_or_default();
@@ -191,6 +211,38 @@ impl Vault {
             }
         }
         Ok(snapshot)
+    }
+
+    /// Read available rows and their revision from one SQLite snapshot, while
+    /// allowing the Vault service to retain its exclusive writer lease.
+    pub fn read_inventory_snapshot(
+        path: &Path,
+        db: &ItemDb,
+        hardcore: Option<bool>,
+        mod_name: Option<&str>,
+    ) -> Result<(InventorySnapshot, String, u64)> {
+        let mut connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .with_context(|| format!("opening vault {}", path.display()))?;
+        connection.busy_timeout(std::time::Duration::from_secs(2))?;
+        connection.pragma_update(None, "trusted_schema", false)?;
+        let tx = connection.transaction()?;
+        let vault_id: String = tx.query_row(
+            "SELECT vault_id FROM service_meta WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        let revision = crate::database::inventory_revision(&tx)?;
+        let mut snapshot = Self::inventory_snapshot(&tx, &vault_id, db, hardcore, mod_name)?;
+        snapshot.add_source("vault_inventory_revision", revision.to_string());
+        snapshot.add_source(
+            "vault_scope",
+            serde_json::to_string(&(
+                hardcore,
+                mod_name.map(|name| normalize_mod_label(Some(name)).to_ascii_lowercase()),
+            ))?,
+        );
+        tx.commit()?;
+        Ok((snapshot, vault_id, revision))
     }
 
     /// Retained legacy tooltip lines, in source order.
@@ -293,4 +345,64 @@ fn collect_stashes(root: &Path, result: &mut BTreeSet<PathBuf>) -> Result<()> {
         add_if_file(&root.join(format!("transfer.{extension}")), result)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        PhysicalDescriptor,
+        database::{insert_item, set_item_state},
+    };
+
+    #[test]
+    fn read_only_inventory_tracks_available_scope_and_revision_under_writer_lease() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("vault.sqlite3");
+        let vault = Vault::open(&path).unwrap();
+        let base = "records/items/test/head.dbr";
+        let mut db = ItemDb::default();
+        db.by_path.insert(base.into(), 0);
+        for (id, hardcore, mod_name) in [
+            ("eligible", false, ""),
+            ("hardcore", true, ""),
+            ("modded", false, "example"),
+        ] {
+            let descriptor = PhysicalDescriptor {
+                base_record: Some(base.into()),
+                hardcore: Some(hardcore),
+                mod_name: Some(mod_name.into()),
+                item_seed: Some(41),
+                field_availability: [
+                    "ascendant_record",
+                    "ascendant_2h_record",
+                    "seed_rerolls",
+                    "affix_rerolls",
+                ]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+                ..Default::default()
+            };
+            let item = VaultItem::new(id.into(), descriptor, ItemState::Available, 0).unwrap();
+            insert_item(&vault.connection, &item).unwrap();
+        }
+        let (snapshot, id, revision) =
+            Vault::read_inventory_snapshot(&path, &db, Some(false), Some("")).unwrap();
+        assert_eq!(id, vault.vault_id());
+        assert_eq!(revision, vault.inventory_revision().unwrap());
+        assert_eq!(snapshot.items.len(), 1);
+        assert!(
+            matches!(&snapshot.items[0].source, InventorySource::Vault { item_id, .. } if item_id == "eligible")
+        );
+        assert_eq!(snapshot.items[0].item_seed, 41);
+
+        set_item_state(&vault.connection, "eligible", ItemState::Reserved, None, 1).unwrap();
+        let (changed, changed_id, changed_revision) =
+            Vault::read_inventory_snapshot(&path, &db, Some(false), Some("")).unwrap();
+        assert_eq!(changed_id, id);
+        assert_eq!(changed_revision, revision + 1);
+        assert!(changed.items.is_empty());
+        assert_ne!(changed.source_fingerprints, snapshot.source_fingerprints);
+    }
 }

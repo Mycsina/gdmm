@@ -256,7 +256,11 @@ impl CandidateBuild {
                     item.instance_id
                 ));
             }
-            if !item.modifier_record.is_empty() || !item.transmute_record.is_empty() {
+            // Relic save rows may retain cosmetic/legacy fields; their
+            // gameplay completion bonus is checked against the canonical layer below.
+            if *slot != Slot::Relic
+                && (!item.modifier_record.is_empty() || !item.transmute_record.is_empty())
+            {
                 return Err(format!(
                     "owned item {} carries modifier/transmute data that Build cannot represent",
                     item.instance_id

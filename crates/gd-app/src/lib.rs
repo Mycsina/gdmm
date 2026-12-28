@@ -17,7 +17,8 @@ pub use parser::parse_build_spec;
 pub use product::{
     CompletedImprovement, OwnedSources, ProductAlternative, ProductAssumptions, ProductError,
     ProductImproveRequest, ProductImproveResult, ProductInspection, ProductOperationHandle,
-    ProductOutcome, ProductPlotMetrics, ProductTelemetry, ProductWork, UnsupportedBaselineEffect,
+    ProductOutcome, ProductPlotMetrics, ProductTelemetry, ProductWork, ResolvedOwnedSources,
+    UnsupportedBaselineEffect, resolve_owned_sources_with_vault, verify_owned_sources_with_vault,
 };
 
 /// One loaded typed game model. The owner retains the store because its

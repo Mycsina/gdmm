@@ -42,6 +42,7 @@ use gd_model::validation::{BuildValidator, Severity, ViolationCode};
 use gd_search::archive::{ArchiveConfig, FrontierAxis, FrontierMetric, FrontierSchema};
 use gd_search::search::{DiverseScalar, Objective, SearchConfig, SearchEngine};
 use gd_session::EvaluationRuntime;
+pub use gd_survival::{DEFENSE_DAMAGE_TYPES, DEFENSE_REFERENCE_HIT, DefenseBreakdown};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -125,6 +126,10 @@ impl From<&UnsupportedBaselineEffect> for UnsupportedEffectSummary {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CalcsLine {
     pub stage: String,
+    pub stage_title: &'static str,
+    pub unit: &'static str,
+    /// Total for this stage, unit and damage type.
+    pub stage_subtotal: f64,
     pub damage_type: Option<String>,
     pub key: String,
     pub source: String,
@@ -152,10 +157,22 @@ pub struct BuildDiagnostics {
     pub difficulty: String,
     pub resistance_gaps: Vec<ResistanceGap>,
     pub defenses: DefensiveDiagnostics,
+    #[serde(with = "SerializedDefenseBreakdown")]
+    pub defense_breakdown: DefenseBreakdown,
     pub point_headroom: PointHeadroom,
     pub confidence: DiagnosticsConfidence,
     pub legality_errors: Vec<String>,
     pub calcs: Option<CalcsBreakdown>,
+}
+
+#[derive(Serialize)]
+#[serde(remote = "DefenseBreakdown")]
+struct SerializedDefenseBreakdown {
+    max_hit_by_type: [f64; N_TYPES],
+    ehp_reference: f64,
+    life_regen_per_sec: f64,
+    leech_per_sec: f64,
+    total_recovery_per_sec: f64,
 }
 
 /// Single interactive what-if mutation supported by `preview_change`.
@@ -358,6 +375,11 @@ impl Application {
             .map(|o| o.scenario.to_string())
             .collect();
         let sheet = &inspection.result.sheet;
+        let defense_breakdown = gd_survival::defense_breakdown(
+            sheet,
+            difficulty,
+            inspection.result.leech.health_per_second,
+        );
         let defenses = DefensiveDiagnostics {
             life: sheet.life,
             oa: sheet.oa,
@@ -408,6 +430,7 @@ impl Application {
             difficulty: format!("{difficulty:?}"),
             resistance_gaps,
             defenses,
+            defense_breakdown,
             point_headroom,
             confidence,
             legality_errors,
@@ -947,19 +970,34 @@ impl Application {
                 final_by_type.insert(name, dmg_ledger.final_per_type[ty]);
             }
         }
-        let lines = dmg_ledger
+        let mut subtotals = BTreeMap::new();
+        let mut lines: Vec<_> = dmg_ledger
             .lines
             .into_iter()
-            .map(|line| CalcsLine {
-                stage: line.stage.to_string(),
-                damage_type: (line.dmg_type as usize)
-                    .lt(&N_TYPES)
-                    .then(|| damage::field_name(line.dmg_type).to_string()),
-                key: line.key,
-                source: line.source,
-                value: line.value,
+            .map(|line| {
+                let (stage_title, unit) = calcs_stage(&line);
+                let damage_type = (usize::from(line.dmg_type) < N_TYPES)
+                    .then(|| damage::type_name(line.dmg_type).to_string());
+                *subtotals
+                    .entry((stage_title, unit, damage_type.clone()))
+                    .or_insert(0.0) += f64::from(line.value);
+                let source = self.calcs_source(runtime.evaluator(), &line, stage_title);
+                CalcsLine {
+                    stage: line.stage.to_string(),
+                    stage_title,
+                    unit,
+                    stage_subtotal: 0.0,
+                    damage_type,
+                    key: line.key,
+                    source,
+                    value: line.value,
+                }
             })
             .collect();
+        for line in &mut lines {
+            line.stage_subtotal =
+                subtotals[&(line.stage_title, line.unit, line.damage_type.clone())];
+        }
 
         Ok(Some(CalcsBreakdown {
             main_skill: main_skill.to_string(),
@@ -970,6 +1008,129 @@ impl Application {
             final_by_type,
             lines,
         }))
+    }
+
+    fn calcs_source(
+        &self,
+        ev: &Evaluator<'_>,
+        line: &ledger::LedgerLine,
+        fallback: &'static str,
+    ) -> String {
+        fn records(text: &str) -> impl Iterator<Item = &str> {
+            text.split_inclusive(".dbr")
+                .filter(|chunk| chunk.ends_with(".dbr"))
+                .filter_map(|chunk| chunk.rfind("records/").map(|start| &chunk[start..]))
+        }
+        let mut names = Vec::new();
+        // The source can include multiple records, such as a weapon plus
+        // an affix or a cooldown reset supplied by several skills.
+        for path in records(&line.source).chain(records(&line.key)) {
+            let items = &self.model.items;
+            let store = &self.model.store;
+            let devotions = &self.model.devotions;
+            let item = items
+                .by_path
+                .get(path)
+                .map(|&i| &items.items[i as usize])
+                .or_else(|| ev.find_component(path))
+                .or_else(|| ev.find_augment(path))
+                .or_else(|| ev.find_affix(path))
+                .or_else(|| items.relic_bonuses.iter().find(|item| item.path == path));
+            let stem = path
+                .rsplit('/')
+                .next()
+                .unwrap_or(path)
+                .trim_end_matches(".dbr");
+            let visible = |name: &str| {
+                let name = store.display_name(name).unwrap_or(name);
+                !name.is_empty()
+                    && name != "?"
+                    && name != stem
+                    && !name.contains(".dbr")
+                    && !name.contains("records/")
+            };
+            let name = ev
+                .find_action_skill(path)
+                .map(|skill| skill.name.as_str())
+                .into_iter()
+                .chain(item.map(|item| item.name.as_str()))
+                .chain(
+                    [
+                        "skillDisplayName",
+                        "itemNameTag",
+                        "affixNameTag",
+                        "lootRandomizerName",
+                        "setName",
+                        "description",
+                        "skillName",
+                    ]
+                    .into_iter()
+                    .filter_map(|field| store.string(path, field))
+                    .filter_map(|tag| store.display_name(tag)),
+                )
+                .chain(devotions.names.get(path).map(String::as_str))
+                .chain(
+                    devotions
+                        .constellations
+                        .iter()
+                        .find_map(|(constellation, stars)| {
+                            stars
+                                .iter()
+                                .any(|star| star == path)
+                                .then(|| devotions.names.get(constellation))
+                                .flatten()
+                                .map(String::as_str)
+                        }),
+                )
+                .find(|name| visible(name));
+            if let Some(name) = name {
+                let name = store.display_name(name).unwrap_or(name);
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        if !names.is_empty() {
+            return names.join(" + ");
+        }
+        if line.source.contains("character base") {
+            return "Character".to_owned();
+        }
+        if let Some(mastery) = line
+            .source
+            .strip_prefix("mastery ")
+            .and_then(|text| text.split_once(" @").map(|(name, _)| name))
+            .filter(|name| !name.contains(".dbr") && !name.contains("records/"))
+        {
+            return mastery.to_owned();
+        }
+        if line.key.contains("defaultwpbasicattack.dbr") {
+            return "Default Attack".to_owned();
+        }
+        fallback.to_owned()
+    }
+}
+
+fn calcs_stage(line: &ledger::LedgerLine) -> (&'static str, &'static str) {
+    match (line.stage, line.key.as_str()) {
+        ("base", _) => ("Base damage", "flat"),
+        ("conversion", _) => ("Damage converted", "flat"),
+        ("pct", _) => ("Damage bonuses", "%"),
+        ("hit", _) => ("Damage per hit", "flat"),
+        ("crit", _) => ("Expected critical multiplier", "x"),
+        ("rate", "rate:cooldown") => ("Cooldown", "s"),
+        ("rate", _) => ("Attack or cast rate", "/s"),
+        ("resist", key) if key.starts_with("resist:reduced:") => {
+            ("Relative resistance reduction", "%")
+        }
+        ("resist", key) if key.starts_with("resist:stack:") || key.starts_with("resist:flat:") => {
+            ("Resistance reduction", "pp")
+        }
+        ("resist", _) => ("Damage after mitigation", "flat"),
+        ("mix", _) => ("Attack cycle contributions", "flat"),
+        ("dot", _) => ("Sustained damage over time", "DPS"),
+        ("dps", _) => ("Total damage per second", "DPS"),
+        _ => ("Damage contribution", "flat"),
     }
 }
 
@@ -2337,9 +2498,31 @@ mod tests {
         assert_eq!(diag.resistance_gaps.len(), CONSTRAINT_RESISTS.len());
         assert!(diag.resistance_gaps[0].cap_deficit > 0.0);
         assert!(diag.point_headroom.skills_remaining > 0);
+        assert!(diag.defense_breakdown.ehp_reference.is_sign_positive());
+        assert!(
+            diag.defense_breakdown
+                .max_hit_by_type
+                .iter()
+                .all(|hit| *hit > 0.0)
+        );
         let calcs = diag.calcs.expect("calcs ledger present");
         assert!(calcs.dps > 0.0);
-        assert!(!calcs.lines.is_empty());
+        let dps = calcs
+            .lines
+            .iter()
+            .find(|line| line.key == "dps:total")
+            .unwrap();
+        assert_eq!(dps.unit, "DPS");
+        assert!((dps.stage_subtotal - f64::from(calcs.dps)).abs() < 1e-3);
+        let base = calcs
+            .lines
+            .iter()
+            .find(|line| line.stage == "base")
+            .unwrap();
+        assert_eq!(base.stage_title, "Base damage");
+        assert_eq!(base.unit, "flat");
+        assert!(base.damage_type.is_some());
+        assert!(calcs.lines.iter().all(|line| !line.source.contains(".dbr")));
     }
 
     #[test]

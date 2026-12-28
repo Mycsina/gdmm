@@ -9,7 +9,6 @@ use gd_model::build_policy::{
 };
 use gd_model::build_spec::{Build, CandidateBuild};
 use gd_model::damage::TargetProfile;
-use gd_model::items::Slot;
 use gd_search::alns::SearchMode;
 use gd_search::archive::{ArchiveConfig, FrontierSchema};
 use gd_search::search::{SearchConfig, SearchSource};
@@ -258,9 +257,6 @@ pub(super) fn product_config(
             })
         }
     };
-    let complete = gd_model::items::SLOTS
-        .iter()
-        .all(|slot| *slot == Slot::OffHand || request.build.gear.items.contains_key(slot));
     let item_pool = match &source {
         SearchSource::Owned { items, .. } => {
             Some(items.iter().map(|item| item.base_record.clone()).collect())
@@ -301,9 +297,12 @@ pub(super) fn product_config(
         execution_primary: request.context.execution_primary.clone(),
         execution_floor: request.context.execution_floor,
         search_mode: SearchMode::Alns,
-        kernel_repair: complete.then_some(gd_search::alns::KernelRepairConfig {
+        kernel_repair: Some(gd_search::alns::KernelRepairConfig {
             joint_actions: true,
             joint_selector: Some(gd_search::alns::JointActionSelector::Uniform),
+            max_iterations: 512,
+            max_evaluator_requests: 20_000,
+            max_allocator_probes: 40_000,
             ..Default::default()
         }),
         archive: None,

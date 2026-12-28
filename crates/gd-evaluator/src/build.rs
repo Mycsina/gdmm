@@ -952,7 +952,7 @@ impl<'a> Evaluator<'a> {
                 .filter(|tree| build.classes.contains(&tree.id))
                 .flat_map(|tree| &tree.skills)
                 .any(|form| {
-                    form.granted_attack.as_deref() == Some(path)
+                    form.grants_form_attack(path)
                         && build.skills.points.get(&form.path).copied().unwrap_or(0) > 0
                 });
             if !item_grant && !form_grant {
@@ -1030,7 +1030,7 @@ impl<'a> Evaluator<'a> {
                 .iter()
                 .flat_map(|tree| &tree.skills)
                 .find(|shape| {
-                    shape.granted_attack.as_deref() == Some(skill.path.as_str())
+                    shape.grants_form_attack(&skill.path)
                         && build.skills.points.get(&shape.path).copied().unwrap_or(0) > 0
                 })
                 .map(|shape| {
@@ -4380,7 +4380,11 @@ impl<'a> Evaluator<'a> {
         let attack_mix = if is_weapon_pool_main {
             self.compute_attack_mix_prepared(
                 prepared,
-                base,
+                if skill.charged_finale_weight().is_some() {
+                    folded_base
+                } else {
+                    base
+                },
                 min_only,
                 skill,
                 combat_stats,
@@ -4483,7 +4487,19 @@ impl<'a> Evaluator<'a> {
         let cast_time = rate_terms.cast_time;
         let reset_chain_casts = rate_terms.reset_chain_casts;
 
-        let dot_per_type = self.compute_dot(base, &inputs, rate, context.target, &rr);
+        let dot_rate = rate * skill.charged_finale_weight().unwrap_or(1.0);
+        let mut dot_per_type = self.compute_dot(base, &inputs, dot_rate, context.target, &rr);
+        if let Some((_, trauma)) = self.deadly_momentum_trauma(
+            prepared,
+            skill,
+            base,
+            rate,
+            &attack_mix,
+            context.target,
+            &rr,
+        ) {
+            dot_per_type[damage::PHYS as usize] += trauma;
+        }
         let mut total = 0.0;
         let mut dot_total = 0.0;
         for t in 0..N_TYPES {
@@ -5930,6 +5946,77 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    fn deadly_momentum<'b>(
+        &'b self,
+        prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
+        skill: &Skill,
+    ) -> Option<(&'b Skill, &'b [SparseStat])> {
+        if skill.path != "records/skills/playerclass01/cadence1.dbr" {
+            return None;
+        }
+        let buff = self.find_skill("records/skills/playerclass01/cadence3.dbr")?;
+        if prepared
+            .build()
+            .skills
+            .points
+            .get(&buff.path)
+            .copied()
+            .unwrap_or(0)
+            == 0
+        {
+            return None;
+        }
+        let rank = self.effective_skill_level_prepared(prepared, buff);
+        Some((buff, self.skill_at(buff, rank)))
+    }
+
+    pub(crate) fn deadly_momentum_trauma<'b>(
+        &'b self,
+        prepared: &crate::gearbonus::PreparedGearBonuses<'_, '_>,
+        skill: &Skill,
+        base: &[f32],
+        rate: f32,
+        rows: &[AttackMixRow],
+        target: &TargetProfile,
+        rr: &RrTerms,
+    ) -> Option<(&'b str, f32)> {
+        let finale = skill.charged_finale_weight()?;
+        let (buff, stats) = self.deadly_momentum(prepared, skill)?;
+        let phys = damage::PHYS as usize;
+        let stat = |idx| {
+            stats
+                .iter()
+                .filter(|&&(i, _)| i == idx)
+                .map(|&(_, v)| v)
+                .sum::<f32>()
+        };
+        let global = |idx| base.get(usize::from(idx)).copied().unwrap_or(0.0);
+        let duration = stat(self.refs.dot_duration[phys])
+            * (1.0 + global(self.refs.dot_duration_mod[phys]).max(-100.0) / 100.0);
+        let uptime = (rate * finale * buff.duration_seconds).clamp(0.0, 1.0);
+        let weapon_share: f32 = rows
+            .iter()
+            .map(|row| row.weight * row.weapon_damage_scale)
+            .sum();
+        let min = stat(self.refs.dot_min[phys]);
+        let max = stat(self.refs.dot_max[phys]);
+        let per_second = (min + if max > 0.0 { max } else { min }) * 0.5;
+        let bonus = 1.0 + global(self.refs.dot_pct[phys]) / 100.0;
+        let resist = damage::effective_resist(
+            target.resists[phys],
+            rr.stack[phys],
+            rr.reduced[phys],
+            rr.flat[phys],
+        );
+        let trauma = per_second
+            * bonus
+            * (rate * duration).min(1.0)
+            * weapon_share
+            * uptime
+            * (1.0 - resist);
+        (trauma > 0.0).then_some((buff.path.as_str(), trauma))
+    }
+
     /// The attack mix of a weapon-pool (default-attack-driven) main skill:
     /// every allocated WPS at its renormalized chance, the basic attack
     /// (the default attack, or the allocated default-attack replacer)
@@ -5951,6 +6038,24 @@ impl<'a> Evaluator<'a> {
         level: u8,
     ) -> Vec<AttackMixRow> {
         let build = prepared.build();
+        let finale = skill.charged_finale_weight();
+        let momentum_pools = finale.and_then(|weight| {
+            let (buff, stats) = self.deadly_momentum(prepared, skill)?;
+            let sheet = charsheet::compute_sheet_refs(base, &self.sheet_refs);
+            let rate = self.main_hand_base_aps(build) * sheet.attack_speed_pct / 100.0;
+            let uptime = (rate * weight * buff.duration_seconds).clamp(0.0, 1.0);
+            let scaled: Vec<_> = stats.iter().map(|&(i, v)| (i, v * uptime)).collect();
+            let mut active = base.to_vec();
+            let mut active_min = min_only.to_vec();
+            for &(i, v) in &scaled {
+                active[i as usize] += v;
+            }
+            self.accumulate_min_only(&mut active_min, &scaled, None);
+            Some((active, active_min))
+        });
+        let (base, min_only) = momentum_pools
+            .as_ref()
+            .map_or((base, min_only), |(b, m)| (b.as_slice(), m.as_slice()));
         let mut rows: Vec<AttackMixRow> = Vec::new();
         let mut scratch = Vec::new();
         let mut wps: Vec<(&Skill, u8, f32)> = Vec::new();
@@ -6010,12 +6115,14 @@ impl<'a> Evaluator<'a> {
         for ((w, wlevel, _), chance) in wps.iter().zip(effective.iter()) {
             let inputs =
                 self.collect_skill_inputs_prepared(prepared, base, w, combat_stats, &mut scratch);
-            let hr = self.compute_hit(base, min_only, &inputs, gear_convs, build, *wlevel, w);
+            let row_base = if finale.is_some() { &scratch } else { base };
+            let hr = self.compute_hit(row_base, min_only, &inputs, gear_convs, build, *wlevel, w);
             rows.push(AttackMixRow {
                 path: w.path.clone(),
                 weight: *chance / 100.0,
                 hit: hr.hit,
                 rata_pct: self.rata_pct(&inputs.stats),
+                weapon_damage_scale: hr.wpct_factor,
                 weapon_effect_scale: hr.weapon_effect_scale,
                 leech_sources: inputs.leech_sources,
             });
@@ -6045,7 +6152,7 @@ impl<'a> Evaluator<'a> {
             &mut scratch,
         );
         let basic_hit = self.compute_hit(
-            base,
+            if finale.is_some() { &scratch } else { base },
             min_only,
             &basic_inputs,
             gear_convs,
@@ -6059,16 +6166,16 @@ impl<'a> Evaluator<'a> {
                 weight: basic_chance,
                 hit: basic_hit.hit,
                 rata_pct: self.rata_pct(&basic_inputs.stats),
+                weapon_damage_scale: basic_hit.wpct_factor,
                 weapon_effect_scale: basic_hit.weapon_effect_scale,
                 leech_sources: basic_inputs.leech_sources,
             });
         }
         // Charged-finale mains: the finale hits every chargeLevel + 1
         // attacks; the non-finale hits are the pool above.
-        if skill.type_name == "Skill_WeaponPool_ChargedFinale" {
-            let cycle: f32 = (skill.charge_level.max(1) as f32 + 1.0).max(2.0);
+        if let Some(weight) = finale {
             for row in rows.iter_mut() {
-                row.weight *= (cycle - 1.0) / cycle;
+                row.weight *= 1.0 - weight;
             }
             let inputs = self.collect_skill_inputs_prepared(
                 prepared,
@@ -6077,12 +6184,13 @@ impl<'a> Evaluator<'a> {
                 combat_stats,
                 &mut scratch,
             );
-            let hr = self.compute_hit(base, min_only, &inputs, gear_convs, build, level, skill);
+            let hr = self.compute_hit(&scratch, min_only, &inputs, gear_convs, build, level, skill);
             rows.push(AttackMixRow {
                 path: skill.path.clone(),
-                weight: 1.0 / cycle,
+                weight,
                 hit: hr.hit,
                 rata_pct: self.rata_pct(&inputs.stats),
+                weapon_damage_scale: hr.wpct_factor,
                 weapon_effect_scale: hr.weapon_effect_scale,
                 leech_sources: inputs.leech_sources,
             });
@@ -7031,7 +7139,7 @@ impl<'a> Evaluator<'a> {
             let Some(&spts) = build.skills.points.get(&shape.path) else {
                 continue;
             };
-            if spts == 0 || shape.granted_attack.as_deref() != Some(skill.path.as_str()) {
+            if spts == 0 || !shape.grants_form_attack(&skill.path) {
                 continue;
             }
             for mod_path in &shape.modifiers {
@@ -7531,6 +7639,8 @@ pub struct AttackMixRow {
     pub hit: [f32; N_TYPES],
     /// The row's own RATA percent (`retaliationDamagePct`).
     pub rata_pct: f32,
+    /// Full weapon damage multiplier for weapon-delivered damage.
+    pub weapon_damage_scale: f32,
     /// WD effect scale used by global ADCTH (authored WD%, capped at 100%).
     pub weapon_effect_scale: f32,
     /// ADCTH authored on this WPS/default-attack-replacer row.
@@ -12547,52 +12657,97 @@ mod tests {
     fn charged_finale_hits_every_third_attack() {
         let mut vocab = StatVocab::new();
         let fire_min = vocab.intern("offensiveFireMin");
+        let weapon_damage = vocab.intern("weaponDamagePct");
+        let wps_chance = vocab.intern("skillChanceWeight");
+        let physical = vocab.intern("offensivePhysicalMin");
         let sets = HashMap::new();
-        let path = "skills/cadence.dbr";
+        let path = "records/skills/playerclass01/cadence1.dbr";
+        let fighting_form = "records/skills/playerclass01/cadence2.dbr";
+        let momentum = "records/skills/playerclass01/cadence3.dbr";
+        let wps = "records/skills/playerclass01/wpattack_test.dbr";
         let mut main = skill_with(
             path,
             "Skill_WeaponPool_ChargedFinale",
-            vec![(fire_min, 300.0)],
+            vec![(fire_min, 270.0), (weapon_damage, 250.0)],
         );
         main.charge_level = 2;
+        main.modifiers.push(fighting_form.into());
+        let mut buff = skill_with(
+            momentum,
+            "SkillSecondary_BuffSelfDuration",
+            vec![(physical, 40.0)],
+        );
+        buff.duration_seconds = 5.0;
         let trees = [ClassTree {
-            id: 0,
+            id: 1,
             name: "Test".to_string(),
             mastery: empty_skill(),
-            skills: vec![main],
+            skills: vec![
+                main,
+                skill_with(fighting_form, "Skill_Modifier", vec![(fire_min, 30.0)]),
+                buff,
+                skill_with(
+                    wps,
+                    "Skill_WPAttack",
+                    vec![
+                        (fire_min, 120.0),
+                        (wps_chance, 25.0),
+                        (weapon_damage, 100.0),
+                    ],
+                ),
+            ],
         }];
-        let items = empty_items();
+        let mut items = empty_items();
+        let weapon_path = "records/items/cadence_test_sword.dbr";
+        let mut weapon = item(weapon_path, Slot::MainHand, Vec::new());
+        weapon.stats = vec![(physical, 20.0)];
+        weapon.attack_speed_tag = Some("tagAttackSpeedAverage".into());
+        items.items.push(weapon);
+        items.by_path.insert(weapon_path.into(), 0);
         let ev = evaluator(&trees, &vocab, &sets, &items);
         let mut build = Build::default();
-        build.skills.points.insert(path.to_string(), 1);
+        build.classes = [1, 0];
+        build.gear.items.insert(Slot::MainHand, weapon_path.into());
+        for skill in [path, fighting_form, momentum, wps] {
+            build.skills.points.insert(skill.into(), 1);
+        }
         let target = TargetProfile::from_resists(&[0.0; N_TYPES]);
         let cfg = CharConfig::from_allocations(100, [0; 3], [0, 0]);
         let res = ev.evaluate_target(&build, Some(path), &target, &cfg);
-        // No weapon equipped: the two charge-up hits are the 100%-WD default
-        // attack (0 damage), the finale hits for 300. Average = 100.
-        assert!(
-            (res.per_hit.iter().sum::<f32>() - 100.0).abs() < 1e-3,
-            "got {:?}",
-            res.per_hit
+        // 300 fire every finale, 120 fire on a quarter of the other swings.
+        assert!((res.per_hit[damage::FIRE as usize] - 120.0).abs() < 1e-3);
+        assert!(res.per_hit[damage::PHYS as usize] > 0.0);
+        assert!(res.dps > 0.0);
+        let confidence = crate::confidence::ConfidenceReport::new(
+            crate::confidence::build_confidence_components(&ev, &build, Some(path), &res),
         );
-        // The finale row must carry one third of the attacks.
-        let base = vec![0.0; vocab.len()];
+        assert_eq!(
+            confidence.absolute(),
+            crate::confidence::Confidence::Approximate
+        );
+        let ledger = crate::ledger::build_ledger(&ev, &build, path, &target, &[], true, &cfg)
+            .expect("Cadence ledger reconciles with evaluation");
+        assert!((ledger.dps - res.dps).abs() < 1e-3);
+
+        let (base, min_only, _) = fold_build_base(&ev, &build, &cfg);
         let prepared = ev.prepare_gear_bonuses(&build);
         let rows = ev.compute_attack_mix_prepared(
             &prepared,
             &base,
-            &[],
+            &min_only,
             &ev.trees[0].skills[0],
             &[],
             &[],
             1,
         );
-        assert_eq!(rows.len(), 2);
-        assert!(
-            (rows[1].weight - 1.0 / 3.0).abs() < 1e-4,
-            "got {}",
-            rows[1].weight
-        );
+        assert_eq!(rows.len(), 3);
+        assert!((rows[0].weight - 1.0 / 6.0).abs() < 1e-4);
+        assert!((rows[1].weight - 1.0 / 2.0).abs() < 1e-4);
+        assert!((rows[2].weight - 1.0 / 3.0).abs() < 1e-4);
+        // The global flat bonus is 40 in both rows. A 20-damage weapon
+        // contributes 20 on a normal strike and 50 on the 250% finale.
+        assert!((rows[1].hit[damage::PHYS as usize] - 60.0).abs() < 1e-3);
+        assert!((rows[2].hit[damage::PHYS as usize] - 90.0).abs() < 1e-3);
     }
 
     #[test]
@@ -13233,6 +13388,50 @@ mod tests {
         let attack_node = mk_tree("skills/petskill_claws.dbr");
         let same = run(&attack_node, 1);
         assert_eq!(same[0].dps, without[0].dps);
+    }
+
+    #[test]
+    fn both_werewolf_attacks_resolve_at_the_allocated_form_rank() {
+        let mut vocab = StatVocab::new();
+        let pierce = vocab.intern("offensivePierceMin");
+        let path = "records/skills/playerclass10/werewolf1.dbr";
+        let claws = "records/skills/playerclass10/werewolf1_skill01_claws.dbr";
+        let charge = "records/skills/playerclass10/werewolf1_skill02_charge.dbr";
+        let mut form = skill_with(path, "Skill_Shapeshift", vec![]);
+        form.ultimate = 3;
+        form.granted_attack = Some(claws.into());
+        form.links = [claws, charge]
+            .map(|path| ("grantedSkills".into(), path.into()))
+            .to_vec();
+        let trees = [ClassTree {
+            id: 10,
+            name: "Test".into(),
+            mastery: empty_skill(),
+            skills: vec![
+                form,
+                skill_with(claws, "Skill_WeaponPool_BasicAttack", vec![(pierce, 10.0)]),
+                skill_with(charge, "Skill_AttackPathCharge", vec![(pierce, 10.0)]),
+            ],
+        }];
+        let items = empty_items();
+        let sets = HashMap::new();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build.classes = [10, 0];
+        for attack in [claws, charge] {
+            assert!(
+                ev.main_action_role(Some(&build), build.classes, attack, false)
+                    .is_err()
+            );
+        }
+        build.skills.points.insert(path.into(), 3);
+        for attack in [claws, charge] {
+            assert!(
+                ev.main_action_role(Some(&build), build.classes, attack, false)
+                    .is_ok()
+            );
+            assert_eq!(ev.effective_skill_level(&build, attack), Some(3));
+        }
     }
 
     #[test]

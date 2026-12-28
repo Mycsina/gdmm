@@ -1752,6 +1752,9 @@ mod tests {
     fn ledger_rows_use_player_facing_names_and_units() {
         let line = CalcsLine {
             stage: "base".into(),
+            stage_title: "Base Damage",
+            unit: "flat",
+            stage_subtotal: 55.0,
             damage_type: Some("Fire".into()),
             key: "base:2:skill:records/skills/firestrike.dbr".into(),
             source: "records/skills/firestrike.dbr offensiveFireMin/Max".into(),

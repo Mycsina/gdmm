@@ -194,8 +194,8 @@ enum Command {
     Improve {
         /// Path to a JSON build spec.
         spec: PathBuf,
-        /// Search budget in seconds (default 60).
-        #[arg(long, default_value_t = 60)]
+        /// Search budget in seconds.
+        #[arg(long, default_value_t = 120)]
         seconds: u64,
         /// Number of improvements to show (default 3).
         #[arg(long, default_value_t = 3)]
@@ -249,6 +249,12 @@ enum Command {
         /// Restrict mutable gear to exact owned rows from this pool.
         #[arg(long)]
         item_pool: Option<PathBuf>,
+        /// Include available items from the native Vault.
+        #[arg(long)]
+        vault: bool,
+        /// Use this Vault database instead of the standard native Vault path.
+        #[arg(long, requires = "vault")]
+        vault_path: Option<PathBuf>,
     },
     /// Deterministic per-slot gear-swap advice. Owned mode reads exact
     /// inventory rows and uses stash-and-gdia sources by default. The
@@ -2703,8 +2709,15 @@ fn main() -> Result<()> {
             portfolio_candidate_evals,
             minimum_dps_percent,
             item_pool,
+            vault,
+            vault_path,
         } => {
             let only = (!only.is_empty()).then(|| only.join(","));
+            let vault_path = if vault {
+                Some(vault_path.map_or_else(gd_stash::default_vault_path, Ok)?)
+            } else {
+                None
+            };
             improve(
                 &game_dir,
                 &spec,
@@ -2723,6 +2736,7 @@ fn main() -> Result<()> {
                 minimum_dps_percent,
                 portfolio_candidate_evals,
                 item_pool.as_deref(),
+                vault_path.as_deref(),
             )?
         }
         Command::Swap {
@@ -4739,6 +4753,7 @@ fn improve(
     minimum_dps_percent: Option<f32>,
     portfolio_candidate_evals: Option<u64>,
     item_pool_path: Option<&std::path::Path>,
+    vault_path: Option<&std::path::Path>,
 ) -> Result<()> {
     // Product default: improve searches the practical execution profile.
     // Test seams can still pass an explicit profile or exercise legacy
@@ -4775,11 +4790,12 @@ fn improve(
             portfolio_candidate_evals,
             no_proc_credit,
             item_pool_path,
+            vault_path,
         )?;
         print_tradeoff_run(&run, top)?;
         return Ok(());
     }
-    let run = run_improve_with_profile(
+    let run = run_improve_with_profile_and_vault(
         raw,
         model,
         ImproveOptions {
@@ -4795,6 +4811,7 @@ fn improve(
             no_proc_credit,
             item_pool_path,
         },
+        vault_path,
     )?;
     print_improve_run(&run, top)?;
     Ok(())
@@ -5390,6 +5407,15 @@ fn run_improve_with_profile(
     model: LoadedModel,
     options: ImproveOptions<'_>,
 ) -> Result<ImproveRun> {
+    run_improve_with_profile_and_vault(raw, model, options, None)
+}
+
+fn run_improve_with_profile_and_vault(
+    raw: serde_json::Value,
+    model: LoadedModel,
+    options: ImproveOptions<'_>,
+    vault_path: Option<&std::path::Path>,
+) -> Result<ImproveRun> {
     use gd_model::build_policy::{PolicyCompile, UserPolicy, compile, parse_only_selectors};
     use gd_search::archive::{ArchiveConfig, ArchiveEntry, ImprovementFile, ImprovementFront};
     use gd_search::search::{Objective, SearchConfig, SearchEngine};
@@ -5413,6 +5439,23 @@ fn run_improve_with_profile(
     if top == 0 {
         bail!("--top must be at least 1");
     }
+    let vault_inventory = vault_path
+        .map(|path| {
+            gd_app::resolve_owned_sources_with_vault(
+                &model,
+                &cli_vault_sources(&raw, item_pool_path),
+                Some(path),
+                raw.get("source"),
+            )
+        })
+        .transpose()?;
+    let source_metadata = if let Some(resolved) = &vault_inventory {
+        Some(
+            serde_json::json!({"character": raw.get("source"), "owned_sources": resolved.metadata}),
+        )
+    } else {
+        raw.get("source").cloned()
+    };
     let LoadedModel {
         store,
         mut vocab,
@@ -5500,9 +5543,31 @@ fn run_improve_with_profile(
     // An owned improve uses the same exact physical source as portfolio
     // improve. Resolve it before constructing the engine so its baseline row
     // identity, rolls, and all mutable layers remain attached to the search.
-    let (item_pool, search_source, mut initial_candidate) = match item_pool_path {
-        None => (None, gd_search::search::SearchSource::Hypothetical, None),
-        Some(path) => {
+    let (item_pool, search_source, mut initial_candidate) = match (vault_inventory, item_pool_path)
+    {
+        (Some(resolved), _) => {
+            let snapshot = resolved.snapshot;
+            let candidate = gd_app::product::resolve_owned_baseline_candidate(
+                &build,
+                &snapshot.items,
+                &snapshot.source_fingerprints,
+            )?;
+            let pool = snapshot
+                .items
+                .iter()
+                .map(|item| item.base_record.clone())
+                .collect();
+            (
+                Some(pool),
+                gd_search::search::SearchSource::Owned {
+                    items: snapshot.items,
+                    source_fingerprints: snapshot.source_fingerprints,
+                },
+                Some(candidate),
+            )
+        }
+        (None, None) => (None, gd_search::search::SearchSource::Hypothetical, None),
+        (None, Some(path)) => {
             let pool_raw = std::fs::read_to_string(path)
                 .with_context(|| format!("cannot read --item-pool {}", path.display()))?;
             let physical = gd_search::item_pool::resolve_physical_pool(&pool_raw, &items)
@@ -5967,7 +6032,7 @@ fn run_improve_with_profile(
             &target,
             today_string(),
             preset,
-            raw.get("source").cloned(),
+            source_metadata,
             raw.get("policy").cloned(),
             &deltas,
             frontier_cost_weights.clone(),
@@ -6033,6 +6098,28 @@ fn tradeoff_dps_floor(
     minimum_percent.map(|percent| practical_dps(baseline) * (percent / 100.0))
 }
 
+fn cli_vault_sources(
+    raw: &serde_json::Value,
+    item_pool_path: Option<&std::path::Path>,
+) -> gd_app::OwnedSources {
+    let source = raw.get("source");
+    let player = source
+        .and_then(|source| {
+            source.get("import_save").or_else(|| {
+                source
+                    .get("character")
+                    .and_then(|character| character.get("import_save"))
+            })
+        })
+        .and_then(serde_json::Value::as_str)
+        .map(PathBuf::from);
+    gd_app::OwnedSources {
+        envelope_path: item_pool_path.map(std::path::Path::to_path_buf),
+        player,
+        ..Default::default()
+    }
+}
+
 /// Run the product's fixed five-preference improve portfolio. The search
 /// archive is shared across chains; baseline-relative admission and the
 /// diagnostic re-evaluation remain operation-owned here.
@@ -6054,6 +6141,7 @@ fn run_tradeoff_improve(
     portfolio_evals: Option<u64>,
     no_proc_credit: bool,
     item_pool_path: Option<&std::path::Path>,
+    vault_path: Option<&std::path::Path>,
 ) -> Result<TradeoffRun> {
     if seconds == 0 {
         bail!("improve budget must be at least one second");
@@ -6090,7 +6178,7 @@ fn run_tradeoff_improve(
     let (build, _spec_main, target, _char_cfg) =
         gd_app::parse_build_spec(&raw, &store, &mut vocab, &mut trees, &items, &devotions)?;
     validate_improve_rolls(&raw, &build)?;
-    let roll_mode = if item_pool_path.is_some() || !build.rolls.is_empty() {
+    let roll_mode = if vault_path.is_some() || item_pool_path.is_some() || !build.rolls.is_empty() {
         gd_model::rolls::RollMode::Imported
     } else {
         gd_model::rolls::RollMode::Nominal
@@ -6171,10 +6259,16 @@ fn run_tradeoff_improve(
             .map(|selection| selection.subsystems.iter().copied().collect()),
         survival,
         selected_encounter: Some(encounter.to_string()),
-        owned: owned.map(|envelope| gd_app::OwnedSources {
-            envelope: Some(envelope),
-            ..Default::default()
-        }),
+        owned: if vault_path.is_some() {
+            let mut sources = cli_vault_sources(&raw, None);
+            sources.envelope = owned;
+            Some(sources)
+        } else {
+            owned.map(|envelope| gd_app::OwnedSources {
+                envelope: Some(envelope),
+                ..Default::default()
+            })
+        },
         budget_evals: portfolio_evals,
         timeout: std::time::Duration::from_secs(seconds),
         top_n: top,
@@ -6184,7 +6278,10 @@ fn run_tradeoff_improve(
         source_metadata: raw.get("source").cloned(),
         policy_metadata: raw.get("policy").cloned(),
     };
-    let result = app.improve_product(request)?;
+    let result = match vault_path {
+        Some(path) => app.improve_product_with_vault(request, path)?,
+        None => app.improve_product(request)?,
+    };
     let completed = match result.outcome {
         gd_app::ProductOutcome::Completed(completed) => completed,
         gd_app::ProductOutcome::Canceled => {
@@ -6286,7 +6383,7 @@ fn run_tradeoff_improve(
         });
         product["ownership"] = serde_json::json!({
             "item_pool": item_pool_identity,
-            "source_mode": if item_pool_path.is_some() { "owned" } else { "hypothetical" },
+            "source_mode": if vault_path.is_some() || item_pool_path.is_some() { "owned" } else { "hypothetical" },
             "mutable_gear_requires_pool": false,
         });
         gd_search::durable_io::write_json_pretty(path, &completed_file)
@@ -13978,6 +14075,7 @@ mod tests {
             None,
             false,
             None,
+            None,
         )
         .expect_err("a DPS floor above 100 percent must be rejected");
         assert!(error.to_string().contains("finite and in 0-100"));
@@ -14001,6 +14099,7 @@ mod tests {
             None,
             Some(5),
             false,
+            None,
             None,
         )
         .expect("hypothetical tradeoff accepts a missing physical item pool");
@@ -14036,6 +14135,7 @@ mod tests {
             Some(5),
             false,
             Some(&pool),
+            None,
         )
         .expect_err("owned Ascended search must reject incomplete source metadata");
         assert!(error.to_string().contains("complete source fingerprints"));
@@ -14060,6 +14160,7 @@ mod tests {
             None,
             Some(5),
             false,
+            None,
             None,
         )
         .expect_err("the baseline must satisfy the requested floor");

@@ -1074,6 +1074,13 @@ mod tests {
                 energy_recovery_seconds: 10.0,
                 energy_net_deficit_per_sec: 0.0,
             },
+            defense_breakdown: gd_survival::DefenseBreakdown {
+                max_hit_by_type: [500.0; gd_model::damage::N_TYPES],
+                ehp_reference: 500.0,
+                life_regen_per_sec: 10.0,
+                leech_per_sec: 0.0,
+                total_recovery_per_sec: 10.0,
+            },
             point_headroom: PointHeadroom {
                 skills_spent: 5,
                 skills_budget: 10,
@@ -1272,6 +1279,9 @@ mod tests {
             final_by_type: BTreeMap::new(),
             lines: vec![CalcsLine {
                 stage: "base".into(),
+                stage_title: "Base Damage",
+                unit: "flat",
+                stage_subtotal: 125.5,
                 damage_type: None,
                 key: format!("base:{ITEM}"),
                 source: format!("{ITEM} + {COMPONENT} + {AUGMENT} + {AFFIX} + {STAR} + {UNKNOWN}"),

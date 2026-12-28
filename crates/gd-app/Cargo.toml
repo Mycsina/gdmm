@@ -9,6 +9,7 @@ anyhow = { workspace = true }
 gd-data = { path = "../gd-data" }
 gd-evaluator = { path = "../gd-evaluator" }
 gd-model = { path = "../gd-model" }
+gd-stash = { path = "../gd-stash" }
 gd-search = { path = "../gd-search" }
 gd-session = { path = "../gd-session" }
 gd-rotation = { path = "../gd-rotation" }

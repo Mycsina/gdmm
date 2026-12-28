@@ -1106,7 +1106,7 @@ fn build_ledger_prepared(
     // The shapeshift form's transmuter converts its granted attack (the same
     // rule `collect_skill_inputs` applies for the pipeline).
     if let Some(shape) = ev.trees.iter().flat_map(|t| &t.skills).find(|s| {
-        s.granted_attack.as_deref() == Some(skill.path.as_str())
+        s.grants_form_attack(&skill.path)
             && build.skills.points.get(&s.path).copied().unwrap_or(0) > 0
     }) {
         for mod_path in &shape.modifiers {
@@ -1738,6 +1738,7 @@ fn build_ledger_prepared(
     }
     // DoT stage: per-source stacks (independent per source, saturated by the
     // application rate) in the official order after the direct hit.
+    let dot_rate = rate_terms.rate * skill.charged_finale_weight().unwrap_or(1.0);
     for (source, stats) in &inputs.dot_sources {
         for t in 0..N_TYPES {
             let min_idx = r.dot_min[t];
@@ -1782,7 +1783,7 @@ fn build_ledger_prepared(
             // Same clamp as `compute_dot`: a -100%+ duration modifier must
             // close the window (zero contribution), never invert it.
             let duration = duration * (1.0 + global_dur_mod.clamp(-100.0, f32::MAX) / 100.0);
-            let sat = (rate_terms.rate * duration).min(1.0);
+            let sat = (dot_rate * duration).min(1.0);
             let resist =
                 damage::effective_resist(target.resists[t], rr.stack[t], rr.reduced[t], rr.flat[t]);
             let sustained = scaled * sat * (1.0 - resist);
@@ -1798,13 +1799,31 @@ fn build_ledger_prepared(
                     scaled,
                     duration,
                     sat * 100.0,
-                    rate_terms.rate,
+                    dot_rate,
                     sat,
                     sustained
                 ),
                 value: sustained,
             });
         }
+    }
+    if let Some((path, trauma)) = ev.deadly_momentum_trauma(
+        prepared,
+        skill,
+        base,
+        rate_terms.rate,
+        &attack_mix,
+        target,
+        &rr,
+    ) {
+        dot_per_type[damage::PHYS as usize] += trauma;
+        lines.push(LedgerLine {
+            stage: "dot",
+            dmg_type: damage::PHYS,
+            key: format!("dot:{}:{}", damage::PHYS, path),
+            source: format!("{path} weapon-delivered Internal Trauma at estimated uptime"),
+            value: trauma,
+        });
     }
     let dot_total: f32 = dot_per_type.iter().sum();
     let mut dps = total * crit_mult * rate_terms.rate + dot_total * crit_mult;

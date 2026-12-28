@@ -6,7 +6,7 @@ use gd_model::build_spec::{Build, CandidateBuild};
 use gd_model::inventory::InventorySnapshot;
 use gd_model::items::Slot;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// All physical sources accepted by the product operation.
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -29,7 +29,10 @@ pub(super) fn character_scope_from_metadata(
     let Some(meta) = source_metadata else {
         return (None, None);
     };
-    let candidate = meta.get("character").unwrap_or(meta);
+    let candidate = meta
+        .get("character")
+        .filter(|value| value.is_object())
+        .unwrap_or(meta);
     let hardcore = candidate
         .get("hardcore")
         .or_else(|| candidate.get("is_hardcore"))
@@ -42,6 +45,35 @@ pub(super) fn character_scope_from_metadata(
     (hardcore, mod_name)
 }
 
+/// Resolve the current physical inventory, including an optional native Vault.
+pub fn resolve_owned_sources_with_vault(
+    model: &LoadedModel,
+    sources: &OwnedSources,
+    vault_path: Option<&Path>,
+    source_metadata: Option<&serde_json::Value>,
+) -> Result<ResolvedOwnedSources> {
+    let (hardcore, mod_name) = character_scope_from_metadata(source_metadata);
+    sources.resolve_with_reader_and_vault(
+        model,
+        hardcore,
+        mod_name.as_deref(),
+        vault_path,
+        &mut |path| std::fs::read(path),
+    )
+}
+
+/// Compare a product result's source fingerprints against freshly resolved inputs.
+pub fn verify_owned_sources_with_vault(
+    model: &LoadedModel,
+    sources: &OwnedSources,
+    vault_path: Option<&Path>,
+    source_metadata: Option<&serde_json::Value>,
+    expected: &BTreeMap<String, String>,
+) -> Result<bool> {
+    let current = resolve_owned_sources_with_vault(model, sources, vault_path, source_metadata)?;
+    Ok(&current.snapshot.source_fingerprints == expected)
+}
+
 impl OwnedSources {
     pub(super) fn resolve_with_reader(
         &self,
@@ -49,6 +81,17 @@ impl OwnedSources {
         character_hardcore: Option<bool>,
         character_mod: Option<&str>,
         read: &mut impl FnMut(&std::path::Path) -> std::io::Result<Vec<u8>>,
+    ) -> Result<ResolvedOwnedSources> {
+        self.resolve_with_reader_and_vault(model, character_hardcore, character_mod, None, read)
+    }
+
+    pub(super) fn resolve_with_reader_and_vault(
+        &self,
+        model: &LoadedModel,
+        character_hardcore: Option<bool>,
+        character_mod: Option<&str>,
+        vault_path: Option<&Path>,
+        read: &mut impl FnMut(&Path) -> std::io::Result<Vec<u8>>,
     ) -> Result<ResolvedOwnedSources> {
         if self.envelope.is_some() && self.envelope_path.is_some() {
             bail!("owned sources cannot specify both envelope JSON and envelope_path");
@@ -114,9 +157,32 @@ impl OwnedSources {
             deduplicated += merge_report.deduplicated_instance_ids.len();
             any = true;
         }
+        let vault = if let Some(path) = vault_path {
+            let (snapshot, vault_id, inventory_revision) =
+                gd_stash::Vault::read_inventory_snapshot(
+                    path,
+                    &model.items,
+                    character_hardcore,
+                    character_mod,
+                )
+                .with_context(|| format!("reading native Vault {}", path.display()))?;
+            let report = merged
+                .try_extend(&snapshot)
+                .map_err(|error| anyhow::anyhow!("merging native Vault: {error}"))?;
+            deduplicated += report.deduplicated_instance_ids.len();
+            input_sources += 1;
+            any = true;
+            Some(serde_json::json!({
+                "path": path,
+                "vault_id": vault_id,
+                "inventory_revision": inventory_revision,
+            }))
+        } else {
+            None
+        };
         if !any {
             bail!(
-                "owned improve requires an inventory envelope, save, transfer stash, or GDIA source"
+                "owned improve requires an inventory envelope, save, transfer stash, GDIA source, or native Vault"
             );
         }
         let (merged, excluded_scope_mismatch) =
@@ -138,7 +204,7 @@ impl OwnedSources {
         if merged.source_fingerprints.is_empty() {
             bail!("owned improve source has no source fingerprints");
         }
-        let metadata = serde_json::json!({
+        let mut metadata = serde_json::json!({
             "player": self.player,
             "transfers": self.transfers,
             "gdia": self.gdia,
@@ -156,6 +222,9 @@ impl OwnedSources {
                 "excluded_scope_mismatch": excluded_scope_mismatch,
             },
         });
+        if let Some(vault) = vault {
+            metadata["vault"] = vault;
+        }
         Ok(ResolvedOwnedSources {
             snapshot: merged,
             metadata,
@@ -163,9 +232,9 @@ impl OwnedSources {
     }
 }
 
-pub(super) struct ResolvedOwnedSources {
-    pub(super) snapshot: InventorySnapshot,
-    pub(super) metadata: serde_json::Value,
+pub struct ResolvedOwnedSources {
+    pub snapshot: InventorySnapshot,
+    pub metadata: serde_json::Value,
 }
 
 /// Keep caller/import provenance separate from the authoritative current source.
@@ -219,6 +288,22 @@ pub fn resolve_owned_baseline_candidate(
                     ))
         });
         let mut matches = matches.collect::<Vec<_>>();
+        if matches.len() > 1 {
+            let equipped_slot = match slot {
+                Slot::MainHand => "primary weapon 0",
+                Slot::OffHand => "primary weapon 1",
+                _ => slot.name(),
+            };
+            let mut equipped = matches.iter().copied().filter(|row| matches!(
+                &row.source,
+                gd_model::inventory::InventorySource::Equipped { slot, .. } if slot == equipped_slot
+            ));
+            if let Some(row) = equipped.next()
+                && equipped.next().is_none()
+            {
+                matches = vec![row];
+            }
+        }
         if matches.len() > 1 {
             bail!(
                 "owned source has multiple matching copies for {} ({}); exact roll/instance identity is required",

@@ -3,6 +3,7 @@
 use super::{ProductImproveRequest, ProductImproveResult, ProductTelemetry};
 use crate::Application;
 use anyhow::{Context, Result, bail};
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -122,13 +123,45 @@ impl ProductOperationHandle {
 impl Application {
     /// Run the baseline-relative five-chain tradeoff portfolio.
     pub fn improve_product(&self, request: ProductImproveRequest) -> Result<ProductImproveResult> {
+        self.run_product_improve(request, None)
+    }
+
+    pub fn improve_product_with_vault(
+        &self,
+        request: ProductImproveRequest,
+        vault_path: &Path,
+    ) -> Result<ProductImproveResult> {
+        self.run_product_improve(request, Some(vault_path))
+    }
+
+    fn run_product_improve(
+        &self,
+        request: ProductImproveRequest,
+        vault_path: Option<&Path>,
+    ) -> Result<ProductImproveResult> {
         let _lease = OperationLease::acquire(&self.busy)?;
-        self.run_product(request, Arc::new(AtomicBool::new(false)), None)
+        self.run_product(request, vault_path, Arc::new(AtomicBool::new(false)), None)
     }
 
     pub fn start_product_improve(
         &self,
         request: ProductImproveRequest,
+    ) -> Result<ProductOperationHandle> {
+        self.spawn_product_improve(request, None)
+    }
+
+    pub fn start_product_improve_with_vault(
+        &self,
+        request: ProductImproveRequest,
+        vault_path: PathBuf,
+    ) -> Result<ProductOperationHandle> {
+        self.spawn_product_improve(request, Some(vault_path))
+    }
+
+    fn spawn_product_improve(
+        &self,
+        request: ProductImproveRequest,
+        vault_path: Option<PathBuf>,
     ) -> Result<ProductOperationHandle> {
         let lease = OperationLease::acquire(&self.busy)?;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -144,7 +177,12 @@ impl Application {
                     model,
                     busy: Arc::new(AtomicBool::new(false)),
                 };
-                app.run_product(request, worker_cancel, Some(worker_progress))
+                app.run_product(
+                    request,
+                    vault_path.as_deref(),
+                    worker_cancel,
+                    Some(worker_progress),
+                )
             })
             .context("starting the improvement worker")?;
         Ok(ProductOperationHandle {

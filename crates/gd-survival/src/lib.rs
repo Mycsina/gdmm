@@ -70,6 +70,90 @@ use gd_model::charsheet::Sheet;
 use gd_model::damage::{self, N_TYPES, TargetProfile};
 use gd_model::skills::Skill;
 
+/// Damage type order of the single-hit defense thresholds.
+pub const DEFENSE_DAMAGE_TYPES: [u8; N_TYPES] = [
+    damage::PHYS,
+    damage::PIERCE,
+    damage::FIRE,
+    damage::COLD,
+    damage::LIGHTNING,
+    damage::POISON,
+    damage::VITALITY,
+    damage::AETHER,
+    damage::CHAOS,
+    damage::BLEEDING,
+];
+
+/// Total raw size of the reference hit, split equally across the damage types.
+pub const DEFENSE_REFERENCE_HIT: f64 = 10_000.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DefenseBreakdown {
+    /// Full-life lethal threshold in `DEFENSE_DAMAGE_TYPES` order.
+    pub max_hit_by_type: [f64; N_TYPES],
+    /// Life divided by the fraction of the reference hit that gets through.
+    pub ehp_reference: f64,
+    pub life_regen_per_sec: f64,
+    pub leech_per_sec: f64,
+    pub total_recovery_per_sec: f64,
+}
+
+/// Model a landed hit on the folded sheet, with no critical hit, shield
+/// block, enemy debuff or temporary reaction. Bleeding is treated as a single
+/// damage lane for this reference calculation. Fully absorbed hits give
+/// infinite EHP. Leech is the evaluator's healing rate for the selected target.
+pub fn defense_breakdown(
+    sheet: &Sheet,
+    difficulty: Difficulty,
+    leech_per_sec: f32,
+) -> DefenseBreakdown {
+    let mut defense = PlayerDefense::from_sheet(sheet);
+    defense.resists = difficulty.sheet_resistances(sheet).effective_uncapped;
+    let life = f64::from(defense.life.max(0.0));
+    let armor = f64::from(defense.armor.max(0.0));
+    let armor_absorption = f64::from(defense.absorption / 100.0).clamp(0.0, 1.0);
+    let taken = defense.damage_taken_after_percent_absorb();
+    let flat_absorb = f64::from(defense.damage_absorbed);
+    let max_hit_by_type = DEFENSE_DAMAGE_TYPES.map(|ty| {
+        let resist_mult = f64::from(defense.resist_mult(ty as usize));
+        if life == 0.0 {
+            return 0.0;
+        }
+        if taken == 0.0 || resist_mult == 0.0 {
+            return f64::INFINITY;
+        }
+        let after_armor = ((life + flat_absorb) / taken).max(0.0);
+        let after_resist = if ty != damage::PHYS {
+            after_armor
+        } else if after_armor < armor * (1.0 - armor_absorption) {
+            after_armor / (1.0 - armor_absorption)
+        } else {
+            after_armor + armor * armor_absorption
+        };
+        after_resist / resist_mult
+    });
+    let portion = (DEFENSE_REFERENCE_HIT / N_TYPES as f64) as f32;
+    let reference = DEFENSE_DAMAGE_TYPES
+        .into_iter()
+        .map(|ty| defense.after_resist_and_armor(portion, ty as usize))
+        .sum::<f64>();
+    let reference_taken = defense.after_absorption(reference);
+    let ehp_reference = if life == 0.0 {
+        0.0
+    } else {
+        life / (reference_taken / DEFENSE_REFERENCE_HIT)
+    };
+    let life_regen_per_sec = f64::from(defense.life_regen);
+    let leech_per_sec = f64::from(leech_per_sec);
+    DefenseBreakdown {
+        max_hit_by_type,
+        ehp_reference,
+        life_regen_per_sec,
+        leech_per_sec,
+        total_recovery_per_sec: life_regen_per_sec + leech_per_sec,
+    }
+}
+
 /// Deterministic defenses against single-type hits, in the order Physical,
 /// Pierce, Fire, Cold, Lightning, Acid/Poison, Vitality, Aether, Chaos, Bleeding.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -773,6 +857,24 @@ impl PlayerDefense {
         let resist = self.resists[t].min(self.max_resists[t]).max(0.0);
         (1.0 - resist / 100.0).clamp(0.0, 1.0)
     }
+
+    fn after_resist_and_armor(&self, hit: f32, ty: usize) -> f64 {
+        let post_resist = hit * self.resist_mult(ty);
+        let armor_factor = if ty == damage::PHYS as usize {
+            damage::armor_factor_post_resist(self.armor, self.absorption / 100.0, post_resist)
+        } else {
+            1.0
+        };
+        f64::from(post_resist) * f64::from(armor_factor)
+    }
+
+    fn damage_taken_after_percent_absorb(&self) -> f64 {
+        1.0 - f64::from((self.damage_absorbed_pct / 100.0).clamp(0.0, 1.0))
+    }
+
+    fn after_absorption(&self, hit: f64) -> f64 {
+        (hit * self.damage_taken_after_percent_absorb() - f64::from(self.damage_absorbed)).max(0.0)
+    }
 }
 
 /// The defensive payload of one circuit-breaker window.
@@ -1188,14 +1290,7 @@ fn incoming_process(scenario: &Scenario, d: &PlayerDefense, attacker_cc: f32) ->
         let mut raw = 0.0f64;
         for t in 0..N_TYPES {
             let h = scenario.dps_by_type[t] / scenario.attack_rate.max(1e-9) * mult;
-            let phys = t == damage::PHYS as usize;
-            let post_resist = h * d.resist_mult(t);
-            let factor = if phys {
-                damage::armor_factor_post_resist(d.armor, d.absorption / 100.0, post_resist) as f64
-            } else {
-                1.0
-            };
-            raw += post_resist as f64 * factor;
+            raw += d.after_resist_and_armor(h, t);
         }
         // Block (expected value per hit), then % absorb (damage absorption
         // only), then flat absorb. Energy absorption is NOT a damage term:
@@ -1203,10 +1298,7 @@ fn incoming_process(scenario: &Scenario, d: &PlayerDefense, attacker_cc: f32) ->
         // while ApplyDamage -> SubtractLife never reads it. It is reported
         // per scenario, never folded here.
         let blocked = block_probability * (d.block.max(0.0) as f64).min(raw);
-        let after = ((raw - blocked)
-            * (1.0 - (d.damage_absorbed_pct / 100.0).clamp(0.0, 1.0) as f64)
-            - d.damage_absorbed as f64)
-            .max(0.0);
+        let after = d.after_absorption(raw - blocked);
         let after = after * crit_cond as f64;
         mean += frac as f64 * after;
         second += frac as f64 * after * after;
@@ -2667,6 +2759,31 @@ mod tests {
             attacker_cc: AttackerCc::default(),
             schedule: Vec::new(),
         }
+    }
+
+    #[test]
+    fn analytical_defense_applies_difficulty_armor_and_absorption_in_order() {
+        let mut sheet = Sheet {
+            life: 1_000.0,
+            armor: 200.0,
+            absorption: 50.0,
+            damage_absorbed_pct: 50.0,
+            damage_absorbed: 100.0,
+            life_regen: 25.0,
+            max_resists: [80.0; N_TYPES],
+            ..Sheet::default()
+        };
+        sheet.resists[damage::POISON as usize] = 100.0;
+        let breakdown = defense_breakdown(&sheet, Difficulty::Ultimate, 75.0);
+        assert_eq!(breakdown.max_hit_by_type[0], 2_300.0);
+        assert_eq!(breakdown.max_hit_by_type[1], 2_200.0);
+        assert_eq!(breakdown.max_hit_by_type[5], 4_400.0);
+        // 10,000 raw, less 100 armor and 500 poison resistance, then half
+        // damage and 100 flat absorb.
+        assert!((breakdown.ehp_reference - 10_000.0 / 4.6).abs() < 0.001);
+        assert_eq!(breakdown.life_regen_per_sec, 25.0);
+        assert_eq!(breakdown.leech_per_sec, 75.0);
+        assert_eq!(breakdown.total_recovery_per_sec, 100.0);
     }
 
     #[test]

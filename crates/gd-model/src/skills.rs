@@ -89,7 +89,8 @@ pub struct Skill {
     /// A summon actor's rank-indexed attack or aura. Pet-class actors can
     /// also carry a separate innate growth skill.
     pub pet_spawn: Option<PetSpawn>,
-    /// Shapeshift form: the first granted attack skill (`grantedSkills`).
+    /// Primary shapeshift attack. The complete `grantedSkills` list is in
+    /// `links` and is resolved by `grants_form_attack`.
     pub granted_attack: Option<String>,
     /// Modifier's `subSkillName`: the granted skill it modifies (e.g.
     /// werewolf2's bleed/crit stats target the form's claw attack).
@@ -377,6 +378,21 @@ pub struct PetSpawn {
 }
 
 impl Skill {
+    /// Share of a steady weapon stream occupied by charged finales.
+    pub fn charged_finale_weight(&self) -> Option<f32> {
+        (self.type_name == "Skill_WeaponPool_ChargedFinale" && self.charge_level > 0)
+            .then(|| 1.0 / (f32::from(self.charge_level) + 1.0))
+    }
+
+    pub fn grants_form_attack(&self, path: &str) -> bool {
+        self.granted_attack.as_deref() == Some(path)
+            || self.type_name == "Skill_Shapeshift"
+                && self
+                    .links
+                    .iter()
+                    .any(|(field, target)| field == "grantedSkills" && target == path)
+    }
+
     pub fn pet_debuff_at(&self, rank: u8) -> Option<&[SparseStat]> {
         let levels = self.pet_debuff.as_ref()?;
         levels
@@ -1385,6 +1401,10 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
         }
     }
     let btn = button_metadata(&chain);
+    let granted_attack = links
+        .iter()
+        .find(|(field, _)| field == "grantedSkills")
+        .map(|(_, path)| path.clone());
 
     Skill {
         path: rec.path.clone(),
@@ -1409,10 +1429,7 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
         cast_time_default,
         charge_level: metadata("skillChargeLevel") as u8,
         pet_spawn: pet_spawn_chain(rec, store, vocab),
-        granted_attack: string_values(implementation, "grantedSkills")
-            .into_iter()
-            .find(|s| s.ends_with(".dbr"))
-            .map(str::to_string),
+        granted_attack,
         sub_skill: string_values(implementation, "subSkillName")
             .into_iter()
             .next()

@@ -18,12 +18,15 @@ use gd_model::items::{Item, SLOTS, Slot};
 use gd_model::rolls::RollMode;
 use gd_survival::{SurvivalConfig, default_scenarios};
 
+mod icons;
 mod item_picker_state;
+mod palette;
 mod recommendations;
 mod settings;
 mod vault_panel;
 mod workbench_panel;
 mod workspace;
+use icons::DecodedIcon;
 use item_picker_state::{ItemPickerState, ItemPickerView};
 use settings::Settings;
 use workspace::{DetectedCharacter, WorkspaceIntake};
@@ -351,13 +354,6 @@ struct MainSkillChoice {
     hard_max: u8,
     bitmap: Option<String>,
     unavailable_reason: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct DecodedIcon {
-    width: usize,
-    height: usize,
-    rgba: Vec<u8>,
 }
 
 struct IconState {
@@ -3825,21 +3821,27 @@ impl Gui {
         size: f32,
     ) {
         ui.push_id(("item_icon", item.slot.name(), item.path.as_str()), |ui| {
-            let texture = item_bitmap(model, item).and_then(|bitmap| {
-                cached_icon_texture_id(
-                    &mut self.icons,
-                    ui.ctx(),
-                    &self.item_archives,
-                    &bitmap,
-                    "item-icon",
-                    load_item_icon,
-                )
+            let texture = model.store.get(&item.path).and_then(|record| {
+                let bitmap = icons::item_bitmaps(record).find(|bitmap| {
+                    cached_icon_texture_id(
+                        &mut self.icons,
+                        ui.ctx(),
+                        &self.item_archives,
+                        bitmap,
+                        "item-icon",
+                        load_item_icon,
+                    )
+                    .is_some()
+                })?;
+                self.icons.get(bitmap)?.texture.as_ref()
             });
-            if let Some(texture) = texture {
-                ui.add(egui::Image::new((texture, egui::vec2(size, size))));
-            } else {
-                self.draw_slot_placeholder(ui, item.slot, size);
-            }
+            icons::draw_item_tile(
+                ui,
+                texture,
+                egui::vec2(size, size),
+                palette::Rarity::for_item(item),
+            )
+            .on_hover_text(palette::slot_label(item.slot));
         });
     }
 
@@ -5268,7 +5270,7 @@ fn load_archive_icon(
                 .flatten()
         })
         .ok_or_else(|| format!("not available in the installed {archive_description} archives"))?;
-    decode_tex_v2_ddsr(&bytes)
+    icons::decode_tex(&bytes)
 }
 
 fn cached_icon_texture_id(
@@ -5336,83 +5338,6 @@ fn slot_placeholder_bitmap(slot: Slot) -> Option<&'static str> {
         Slot::Relic => "character/character_equipslotrelic.tex",
         Slot::MainHand | Slot::OffHand => return None,
     })
-}
-
-fn decode_tex_v2_ddsr(data: &[u8]) -> Result<DecodedIcon, String> {
-    decode_tex_v2_ddsr_with_dimension_limit(data, 128)
-}
-
-fn decode_tex_v2_ddsr_with_dimension_limit(
-    data: &[u8],
-    max_dimension: usize,
-) -> Result<DecodedIcon, String> {
-    const TEX_HEADER: usize = 12;
-    const DDS_PAYLOAD: usize = TEX_HEADER + 128;
-    if data.len() < DDS_PAYLOAD {
-        return Err("truncated texture header".into());
-    }
-    if data.get(..3) != Some(b"TEX") || data[3] != 2 {
-        return Err("unsupported TEX version".into());
-    }
-    if data.get(TEX_HEADER..TEX_HEADER + 4) != Some(b"DDSR")
-        || read_u32_le(data, TEX_HEADER + 4) != Some(124)
-    {
-        return Err("unsupported DDSR header".into());
-    }
-    let declared_size = read_u32_le(data, 8).ok_or("missing TEX payload size")? as usize;
-    if declared_size != data.len() - TEX_HEADER {
-        return Err("TEX payload size does not match the file".into());
-    }
-    let height = read_u32_le(data, TEX_HEADER + 12).ok_or("missing texture height")? as usize;
-    let width = read_u32_le(data, TEX_HEADER + 16).ok_or("missing texture width")? as usize;
-    if width == 0 || height == 0 || width > max_dimension || height > max_dimension {
-        return Err("unsupported or excessive icon dimensions".into());
-    }
-    // Audited real 24-bit and 32-bit Grim Dawn icons both mark RGB with zero
-    // channel masks; their pixel bytes are BGR and BGRA, respectively.
-    let pixel_format = TEX_HEADER + 76;
-    if read_u32_le(data, pixel_format) != Some(32)
-        || read_u32_le(data, pixel_format + 4) != Some(0x40)
-        || read_u32_le(data, pixel_format + 8) != Some(0)
-        || [16, 20, 24, 28]
-            .into_iter()
-            .any(|offset| read_u32_le(data, pixel_format + offset) != Some(0))
-    {
-        return Err("unsupported or compressed DDSR pixel format".into());
-    }
-    let bits = read_u32_le(data, pixel_format + 12).ok_or("missing pixel format")?;
-    let bytes_per_pixel = match bits {
-        24 => 3,
-        32 => 4,
-        _ => return Err("unsupported DDSR pixel depth".into()),
-    };
-    let source_len = width
-        .checked_mul(height)
-        .and_then(|pixels| pixels.checked_mul(bytes_per_pixel))
-        .ok_or("texture dimensions overflow")?;
-    if data.len() != DDS_PAYLOAD + source_len {
-        return Err("uncompressed pixel data has an invalid length".into());
-    }
-    let mut rgba = Vec::with_capacity(width * height * 4);
-    for pixel in data[DDS_PAYLOAD..].chunks_exact(bytes_per_pixel) {
-        rgba.extend_from_slice(&[
-            pixel[2],
-            pixel[1],
-            pixel[0],
-            pixel.get(3).copied().unwrap_or(255),
-        ]);
-    }
-    Ok(DecodedIcon {
-        width,
-        height,
-        rgba,
-    })
-}
-
-fn read_u32_le(data: &[u8], offset: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(
-        data.get(offset..offset.checked_add(4)?)?.try_into().ok()?,
-    ))
 }
 
 fn paint_missing_icon(painter: &egui::Painter, rect: egui::Rect, label: &str) {
@@ -6136,21 +6061,6 @@ fn slot_base_item<'a>(
     let path = build.gear.items.get(&slot)?;
     let id = model.items.by_path.get(path)?;
     model.items.items.get(*id as usize)
-}
-
-fn item_bitmap(model: &gd_app::LoadedModel, item: &Item) -> Option<String> {
-    model
-        .store
-        .get(&item.path)?
-        .fields
-        .iter()
-        .find(|field| field.name == "bitmap")?
-        .values
-        .iter()
-        .find_map(|value| match value {
-            gd_data::record::FieldValue::Str(path) if !path.is_empty() => Some(path.clone()),
-            _ => None,
-        })
 }
 
 fn classification_color(classification: gd_model::items::Classification) -> egui::Color32 {

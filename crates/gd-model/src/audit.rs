@@ -442,9 +442,10 @@ const SKILL_RULES: &[(SkillSupport, &[&str])] = &[
     // monster record is `Class = Pet` scale with pet bonuses and evaluate
     // end-to-end in `pet_dps` (briarthorn, hellhound, raven, skeletons,
     // manticore, blightbeast). Spawns whose monster record is
-    // `Class = PetPlayerScaling` (Thermite Mines, Storm Totem, Blade Spirit,
-    //...) inherit player stats through an unmodeled mechanism, so only their
-    // debuff RR is extracted and the template stays partial.
+    // `Class = PetPlayerScaling` (e.g. Thermite Mines) with supported
+    // placement payloads use the player's damage pools. Their authored
+    // debuff RR is modeled as well. The template stays partial for other
+    // actor behaviors and approximate contact and uptime.
     (
         SkillSupport::ParsedEvalUnsupported,
         &[

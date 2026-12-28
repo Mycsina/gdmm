@@ -4003,7 +4003,7 @@ impl<'a> SearchEngine<'a> {
         let build_hash = self.observe_proposal_hash(build);
         self.policy_is_valid_hash(build, build_hash);
         let mut outcome = if self.can_share_evaluations() {
-            crate::evaluation_cache::evaluate(
+            let (outcome, hit) = crate::evaluation_cache::evaluate(
                 crate::evaluation_cache::EvaluationKey {
                     hash: build_hash,
                     identity: self.ev.eval_identity(),
@@ -4011,7 +4011,11 @@ impl<'a> SearchEngine<'a> {
                     context: self.evaluation_context(build),
                 },
                 || self.eval_numeric(build, build_hash),
-            )
+            );
+            if hit {
+                self.record_cached_full_requests(self.numeric_full_requests());
+            }
+            outcome
         } else {
             self.eval_numeric(build, build_hash)
         };
@@ -4022,7 +4026,33 @@ impl<'a> SearchEngine<'a> {
     fn can_share_evaluations(&self) -> bool {
         crate::evaluation_cache::has_data_identity(self.ev.data_fingerprint)
             && self.ev.cache.is_enabled()
-            && self.joint_work_cap.is_none()
+    }
+
+    fn record_cached_full_requests(&self, count: usize) {
+        for _ in 0..count {
+            self.ev.cache.record_full_evaluator_request();
+        }
+    }
+
+    /// Keep a full-outcome hit charged as the same logical requests that
+    /// eval_numeric issues. The rotation matrix issues one per execution.
+    fn numeric_full_requests(&self) -> usize {
+        let numeric = match &self.cfg.objective {
+            Objective::Survival(_) => 2,
+            Objective::Diverse(scalar) => {
+                1 + usize::from(scalar.uses_clear()) + usize::from(scalar.uses_survival())
+            }
+            _ => 1,
+        };
+        let execution = if !matches!(self.cfg.objective, Objective::Survival(_))
+            && self.cfg.rotation.is_some()
+            && self.cfg.execution_aggregation.is_some()
+        {
+            self.cfg.execution_profiles.len()
+        } else {
+            0
+        };
+        numeric + execution + usize::from(self.static_frontier_axis())
     }
 
     fn evaluation_context(&self, build: &Build) -> crate::evaluation_cache::EvaluationContext {
@@ -4375,7 +4405,7 @@ impl<'a> SearchEngine<'a> {
             (scores.aggregate, scores.floor_deficit)
         };
         Some(if self.can_share_evaluations() {
-            crate::persistent_evaluation::execution_scores(
+            let (scores, hit) = crate::persistent_evaluation::execution_scores(
                 &self.ev,
                 build,
                 self.cfg.level,
@@ -4384,7 +4414,11 @@ impl<'a> SearchEngine<'a> {
                 rotation,
                 clear,
                 compute,
-            )
+            );
+            if hit {
+                self.record_cached_full_requests(matrix_cfg.executions.len());
+            }
+            scores
         } else {
             compute()
         })
@@ -5146,6 +5180,17 @@ impl<'a> SearchEngine<'a> {
         let count = candidates
             .len()
             .min(usize::try_from(remaining).unwrap_or(usize::MAX));
+        let workers = if self
+            .cfg
+            .diverse
+            .as_ref()
+            .is_some_and(|sink| sink.confidence_gate)
+            && rayon::current_thread_index().is_some()
+        {
+            rayon::current_num_threads()
+        } else {
+            workers
+        };
         crate::parallel::map_ordered(
             &candidates[..count],
             workers,
@@ -5220,7 +5265,9 @@ impl<'a> SearchEngine<'a> {
         };
         self.filter_rejected_main_actions(&mut outcome);
         self.attach_candidate_provenance(&mut outcome);
-        crate::flush_evaluation_cache();
+        if self.cfg.diverse.is_none() {
+            crate::flush_evaluation_cache();
+        }
         outcome
     }
 
@@ -6647,6 +6694,20 @@ impl<'a> SearchEngine<'a> {
     /// Randomized top-K of the greedy's placement ranking.
     const GREEDY_TOP_K: usize = 3;
 
+    fn alns_gear_complete(&self, build: &Build) -> bool {
+        let product_baseline = self
+            .cfg
+            .diverse
+            .as_ref()
+            .filter(|sink| sink.confidence_gate)
+            .and(self.cfg.initial_build.as_ref());
+        SLOTS.iter().all(|slot| {
+            *slot == Slot::OffHand
+                || build.gear.items.contains_key(slot)
+                || product_baseline.is_some_and(|baseline| !baseline.gear.items.contains_key(slot))
+        })
+    }
+
     /// The top-level loop. Per restart: one coordinate warm-up pass
     /// (skills -> devotions -> attributes -> gear -> set repair -> affixes)
     /// seeds a strong incumbent; the ALNS chain then destroys and repairs
@@ -6876,9 +6937,7 @@ impl<'a> SearchEngine<'a> {
             }
             // The warm-up final is the chain's first incumbent —
             // archive it like every accepted state.
-            let warm_complete = SLOTS
-                .iter()
-                .all(|slot| *slot == Slot::OffHand || incumbent.gear.items.contains_key(slot));
+            let warm_complete = self.alns_gear_complete(&incumbent);
             let warm_valid = self.validator_is_valid(&validator, &incumbent);
             let warm_requirements = self.gear_requirements_met(&incumbent);
             let warm_loadout = gd_model::items::loadout_legal(self.ev.items, &incumbent.gear.items);
@@ -6960,7 +7019,6 @@ impl<'a> SearchEngine<'a> {
                     .diverse
                     .as_ref()
                     .is_some_and(|sink| sink.confidence_gate)
-                && matches!(self.cfg.search_source, SearchSource::Hypothetical)
                 && warm_valid
                 && warm_policy_valid
                 && self
@@ -7579,9 +7637,7 @@ impl<'a> SearchEngine<'a> {
                 }
                 let final_work_before = self.work_snapshot();
                 let cheap_gate_start = Instant::now();
-                let complete = SLOTS
-                    .iter()
-                    .all(|slot| *slot == Slot::OffHand || cand.gear.items.contains_key(slot));
+                let complete = self.alns_gear_complete(&cand);
                 let cheap_validator = self.validator_is_valid(&validator, &cand);
                 let cheap_policy = self.policy_is_valid(&cand);
                 let cheap_requirements = self.gear_requirements_met(&cand);
@@ -8095,9 +8151,7 @@ impl<'a> SearchEngine<'a> {
                 }
             }
             let r = self.rank(&out);
-            let complete = SLOTS
-                .iter()
-                .all(|slot| *slot == Slot::OffHand || best.gear.items.contains_key(slot));
+            let complete = self.alns_gear_complete(&best);
             let valid = self.validator_is_valid(&validator, &best);
             let requirements = self.gear_requirements_met(&best);
             let loadout = gd_model::items::loadout_legal(self.ev.items, &best.gear.items);
@@ -8766,6 +8820,14 @@ impl<'a> SearchEngine<'a> {
             set_members: &set_members,
             kernel_scope: None,
         });
+        // The current Layer-1 backend requires a domain for every slot and
+        // represents only an empty offhand. Local actions can fill empty slots.
+        if SLOTS
+            .iter()
+            .any(|slot| *slot != Slot::OffHand && !incumbent.gear.items.contains_key(slot))
+        {
+            return (report, BTreeMap::new());
+        }
         let mut scopes = BTreeMap::new();
         for destroy in [
             DestroyKind::RandomSlots,
@@ -9460,6 +9522,9 @@ impl<'a> SearchEngine<'a> {
     /// 2-4 slot subset. Addons are not part of the gear lock (the lock
     /// constrains base-item names only), so locked slots are included.
     fn destroy_components_augments(&mut self, build: &mut Build) -> u32 {
+        if matches!(self.cfg.search_source, SearchSource::Owned { .. }) {
+            return 0;
+        }
         let policy = self.effective_policy();
         let addon_free: HashMap<Slot, (bool, bool)> = SLOTS
             .iter()
@@ -9508,6 +9573,41 @@ impl<'a> SearchEngine<'a> {
         changed
     }
 
+    /// Socket upgrades use a compatible pre-socketed copy, with its exact
+    /// rolls and add-on seeds. Changing a socket on paper would invalidate
+    /// the attached physical row.
+    fn owned_addon_neighbors(&self, build: &Build, slot: Slot) -> impl Iterator<Item = Build> {
+        let rows = match &self.cfg.search_source {
+            SearchSource::Owned { items, .. } => items.as_slice(),
+            SearchSource::Hypothetical => &[],
+        };
+        let layer_matches =
+            |actual: &str, expected: Option<&String>| actual == expected.map_or("", String::as_str);
+        rows.iter().filter_map(move |row| {
+            if Some(&row.base_record) != build.gear.items.get(&slot)
+                || !layer_matches(&row.prefix_record, build.gear.prefix.get(&slot))
+                || !layer_matches(&row.suffix_record, build.gear.suffix.get(&slot))
+                || !layer_matches(&row.ascended_affix_record, build.gear.ascended.get(&slot))
+                || (slot == Slot::Relic
+                    && !layer_matches(
+                        &row.relic_completion_bonus_record,
+                        build.gear.relic_bonus.as_ref(),
+                    ))
+                || (layer_matches(&row.component_record, build.gear.component.get(&slot))
+                    && layer_matches(&row.augment_record, build.gear.augment.get(&slot)))
+                || !self.owned_row_matches_locked_layers(slot, row, build)
+            {
+                return None;
+            }
+            let mut candidate = build.clone();
+            Self::apply_owned_row(&mut candidate, slot, row);
+            (self.policy_is_valid(&candidate)
+                && self.gear_requirements_met(&candidate)
+                && self.candidate_for_build(&candidate).is_ok())
+            .then_some(candidate)
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn submit_product_addon_neighbors(
         &self,
@@ -9523,6 +9623,14 @@ impl<'a> SearchEngine<'a> {
         for (index, &slot) in SLOTS.iter().enumerate() {
             if Instant::now() >= deadline || self.out_of_budget() {
                 break;
+            }
+            if matches!(self.cfg.search_source, SearchSource::Owned { .. }) {
+                candidates.extend(
+                    self.owned_addon_neighbors(baseline, slot)
+                        .take_while(|_| Instant::now() < deadline && !self.out_of_budget())
+                        .filter(|candidate| self.validator_is_valid(validator, candidate)),
+                );
+                continue;
             }
             let Some(item) = baseline
                 .gear
@@ -9622,10 +9730,40 @@ impl<'a> SearchEngine<'a> {
         deadline: Instant,
         mut addon_stage: Option<&mut crate::alns::ActionStageTelemetry>,
     ) {
-        if Instant::now() >= deadline
-            || self.out_of_budget()
-            || matches!(self.cfg.search_source, SearchSource::Owned { .. })
-        {
+        if Instant::now() >= deadline || self.out_of_budget() {
+            return;
+        }
+        if matches!(self.cfg.search_source, SearchSource::Owned { .. }) {
+            let validator = BuildValidator::new(self.ev.trees, self.ev.items, self.devotion_rules);
+            let before = self.work_snapshot();
+            let start = Instant::now();
+            let mut best = build.clone();
+            let mut best_rank = self.rank(&self.eval(build));
+            for &slot in SLOTS {
+                for candidate in self.owned_addon_neighbors(build, slot) {
+                    if Instant::now() >= deadline || self.out_of_budget() {
+                        break;
+                    }
+                    if !self.validator_is_valid(&validator, &candidate) {
+                        continue;
+                    }
+                    self.ev.cache.record_allocator_probe();
+                    let rank = self.rank(&self.eval(&candidate));
+                    *evals += 1;
+                    if rank > best_rank {
+                        best_rank = rank;
+                        best = candidate;
+                    }
+                }
+            }
+            *build = best;
+            if let Some(stage) = addon_stage {
+                let work = self.work_snapshot().saturating_delta(before);
+                Self::add_action_stage(
+                    stage,
+                    Self::action_stage_from_work(work, 1, start.elapsed()),
+                );
+            }
             return;
         }
         let out = self.eval(build);
@@ -11632,7 +11770,6 @@ impl<'a> SearchEngine<'a> {
             .is_some_and(|sink| sink.confidence_gate)
             && self.joint_work_cap.is_none()
             && limit.is_none()
-            && rayon::current_thread_index().is_none()
         {
             let deadline = deadline.unwrap_or_else(|| Instant::now() + self.cfg.timeout);
             let remaining = self
@@ -19110,6 +19247,103 @@ mod tests {
         spec.gear.items.insert(Slot::MainHand, "gun".to_string());
         spec.gear.items.insert(Slot::Head, "helm".to_string());
         (vocab, trees, db, spec)
+    }
+
+    #[test]
+    fn owned_constraint_repair_selects_the_exact_socketed_copy() {
+        let (vocab, trees, db, baseline) = optimize_fixture();
+        let row = |id, base: &str, component: &str, seed| {
+            OwnedItemInstance::from_save(
+                &gd_model::save::SaveItem {
+                    base_name: base.into(),
+                    component_name: component.into(),
+                    component_seed: seed,
+                    stack_size: 1,
+                    ..Default::default()
+                },
+                InventorySource::Vault {
+                    vault_id: "repair-fixture".into(),
+                    item_id: id.to_string(),
+                },
+            )
+        };
+        let weapon = row(1u32, "gun", "", 0);
+        let helm = row(2, "helm", "", 0);
+        let upgraded = row(3, "gun", "comp_dmg", 17);
+        let fingerprints = BTreeMap::from([("vault".into(), "repair-fixture".into())]);
+        let candidate = CandidateBuild::from_owned_complete(
+            baseline.clone(),
+            BTreeMap::from([(Slot::MainHand, weapon.clone()), (Slot::Head, helm.clone())]),
+            fingerprints.clone(),
+        )
+        .unwrap();
+        let mut policy = gd_model::build_policy::CompiledBuildPolicy::default();
+        policy.gear.base.insert(
+            Slot::MainHand,
+            gd_model::build_policy::CompiledSlotBase::Frozen(Some("gun".into())),
+        );
+        let sets = HashMap::new();
+        let mut engine = SearchEngine::new(
+            evaluator(trees, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: baseline.main_skill.clone(),
+                constraints: noop_constraints(),
+                initial_build: Some(baseline.clone()),
+                initial_candidate: Some(candidate),
+                search_source: SearchSource::Owned {
+                    items: vec![weapon, helm, upgraded.clone()],
+                    source_fingerprints: fingerprints,
+                },
+                policy: Some(policy),
+                ..Default::default()
+            },
+        );
+        let mut improved = baseline.clone();
+        let mut evals = 0;
+        engine.repair_constraint_first(
+            &mut improved,
+            &engine.build_pools(&db),
+            &mut evals,
+            Instant::now() + Duration::from_secs(5),
+            None,
+        );
+        assert_eq!(improved.gear.items, baseline.gear.items);
+        assert_eq!(improved.gear.component[&Slot::MainHand], "comp_dmg");
+        assert_eq!(improved.rolls[Slot::MainHand.name()].component_seed, 17);
+        let candidate = engine.candidate_for_build(&improved).unwrap().unwrap();
+        assert_eq!(candidate.owned_items[&Slot::MainHand], upgraded);
+    }
+
+    #[test]
+    fn joint_cap_charges_warm_full_outcomes_without_repeating_rotation() {
+        let (vocab, trees, db, baseline) = optimize_fixture();
+        let sets = HashMap::new();
+        let mut ev = evaluator(trees, &vocab, &sets, &db);
+        ev.data_fingerprint = 0xC5AC_763E_1CDA_1982;
+        let mut engine = SearchEngine::new(
+            ev,
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: baseline.main_skill.clone(),
+                rotation: Some(RotationConfig::default()),
+                ..Default::default()
+            },
+        );
+        let cold = engine.eval(&baseline);
+        let warm_start = engine.work_snapshot();
+        assert_eq!(warm_start.full_evaluator_requests, 1);
+        assert_eq!(warm_start.rotation_evaluations, 1);
+        engine.joint_work_cap = Some(JointWorkCap {
+            full_evaluator_limit: 2,
+            allocator_probe_limit: 10,
+        });
+        let warm = engine.eval(&baseline);
+        let warm_work = engine.work_snapshot().saturating_delta(warm_start);
+        assert_eq!(warm.result.dps_total(), cold.result.dps_total());
+        assert_eq!(warm_work.full_evaluator_requests, 1);
+        assert_eq!(warm_work.rotation_evaluations, 0);
+        assert!(engine.out_of_budget());
     }
 
     #[test]

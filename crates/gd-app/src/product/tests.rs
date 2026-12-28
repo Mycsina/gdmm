@@ -647,6 +647,38 @@ fn owned_sources_filter_hardcore_and_mod_mismatch_for_character_scope() {
 }
 
 #[test]
+fn equipped_relic_metadata_preserves_exact_owned_baseline() {
+    use gd_model::inventory::{InventorySource, OwnedItemInstance};
+    let row = OwnedItemInstance::from_save(
+        &gd_model::save::SaveItem {
+            base_name: "relic".into(),
+            modifier_name: "legacy-modifier".into(),
+            transmute_name: "cosmetic-record".into(),
+            relic_bonus: "completion".into(),
+            seed: 33,
+            stack_size: 1,
+            ..Default::default()
+        },
+        InventorySource::Equipped {
+            save_sha256: "save-proof".into(),
+            slot: "Relic".into(),
+        },
+    );
+    let mut baseline = Build::default();
+    baseline.gear.items.insert(Slot::Relic, "relic".into());
+    baseline.gear.relic_bonus = Some("completion".into());
+    let fingerprints =
+        std::collections::BTreeMap::from([("player.gdc".into(), "save-proof".into())]);
+    let candidate =
+        resolve_owned_baseline_candidate(&baseline, std::slice::from_ref(&row), &fingerprints)
+            .unwrap();
+    assert_eq!(candidate.owned_items[&Slot::Relic], row);
+    assert_eq!(candidate.roll_seeds()["Relic"].item_seed, 33);
+    baseline.gear.relic_bonus = None;
+    assert!(resolve_owned_baseline_candidate(&baseline, &[row], &fingerprints).is_err());
+}
+
+#[test]
 fn inspect_build_returns_baseline_inspection_without_running_search() {
     let app = tiny_application();
     let request = tiny_request();
