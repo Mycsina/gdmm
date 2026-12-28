@@ -370,18 +370,6 @@ impl Application {
         let difficulty = request.survival.difficulty;
         let resistance_gaps = compute_resistance_gaps(&inspection, difficulty, overcap_target);
 
-        let weakest = inspection
-            .survival
-            .outcomes
-            .iter()
-            .min_by(|a, b| a.score.total_cmp(&b.score));
-        let burst_failures = inspection
-            .survival
-            .outcomes
-            .iter()
-            .filter(|o| !o.burst_survived)
-            .map(|o| o.scenario.to_string())
-            .collect();
         let sheet = &inspection.result.sheet;
         let defense_breakdown = gd_survival::defense_breakdown(
             sheet,
@@ -395,9 +383,9 @@ impl Application {
             armor: sheet.armor,
             absorption: sheet.absorption,
             absorption_gap: (100.0 - sheet.absorption).max(0.0),
-            weakest_scenario: weakest.map(|o| o.scenario.to_string()),
-            weakest_scenario_score: weakest.map_or(0.0, |o| o.score),
-            burst_failures,
+            weakest_scenario: None,
+            weakest_scenario_score: defense_breakdown.ehp_reference as f32,
+            burst_failures: Vec::new(),
             energy_sustained_feasible: inspection.constraint.energy.sustained_feasible,
             energy_burst_seconds: inspection.constraint.energy.burst_seconds,
             energy_recovery_seconds: inspection.constraint.energy.recovery_seconds,

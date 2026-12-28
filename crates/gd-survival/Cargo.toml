@@ -2,9 +2,8 @@
 name = "gd-survival"
 version.workspace = true
 edition.workspace = true
-description = "M17 scenario-based survival + circuit breakers"
+description = "Analytical defense metrics (Effective HP, Max Hit Taken, Recovery/s)"
 
 [dependencies]
 gd-evaluator = { path = "../gd-evaluator" }
 gd-model = { path = "../gd-model" }
-gd-rotation = { path = "../gd-rotation" }

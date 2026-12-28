@@ -497,6 +497,7 @@ struct InputSnapshot {
     change_budgets: [String; 9],
     evaluation_budget: String,
     timeout: String,
+    unlimited: bool,
 }
 
 enum BackgroundTask {
@@ -513,6 +514,8 @@ struct PendingImprovement {
     request_metadata: serde_json::Value,
     previous_selection: Option<usize>,
     identity_invalidated: bool,
+    unlimited: bool,
+    started_at: std::time::Instant,
 }
 
 struct LoadedGameData {
@@ -618,6 +621,7 @@ struct Gui {
     budget_buttons: String,
     budget: String,
     timeout: String,
+    unlimited: bool,
     pending_improvement: Option<PendingImprovement>,
     background: Option<BackgroundTask>,
     progress: Option<gd_app::ProductTelemetry>,
@@ -651,8 +655,9 @@ impl Default for Gui {
     fn default() -> Self {
         let mut gui = Self {
             encounter: "sustained-boss".into(),
-            budget: "8000".into(),
-            timeout: "90".into(),
+            budget: String::new(),
+            timeout: "60".into(),
+            unlimited: false,
             ..Self::empty()
         };
         gui.sync_selector_from_scope();
@@ -727,6 +732,7 @@ impl Gui {
             budget_buttons: String::new(),
             budget: String::new(),
             timeout: String::new(),
+            unlimited: false,
             pending_improvement: None,
             background: None,
             progress: None,
@@ -1040,6 +1046,7 @@ impl Gui {
             ],
             evaluation_budget: self.budget.clone(),
             timeout: self.timeout.clone(),
+            unlimited: self.unlimited,
         })
     }
 
@@ -1090,6 +1097,7 @@ impl Gui {
                 ]
             && snapshot.evaluation_budget == self.budget
             && snapshot.timeout == self.timeout
+            && snapshot.unlimited == self.unlimited
     }
 
     fn poll_source_check(&mut self) {
@@ -1977,8 +1985,17 @@ impl Gui {
         {
             bail!("build is invalid: {}", errors.join("; "));
         }
-        let budget = parse_u64(&self.budget, "evaluation budget")?;
-        let timeout = parse_u64(&self.timeout, "timeout")?;
+        let budget = if self.unlimited || self.budget.trim().is_empty() {
+            None
+        } else {
+            Some(parse_u64(&self.budget, "evaluation budget")?)
+        };
+        let timeout = if self.unlimited {
+            0
+        } else {
+            parse_u64(&self.timeout, "timeout")?
+        };
+        let unlimited = self.unlimited || timeout == 0;
         let floor = if self.floor.trim().is_empty() {
             None
         } else {
@@ -2063,8 +2080,9 @@ impl Gui {
             survival,
             selected_encounter: Some(self.encounter.clone()),
             owned,
-            budget_evals: Some(budget),
+            budget_evals: budget,
             timeout: std::time::Duration::from_secs(timeout),
+            unlimited,
             source_metadata,
             policy_metadata: Some(policy_metadata),
             ..Default::default()
@@ -2157,6 +2175,8 @@ impl Gui {
                     request_metadata,
                     previous_selection,
                     identity_invalidated: false,
+                    unlimited: self.unlimited || self.timeout.trim() == "0",
+                    started_at: std::time::Instant::now(),
                 });
                 self.progress = None;
                 self.state = RunState::Running;
@@ -3373,19 +3393,27 @@ impl Gui {
             if let Some(search) = &self.pending_improvement {
                 ui.spinner();
                 if search.operation.is_cancelled() {
-                    ui.small("Stopping search…");
+                    ui.small("Canceling search…");
+                } else if search.operation.is_stopping() {
+                    ui.small("Finishing best upgrades…");
                 } else {
+                    let elapsed = search.started_at.elapsed().as_secs();
+                    let time_str = format!("{}:{:02}", elapsed / 60, elapsed % 60);
                     let progress_label = self.progress.as_ref().map_or_else(
-                        || "Optimizing in background…".into(),
-                        |p| {
-                            if p.chains_total > 0 {
-                                format!(
-                                    "Optimizing… {}/{} passes",
-                                    p.chains_completed.min(p.chains_total),
-                                    p.chains_total
-                                )
+                        || {
+                            if search.unlimited {
+                                format!("Brute-forcing… {time_str}")
                             } else {
-                                "Optimizing in background…".into()
+                                format!("Optimizing… {time_str}")
+                            }
+                        },
+                        |p| {
+                            if search.unlimited {
+                                format!("Brute-forcing · {} evals · {time_str}", p.evals)
+                            } else if p.chains_total > 0 {
+                                format!("Optimizing · {} evals · {time_str}", p.evals)
+                            } else {
+                                format!("Optimizing… {time_str}")
                             }
                         },
                     );
@@ -3393,6 +3421,10 @@ impl Gui {
                         workspace::ACCENT,
                         egui::RichText::new(progress_label).small().strong(),
                     );
+                    if ui.small_button("Stop & Keep Best").clicked() {
+                        search.operation.stop_and_keep_best();
+                        self.status = "Finishing search and collecting best upgrades found…".into();
+                    }
                     if ui.small_button("Cancel").clicked() {
                         search.operation.cancel();
                         self.status = "Canceling search…".into();
@@ -4161,14 +4193,21 @@ impl Gui {
             ui.small("Resistance caps and defense calculations follow your chosen difficulty.");
             ui.add_space(8.0);
             ui.strong("Search Effort");
-            ui.small("Longer searches explore more multi-item and skill combinations.");
+            ui.small(
+                "Longer searches explore more combinations. Unlimited runs all CPU cores continuously until you click Stop & Keep Best.",
+            );
             ui.horizontal_wrapped(|ui| {
-                for (label, evaluations, seconds) in [
-                    ("Quick (~30s)", "3000", "30"),
-                    ("Thorough (~90s)", "8000", "90"),
-                    ("Deep (~3 min)", "20000", "180"),
+                for (label, seconds, unlimited) in [
+                    ("Quick (15s)", "15", false),
+                    ("Standard (60s)", "60", false),
+                    ("Deep (3 min)", "180", false),
+                    ("Unlimited", "0", true),
                 ] {
-                    let active = self.budget == evaluations && self.timeout == seconds;
+                    let active = if unlimited {
+                        self.unlimited
+                    } else {
+                        !self.unlimited && self.timeout == seconds
+                    };
                     let btn =
                         egui::Button::new(egui::RichText::new(label).strong().color(if active {
                             workspace::ACCENT
@@ -4190,8 +4229,9 @@ impl Gui {
                         ))
                         .min_size(egui::vec2(118.0, 32.0));
                     if ui.add(btn).clicked() {
-                        self.budget = evaluations.into();
+                        self.budget.clear();
                         self.timeout = seconds.into();
+                        self.unlimited = unlimited;
                     }
                 }
             });
@@ -4349,8 +4389,13 @@ impl Gui {
         });
         egui::CollapsingHeader::new("Custom time limit").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Max search duration (seconds)");
-                ui.add(egui::TextEdit::singleline(&mut self.timeout).desired_width(80.0));
+                ui.label("Max search duration (seconds, 0 = unlimited)");
+                if ui
+                    .add(egui::TextEdit::singleline(&mut self.timeout).desired_width(80.0))
+                    .changed()
+                {
+                    self.unlimited = self.timeout.trim() == "0";
+                }
             });
         });
     }
@@ -4562,6 +4607,14 @@ impl Gui {
                         ("Character", self.character_name.clone()),
                         ("Difficulty", DIFFICULTIES[self.difficulty.min(3)].into()),
                         (
+                            "Search Effort",
+                            if self.unlimited || self.timeout.trim() == "0" {
+                                "Unlimited (until stopped)".into()
+                            } else {
+                                format!("{} seconds", self.timeout.trim())
+                            },
+                        ),
+                        (
                             "Item Source",
                             if self.owned_sources {
                                 format!("Owned ({})", self.vault.summary_badge())
@@ -4629,20 +4682,52 @@ impl Gui {
                     }
                 }
             } else if let Some(search) = &self.pending_improvement {
-                if let Some(progress) = &self.progress {
-                    let fraction = if progress.chains_total == 0 {
+                let elapsed = search.started_at.elapsed().as_secs();
+                let time_str = format!("{}:{:02}", elapsed / 60, elapsed % 60);
+                let evals = self.progress.as_ref().map_or(0, |p| p.evals);
+                if search.unlimited {
+                    ui.colored_label(
+                        workspace::ACCENT,
+                        egui::RichText::new(format!(
+                            "Unlimited brute-force · {evals} evaluations · {time_str} elapsed"
+                        ))
+                        .strong(),
+                    );
+                } else if let Some(progress) = &self.progress {
+                    let target_secs = self.timeout.trim().parse::<f32>().unwrap_or(60.0).max(1.0);
+                    let time_fraction =
+                        (search.started_at.elapsed().as_secs_f32() / target_secs).clamp(0.0, 0.98);
+                    let chain_fraction = if progress.chains_total == 0 {
                         0.0
                     } else {
                         progress.chains_completed as f32 / progress.chains_total as f32
                     };
-                    ui.add(egui::ProgressBar::new(fraction).show_percentage());
+                    let fraction = time_fraction.max(chain_fraction);
+                    ui.add(
+                        egui::ProgressBar::new(fraction)
+                            .text(format!("{evals} evaluations · {time_str}")),
+                    );
                 }
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Exploring damage, defense, and resistance upgrades…");
-                    if !search.operation.is_cancelled() && ui.button("Cancel Search").clicked() {
-                        search.operation.cancel();
-                        self.status = "Canceling search…".into();
+                    if search.operation.is_cancelled() {
+                        ui.label("Canceling search…");
+                    } else if search.operation.is_stopping() {
+                        ui.label("Collecting the best upgrades found so far…");
+                    } else {
+                        ui.label("Exploring damage, defense, and resistance upgrades…");
+                        if ui
+                            .add(workspace::primary_button("Stop & Keep Best"))
+                            .clicked()
+                        {
+                            search.operation.stop_and_keep_best();
+                            self.status =
+                                "Finishing search and collecting best upgrades found…".into();
+                        }
+                        if ui.button("Cancel").clicked() {
+                            search.operation.cancel();
+                            self.status = "Canceling search…".into();
+                        }
                     }
                 });
             }

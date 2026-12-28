@@ -195,9 +195,12 @@ enum Command {
     Improve {
         /// Path to a JSON build spec.
         spec: PathBuf,
-        /// Search budget in seconds.
+        /// Search budget in seconds (0 = unlimited brute-force until stopped).
         #[arg(long, default_value_t = 120)]
         seconds: u64,
+        /// Brute-force continuously with no time or evaluation cap.
+        #[arg(long)]
+        unlimited: bool,
         /// Number of improvements to show (default 3).
         #[arg(long, default_value_t = 3)]
         top: usize,
@@ -2696,6 +2699,7 @@ fn main() -> Result<()> {
         Command::Improve {
             spec,
             seconds,
+            unlimited,
             top,
             only,
             save,
@@ -2722,7 +2726,7 @@ fn main() -> Result<()> {
             improve(
                 &game_dir,
                 &spec,
-                seconds,
+                if unlimited { 0 } else { seconds },
                 top,
                 only.as_deref(),
                 save.as_deref(),
@@ -5358,9 +5362,7 @@ fn run_improve_with_profile_and_vault(
         no_proc_credit,
         item_pool_path,
     } = options;
-    if seconds == 0 {
-        bail!("improve budget must be at least one second");
-    }
+    let unlimited = seconds == 0;
     if top == 0 {
         bail!("--top must be at least 1");
     }
@@ -5588,7 +5590,7 @@ fn run_improve_with_profile_and_vault(
         point_budgets: build.point_budgets,
         classes: build.classes,
         main_skill: Some(main_skill.clone()),
-        budget_evals,
+        budget_evals: if unlimited { None } else { budget_evals },
         objective: Objective::Dps,
         baseline: gd_search::search::Baseline::default(),
         constraints: gd_evaluator::quality::BuildConstraints::default(),
@@ -5601,7 +5603,11 @@ fn run_improve_with_profile_and_vault(
         enemy_pack_size: target.pack_size,
         enemy_pack_radius: target.pack_radius,
         beam_width: 64,
-        timeout: std::time::Duration::from_secs(seconds),
+        timeout: if unlimited {
+            std::time::Duration::from_secs(365 * 24 * 3600)
+        } else {
+            std::time::Duration::from_secs(seconds)
+        },
         top_n: top,
         seed: 42,
         roll_mode,
@@ -5634,7 +5640,11 @@ fn run_improve_with_profile_and_vault(
         initial_build: Some(build.clone()),
         initial_candidate,
         preserve_initial_build: true,
-        init_budget_seconds: Some((seconds as f64 * 0.2).min(60.0)),
+        init_budget_seconds: Some(if unlimited {
+            60.0
+        } else {
+            (seconds as f64 * 0.2).min(60.0)
+        }),
         locked_items: Vec::new(),
         item_pool,
         search_source,
@@ -6069,9 +6079,7 @@ fn run_tradeoff_improve(
     item_pool_path: Option<&std::path::Path>,
     vault_path: Option<&std::path::Path>,
 ) -> Result<TradeoffRun> {
-    if seconds == 0 {
-        bail!("improve budget must be at least one second");
-    }
+    let unlimited = seconds == 0;
     if top == 0 {
         bail!("--top must be at least 1");
     }
@@ -6195,8 +6203,9 @@ fn run_tradeoff_improve(
                 ..Default::default()
             })
         },
-        budget_evals: portfolio_evals,
+        budget_evals: if unlimited { None } else { portfolio_evals },
         timeout: std::time::Duration::from_secs(seconds),
+        unlimited,
         top_n: top,
         seed: 42,
         minimum_practical_dps_percent: minimum_dps_percent,
@@ -6232,13 +6241,10 @@ fn run_tradeoff_improve(
         .map(|alternative| {
             (
                 format!("{:016x}", alternative.identity_hash),
-                alternative
-                    .inspection
-                    .survival
-                    .outcomes
-                    .iter()
-                    .map(|outcome| (outcome.scenario.clone(), outcome.score))
-                    .collect(),
+                std::collections::BTreeMap::from([(
+                    "ehp".to_string(),
+                    alternative.inspection.metrics.ehp_reference,
+                )]),
             )
         })
         .collect();

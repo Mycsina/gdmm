@@ -332,16 +332,32 @@ impl DiverseScalar {
     pub fn values(&self, out: &EvalOutcome) -> [f32; 8] {
         let result = &out.result;
         let life = result.sheet.life;
-        let burst = out
-            .survival
-            .as_ref()
-            .map(|s| {
-                s.outcomes
-                    .iter()
-                    .map(|o| life / o.burst_damage_percentile.max(1.0))
-                    .fold(f32::INFINITY, f32::min)
-            })
-            .unwrap_or(0.0);
+        let burst = if self.uses_survival() && life > 0.0 {
+            let difficulty = self
+                .survival_config
+                .as_ref()
+                .map_or(gd_evaluator::quality::Difficulty::Ascendant, |c| {
+                    c.difficulty
+                });
+            let breakdown = gd_survival::defense_breakdown(
+                &result.sheet,
+                difficulty,
+                result.leech.health_per_second,
+            );
+            let worst_max_hit = breakdown
+                .max_hit_by_type
+                .iter()
+                .copied()
+                .filter(|v| v.is_finite())
+                .fold(f64::INFINITY, f64::min);
+            if worst_max_hit.is_finite() {
+                (worst_max_hit as f32) / life
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
         [
             out.execution_aggregate
                 .unwrap_or_else(|| result.dps_total()),
@@ -5089,59 +5105,18 @@ impl<'a> SearchEngine<'a> {
                 tie,
             };
         }
-        let mut outcomes = out
-            .survival
-            .as_ref()
-            .map(|scores| scores.outcomes.iter().collect::<Vec<_>>())
-            .unwrap_or_default();
-        outcomes.sort_by(|a, b| {
-            a.time_to_death_seconds
-                .total_cmp(&b.time_to_death_seconds)
-                .then_with(|| a.scenario.cmp(&b.scenario))
-        });
-        let mut no_heal_ttw = [f32::NEG_INFINITY; 6];
-        let mut sustain_per_sec = [f32::NEG_INFINITY; 6];
-        for (i, outcome) in outcomes.iter().take(6).enumerate() {
-            no_heal_ttw[i] = outcome.time_to_death_seconds;
-        }
-        outcomes.sort_by(|a, b| {
-            a.sustain_per_sec
-                .total_cmp(&b.sustain_per_sec)
-                .then_with(|| a.scenario.cmp(&b.scenario))
-        });
-        for (i, outcome) in outcomes.iter().take(6).enumerate() {
-            sustain_per_sec[i] = outcome.sustain_per_sec;
-        }
+        let ehp = out.survival.as_ref().map_or(0.0, |s| s.aggregate);
+        let sustain = out.result.sheet.life_regen + out.result.leech.health_per_second;
         OptimizeRank {
             feasible: tie.0 == 1,
-            no_heal_ttw,
-            sustain_per_sec,
+            no_heal_ttw: [ehp; 6],
+            sustain_per_sec: [sustain; 6],
             tie,
         }
     }
 
     fn optimize_observation(&self, out: &EvalOutcome) -> OptimizeObservation {
-        let mut scenarios = out
-            .survival
-            .as_ref()
-            .map(|scores| {
-                scores
-                    .outcomes
-                    .iter()
-                    .map(|o| OptimizeScenario {
-                        scenario: o.scenario.clone(),
-                        no_heal_ttw: o.time_to_death_seconds,
-                        sustain_ttw: o.time_to_death_sustain_seconds,
-                        sustain_per_sec: o.sustain_per_sec,
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        scenarios.sort_by(|a, b| {
-            a.no_heal_ttw
-                .total_cmp(&b.no_heal_ttw)
-                .then_with(|| a.scenario.cmp(&b.scenario))
-        });
+        let scenarios = Vec::new();
         OptimizeObservation {
             dps: out.result.dps_total(),
             life: out.result.sheet.life,
@@ -17039,7 +17014,6 @@ mod tests {
             results[0].leech.health_per_second,
         );
         assert!((fast.aggregate - full.aggregate).abs() < 1e-3);
-        assert!(fast.outcomes.is_empty() && full.outcomes.is_empty());
 
         // Plain DPS (the default zero-DA target) prefers the glass cannon.
         let dps_engine = SearchEngine::new(

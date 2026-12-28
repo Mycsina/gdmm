@@ -30,7 +30,7 @@ mod sources;
 #[cfg(test)]
 mod tests;
 
-use inspection::{energy_json, make_inspection, named_recommendations, scenario_outcome_json};
+use inspection::{energy_json, make_inspection, named_recommendations};
 pub use operation::ProductOperationHandle;
 pub use outcome::{
     CompletedImprovement, ProductAlternative, ProductAssumptions, ProductError,
@@ -204,11 +204,17 @@ impl Application {
         request: ProductImproveRequest,
         vault_path: Option<&std::path::Path>,
         cancel: Arc<AtomicBool>,
+        search_stop: Arc<AtomicBool>,
         progress: Option<Arc<Mutex<Option<ProductTelemetry>>>>,
     ) -> Result<ProductImproveResult> {
-        self.run_product_with_reader(request, vault_path, cancel, progress, &mut |path| {
-            std::fs::read(path)
-        })
+        self.run_product_with_reader(
+            request,
+            vault_path,
+            cancel,
+            search_stop,
+            progress,
+            &mut |path| std::fs::read(path),
+        )
     }
 
     /// Inspect a single build directly without running search or blocking on
@@ -399,10 +405,15 @@ impl Application {
         request: ProductImproveRequest,
         vault_path: Option<&std::path::Path>,
         cancel: Arc<AtomicBool>,
+        search_stop: Arc<AtomicBool>,
         progress: Option<Arc<Mutex<Option<ProductTelemetry>>>>,
         read: &mut impl FnMut(&std::path::Path) -> std::io::Result<Vec<u8>>,
     ) -> Result<ProductImproveResult> {
-        let operation_deadline = Instant::now() + request.timeout;
+        let operation_deadline = if request.unlimited {
+            None
+        } else {
+            Some(Instant::now() + request.timeout)
+        };
         let update = |phase: &str, search_evals: u64, done: usize, total: usize| {
             if let Some(progress) = &progress
                 && let Ok(mut value) = progress.lock()
@@ -668,17 +679,7 @@ impl Application {
             ));
         }
         let mut search_survival = survival.clone();
-        let survival_score = |scenario: &str| {
-            baseline
-                .survival
-                .outcomes
-                .iter()
-                .find(|outcome| outcome.scenario == scenario)
-                .map_or(0.0, |outcome| outcome.score)
-        };
-        for (scenario, floor) in &mut search_survival.floors {
-            *floor = floor.min(survival_score(scenario));
-        }
+        search_survival.floors.clear();
         let dps_epsilon = (baseline.metrics.practical_dps * 0.015).clamp(1.0, 500.0);
         let ehp_epsilon = (baseline.metrics.ehp_reference * 0.015).clamp(50.0, 2000.0);
         let schema = FrontierSchema::new(vec![
@@ -762,19 +763,27 @@ impl Application {
             }
         }
         run_cfg.baseline = baseline_values;
-        // Reserve a small postprocessing margin inside the time budget so a
-        // bounded search that uses its full search window completes cleanly
-        // with the upgrades it found instead of discarding them.
-        let remaining = operation_deadline.saturating_duration_since(Instant::now());
-        let search_budget = remaining
-            .mul_f64(0.85)
-            .max(std::time::Duration::from_secs(1).min(remaining));
-        run_cfg.timeout = search_budget;
-        run_cfg.init_budget_seconds = Some((run_cfg.timeout.as_secs_f64() * 0.2).min(60.0));
+        // Reserve a small postprocessing margin inside bounded time budgets so
+        // searches complete cleanly; in unlimited brute-force mode, run until
+        // the user clicks Stop & Keep Best (or cancels).
+        if request.unlimited {
+            run_cfg.timeout = std::time::Duration::from_secs(365 * 24 * 3600);
+            run_cfg.budget_evals = None;
+            run_cfg.init_budget_seconds = Some(60.0);
+        } else {
+            let remaining = operation_deadline
+                .expect("bounded operation deadline")
+                .saturating_duration_since(Instant::now());
+            let search_budget = remaining
+                .mul_f64(0.85)
+                .max(std::time::Duration::from_secs(1).min(remaining));
+            run_cfg.timeout = search_budget;
+            run_cfg.init_budget_seconds = Some((run_cfg.timeout.as_secs_f64() * 0.2).min(60.0));
+        }
         let mut diverse = gd_search::diverse::DiverseConfig::default();
         diverse.seed = request.seed;
         diverse.archive = archive_config.clone();
-        diverse.init_budget_seconds = Some((run_cfg.timeout.as_secs_f64() * 0.2).min(60.0));
+        diverse.init_budget_seconds = run_cfg.init_budget_seconds;
         let chains = gd_search::diverse::tradeoff_chains_with_scales(
             search_survival,
             [dps_scale, survival_scale],
@@ -810,7 +819,7 @@ impl Application {
             &run_cfg,
             &diverse,
             chains,
-            cancel.clone(),
+            search_stop.clone(),
             Some(portfolio_progress),
         );
         drop(monitor);
@@ -874,8 +883,10 @@ impl Application {
             };
             candidate_queue.push(candidate);
         }
-        let sweep_deadline =
-            operation_deadline.max(Instant::now() + std::time::Duration::from_secs(2));
+        let sweep_deadline = match operation_deadline {
+            Some(deadline) => deadline.max(Instant::now() + std::time::Duration::from_secs(2)),
+            None => Instant::now() + std::time::Duration::from_secs(15),
+        };
         if let Some(snapshot) = source {
             let remaining_evals = request
                 .budget_evals
@@ -1122,7 +1133,7 @@ impl Application {
             "assumptions": serde_json::to_value(&product_assumptions).unwrap_or(serde_json::Value::Null),
             "baseline": {
                 "hash": format!("{:016x}", baseline.canonical_build_hash),
-                "survival": baseline.survival.outcomes.iter().map(scenario_outcome_json).collect::<Vec<_>>(),
+                "metrics": baseline.metrics,
                 "constraint": {
                     "energy": energy_json(&baseline.constraint.energy),
                     "burst_deficit": baseline.constraint.burst_deficit,
@@ -1138,7 +1149,6 @@ impl Application {
                 },
                 "provenance": alternative.inspection.provenance,
                 "metrics": alternative.inspection.metrics,
-                "survival": alternative.inspection.survival.outcomes.iter().map(scenario_outcome_json).collect::<Vec<_>>(),
                 "constraint": {
                     "energy": energy_json(&alternative.inspection.constraint.energy),
                     "burst_deficit": alternative.inspection.constraint.burst_deficit,

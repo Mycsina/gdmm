@@ -24,6 +24,9 @@ pub struct ProductImproveRequest {
     /// Soft target for complete-build candidate evaluations across portfolio chains.
     pub budget_evals: Option<u64>,
     pub timeout: std::time::Duration,
+    /// When true, run continuously with no time or evaluation limit until
+    /// stopped via `stop_and_keep_best()` or `cancel()`.
+    pub unlimited: bool,
     pub top_n: usize,
     pub seed: u64,
     pub minimum_practical_dps_percent: Option<f32>,
@@ -52,6 +55,7 @@ impl Default for ProductImproveRequest {
             owned: None,
             budget_evals: Some(2_000),
             timeout: std::time::Duration::from_secs(120),
+            unlimited: false,
             top_n: 20,
             seed: 42,
             minimum_practical_dps_percent: None,

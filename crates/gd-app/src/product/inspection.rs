@@ -31,30 +31,6 @@ pub(super) fn energy_json(energy: &gd_evaluator::quality::EnergyVerdicts) -> ser
     })
 }
 
-pub(super) fn scenario_outcome_json(outcome: &gd_survival::ScenarioOutcome) -> serde_json::Value {
-    serde_json::json!({
-        "scenario": outcome.scenario,
-        "description": outcome.description,
-        "hit_chance_pct": outcome.hit_chance_pct,
-        "landed_hits_per_sec": outcome.landed_hits_per_sec,
-        "incoming_dps_base": outcome.incoming_dps_base,
-        "incoming_dps_coverage": outcome.incoming_dps_coverage,
-        "sustain_per_sec": outcome.sustain_per_sec,
-        "leech_per_sec": outcome.leech_per_sec,
-        "energy_absorbed_per_sec": outcome.energy_absorbed_per_sec,
-        "dot_pressure_per_sec": outcome.dot_pressure_per_sec,
-        "time_to_death_seconds": outcome.time_to_death_seconds,
-        "time_to_death_sustain_seconds": outcome.time_to_death_sustain_seconds,
-        "survived_horizon": outcome.survived_horizon,
-        "burst_window_seconds": outcome.burst_window_seconds,
-        "burst_percentile": outcome.burst_percentile,
-        "burst_damage_percentile": outcome.burst_damage_percentile,
-        "burst_survived": outcome.burst_survived,
-        "burst_survived_no_cb": outcome.burst_survived_no_cb,
-        "score": outcome.score,
-    })
-}
-
 pub(super) fn named_recommendations(
     alternatives: &[ProductAlternative],
 ) -> Vec<(String, ProductAlternative)> {

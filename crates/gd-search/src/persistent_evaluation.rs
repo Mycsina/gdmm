@@ -2,7 +2,7 @@
 //! runs and process restarts.
 //!
 //! Uses a 128-bit binary hash key `(u64, u64)` (zero JSON serialization on the
-//! hot path) and stores two bounded 65,536-entry tables:
+//! hot path) and stores two bounded 131,072-entry tables:
 //! 1. `exec_scores`: `(execution_aggregate, floor_deficit)` pairs.
 //! 2. `build_evals`: compact `BuildResult` summaries used on the ALNS search
 //!    hot path so warm searches reuse full build evaluations without rerunning
@@ -25,9 +25,9 @@ use gd_model::skills::ButtonMetrics;
 use gd_rotation::{EnergyModel, RotationConfig};
 
 const MAGIC: &[u8] = b"GDMMEVAL\x02";
-const MAX_EXEC_ENTRIES: usize = 65_536;
-const MAX_BUILD_ENTRIES: usize = 65_536;
-const MAX_PAYLOAD: usize = 32 * 1024 * 1024;
+const MAX_EXEC_ENTRIES: usize = 131_072;
+const MAX_BUILD_ENTRIES: usize = 131_072;
+const MAX_PAYLOAD: usize = 64 * 1024 * 1024;
 type Key = (u64, u64);
 type Scores = (f32, f32);
 
@@ -573,6 +573,16 @@ fn global_cache() -> Option<&'static Mutex<DiskCache>> {
             Some(Mutex::new(DiskCache::open(dir.join("eval-cache-v2.bin"))))
         })
         .as_ref()
+}
+
+/// Preload `eval-cache-v2.bin` into the process-wide RAM cache and return the
+/// `(exec_entries, build_entries)` currently warm in memory.
+pub fn warm() -> (usize, usize) {
+    let Some(cache) = global_cache() else {
+        return (0, 0);
+    };
+    let guard = cache.lock().unwrap();
+    (guard.exec_scores.len(), guard.build_evals.len())
 }
 
 pub fn flush() {

@@ -307,6 +307,7 @@ pub struct Application {
 
 impl Application {
     pub fn new(model: LoadedModel) -> Self {
+        let _ = gd_search::warm_evaluation_cache();
         Self {
             model: Arc::new(model),
             busy: Arc::new(AtomicBool::new(false)),

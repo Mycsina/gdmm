@@ -52,6 +52,7 @@ impl ProductProgressMonitor {
         let join = std::thread::Builder::new()
             .name("gdmm-improve-progress".into())
             .spawn(move || {
+                let mut last_cache_flush = std::time::Instant::now();
                 while !worker_stop.load(Ordering::Acquire) {
                     if let Ok(snapshot) = source.lock()
                         && let Some(snapshot) = snapshot.as_ref()
@@ -65,6 +66,10 @@ impl ProductProgressMonitor {
                             chains_completed: snapshot.chains_completed,
                             chains_total: snapshot.chains_total,
                         });
+                    }
+                    if last_cache_flush.elapsed() >= std::time::Duration::from_secs(30) {
+                        gd_search::flush_evaluation_cache();
+                        last_cache_flush = std::time::Instant::now();
                     }
                     std::thread::sleep(std::time::Duration::from_millis(25));
                 }
@@ -88,16 +93,27 @@ impl Drop for ProductProgressMonitor {
 
 pub struct ProductOperationHandle {
     cancel: Arc<AtomicBool>,
+    search_stop: Arc<AtomicBool>,
     progress: Arc<Mutex<Option<ProductTelemetry>>>,
     join: Option<JoinHandle<Result<ProductImproveResult>>>,
 }
 
 impl ProductOperationHandle {
+    /// Abort the operation and discard partial results.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Release);
+        self.search_stop.store(true, Ordering::Release);
+    }
+    /// Gracefully stop the search chains and keep the best upgrades discovered
+    /// so far.
+    pub fn stop_and_keep_best(&self) {
+        self.search_stop.store(true, Ordering::Release);
     }
     pub fn is_cancelled(&self) -> bool {
         self.cancel.load(Ordering::Acquire)
+    }
+    pub fn is_stopping(&self) -> bool {
+        self.search_stop.load(Ordering::Acquire)
     }
     pub fn progress(&self) -> Option<ProductTelemetry> {
         self.progress.lock().ok().and_then(|v| v.clone())
@@ -140,7 +156,9 @@ impl Application {
         vault_path: Option<&Path>,
     ) -> Result<ProductImproveResult> {
         let _lease = OperationLease::acquire(&self.busy)?;
-        self.run_product(request, vault_path, Arc::new(AtomicBool::new(false)), None)
+        let cancel = Arc::new(AtomicBool::new(false));
+        let search_stop = Arc::new(AtomicBool::new(false));
+        self.run_product(request, vault_path, cancel, search_stop, None)
     }
 
     pub fn start_product_improve(
@@ -165,9 +183,11 @@ impl Application {
     ) -> Result<ProductOperationHandle> {
         let lease = OperationLease::acquire(&self.busy)?;
         let cancel = Arc::new(AtomicBool::new(false));
+        let search_stop = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(Mutex::new(None));
         let model = Arc::clone(&self.model);
         let worker_cancel = Arc::clone(&cancel);
+        let worker_search_stop = Arc::clone(&search_stop);
         let worker_progress = Arc::clone(&progress);
         let join = std::thread::Builder::new()
             .name("gdmm-improve".into())
@@ -181,12 +201,14 @@ impl Application {
                     request,
                     vault_path.as_deref(),
                     worker_cancel,
+                    worker_search_stop,
                     Some(worker_progress),
                 )
             })
             .context("starting the improvement worker")?;
         Ok(ProductOperationHandle {
             cancel,
+            search_stop,
             progress,
             join: Some(join),
         })

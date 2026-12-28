@@ -14,6 +14,7 @@ pub mod oracle;
 pub mod parallel;
 mod persistent_evaluation;
 pub use persistent_evaluation::flush as flush_evaluation_cache;
+pub use persistent_evaluation::warm as warm_evaluation_cache;
 pub mod portfolio;
 pub mod search;
 
