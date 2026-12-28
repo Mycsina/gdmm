@@ -282,7 +282,7 @@ pub(super) fn product_config(
         enemy_freeze_eligible: target.freeze_eligible,
         enemy_pack_size: target.pack_size,
         enemy_pack_radius: target.pack_radius,
-        beam_width: 64,
+        beam_width: 16,
         timeout: request.timeout,
         top_n: request.top_n,
         seed: request.seed,
@@ -320,5 +320,6 @@ pub(super) fn product_config(
         policy: Some(policy),
         improve_subsystems: request.improve_subsystems.clone(),
         optimize_replacements_only: false,
+        use_disk_eval_cache: false,
     })
 }

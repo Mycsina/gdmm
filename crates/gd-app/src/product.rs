@@ -62,8 +62,8 @@ fn inspect_unmodeled_action(
     reason: String,
     target: &gd_model::damage::TargetProfile,
     rotation: Option<&gd_rotation::RotationConfig>,
-    survival: &gd_survival::SurvivalConfig,
-    selected: &str,
+    _survival: &gd_survival::SurvivalConfig,
+    _selected: &str,
     constraints: &gd_evaluator::quality::BuildConstraints,
 ) -> ProductInspection {
     use gd_evaluator::confidence::{
@@ -89,19 +89,16 @@ fn inspect_unmodeled_action(
     } else {
         evaluator.evaluate_target(build, main, target, &char_cfg)
     };
-    let scores =
-        gd_survival::evaluate_survival(evaluator, build, main, &char_cfg, survival, rotation)
-            .scores;
-    let selected_encounter_survival = survival
-        .index_of(selected)
-        .and_then(|index| scores.outcomes.get(index))
-        .map_or(0.0, |outcome| outcome.score);
-    let leech_per_sec = survival
-        .index_of(selected)
-        .and_then(|index| scores.outcomes.get(index))
-        .map_or(0.0, |outcome| outcome.leech_per_sec);
+    let leech_per_sec = result.leech.health_per_second;
     let breakdown =
         gd_survival::defense_breakdown(&result.sheet, constraints.difficulty, leech_per_sec);
+    let scores =
+        gd_survival::analytical_scores(&result.sheet, constraints.difficulty, leech_per_sec);
+    let selected_encounter_survival = if breakdown.ehp_reference.is_finite() {
+        breakdown.ehp_reference as f32
+    } else {
+        0.0
+    };
     let max_hit_by_type = breakdown.max_hit_by_type.map(|v| v as f32);
     let worst_max_hit = max_hit_by_type
         .iter()
@@ -683,17 +680,20 @@ impl Application {
             *floor = floor.min(survival_score(scenario));
         }
         let dps_epsilon = (baseline.metrics.practical_dps * 0.015).clamp(1.0, 500.0);
+        let ehp_epsilon = (baseline.metrics.ehp_reference * 0.015).clamp(50.0, 2000.0);
         let schema = FrontierSchema::new(vec![
             FrontierAxis::new(FrontierMetric::PracticalDps, true, dps_epsilon)
                 .map_err(anyhow::Error::msg)?,
-            FrontierAxis::new(FrontierMetric::Survival, true, 0.5).map_err(anyhow::Error::msg)?,
+            FrontierAxis::new(FrontierMetric::Survival, true, ehp_epsilon)
+                .map_err(anyhow::Error::msg)?,
             FrontierAxis::new(FrontierMetric::ResistanceDeficit, false, 0.01)
                 .map_err(anyhow::Error::msg)?,
         ])
         .map_err(anyhow::Error::msg)?;
         projection.cfg.frontier_schema = Some(schema);
         update("searching", 0, 0, 5);
-        let archive_config = ArchiveConfig::default();
+        let mut archive_config = ArchiveConfig::default();
+        archive_config.epsilons[2] = ehp_epsilon;
         let base_point = projection
             .archive_point_for_build(&baseline_eval.candidate.build, &baseline_eval.outcome)
             .map_err(anyhow::Error::msg)?;
@@ -730,8 +730,8 @@ impl Application {
                 .max(archive_config.epsilons[0]);
         let survival_scale = archive_config.epsilons[2]
             / baseline
-                .survival
-                .aggregate
+                .metrics
+                .ehp_reference
                 .abs()
                 .max(archive_config.epsilons[2]);
         let mut run_cfg = product_config(

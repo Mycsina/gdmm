@@ -116,6 +116,7 @@ pub(crate) fn search_config_for_skeleton(
         diverse: None,
         frontier_baseline: None,
         frontier_cost_weights: None,
+        use_disk_eval_cache: false,
     }
 }
 
@@ -3713,63 +3714,9 @@ fn load_init_build(path: &Path) -> Result<gd_evaluator::build::Build> {
     })
 }
 
-/// Render one scenario's outcome table (shared by `build --scenarios` and
-/// the robust/survival search results).
+/// Render analytical defense summary (effective HP).
 fn print_survival_scores(sv: &gd_survival::SurvivalScores) {
-    println!("== per-scenario survival ==");
-    println!(
-        "  {:<15} {:>7} {:>7} {:>8} {:>8} {:>8} {:>8} {:>6} {:>7} {:>7} {:>6} {:>6} {:>6} {:>7}",
-        "scenario",
-        "hit%",
-        "hits/s",
-        "inc_dps",
-        "inc_cov",
-        "sustain",
-        "ttw_no",
-        "ttw_su",
-        "burst99",
-        "surv",
-        "no_cb",
-        "dot/s",
-        "en/s",
-        "score"
-    );
-    for o in &sv.outcomes {
-        println!(
-            "  {:<15} {:>6.0}% {:>7.2} {:>8.0} {:>8.0} {:>8.0} {:>8.0} {:>6.0} {:>7.0} {:>6} {:>6} {:>6.0} {:>6.0} {:>7.0}",
-            o.scenario,
-            o.hit_chance_pct,
-            o.landed_hits_per_sec,
-            o.incoming_dps_base,
-            o.incoming_dps_coverage,
-            o.sustain_per_sec,
-            o.time_to_death_seconds,
-            o.time_to_death_sustain_seconds,
-            o.burst_damage_percentile,
-            if o.burst_survived { "yes" } else { "no" },
-            if o.burst_survived_no_cb { "yes" } else { "no" },
-            o.dot_pressure_per_sec,
-            o.energy_absorbed_per_sec,
-            o.score,
-        );
-        for cb in &o.circuit_breakers {
-            println!(
-                "      cb {:<32} {:>24} triggers {:>5.1}/min  uptime {:>5.1}%  reduced {:>7.0} dps",
-                cb.path,
-                cb.trigger,
-                cb.triggers_per_minute,
-                cb.window_uptime * 100.0,
-                cb.damage_reduced_per_sec
-            );
-        }
-    }
-    println!(
-        "  aggregate {:.0}  primary {:.0}  worst {}  floor deficit {:.3}",
-        sv.aggregate,
-        sv.primary_score,
-        sv.worst_scenario.as_deref().unwrap_or("-"),
-        sv.floor_deficit
-    );
+    println!("  analytical ehp {:.0}", sv.aggregate);
 }
 
 /// Build the survival ensemble config from the CLI flags. `--floor` and
@@ -4476,30 +4423,7 @@ fn optimize(
         let evaluator = session.runtime().fork_evaluator();
         (baseline_result, assumptions, evaluator)
     };
-    // Survival's tie-break DPS is evaluated against the scenario ensemble's
-    // outgoing target, so derive the same baseline used by SearchEngine.
-    let objective_baseline_dps = if objective_name.eq_ignore_ascii_case("survival") {
-        let char_cfg = gd_model::charsheet::CharConfig::from_allocations(
-            build.level,
-            build.attributes,
-            build.mastery,
-        );
-        let survival_cfg = gd_survival::SurvivalConfig {
-            difficulty,
-            ..gd_survival::SurvivalConfig::default()
-        };
-        gd_survival::survival_primary_result(
-            &evaluator,
-            &build,
-            main_skill.as_deref(),
-            &char_cfg,
-            &survival_cfg,
-            None,
-        )
-        .dps_total()
-    } else {
-        baseline_result.dps_total()
-    };
+    let objective_baseline_dps = baseline_result.dps_total();
     let cfg = SearchConfig {
         point_budgets: build.point_budgets,
         classes: build.classes,
@@ -4547,6 +4471,7 @@ fn optimize(
         improve_subsystems: Some(phase_selected.into_iter().collect()),
         optimize_replacements_only: replacements_only,
         search_source: gd_search::search::SearchSource::Hypothetical,
+        use_disk_eval_cache: false,
     };
     let mut engine = SearchEngine::try_new(evaluator, cfg).map_err(anyhow::Error::msg)?;
     print!(
@@ -5716,6 +5641,7 @@ fn run_improve_with_profile_and_vault(
         policy: Some(policy.clone()),
         improve_subsystems: selected.as_ref().map(|set| set.iter().copied().collect()),
         optimize_replacements_only: false,
+        use_disk_eval_cache: false,
     };
     cfg.validate_frontier().map_err(anyhow::Error::msg)?;
     // Keep the exact SearchEngine projection path for front points. The
@@ -7256,6 +7182,7 @@ fn search(
         improve_subsystems: None,
         optimize_replacements_only: false,
         search_source,
+        use_disk_eval_cache: false,
     };
     let mut evaluator = gd_evaluator::build::Evaluator {
         trees: &trees,
@@ -8948,78 +8875,32 @@ fn evaluate_spec_file(
             "fitness(resists_ok, dps) = ({}, {:.0})",
             res.resists_ok, res.dps
         );
-        if let Some(list) = scenarios {
-            let scenarios = gd_survival::Scenario::parse_list(list).map_err(anyhow::Error::msg)?;
-            let cfg = gd_survival::SurvivalConfig {
-                scenarios: gd_survival::Scenario::PRESETS
-                    .iter()
-                    .filter(|n| scenarios.iter().any(|s| s.name == **n))
-                    .filter_map(|n| gd_survival::ScenarioSpec::preset(n))
-                    .collect(),
-                difficulty,
-                ..gd_survival::SurvivalConfig::default()
-            };
-            let report = gd_survival::evaluate_survival(
-                ev,
-                &build,
-                main_skill.as_deref(),
-                &char_cfg,
-                &cfg,
-                assumptions.rotation.as_ref(),
-            );
-            println!("== scenario survival ==");
-            // CC resists are not part of the survival model because they are
-            // opponent-dependent, so the defense line no
-            // longer prints the generic/per-type resist segment — none of it
-            // feeds any survival computation. The sheet (`gdmm sheet`) remains
-            // the place to inspect those values.
+        if scenarios.is_some() {
+            let breakdown =
+                gd_survival::defense_breakdown(&res.sheet, difficulty, res.leech.health_per_second);
+            println!("== analytical defense ==");
             println!(
-                "defense: life {:.0}  DA {:.0}  armor {:.0} ({:.1}% absorption)  leech {:.1}%  block {:.0} ({:.0}%, {:.2}s effective from {:.2}s at {:+.0}%)  dodge {:.1}%  absorbed {:.0} + {:.1}%",
-                report.defense.life,
-                report.defense.da,
-                report.defense.armor,
-                report.defense.absorption,
-                report.defense.life_leech_pct,
-                report.defense.block,
-                report.defense.block_chance,
-                report.defense.effective_block_recovery_seconds(),
-                report.defense.block_recovery_seconds,
-                report.defense.block_recovery_reduction_pct,
-                report.defense.dodge_pct,
-                report.defense.damage_absorbed,
-                report.defense.damage_absorbed_pct,
+                "defense: life {:.0}  EHP {:.0}  recovery {:.1}/s (regen {:.1}/s + leech {:.1}/s)  DA {:.0}  armor {:.0} ({:.1}% absorption)",
+                res.sheet.life,
+                breakdown.ehp_reference,
+                breakdown.total_recovery_per_sec,
+                breakdown.life_regen_per_sec,
+                breakdown.leech_per_sec,
+                res.sheet.da,
+                res.sheet.armor,
+                res.sheet.absorption,
             );
-            // Energy absorption is energy
-            // INCOME only (`AddManaSlow`), never mitigation; reported per
-            // scenario below, never subtracted from incoming damage.
-            if report.defense.energy_absorption_pct > 0.0 {
-                let max_income = report
-                    .scores
-                    .outcomes
-                    .iter()
-                    .map(|o| o.energy_absorbed_per_sec)
-                    .fold(0.0f32, f32::max);
+            println!("max hit taken (full life, unbuffed):");
+            for (&ty, max_hit) in gd_survival::DEFENSE_DAMAGE_TYPES
+                .iter()
+                .zip(breakdown.max_hit_by_type)
+            {
                 println!(
-                    "energy absorb: +{:.0}% of attack magnitude -> ~{:.0} energy/s at worst-case incoming (report-only sustain; never reduces damage)",
-                    report.defense.energy_absorption_pct, max_income
+                    "  {:<12} {:>10.0}",
+                    gd_model::damage::type_name(ty),
+                    max_hit
                 );
             }
-            if report.circuit_breakers.is_empty() {
-                println!("circuit breakers: none allocated");
-            } else {
-                println!("circuit breakers:");
-                for cb in &report.circuit_breakers {
-                    println!(
-                        "  {:<40} {:>14} window {:>4.1}s cooldown {:>5.1}s windows {}",
-                        cb.path,
-                        cb.trigger.label(),
-                        cb.window_seconds.max(0.0),
-                        cb.cooldown_seconds,
-                        cb.schedule.len()
-                    );
-                }
-            }
-            print_survival_scores(&report.scores);
         }
         print!(
             "{}",

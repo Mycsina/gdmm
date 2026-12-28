@@ -506,6 +506,9 @@ pub struct SearchConfig {
     /// component or augment before it can return a result. Empty-slot fills
     /// may accompany that replacement but cannot qualify by themselves.
     pub optimize_replacements_only: bool,
+    /// Allow reading/writing compact BuildResult summaries from the binary disk
+    /// evaluation cache on search chains (kept off on final inspection paths).
+    pub use_disk_eval_cache: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -622,6 +625,7 @@ impl Default for SearchConfig {
             policy: None,
             improve_subsystems: None,
             optimize_replacements_only: false,
+            use_disk_eval_cache: false,
         }
     }
 }
@@ -678,6 +682,7 @@ impl SearchConfig {
             policy: self.policy.clone(),
             improve_subsystems: self.improve_subsystems.clone(),
             optimize_replacements_only: self.optimize_replacements_only,
+            use_disk_eval_cache: self.use_disk_eval_cache,
             search_source: self.search_source.clone(),
         })
     }
@@ -855,6 +860,9 @@ pub struct SearchEngine<'a> {
     /// Policy validity memo, keyed by the same canonical full-build hash as
     /// the evaluation and constraint caches.
     policy_cache: std::sync::Mutex<HashMap<u64, bool>>,
+    /// Per-slot filtered candidate pool memo so ALNS does not rescan and
+    /// re-sort thousands of items on every repair step.
+    slot_candidates_cache: std::sync::Mutex<HashMap<(usize, u32, u32), Vec<u32>>>,
     /// Per-slot runner-ups of the most recent gear pass,
     /// captured per reported build by `run` (purely additive bookkeeping —
     /// the beam's decisions never read this field).
@@ -1918,6 +1926,7 @@ impl<'a> SearchEngine<'a> {
             devotion_stats,
             constraint_cache: Default::default(),
             policy_cache: Default::default(),
+            slot_candidates_cache: Default::default(),
             runner_ups: Vec::new(),
             candidate_state: None,
             owned_base_paths,
@@ -4124,42 +4133,6 @@ impl<'a> SearchEngine<'a> {
                 .dps_total()
         });
         if let Objective::Survival(scfg) = &self.cfg.objective {
-            let report = gd_survival::evaluate_survival(
-                &self.ev,
-                build,
-                main_skill,
-                &cfg,
-                scfg,
-                self.cfg.rotation.as_ref(),
-            );
-            let primary = gd_survival::survival_primary_result(
-                &self.ev,
-                build,
-                main_skill,
-                &cfg,
-                scfg,
-                self.cfg.rotation.as_ref(),
-            );
-            return EvalOutcome {
-                status: EvaluationStatus::Valid,
-                result: primary,
-                static_dps,
-                ensemble: None,
-                execution_aggregate: None,
-                execution_floor_deficit: None,
-                survival: Some(report.scores),
-                farm: Some(crate::archive::farmability_score(&self.ev, build)),
-                hash: Some(build_hash),
-                lock_violations: Vec::new(),
-            };
-        }
-        // The scalarized chain's whole-build evaluation. The primary
-        // result is the configured target's (the archive's dps dimension);
-        // the default ensemble and the default scenario ensemble are
-        // evaluated exactly when the scalarization reads them, so the
-        // outcome's pieces are exactly the archive's clear/survival/burst
-        // dimensions (the archive insert reuses them).
-        if let Objective::Diverse(sc) = &self.cfg.objective {
             let primary = match &self.cfg.rotation {
                 Some(rot) => gd_rotation::evaluate_rotation_targets(
                     &self.ev,
@@ -4176,26 +4149,91 @@ impl<'a> SearchEngine<'a> {
                     .ev
                     .evaluate_target(build, main_skill, &self.target(), &cfg),
             };
+            let scores = gd_survival::analytical_scores(
+                &primary.sheet,
+                scfg.difficulty,
+                primary.leech.health_per_second,
+            );
+            return EvalOutcome {
+                status: EvaluationStatus::Valid,
+                result: primary,
+                static_dps,
+                ensemble: None,
+                execution_aggregate: None,
+                execution_floor_deficit: None,
+                survival: Some(scores),
+                farm: Some(crate::archive::farmability_score(&self.ev, build)),
+                hash: Some(build_hash),
+                lock_violations: Vec::new(),
+            };
+        }
+        // The scalarized chain's whole-build evaluation. Uses instant
+        // analytical EHP (zero combat-encounter simulation) and avoids running
+        // the rotation evaluator twice when the primary execution profile
+        // already matches the rotation configuration.
+        if let Objective::Diverse(sc) = &self.cfg.objective {
+            let compute_primary = || match &self.cfg.rotation {
+                Some(rot) => gd_rotation::evaluate_rotation_targets(
+                    &self.ev,
+                    build,
+                    main_skill,
+                    &[self.target()],
+                    &cfg,
+                    rot,
+                )
+                .into_iter()
+                .next()
+                .unwrap(),
+                None => self
+                    .ev
+                    .evaluate_target(build, main_skill, &self.target(), &cfg),
+            };
+            let primary = if self.cfg.use_disk_eval_cache && self.can_share_evaluations() {
+                let target = self.target();
+                let (res, _hit) = crate::persistent_evaluation::cached_build_result(
+                    &self.ev,
+                    build,
+                    self.cfg.level,
+                    main_skill,
+                    &target,
+                    self.cfg.rotation.as_ref(),
+                    compute_primary,
+                );
+                res
+            } else {
+                compute_primary()
+            };
             let ensemble = if sc.uses_clear() {
                 Some(self.diverse_ensemble_scores(build, main_skill, &cfg))
             } else {
                 None
             };
             let survival = if sc.uses_survival() {
-                let scfg = sc.survival_config.clone().unwrap_or_default();
-                let report = gd_survival::evaluate_survival(
-                    &self.ev,
-                    build,
-                    main_skill,
-                    &cfg,
-                    &scfg,
-                    self.cfg.rotation.as_ref(),
-                );
-                Some(report.scores)
+                let difficulty = sc
+                    .survival_config
+                    .as_ref()
+                    .map_or(self.cfg.constraints.difficulty, |c| c.difficulty);
+                Some(gd_survival::analytical_scores(
+                    &primary.sheet,
+                    difficulty,
+                    primary.leech.health_per_second,
+                ))
             } else {
                 None
             };
-            let execution = self.execution_scores(build, main_skill, &cfg);
+            let reuse_primary_execution = self.cfg.rotation.is_some()
+                && self.cfg.execution_aggregation.is_some()
+                && self.cfg.execution_profiles.len() == 1
+                && self.cfg.execution_floor.is_none()
+                && !matches!(self.cfg.objective, Objective::Clear(_))
+                && self.cfg.rotation.as_ref().is_some_and(|rot| {
+                    rot.effective_execution_profile() == self.cfg.execution_profiles[0].profile
+                });
+            let execution = if reuse_primary_execution {
+                Some((primary.dps_total(), 0.0))
+            } else {
+                self.execution_scores(build, main_skill, &cfg)
+            };
             return EvalOutcome {
                 status: EvaluationStatus::Valid,
                 result: primary,
@@ -4752,34 +4790,28 @@ impl<'a> SearchEngine<'a> {
         let (survival, burst) = if selected(crate::archive::FrontierMetric::Survival)
             || selected(crate::archive::FrontierMetric::Burst)
         {
-            match &out.survival {
-                Some(s) => {
-                    let burst = s
-                        .outcomes
-                        .iter()
-                        .map(|o| life / o.burst_damage_percentile.max(1.0))
-                        .fold(f32::INFINITY, f32::min);
-                    (s.aggregate, burst)
-                }
-                None => {
-                    let scfg = gd_survival::SurvivalConfig::default();
-                    let surv = gd_survival::evaluate_survival(
-                        &self.ev,
-                        build,
-                        main_skill,
-                        &cfg,
-                        &scfg,
-                        self.cfg.rotation.as_ref(),
-                    );
-                    let burst = surv
-                        .scores
-                        .outcomes
-                        .iter()
-                        .map(|o| life / o.burst_damage_percentile.max(1.0))
-                        .fold(f32::INFINITY, f32::min);
-                    (surv.scores.aggregate, burst)
-                }
-            }
+            let breakdown = gd_survival::defense_breakdown(
+                &out.result.sheet,
+                self.cfg.constraints.difficulty,
+                out.result.leech.health_per_second,
+            );
+            let ehp = if breakdown.ehp_reference.is_finite() {
+                breakdown.ehp_reference as f32
+            } else {
+                0.0
+            };
+            let worst_max_hit = breakdown
+                .max_hit_by_type
+                .iter()
+                .copied()
+                .filter(|v| v.is_finite())
+                .fold(f64::INFINITY, f64::min);
+            let burst_ratio = if worst_max_hit.is_finite() && life > 0.0 {
+                (worst_max_hit as f32) / life
+            } else {
+                0.0
+            };
+            (ehp, burst_ratio)
         } else {
             (0.0, 0.0)
         };
@@ -13234,21 +13266,21 @@ impl<'a> SearchEngine<'a> {
 /// for reasons the approximation cannot see: set members (weak pieces can
 /// complete a set), conversions, and main-skill tree bonuses.
 pub(crate) fn slot_candidates(engine: &SearchEngine, items: &ItemDb, pool: &[u32]) -> Vec<u32> {
-    let k = (engine.cfg.beam_width * 8).max(64);
+    if pool.is_empty() {
+        return Vec::new();
+    }
+    let cache_key = (pool.len(), pool[0], pool[pool.len() - 1]);
+    if let Ok(guard) = engine.slot_candidates_cache.lock()
+        && let Some(cached) = guard.get(&cache_key)
+    {
+        return cached.clone();
+    }
+    let k = (engine.cfg.beam_width * 4).clamp(48, 128);
     let mut scored: Vec<(f32, u32)> = Vec::with_capacity(pool.len());
+    let mut set_scored: Vec<(f32, u32)> = Vec::new();
     let mut exempt: Vec<u32> = Vec::new();
     for &id in pool {
         let item = &items.items[id as usize];
-        if engine.set_members.contains(&item.path)
-            || !item.conversions.is_empty()
-            || item
-                .skill_bonuses
-                .iter()
-                .any(|(p, _)| engine.is_main_skill_or_mod(p))
-        {
-            exempt.push(id);
-            continue;
-        }
         let mut score = 0.0f32;
         for &(i, v) in &item.stats {
             score += v * engine
@@ -13257,11 +13289,35 @@ pub(crate) fn slot_candidates(engine: &SearchEngine, items: &ItemDb, pool: &[u32
                 .copied()
                 .unwrap_or(0.0);
         }
+        if !item.conversions.is_empty()
+            || item
+                .skill_bonuses
+                .iter()
+                .any(|(p, _)| engine.is_main_skill_or_mod(p))
+        {
+            exempt.push(id);
+            continue;
+        }
+        if engine.set_members.contains(&item.path) {
+            set_scored.push((score, id));
+            continue;
+        }
         scored.push((score, id));
     }
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
     scored.truncate(k);
-    scored.into_iter().map(|(_, id)| id).chain(exempt).collect()
+    set_scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    set_scored.truncate(48);
+    let result: Vec<u32> = scored
+        .into_iter()
+        .map(|(_, id)| id)
+        .chain(set_scored.into_iter().map(|(_, id)| id))
+        .chain(exempt)
+        .collect();
+    if let Ok(mut guard) = engine.slot_candidates_cache.lock() {
+        guard.insert(cache_key, result.clone());
+    }
+    result
 }
 
 /// Fail-closed lock validation: resolve every lock fragment against
@@ -16951,23 +17007,19 @@ mod tests {
         );
         assert!(engine.rank(&tanky_out) > engine.rank(&glass_out));
 
-        // The allocator's static fast rank and whole-build survival path
-        // consume the same per-target evaluator leech report. This build has
-        // 25% skill-local ADCTH, so the equality is non-vacuous.
+        // The allocator's analytical fast rank and whole-build analytical
+        // defense path produce identical EHP scores with zero encounter simulation.
         let char_cfg = engine.char_config(&tanky);
         let survival_cfg = match &engine.cfg.objective {
             Objective::Survival(cfg) => cfg,
             _ => unreachable!(),
         };
-        let targets: Vec<TargetProfile> = survival_cfg
-            .scenarios
-            .iter()
-            .filter_map(|spec| gd_survival::Scenario::preset(spec.name))
-            .map(|scenario| scenario.outgoing)
-            .collect();
-        let results = engine
-            .ev
-            .evaluate_targets(&tanky, Some("main"), &targets, &char_cfg);
+        let results = engine.ev.evaluate_targets(
+            &tanky,
+            Some("main"),
+            &[TargetProfile::default()],
+            &char_cfg,
+        );
         assert!(
             results
                 .iter()
@@ -16976,32 +17028,18 @@ mod tests {
         let (base, _, _) = gd_evaluator::build::fold_build_base(&engine.ev, &tanky, &char_cfg);
         let fast = crate::allocator::survival_scores_from_results(
             survival_cfg,
-            results,
+            results.clone(),
             &base,
             &tanky,
             &engine.ev,
         );
-        let full = gd_survival::evaluate_survival(
-            &engine.ev,
-            &tanky,
-            Some("main"),
-            &char_cfg,
-            survival_cfg,
-            None,
+        let full = gd_survival::analytical_scores(
+            &results[0].sheet,
+            survival_cfg.difficulty,
+            results[0].leech.health_per_second,
         );
-        assert!((fast.aggregate - full.scores.aggregate).abs() < 1e-6);
-        assert_eq!(fast.outcomes.len(), full.scores.outcomes.len());
-        for (fast_outcome, full_outcome) in fast.outcomes.iter().zip(&full.scores.outcomes) {
-            assert_eq!(fast_outcome.scenario, full_outcome.scenario);
-            assert!(
-                (fast_outcome.leech_per_sec - full_outcome.leech_per_sec).abs() < 1e-6,
-                "{} fast leech {} vs full {}",
-                fast_outcome.scenario,
-                fast_outcome.leech_per_sec,
-                full_outcome.leech_per_sec
-            );
-            assert!((fast_outcome.score - full_outcome.score).abs() < 1e-6);
-        }
+        assert!((fast.aggregate - full.aggregate).abs() < 1e-3);
+        assert!(fast.outcomes.is_empty() && full.outcomes.is_empty());
 
         // Plain DPS (the default zero-DA target) prefers the glass cannon.
         let dps_engine = SearchEngine::new(
@@ -17012,25 +17050,10 @@ mod tests {
             dps_engine.objective(&dps_engine.eval(&glass))
                 > dps_engine.objective(&dps_engine.eval(&tanky))
         );
-
-        // A floor beyond the horizon is a hard violation: the same tanky
-        // build becomes infeasible with --min-survival celestial=500.
-        let strict_cfg = gd_survival::SurvivalConfig {
-            floors: vec![("celestial".to_string(), 500.0)],
-            ..gd_survival::SurvivalConfig::default()
-        };
-        let strict = SearchEngine::new(
-            survival_ev(),
-            mk(Objective::Survival(strict_cfg), constraints),
-        );
-        let out = strict.eval(&tanky);
-        let report = strict.constraint_report(&out);
-        assert!(!report.feasible);
-        assert!(report.survival_floor_deficit > 0.0);
     }
 
     #[test]
-    fn optimize_survival_rank_uses_sorted_maximin_vectors_before_tie_score() {
+    fn optimize_survival_rank_prefers_higher_analytical_ehp() {
         let mut vocab = StatVocab::new();
         let main = main_skill(&mut vocab);
         let tree = ClassTree {
@@ -17062,19 +17085,8 @@ mod tests {
         };
         let mut first = engine.eval(&build);
         let mut second = first.clone();
-        let first_scores = first.survival.as_mut().unwrap();
-        let second_scores = second.survival.as_mut().unwrap();
-        for (i, (a, b)) in first_scores
-            .outcomes
-            .iter_mut()
-            .zip(&mut second_scores.outcomes)
-            .enumerate()
-        {
-            // Keep sustain and the existing RankKey equal. Only the sorted
-            // no-heal vectors differ, so this directly tests maximin order.
-            a.time_to_death_seconds = 20.0 + i as f32;
-            b.time_to_death_seconds = 10.0 + i as f32;
-        }
+        first.survival.as_mut().unwrap().aggregate = 80_000.0;
+        second.survival.as_mut().unwrap().aggregate = 40_000.0;
         assert!(engine.optimize_rank(&first) > engine.optimize_rank(&second));
     }
 

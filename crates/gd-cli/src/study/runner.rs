@@ -654,6 +654,7 @@ fn build_search_config(
         policy: None,
         improve_subsystems: None,
         optimize_replacements_only: false,
+        use_disk_eval_cache: false,
         search_source: gd_search::search::SearchSource::Hypothetical,
     })
 }

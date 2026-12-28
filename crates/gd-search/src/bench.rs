@@ -196,6 +196,7 @@ impl Instance {
             policy: None,
             improve_subsystems: None,
             optimize_replacements_only: false,
+            use_disk_eval_cache: false,
         }
     }
 

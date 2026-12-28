@@ -1174,15 +1174,6 @@ impl<'a> SkillAllocator<'a> {
                             let ecfg = gd_evaluator::ensemble::EnsembleConfig::default();
                             targets.extend(ecfg.profiles.iter().map(|p| p.target));
                         }
-                        if sc.uses_survival() {
-                            let scfg = sc.survival_config.clone().unwrap_or_default();
-                            targets.extend(
-                                scfg.scenarios
-                                    .iter()
-                                    .filter_map(|s| gd_survival::Scenario::preset(s.name))
-                                    .map(|s| s.outgoing),
-                            );
-                        }
                         self.ev.score_targets_with_sets(
                             &scratch.work,
                             &[],
@@ -1531,15 +1522,6 @@ pub(crate) fn rank_candidate(
                         let ecfg = gd_evaluator::ensemble::EnsembleConfig::default();
                         targets.extend(ecfg.profiles.iter().map(|p| p.target));
                     }
-                    if sc.uses_survival() {
-                        let scfg = sc.survival_config.clone().unwrap_or_default();
-                        targets.extend(
-                            scfg.scenarios
-                                .iter()
-                                .filter_map(|s| gd_survival::Scenario::preset(s.name))
-                                .map(|s| s.outgoing),
-                        );
-                    }
                     let results = ev.score_targets_with_sets(
                         &scratch.work,
                         &[],
@@ -1683,17 +1665,11 @@ pub(crate) fn ensemble_targets(objective: &Objective) -> Option<Vec<TargetProfil
     }
 }
 
-/// The scenario outgoing targets when the objective is survival (the leech
-/// source profiles of the scenarios).
+/// Analytical survival uses the configured target alone — no scenario
+/// simulation targets are needed.
 pub(crate) fn survival_targets(objective: &Objective) -> Option<Vec<TargetProfile>> {
     match objective {
-        Objective::Survival(cfg) => Some(
-            cfg.scenarios
-                .iter()
-                .filter_map(|s| gd_survival::Scenario::preset(s.name))
-                .map(|s| s.outgoing)
-                .collect(),
-        ),
+        Objective::Survival(_) => Some(vec![TargetProfile::default()]),
         _ => None,
     }
 }
@@ -1781,17 +1757,8 @@ fn bundle_ensemble_results(
     (primary.clone(), scores)
 }
 
-/// survival rank used by the allocator passes: the per-scenario results
-/// (outgoing-target DPS, the leech source), the folded defense, and the
-/// candidate's circuit breakers produce the per-scenario outcomes exactly as
-/// `Evaluator::evaluate_survival` does in the whole-build path; the floor
-/// deficits fold into the constraint report as hard violations and the
-/// aggregated scenario score is the objective.
-///
-/// The allocator's fast path is static (rotation mode is a whole-build
-/// concern — the scheduler runs on the final builds), so the active-buff
-/// breaker windows use the static cadence here; the whole-build path uses
-/// the action stream.
+/// Analytical defense rank used by the allocator passes (instant EHP via
+/// `gd_survival::analytical_scores`, zero encounter simulation).
 #[allow(clippy::too_many_arguments)]
 fn survival_rank(
     objective: &Objective,
@@ -1827,49 +1794,21 @@ fn survival_rank(
     }
 }
 
-/// The scenario scores of a state from its per-scenario outgoing-target
-/// results (the survival rank's shared body; the diverse rank uses the
-/// same machinery over the default scenario ensemble).
+/// Instant analytical EHP score for the allocator's fast path (zero combat
+/// encounter simulation).
 pub(crate) fn survival_scores_from_results(
     cfg: &gd_survival::SurvivalConfig,
     results: Vec<BuildResult>,
     base: &[f32],
-    cand: &Build,
+    _cand: &Build,
     ev: &Evaluator,
 ) -> gd_survival::SurvivalScores {
-    use gd_survival::{
-        PlayerDefense, Scenario, ScenarioOutcome, SustainInput, subtract_active_buff_leaks,
-    };
     let sheet = gd_model::charsheet::compute_sheet_refs(base, &ev.sheet_refs);
-    let mut defense = PlayerDefense::from_sheet(&sheet);
-    let adjustment = cfg.difficulty.resistance_adjustment();
-    for (resist, adj) in defense.resists.iter_mut().zip(adjustment) {
-        *resist += adj;
-    }
-    let breakers = gd_survival::circuit_breakers(ev, cand, base, &sheet, None);
-    subtract_active_buff_leaks(&breakers, &mut defense);
-
-    let mut outcomes: Vec<ScenarioOutcome> = Vec::with_capacity(cfg.scenarios.len());
-    for (i, spec) in cfg.scenarios.iter().enumerate() {
-        let Some(scenario) = Scenario::preset(spec.name) else {
-            continue;
-        };
-        let leech_per_sec = results
-            .get(i)
-            .map(|r| r.leech.health_per_second)
-            .unwrap_or(0.0);
-        let sustain = SustainInput {
-            life_regen: defense.life_regen,
-            leech_per_sec,
-        };
-        outcomes.push(gd_survival::evaluate_scenario(
-            &scenario,
-            &defense,
-            sustain,
-            breakers.clone(),
-        ));
-    }
-    gd_survival::SurvivalScores::compute(cfg, outcomes)
+    let leech_per_sec = results
+        .first()
+        .map(|r| r.leech.health_per_second)
+        .unwrap_or(0.0);
+    gd_survival::analytical_scores(&sheet, cfg.difficulty, leech_per_sec)
 }
 
 /// the scalarized rank of the allocator's fast path. The results are
@@ -1885,7 +1824,7 @@ fn diverse_rank(
     sc: &crate::search::DiverseScalar,
     constraints: &BuildConstraints,
     results: Vec<BuildResult>,
-    base: &[f32],
+    _base: &[f32],
     cand: &Build,
     ev: &Evaluator,
 ) -> RankKey {
@@ -1906,17 +1845,35 @@ fn diverse_rank(
         values[crate::archive::Dimension::Clear as usize] = scores.clear_aggregate;
     }
     if sc.uses_survival() {
-        let rest: Vec<BuildResult> = it.collect();
-        let scfg = sc.survival_config.clone().unwrap_or_default();
-        let scores = survival_scores_from_results(&scfg, rest, base, cand, ev);
-        values[crate::archive::Dimension::Survival as usize] = scores.aggregate;
-        survival_floor_deficit = scores.floor_deficit;
+        let difficulty = sc
+            .survival_config
+            .as_ref()
+            .map_or(constraints.difficulty, |c| c.difficulty);
+        let breakdown = gd_survival::defense_breakdown(
+            &primary.sheet,
+            difficulty,
+            primary.leech.health_per_second,
+        );
+        let ehp = if breakdown.ehp_reference.is_finite() {
+            breakdown.ehp_reference as f32
+        } else {
+            0.0
+        };
+        values[crate::archive::Dimension::Survival as usize] = ehp;
+        survival_floor_deficit = 0.0;
         let life = primary.sheet.life;
-        values[crate::archive::Dimension::Burst as usize] = scores
-            .outcomes
+        let worst_max_hit = breakdown
+            .max_hit_by_type
             .iter()
-            .map(|o| life / o.burst_damage_percentile.max(1.0))
-            .fold(f32::INFINITY, f32::min);
+            .copied()
+            .filter(|v| v.is_finite())
+            .fold(f64::INFINITY, f64::min);
+        values[crate::archive::Dimension::Burst as usize] =
+            if worst_max_hit.is_finite() && life > 0.0 {
+                (worst_max_hit as f32) / life
+            } else {
+                0.0
+            };
     }
     values[crate::archive::Dimension::Energy as usize] = (primary.sheet.energy_regen
         - primary.energy_cost_per_sec)

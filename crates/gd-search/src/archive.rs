@@ -1644,14 +1644,33 @@ pub fn archive_point_with_survival(
     let profile_clear: Vec<f32> = results.iter().map(|r| r.clear.score).collect();
     let clear = gd_evaluator::ensemble::aggregate_clear(&ecfg, &profile_clear);
 
-    let surv = gd_survival::evaluate_survival(ev, build, main_skill, char_cfg, scfg, rotation);
-    let survival = surv.scores.aggregate;
-    let burst = surv
-        .scores
-        .outcomes
-        .iter()
-        .map(|o| life / o.burst_damage_percentile.max(1.0))
-        .fold(f32::INFINITY, f32::min);
+    let primary_res = results.first();
+    let (survival, burst) = if let Some(res) = primary_res {
+        let breakdown = gd_survival::defense_breakdown(
+            &res.sheet,
+            scfg.difficulty,
+            res.leech.health_per_second,
+        );
+        let ehp = if breakdown.ehp_reference.is_finite() {
+            breakdown.ehp_reference as f32
+        } else {
+            0.0
+        };
+        let worst_max_hit = breakdown
+            .max_hit_by_type
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .fold(f64::INFINITY, f64::min);
+        let burst = if worst_max_hit.is_finite() && life > 0.0 {
+            (worst_max_hit as f32) / life
+        } else {
+            0.0
+        };
+        (ehp, burst)
+    } else {
+        (0.0, 0.0)
+    };
 
     let energy = (regen - cost) / regen.max(cost).max(1.0);
     ArchivePoint::new([

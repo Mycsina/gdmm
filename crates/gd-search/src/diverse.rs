@@ -1556,81 +1556,61 @@ pub fn run_diverse_search_with_policy_and_chains_and_stop_progress(
         chains.len(),
         checkpoint,
     )));
-    let workers = diverse.workers.max(1);
+    let workers = diverse.workers.max(crate::parallel::available_workers());
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(workers)
         .build()
         .map_err(|e| format!("worker pool: {e}"))?;
     let start = Instant::now();
-    let chain_timeout = if custom_portfolio {
-        base.timeout.div_f64(chains.len() as f64)
-    } else {
-        base.timeout
-    };
+    // Run all chains concurrently so each chain gets the full wall-clock window.
+    let chain_timeout = base.timeout;
     let chain_budgets = base
         .budget_evals
         .map(|budget| allocate_chain_budget(budget, chains.len()));
-    let run = |(i, spec, completed_evals): (usize, &ChainSpec, u64)| {
-        run_chain(
-            i,
-            spec,
-            base,
-            ev,
-            items,
-            diverse,
-            shared.clone(),
-            stop.clone(),
-            policy_override,
-            custom_portfolio,
-            chain_timeout,
-            chain_budgets.as_ref().map(|budgets| budgets[i]),
-            completed_evals,
-            progress.clone(),
-            chains.len(),
-        )
-    };
-    // Product portfolios deliberately run in chain order. The canonical
-    // diverse route retains its legacy parallel worker behavior.
-    let results: Vec<Result<ChainOutcome, String>> = if custom_portfolio {
-        pool.install(|| {
-            let mut results = Vec::with_capacity(chains.len());
-            for (index, chain) in chains.iter().enumerate() {
-                let completed_evals = results
-                    .iter()
-                    .filter_map(|result: &Result<ChainOutcome, String>| result.as_ref().ok())
-                    .map(|report| report.candidate_evals)
-                    .sum::<u64>();
-                let result = run((index, chain, completed_evals));
-                if let (Some(progress), Ok(report)) = (&progress, &result)
-                    && let Ok(mut snapshot) = progress.lock()
-                {
-                    *snapshot = Some(PortfolioProgress {
-                        chains_completed: index + 1,
-                        chains_total: chains.len(),
-                        active_chain: None,
-                        evals: results
-                            .iter()
-                            .filter_map(|result: &Result<ChainOutcome, String>| {
-                                result.as_ref().ok()
-                            })
-                            .map(|report| report.candidate_evals)
-                            .sum::<u64>()
-                            + report.candidate_evals,
-                    });
+    let chains_done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let total_evals = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let results: Vec<Result<ChainOutcome, String>> = pool.install(|| {
+        chains
+            .par_iter()
+            .enumerate()
+            .map(|(index, chain)| {
+                let result = run_chain(
+                    index,
+                    chain,
+                    base,
+                    ev,
+                    items,
+                    diverse,
+                    shared.clone(),
+                    stop.clone(),
+                    policy_override,
+                    custom_portfolio,
+                    chain_timeout,
+                    chain_budgets.as_ref().map(|budgets| budgets[index]),
+                    0,
+                    progress.clone(),
+                    chains.len(),
+                );
+                if let Ok(report) = &result {
+                    let done = chains_done.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+                    let evals = total_evals
+                        .fetch_add(report.candidate_evals, std::sync::atomic::Ordering::AcqRel)
+                        + report.candidate_evals;
+                    if let Some(progress) = &progress
+                        && let Ok(mut snapshot) = progress.lock()
+                    {
+                        *snapshot = Some(PortfolioProgress {
+                            chains_completed: done,
+                            chains_total: chains.len(),
+                            active_chain: None,
+                            evals,
+                        });
+                    }
                 }
-                results.push(result);
-            }
-            results
-        })
-    } else {
-        pool.install(|| {
-            chains
-                .par_iter()
-                .enumerate()
-                .map(|(index, chain)| run((index, chain, 0)))
-                .collect()
-        })
-    };
+                result
+            })
+            .collect()
+    });
     let elapsed = start.elapsed();
     let _ = elapsed;
     crate::flush_evaluation_cache();
@@ -1808,6 +1788,7 @@ fn run_chain(
         policy: policy_override.cloned().or_else(|| base.policy.clone()),
         improve_subsystems: base.improve_subsystems.clone(),
         optimize_replacements_only: base.optimize_replacements_only,
+        use_disk_eval_cache: true,
         diverse: Some(crate::search::DiverseSink {
             chain: index,
             shared: shared.clone(),

@@ -413,6 +413,7 @@ pub(crate) fn run_swap_with_repair_beam(
         improve_subsystems: None,
         optimize_replacements_only: false,
         search_source: gd_search::search::SearchSource::Hypothetical,
+        use_disk_eval_cache: false,
     };
     cfg.validate_frontier().map_err(anyhow::Error::msg)?;
     let engine =
@@ -1864,6 +1865,7 @@ pub(crate) fn run_owner_pair_oracle(
         improve_subsystems: None,
         optimize_replacements_only: false,
         search_source: gd_search::search::SearchSource::Hypothetical,
+        use_disk_eval_cache: false,
     };
     cfg.validate_frontier().map_err(anyhow::Error::msg)?;
     let engine =

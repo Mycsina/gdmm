@@ -3,7 +3,6 @@
 use super::{ProductAlternative, ProductInspection, ProductPlotMetrics};
 use anyhow::Result;
 use gd_model::build_spec::CandidateBuild;
-use gd_model::charsheet::CharConfig;
 use gd_search::archive::FrontierMetric;
 use gd_search::search::SearchEngine;
 
@@ -136,43 +135,25 @@ pub(super) fn make_inspection(
     engine: &SearchEngine<'_>,
     candidate: &CandidateBuild,
     outcome: &gd_search::search::EvalOutcome,
-    survival: &gd_survival::SurvivalConfig,
-    selected: &str,
-    rotation: Option<&gd_rotation::RotationConfig>,
+    _survival: &gd_survival::SurvivalConfig,
+    _selected: &str,
+    _rotation: Option<&gd_rotation::RotationConfig>,
     main_skill: &str,
 ) -> Result<ProductInspection> {
     let point = engine
         .archive_point_for_build(&candidate.build, outcome)
         .map_err(anyhow::Error::msg)?;
-    let char_cfg = CharConfig::from_allocations(
-        candidate.build.level,
-        candidate.build.attributes,
-        candidate.build.mastery,
-    );
-    let scores = gd_survival::evaluate_survival(
-        &engine.ev,
-        &candidate.build,
-        Some(main_skill),
-        &char_cfg,
-        survival,
-        rotation,
-    )
-    .scores;
-    let selected_encounter_survival = survival
-        .index_of(selected)
-        .and_then(|i| scores.outcomes.get(i))
-        .map(|o| o.score)
-        .unwrap_or(0.0);
-    let leech_per_sec = survival
-        .index_of(selected)
-        .and_then(|i| scores.outcomes.get(i))
-        .map(|o| o.leech_per_sec)
-        .unwrap_or(0.0);
-    let breakdown = gd_survival::defense_breakdown(
-        &outcome.result.sheet,
-        engine.cfg.constraints.difficulty,
-        leech_per_sec,
-    );
+    let difficulty = engine.cfg.constraints.difficulty;
+    let leech_per_sec = outcome.result.leech.health_per_second;
+    let breakdown =
+        gd_survival::defense_breakdown(&outcome.result.sheet, difficulty, leech_per_sec);
+    let scores = gd_survival::analytical_scores(&outcome.result.sheet, difficulty, leech_per_sec);
+    let ehp_reference = if breakdown.ehp_reference.is_finite() {
+        breakdown.ehp_reference as f32
+    } else {
+        0.0
+    };
+    let selected_encounter_survival = ehp_reference;
     let max_hit_by_type = breakdown.max_hit_by_type.map(|v| v as f32);
     let worst_max_hit = max_hit_by_type
         .iter()

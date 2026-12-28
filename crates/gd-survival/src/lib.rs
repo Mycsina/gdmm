@@ -68,7 +68,6 @@ use gd_evaluator::ensemble::Aggregation;
 use gd_evaluator::quality::Difficulty;
 use gd_model::charsheet::Sheet;
 use gd_model::damage::{self, N_TYPES, TargetProfile};
-use gd_model::skills::Skill;
 
 /// Damage type order of the single-hit defense thresholds.
 pub const DEFENSE_DAMAGE_TYPES: [u8; N_TYPES] = [
@@ -156,6 +155,30 @@ pub fn defense_breakdown(
         life_regen_per_sec,
         leech_per_sec,
         total_recovery_per_sec: life_regen_per_sec + leech_per_sec,
+    }
+}
+
+/// Instant analytical defense scores derived directly from `defense_breakdown`,
+/// with zero combat-encounter simulation. `aggregate` and `primary_score` hold
+/// the character's analytical Effective Hit Pool (`ehp_reference`).
+pub fn analytical_scores(
+    sheet: &Sheet,
+    difficulty: Difficulty,
+    leech_per_sec: f32,
+) -> SurvivalScores {
+    let breakdown = defense_breakdown(sheet, difficulty, leech_per_sec);
+    let ehp = if breakdown.ehp_reference.is_finite() {
+        breakdown.ehp_reference as f32
+    } else {
+        0.0
+    };
+    SurvivalScores {
+        outcomes: Vec::new(),
+        aggregate: ehp,
+        primary_score: ehp,
+        worst_scenario: None,
+        floor_deficit: 0.0,
+        floor_deficits: Vec::new(),
     }
 }
 
@@ -847,6 +870,7 @@ impl PlayerDefense {
     }
 
     /// Per-landed-hit block probability for the deterministic renewal model.
+    #[cfg(test)]
     fn effective_block_probability(&self, landed_hits_per_sec: f32) -> f32 {
         if self.block <= 0.0 || self.block_chance <= 0.0 {
             return 0.0;
@@ -1176,1327 +1200,1336 @@ pub struct SurvivalReport {
 }
 
 // ---------------------------------------------------------------------------
-// Deterministic incoming-damage math
+// Test-only legacy encounter simulator & unit tests (completely stripped from
+// all production builds — production uses instant analytical defense metrics)
 // ---------------------------------------------------------------------------
-
-/// Inverse standard-normal CDF (Acklam's rational approximation), used for
-/// the burst-window percentiles. Deterministic, no RNG.
-#[allow(clippy::excessive_precision)]
-fn inv_normal(p: f64) -> f64 {
-    const A: [f64; 6] = [
-        -3.969683028665376e+01,
-        2.209460984245205e+02,
-        -2.759285104469687e+02,
-        1.383577518672690e+02,
-        -3.066479806614716e+01,
-        2.506628277459239e+00,
-    ];
-    const B: [f64; 5] = [
-        -5.447609879822406e+01,
-        1.615858368580409e+02,
-        -1.556989798598866e+02,
-        6.680131188771972e+01,
-        -1.328068155288572e+01,
-    ];
-    const C: [f64; 6] = [
-        -7.784894002430293e-03,
-        -3.223964580411365e-01,
-        -2.400758277161838e+00,
-        -2.549732539343734e+00,
-        4.374664141464968e+00,
-        2.938163982698783e+00,
-    ];
-    const D: [f64; 4] = [
-        7.784695709041462e-03,
-        3.224671290700398e-01,
-        2.445134137142996e+00,
-        3.754408661907416e+00,
-    ];
-    const PLOW: f64 = 0.02425;
-    const PHIGH: f64 = 1.0 - PLOW;
-    let p = p.clamp(1e-300, 1.0 - 1e-16);
-    if p < PLOW {
-        let q = (-2.0 * p.ln()).sqrt();
-        (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
-            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
-    } else if p <= PHIGH {
-        let q = p - 0.5;
-        let r = q * q;
-        (((((A[0] * r + A[1]) * r + A[2]) * r + A[3]) * r + A[4]) * r + A[5]) * q
-            / (((((B[0] * r + B[1]) * r + B[2]) * r + B[3]) * r + B[4]) * r + 1.0)
-    } else {
-        let q = (-2.0 * (1.0 - p).ln()).sqrt();
-        -(((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
-            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
-    }
-}
-
-/// The expected incoming process of one scenario against one defense state.
-///
-/// Deterministic expectations: the OA/DA roll enters as the expected hit
-/// chance and the expected crit multiplier per landed hit (`crit_mult /
-/// pth`), dodge/deflect as an avoidance fraction, block as its cooldown-
-/// adjusted expected reduction per hit, and armor as the per-hit factor of
-/// the physical portion (nonlinear in hit size, so evaluated per mixture
-/// bin). The burst second moment remains approximate: it squares the
-/// expected post-block damage rather than modeling the Bernoulli block event.
-///
-/// The scenario's DoT pressure joins AFTER dodge/block — applications are
-/// not strikes, so no OA/DA roll, dodge, block, per-hit absorption, or crit
-/// applies — but BEFORE armor/resist per type. Armor is evaluated at the
-/// smoothed per-second tick scale (the engine's true tick cadence is not
-/// modeled; documented approximation).
-///
-/// Crowd control is absent: no CC-resist term exists,
-/// and the scenario's descriptive CC stream never alters these rates.
-struct Incoming {
-    /// Landed hits per second (after the DA roll and dodge).
-    landed: f32,
-    /// Expected mitigated STRIKE damage per landed hit (mixture-weighted;
-    /// excludes DoT pressure).
-    mean: f32,
-    /// Mixture-weighted second moment of the per-hit damage (burst input;
-    /// strikes only).
-    second: f32,
-    /// Expected total incoming DPS (`landed × mean` + DoT pressure).
-    incoming: f32,
-    /// Mitigated steady-state DoT DPS at this defense state.
-    dot_pressure: f32,
-    /// DoT burst-variance RATE: the variance of the DoT window integral per
-    /// second of window length, `Σ mitᵗ²/(3λᵗ)` (Poisson shot noise of the
-    /// applications' overlap with the window; spikier when applications are
-    /// rare and large).
-    dot_variance_rate: f32,
-}
-
-fn incoming_process(scenario: &Scenario, d: &PlayerDefense, attacker_cc: f32) -> Incoming {
-    let p = damage::pth(scenario.attacker_oa, d.da);
-    let hit_chance = (p / 100.0).clamp(0.0, 1.0);
-    // The expected per-attack multiplier (includes the miss band); the
-    // conditional per-landed-hit multiplier is `crit_mult / hit_chance`.
-    let crit = damage::crit_mult(
-        scenario.attacker_oa,
-        d.da,
-        scenario.attacker_crit_damage_pct,
-    );
-    let crit_cond = if hit_chance > 1e-6 {
-        crit / hit_chance
-    } else {
-        0.0
-    };
-    let avoid = (d.dodge_pct + scenario.projectile_share * d.deflect_pct).clamp(0.0, 100.0) / 100.0;
-    let rate = scenario.attack_rate.max(0.0) * (1.0 - attacker_cc.clamp(0.0, 1.0));
-    let landed = rate * hit_chance * (1.0 - avoid);
-    let block_probability = d.effective_block_probability(landed) as f64;
-
-    let mut mean = 0.0f64;
-    let mut second = 0.0f64;
-    for &(frac, mult) in &scenario.hit_size_mix {
-        let mut raw = 0.0f64;
-        for t in 0..N_TYPES {
-            let h = scenario.dps_by_type[t] / scenario.attack_rate.max(1e-9) * mult;
-            raw += d.after_resist_and_armor(h, t);
-        }
-        // Block (expected value per hit), then % absorb (damage absorption
-        // only), then flat absorb. Energy absorption is NOT a damage term:
-        // CombatManager::TakeAttack feeds it to AddManaSlow (energy income)
-        // while ApplyDamage -> SubtractLife never reads it. It is reported
-        // per scenario, never folded here.
-        let blocked = block_probability * (d.block.max(0.0) as f64).min(raw);
-        let after = d.after_absorption(raw - blocked);
-        let after = after * crit_cond as f64;
-        mean += frac as f64 * after;
-        second += frac as f64 * after * after;
-    }
-    let mean = mean as f32;
-    // The DoT stream: mitigated per type by
-    // resist + armor only — it bypasses dodge/block/absorb/crit entirely
-    // (applications, not strikes).
-    let mut dot_pressure = 0.0f64;
-    let mut dot_variance_rate = 0.0f64;
-    for t in 0..N_TYPES {
-        let dps = scenario.dot.dps_by_type[t];
-        if dps <= 0.0 {
-            continue;
-        }
-        let rate = (scenario.dot.applications_per_sec[t] as f64).max(1e-9);
-        let post_resist = dps * d.resist_mult(t);
-        let mit = if t == damage::PHYS as usize {
-            post_resist
-                * damage::armor_factor_post_resist(d.armor, d.absorption / 100.0, post_resist)
-        } else {
-            post_resist
-        };
-        dot_pressure += mit as f64;
-        // One application carries mit/rate total damage; the shot-noise
-        // variance of its window overlap is D²·λ/3 per second of window.
-        dot_variance_rate += mit as f64 * mit as f64 / (3.0 * rate);
-    }
-    Incoming {
-        landed,
-        mean,
-        second: second as f32,
-        incoming: landed * mean + dot_pressure as f32,
-        dot_pressure: dot_pressure as f32,
-        dot_variance_rate: dot_variance_rate as f32,
-    }
-}
-
-/// The percentile burst-window damage of a compound-Poisson process: the
-/// normal approximation `λTμ + Φ⁻¹(p)·√(λT·E[X²])` over the strike mixture's
-/// second moment, plus the DoT stream as an independent normal component
-/// (`dot_pressure·W` mean, `W·dot_variance_rate` variance) — the joint tail
-/// of the two processes shares the one z-quantile.
-fn burst_percentile_damage(
-    landed: f32,
-    mean: f32,
-    second_moment: f32,
-    dot_pressure: f32,
-    dot_variance_rate: f32,
-    window: f32,
-    percentile: f32,
-) -> f32 {
-    let lambda_t = (landed * window).max(0.0) as f64;
-    let strike_mean = (landed * mean * window).max(0.0) as f64;
-    let dot_mean = (dot_pressure * window).max(0.0) as f64;
-    let variance =
-        (lambda_t * second_moment as f64 + window as f64 * dot_variance_rate as f64).max(0.0);
-    let z = inv_normal(percentile.clamp(1e-6, 0.999) as f64);
-    (strike_mean + dot_mean + z * variance.sqrt()).max(0.0) as f32
-}
-
-// ---------------------------------------------------------------------------
-// The deterministic health simulation
-// ---------------------------------------------------------------------------
-
-/// The joint simulation state of every circuit breaker.
-#[derive(Clone)]
-struct SimCb {
-    breaker: CircuitBreaker,
-    /// Earliest time the breaker may trigger again.
-    ready_at: f64,
-    /// Window expiry; `NEG_INFINITY` when inactive.
-    window_end: f64,
-    triggers: u64,
-    active_time: f64,
-    /// Intervals the breaker's window was active (for counterfactual
-    /// attribution).
-    active_intervals: Vec<(f64, f64)>,
-}
-
-/// The deterministic health simulation over one scenario.
-struct HealthSim<'a> {
-    scenario: &'a Scenario,
-    base: &'a PlayerDefense,
-    sustain: SustainInput,
-    cbs: Vec<SimCb>,
-    t: f64,
-    life: f64,
-    horizon: f64,
-    /// Accumulated incoming DPS × dt (coverage average).
-    coverage_acc: f64,
-    /// Whether breaker windows are enabled at all (the `no_cb` control).
-    cbs_enabled: bool,
-}
-
-impl<'a> HealthSim<'a> {
-    fn new(
-        scenario: &'a Scenario,
-        base: &'a PlayerDefense,
-        sustain: SustainInput,
-        cbs: Vec<CircuitBreaker>,
-        horizon: f64,
-        cbs_enabled: bool,
-    ) -> Self {
-        Self {
-            scenario,
-            base,
-            sustain,
-            cbs: cbs
-                .into_iter()
-                .map(|breaker| SimCb {
-                    breaker,
-                    ready_at: 0.0,
-                    window_end: f64::NEG_INFINITY,
-                    triggers: 0,
-                    active_time: 0.0,
-                    active_intervals: Vec::new(),
-                })
-                .collect(),
-            t: 0.0,
-            life: base.life as f64,
-            horizon,
-            coverage_acc: 0.0,
-            cbs_enabled,
-        }
-    }
-
-    /// The defense state at `t`: the base defense plus every active
-    /// breaker's payload.
-    fn defense_state(&self) -> PlayerDefense {
-        let mut d = self.base.clone();
-        if self.cbs_enabled {
-            for cb in &self.cbs {
-                if self.cb_active(cb) {
-                    apply_payload(&mut d, &cb.breaker.payload);
-                }
-            }
-        }
-        d
-    }
-
-    /// Whether a breaker's window is active at `t` (schedule-based for
-    /// active-buff breakers).
-    fn cb_active(&self, cb: &SimCb) -> bool {
-        match cb.breaker.trigger {
-            CbTrigger::ActiveBuff => cb
-                .breaker
-                .schedule
-                .iter()
-                .any(|&(s, e)| self.t >= s && self.t < e),
-            _ => self.t < cb.window_end,
-        }
-    }
-
-    /// The next schedule boundary of an active-buff breaker at or after `t`.
-    fn next_buff_boundary(&self, cb: &SimCb) -> Option<f64> {
-        for &(s, e) in &cb.breaker.schedule {
-            if e > self.t + 1e-12 {
-                return Some(if self.t < s { s } else { e });
-            }
-        }
-        None
-    }
-
-    /// The expected incoming DPS of the current state, with the on-hit
-    /// breakers' attacker CC folded in. (Attacker-side CC — the player's
-    /// own procs slowing the enemy — is a distinct mechanic and stays; the
-    /// incoming-CC stream on the player is out of the model.)
-    fn rates(&self, d: &PlayerDefense) -> f32 {
-        let base = incoming_process(self.scenario, d, 0.0);
-        if !self.cbs_enabled || !self.scenario.cc_eligible {
-            return base.incoming;
-        }
-        let mut cc_uptime = 0.0;
-        let landed = base.landed as f64;
-        for cb in &self.cbs {
-            let CbTrigger::OnHit { chance_pct } = cb.breaker.trigger else {
-                continue;
-            };
-            let p = (chance_pct / 100.0).clamp(0.0, 1.0) as f64;
-            let c = cb.breaker.cooldown_seconds.max(0.0) as f64;
-            let trigger_rate = if c > 0.0 {
-                p * landed / (1.0 + p * landed * c)
-            } else {
-                p * landed
-            };
-            let cc = &cb.breaker.attacker_cc;
-            let stun =
-                (trigger_rate * cc.stun_duration as f64 * (cc.stun_chance / 100.0) as f64).min(1.0);
-            let slow =
-                (trigger_rate * cc.slow_duration as f64).min(1.0) * (cc.slow_pct as f64 / 100.0);
-            let fumble = (trigger_rate * cc.fumble_duration as f64).min(1.0)
-                * (cc.fumble_pct as f64 / 100.0);
-            cc_uptime += stun + slow + fumble;
-        }
-        let attacker_cc = cc_uptime.min(1.0) as f32;
-        if attacker_cc > 0.0 {
-            return incoming_process(self.scenario, d, attacker_cc).incoming;
-        }
-        base.incoming
-    }
-
-    /// Effective sustain is regen plus leech, clamped to zero. It runs at
-    /// full rate in every scenario. Crowd control does not reduce sustain.
-    fn sustain_eff(&self) -> f64 {
-        (self.sustain.life_regen + self.sustain.leech_per_sec).max(0.0) as f64
-    }
-
-    /// Trigger every on-life breaker whose threshold is crossed at `t`.
-    /// Returns whether any triggered (the rates changed).
-    fn trigger_at(&mut self, t: f64) -> bool {
-        if !self.cbs_enabled {
-            return false;
-        }
-        let mut any = false;
-        for cb in &mut self.cbs {
-            let CbTrigger::OnLife { threshold_pct } = cb.breaker.trigger else {
-                continue;
-            };
-            let threshold = threshold_pct as f64 / 100.0 * self.base.life as f64;
-            if self.life <= threshold + 1e-9 && cb.ready_at <= t + 1e-9 && self.t >= cb.window_end {
-                cb.triggers += 1;
-                cb.window_end = t + cb.breaker.window_seconds as f64;
-                cb.ready_at = t + cb.breaker.cooldown_seconds as f64;
-                cb.active_intervals.push((t, cb.window_end));
-                any = true;
-            }
-        }
-        any
-    }
-
-    /// Advance the simulation until death or the horizon. Returns the death
-    /// time (or the horizon) and whether the horizon was reached.
-    fn run(mut self) -> SimResult {
-        loop {
-            if self.t >= self.horizon {
-                return SimResult {
-                    death_time: self.horizon,
-                    survived: true,
-                    cbs: self.cbs,
-                    coverage_acc: self.coverage_acc,
-                };
-            }
-            if self.life <= 0.0 {
-                return SimResult {
-                    death_time: self.t,
-                    survived: false,
-                    cbs: self.cbs,
-                    coverage_acc: self.coverage_acc,
-                };
-            }
-            // Trigger check at the current time (window expired / cooldown
-            // ready while below the threshold).
-            if self.trigger_at(self.t) {
-                continue;
-            }
-            let d = self.defense_state();
-            let incoming = self.rates(&d);
-            let sustain = self.sustain_eff();
-            let net = sustain - incoming as f64;
-            // The active state during the upcoming step (windows active at
-            // its start); accumulated over the step length below.
-            let step_active: Vec<bool> = if self.cbs_enabled {
-                self.cbs.iter().map(|cb| self.cb_active(cb)).collect()
-            } else {
-                Vec::new()
-            };
-
-            // The next event: the earliest window end, cooldown ready, buff
-            // boundary, on-life threshold crossing, or death.
-            let mut next = self.horizon;
-            if self.cbs_enabled {
-                for cb in &self.cbs {
-                    if self.t < cb.window_end {
-                        next = next.min(cb.window_end);
-                    }
-                    if cb.ready_at > self.t {
-                        next = next.min(cb.ready_at);
-                    }
-                    if matches!(cb.breaker.trigger, CbTrigger::ActiveBuff)
-                        && let Some(b) = self.next_buff_boundary(cb)
-                    {
-                        next = next.min(b);
-                    }
-                }
-            }
-            // The earliest on-life threshold crossing under the current
-            // rates (each breaker has its own threshold; only breakers
-            // ready now can trigger at the crossing).
-            let mut crossing = None;
-            if net < 0.0 && self.cbs_enabled {
-                for cb in &self.cbs {
-                    let CbTrigger::OnLife { threshold_pct } = cb.breaker.trigger else {
-                        continue;
-                    };
-                    let threshold = threshold_pct as f64 / 100.0 * self.base.life as f64;
-                    if self.life > threshold + 1e-9 && cb.ready_at <= self.t + 1e-9 {
-                        let t_x = self.t + (self.life - threshold) / (-net);
-                        crossing = Some(crossing.map_or(t_x, |c: f64| c.min(t_x)));
-                    }
-                }
-            }
-            if let Some(t_x) = crossing {
-                next = next.min(t_x);
-            }
-            let t_death = if net < 0.0 {
-                self.t + self.life / (-net)
-            } else {
-                self.horizon
-            };
-            next = next.min(t_death);
-
-            let dt = (next - self.t).max(0.0);
-            if dt == 0.0 {
-                // No progress possible (a degenerate state): advance to the
-                // horizon to avoid an infinite loop.
-                self.coverage_acc += incoming as f64 * (self.horizon - self.t);
-                self.t = self.horizon;
-                continue;
-            }
-            let mut died = false;
-            if next >= t_death && t_death < self.horizon {
-                died = true;
-                self.t = t_death;
-                self.life = 0.0;
-            } else {
-                self.life = (self.life + net * dt).max(0.0);
-                self.t = next;
-            }
-            self.coverage_acc += incoming as f64 * dt;
-            for (cb, active) in self.cbs.iter_mut().zip(&step_active) {
-                if *active {
-                    cb.active_time += dt;
-                }
-            }
-            if died {
-                return SimResult {
-                    death_time: self.t,
-                    survived: false,
-                    cbs: self.cbs,
-                    coverage_acc: self.coverage_acc,
-                };
-            }
-        }
-    }
-}
-
-struct SimResult {
-    death_time: f64,
-    survived: bool,
-    cbs: Vec<SimCb>,
-    coverage_acc: f64,
-}
-
-fn apply_payload(d: &mut PlayerDefense, p: &CbPayload) {
-    d.da += p.da;
-    d.armor += p.armor;
-    d.damage_absorbed += p.absorb_flat;
-    d.damage_absorbed_pct += p.absorb_pct;
-    d.energy_absorption_pct += p.energy_absorb_pct;
-    d.dodge_pct += p.dodge_pct;
-    d.deflect_pct += p.deflect_pct;
-    for t in 0..N_TYPES {
-        d.resists[t] += p.resists[t];
-        d.max_resists[t] += p.max_resists[t];
-    }
-    d.block_recovery_reduction_pct += p.block_recovery_reduction_pct;
-}
-
-/// Remove every active-buff breaker's payload from the sheet-derived defense
-/// (the full-health baseline leaks pressed-buff stats as permanent); the
-/// payloads are re-applied during the breakers' windows.
-pub fn subtract_active_buff_leaks(breakers: &[CircuitBreaker], defense: &mut PlayerDefense) {
-    for cb in breakers {
-        if !matches!(cb.trigger, CbTrigger::ActiveBuff) {
-            continue;
-        }
-        let mut subtract = CbPayload {
-            da: -cb.payload.da,
-            armor: -cb.payload.armor,
-            absorb_flat: -cb.payload.absorb_flat,
-            absorb_pct: -cb.payload.absorb_pct,
-            energy_absorb_pct: -cb.payload.energy_absorb_pct,
-            dodge_pct: -cb.payload.dodge_pct,
-            deflect_pct: -cb.payload.deflect_pct,
-            block_recovery_reduction_pct: -cb.payload.block_recovery_reduction_pct,
-            resists: [0.0; N_TYPES],
-            max_resists: [0.0; N_TYPES],
-        };
-        for t in 0..N_TYPES {
-            subtract.resists[t] = -cb.payload.resists[t];
-            subtract.max_resists[t] = -cb.payload.max_resists[t];
-        }
-        apply_payload(defense, &subtract);
-    }
-}
-
-/// Counterfactual single-breaker contribution: over the breaker's active
-/// intervals, the incoming rate with only this breaker active vs the base.
-fn breaker_contribution(
-    scenario: &Scenario,
-    base: &PlayerDefense,
-    breaker: &CircuitBreaker,
-    intervals: &[(f64, f64)],
-    horizon: f64,
-) -> f32 {
-    if intervals.is_empty() || horizon <= 0.0 {
-        return 0.0;
-    }
-    let mut with = base.clone();
-    apply_payload(&mut with, &breaker.payload);
-    let r_base = incoming_process(scenario, base, 0.0).incoming;
-    let r_with = incoming_process(scenario, &with, 0.0).incoming;
-    let reduced = (r_base as f64 - r_with as f64).max(0.0);
-    let total: f64 = intervals
-        .iter()
-        .map(|&(s, e)| (e - s).max(0.0))
-        .sum::<f64>()
-        * reduced;
-    (total / horizon) as f32
-}
-
-/// The on-hit breaker's CC metrics: the base incoming rate vs the rate with
-/// the proc's stun/slow/fumble uptime applied, plus the proc's CC uptime and
-/// trigger rate (the §8.1 renewal rate on the scenario's landed-hit stream).
-fn onhit_metrics(
-    scenario: &Scenario,
-    defense: &PlayerDefense,
-    cb: &CircuitBreaker,
-) -> (f32, f32, f32) {
-    let landed = incoming_process(scenario, defense, 0.0).landed;
-    let CbTrigger::OnHit { chance_pct } = cb.trigger else {
-        return (0.0, 0.0, 0.0);
-    };
-    let p = (chance_pct / 100.0).clamp(0.0, 1.0) as f64;
-    let c = cb.cooldown_seconds.max(0.0) as f64;
-    let trigger_rate = if c > 0.0 {
-        p * landed as f64 / (1.0 + p * landed as f64 * c)
-    } else {
-        p * landed as f64
-    };
-    let cc = &cb.attacker_cc;
-    let stun = (trigger_rate * cc.stun_duration as f64 * (cc.stun_chance / 100.0) as f64).min(1.0);
-    let slow = (trigger_rate * cc.slow_duration as f64).min(1.0) * (cc.slow_pct as f64 / 100.0);
-    let fumble =
-        (trigger_rate * cc.fumble_duration as f64).min(1.0) * (cc.fumble_pct as f64 / 100.0);
-    let uptime = (stun + slow + fumble).min(1.0) as f32;
-    let reduced = if scenario.cc_eligible && uptime > 0.0 {
-        let r_base = incoming_process(scenario, defense, 0.0).incoming;
-        let r_cc = incoming_process(scenario, defense, uptime).incoming;
-        (r_base - r_cc).max(0.0)
-    } else {
-        0.0
-    };
-    (uptime, (trigger_rate * 60.0) as f32, reduced)
-}
-
-/// Clip active-buff windows and collapse overlapping or adjacent coverage.
-fn union_buff_windows(schedule: &mut Vec<(f64, f64)>, horizon: f64) {
-    schedule.retain_mut(|(start, end)| {
-        if *start < *end && *start < horizon && *end > 0.0 {
-            *start = start.max(0.0);
-            *end = end.min(horizon);
-            true
-        } else {
-            false
-        }
-    });
-    schedule.sort_by(|a, b| a.0.total_cmp(&b.0));
-    schedule.dedup_by(|next, previous| {
-        if next.0 <= previous.1 {
-            previous.1 = previous.1.max(next.1);
-            true
-        } else {
-            false
-        }
-    });
-}
-
-/// Evaluate one scenario end to end: the TTW simulations (no healing and
-/// with sustain), the burst-percentile survival checks, CC exposure, and the
-/// breaker coverage.
-pub fn evaluate_scenario(
-    scenario: &Scenario,
-    defense: &PlayerDefense,
-    sustain: SustainInput,
-    mut breakers: Vec<CircuitBreaker>,
-) -> ScenarioOutcome {
-    let horizon = HORIZON_SECONDS as f64;
-    for breaker in &mut breakers {
-        if matches!(breaker.trigger, CbTrigger::ActiveBuff) {
-            union_buff_windows(&mut breaker.schedule, horizon);
-        }
-    }
-
-    let base = incoming_process(scenario, defense, 0.0);
-    let landed = base.landed;
-    let burst_damage = burst_percentile_damage(
-        landed,
-        base.mean,
-        base.second,
-        base.dot_pressure,
-        base.dot_variance_rate,
-        scenario.burst_window_seconds,
-        scenario.burst_percentile,
-    );
-
-    // TTW with no healing (breakers still trigger — they are part of the
-    // build's defense).
-    let no_heal = HealthSim::new(
-        scenario,
-        defense,
-        SustainInput {
-            life_regen: 0.0,
-            leech_per_sec: 0.0,
-        },
-        breakers.clone(),
-        HORIZON_SECONDS as f64,
-        true,
-    )
-    .run();
-
-    // TTW with sustain.
-    let with_sustain = HealthSim::new(
-        scenario,
-        defense,
-        sustain,
-        breakers.clone(),
-        HORIZON_SECONDS as f64,
-        true,
-    )
-    .run();
-
-    // The burst: the percentile window realized as a uniform rate multiplier
-    // over the window, with and without breaker coverage.
-    let window_mean = (base.incoming as f64) * scenario.burst_window_seconds as f64;
-    let rho = if window_mean > 0.0 {
-        (burst_damage as f64 / window_mean).max(1.0)
-    } else {
-        1.0
-    };
-    let burst_survived = burst_sim(
-        scenario,
-        defense,
-        sustain,
-        breakers.clone(),
-        rho,
-        scenario.burst_window_seconds as f64,
-        true,
-    );
-    let burst_survived_no_cb = burst_sim(
-        scenario,
-        defense,
-        sustain,
-        breakers.clone(),
-        rho,
-        scenario.burst_window_seconds as f64,
-        false,
-    );
-
-    // Per-breaker coverage from the with-sustain run.
-    let mut cb_outcomes = Vec::with_capacity(with_sustain.cbs.len());
-    for sim_cb in &with_sustain.cbs {
-        let cb = &sim_cb.breaker;
-        let (contribution, triggers_per_minute, window_uptime) = match cb.trigger {
-            CbTrigger::OnHit { .. } => {
-                let (uptime, tpm, reduced) = onhit_metrics(scenario, defense, cb);
-                (reduced, tpm, uptime)
-            }
-            CbTrigger::ActiveBuff => {
-                let contribution =
-                    breaker_contribution(scenario, defense, cb, &cb.schedule, horizon);
-                let covered: f64 = cb.schedule.iter().map(|&(s, e)| e - s).sum();
-                let uptime = (covered / horizon).min(1.0) as f32;
-                (contribution, 0.0, uptime)
-            }
-            _ => {
-                let contribution =
-                    breaker_contribution(scenario, defense, cb, &sim_cb.active_intervals, horizon);
-                let tpm = sim_cb.triggers as f64 * 60.0 / horizon;
-                let uptime = sim_cb.active_time / horizon;
-                (contribution, tpm as f32, uptime.min(1.0) as f32)
-            }
-        };
-        cb_outcomes.push(CbOutcome {
-            path: cb.path.clone(),
-            trigger: cb.trigger.label(),
-            triggers_per_minute,
-            window_uptime,
-            damage_reduced_per_sec: contribution,
-        });
-    }
-
-    let ttw_no_heal = no_heal.death_time.min(HORIZON_SECONDS as f64) as f32;
-    let ttw_sustain = with_sustain.death_time.min(HORIZON_SECONDS as f64) as f32;
-    let incoming_coverage = if with_sustain.death_time > 0.0 {
-        (with_sustain.coverage_acc / with_sustain.death_time) as f32
-    } else {
-        base.incoming
-    };
-    // Sustain runs at full rate: the CC-fraction reduction is out of the
-    // model with the CC resists.
-    let sustain_per_sec = sustain.life_regen + sustain.leech_per_sec;
-    // Report-only energy absorption income: the raw (pre-
-    // mitigation) mean hit × landed rate × pct. The hit-size mixture is
-    // normalized to mean 1, so the raw mean per attack is the total DPS
-    // divided by the attack rate.
-    let raw_mean_hit = scenario.dps_by_type.iter().sum::<f32>() / scenario.attack_rate.max(1e-9);
-    let energy_absorbed_per_sec =
-        landed * raw_mean_hit * defense.energy_absorption_pct.max(0.0) / 100.0;
-    ScenarioOutcome {
-        scenario: scenario.name.to_string(),
-        description: scenario.description,
-        hit_chance_pct: (damage::pth(scenario.attacker_oa, defense.da) / 100.0).clamp(0.0, 1.0)
-            * 100.0,
-        landed_hits_per_sec: landed,
-        incoming_dps_base: base.incoming,
-        incoming_dps_coverage: incoming_coverage,
-        sustain_per_sec,
-        leech_per_sec: sustain.leech_per_sec,
-        energy_absorbed_per_sec,
-        dot_pressure_per_sec: base.dot_pressure,
-        time_to_death_seconds: ttw_no_heal,
-        time_to_death_sustain_seconds: ttw_sustain,
-        survived_horizon: with_sustain.survived,
-        burst_window_seconds: scenario.burst_window_seconds,
-        burst_percentile: scenario.burst_percentile,
-        burst_damage_percentile: burst_damage,
-        burst_survived,
-        burst_survived_no_cb,
-        circuit_breakers: cb_outcomes,
-        score: ttw_sustain.min(SCORE_CAP_SECONDS),
-    }
-}
-
-/// The burst episode: run the health sim over the window with every
-/// incoming stream (strikes AND DoT pressure) scaled by `rho` — the
-/// percentile event realizes as one uniform multiplier, so the simulated
-/// window total equals the reported percentile figure.
-fn burst_sim(
-    scenario: &Scenario,
-    defense: &PlayerDefense,
-    sustain: SustainInput,
-    breakers: Vec<CircuitBreaker>,
-    rho: f64,
-    window: f64,
-    cbs_enabled: bool,
-) -> bool {
-    let rho = rho as f32;
-    let scaled = Scenario {
-        dps_by_type: std::array::from_fn(|t| scenario.dps_by_type[t] * rho),
-        dot: DotProfile {
-            dps_by_type: std::array::from_fn(|t| scenario.dot.dps_by_type[t] * rho),
-            applications_per_sec: std::array::from_fn(|t| {
-                scenario.dot.applications_per_sec[t] * rho
-            }),
-            mean_duration_seconds: scenario.dot.mean_duration_seconds,
-        },
-        ..scenario.clone()
-    };
-    let sim = HealthSim::new(&scaled, defense, sustain, breakers, window, cbs_enabled);
-    sim.run().survived
-}
-
-// ---------------------------------------------------------------------------
-// Evaluator integration: circuit-breaker extraction and the survival report
-// ---------------------------------------------------------------------------
-
-use gd_evaluator::build::{BuildResult, Evaluator};
-use gd_model::build_spec::Build;
-use gd_model::charsheet::{self, CharConfig};
-use gd_model::rotation_report::{ActionKind, RotationReport};
-use gd_model::vocab::SparseStat;
-use gd_rotation::{RotationConfig, evaluate_rotation_targets};
-
-/// The pressed defensive-buff templates whose payloads are modeled as
-/// stream-scheduled circuit breakers (Arcane Shield and friends).
-fn is_pressed_buff(type_name: &str) -> bool {
-    matches!(
-        type_name,
-        "Skill_BuffSelfDuration" | "Skill_BuffRadius" | "Skill_BuffSelfImmobilize"
-    )
-}
-
-/// Whether a payload carries anything the survival model can use. CC
-/// resists do NOT count: the survival math no
-/// longer consumes them, so a payload of only CC resists is not a breaker.
-fn payload_has_defense(p: &CbPayload) -> bool {
-    p.da != 0.0
-        || p.armor != 0.0
-        || p.absorb_flat != 0.0
-        || p.absorb_pct != 0.0
-        || p.energy_absorb_pct != 0.0
-        || p.dodge_pct != 0.0
-        || p.deflect_pct != 0.0
-        || p.block_recovery_reduction_pct != 0.0
-        || p.resists.iter().any(|&v| v != 0.0)
-        || p.max_resists.iter().any(|&v| v != 0.0)
-}
-
-/// The vocab indices of every CB-relevant field, resolved once per
-/// extraction call (the string `format!`s and lookups would otherwise
-/// dominate the hot path — this is called per search candidate).
-struct CbRefs {
-    da: u16,
-    da_mod: u16,
-    armor: u16,
-    armor_mod: u16,
-    absorb_flat: u16,
-    absorb_pct: u16,
-    energy_absorb_pct: u16,
-    dodge: u16,
-    deflect: u16,
-    block_recovery_reduction_pct: u16,
-    /// Gear/buff retaliation slow-attack-speed riders:
-    /// percent, duration seconds, and the per-hit chance gate.
-    retal_slow_pct: u16,
-    retal_slow_duration: u16,
-    retal_chance: u16,
-    all_res: u16,
-    all_max: u16,
-    elemental: u16,
-    resist: [u16; N_TYPES],
-    resist_mod: [u16; N_TYPES],
-    max_resist: [u16; N_TYPES],
-    life_monitor: u16,
-    active_duration: u16,
-    cooldown_time: u16,
-    on_hit_chance: u16,
-    stun_min: u16,
-    stun_max: u16,
-    stun_chance: u16,
-    slow_pct: u16,
-    slow_duration: u16,
-    fumble_pct: u16,
-    fumble_duration: u16,
-    cdr: u16,
-    cdr_mod: u16,
-}
-
-fn cb_refs(vocab: &gd_model::vocab::StatVocab) -> CbRefs {
-    let g = |n: &str| vocab.get(n).unwrap_or(u16::MAX);
-    CbRefs {
-        da: g("characterDefensiveAbility"),
-        da_mod: g("characterDefensiveAbilityModifier"),
-        armor: g("defensiveProtection"),
-        armor_mod: g("defensiveProtectionModifier"),
-        absorb_flat: g("damageAbsorption"),
-        absorb_pct: g("damageAbsorptionPercent"),
-        energy_absorb_pct: g("characterEnergyAbsorptionPercent"),
-        dodge: g("characterDodgePercent"),
-        deflect: g("characterDeflectProjectile"),
-        // The CC-resist vocab entries (defensiveCrowdControl, the six
-        // defensive*Type fields, defensiveCrowdControlMaxResist) are parsed
-        // and classified Supported in gd-model, but deliberately NOT
-        // extracted into breaker payloads: crowd control is out of the
-        // survival math.
-        block_recovery_reduction_pct: g("characterDefensiveBlockRecoveryReduction"),
-        // Retaliation slow-attack-speed riders on
-        // armor/jewelry/offhands and sheet-folded passives ("X% reduction to
-        // enemy attack speed" retaliation payloads). The chance field is
-        // authored only on chance-gated affixes; absent means the payload
-        // applies on every landed hit.
-        retal_slow_pct: g("retaliationSlowAttackSpeedMin"),
-        retal_slow_duration: g("retaliationSlowAttackSpeedDurationMin"),
-        retal_chance: g("retaliationSlowAttackSpeedChance"),
-        all_res: g("defensiveAllResistance"),
-        all_max: g("defensiveAllMaxResist"),
-        elemental: g("defensiveElementalResistance"),
-        resist: std::array::from_fn(|t| g(&format!("defensive{}", damage::field_name(t as u8)))),
-        resist_mod: std::array::from_fn(|t| {
-            g(&format!("defensive{}Modifier", damage::field_name(t as u8)))
-        }),
-        max_resist: std::array::from_fn(|t| {
-            g(&format!(
-                "defensive{}MaxResist",
-                damage::field_name(t as u8)
-            ))
-        }),
-        life_monitor: g("lifeMonitorPercent"),
-        active_duration: g("skillActiveDuration"),
-        cooldown_time: g("skillCooldownTime"),
-        on_hit_chance: g("onHitActivationChance"),
-        stun_min: g("offensiveStunMin"),
-        stun_max: g("offensiveStunMax"),
-        stun_chance: g("offensiveStunChance"),
-        slow_pct: g("offensiveSlowAttackSpeedMin"),
-        slow_duration: g("offensiveSlowAttackSpeedDurationMin"),
-        fumble_pct: g("offensiveFumbleMin"),
-        fumble_duration: g("offensiveFumbleDurationMin"),
-        cdr: g("skillCooldownReduction"),
-        cdr_mod: g("skillCooldownReductionModifier"),
-    }
-}
-
-/// Sum a stat's contributions in a sparse stat vector by vocab index.
-fn stat_sum_idx(stats: &[SparseStat], idx: u16) -> f32 {
-    if idx == u16::MAX {
-        return 0.0;
-    }
-    stats
-        .iter()
-        .filter(|(i, _)| *i == idx)
-        .map(|(_, v)| *v)
-        .sum()
-}
-
-/// The defensive payload of a skill's stats at its effective level.
-fn cb_payload(refs: &CbRefs, stats: &[SparseStat]) -> CbPayload {
-    let all_res = stat_sum_idx(stats, refs.all_res);
-    let all_max = stat_sum_idx(stats, refs.all_max);
-    let elemental = stat_sum_idx(stats, refs.elemental);
-    let mut p = CbPayload {
-        da: stat_sum_idx(stats, refs.da) + stat_sum_idx(stats, refs.da_mod),
-        armor: stat_sum_idx(stats, refs.armor) + stat_sum_idx(stats, refs.armor_mod),
-        absorb_flat: stat_sum_idx(stats, refs.absorb_flat),
-        absorb_pct: stat_sum_idx(stats, refs.absorb_pct),
-        energy_absorb_pct: stat_sum_idx(stats, refs.energy_absorb_pct),
-        dodge_pct: stat_sum_idx(stats, refs.dodge),
-        deflect_pct: stat_sum_idx(stats, refs.deflect),
-        block_recovery_reduction_pct: stat_sum_idx(stats, refs.block_recovery_reduction_pct),
-        ..CbPayload::default()
-    };
-    for t in 0..N_TYPES {
-        p.resists[t] =
-            stat_sum_idx(stats, refs.resist[t]) + stat_sum_idx(stats, refs.resist_mod[t]);
-        p.max_resists[t] = stat_sum_idx(stats, refs.max_resist[t]);
-    }
-    for &t in &[damage::FIRE, damage::COLD, damage::LIGHTNING] {
-        p.resists[t as usize] += elemental;
-    }
-    for v in p.resists.iter_mut() {
-        *v += all_res;
-    }
-    for v in p.max_resists.iter_mut() {
-        *v += all_max;
-    }
-    p
-}
-
-/// The stream-derived window schedule of an active defensive buff: the
-/// action stream's casts of the skill repeated over the survival horizon, or
-/// the static isolated cadence `max(C, a)` when the stream does not
-/// press the skill — static mode, a buff outside the rotation, or a
-/// DPS-ordered auto-priority that never reaches a defensive button (a
-/// player managing defensives keeps it on cooldown).
-#[allow(clippy::too_many_arguments)]
-fn active_buff_windows(
-    ev: &Evaluator<'_>,
-    refs: &CbRefs,
-    skill: &Skill,
-    stats: &[SparseStat],
-    base: &[f32],
-    sheet: &Sheet,
-    window_seconds: f32,
-    rotation: Option<&RotationReport>,
-) -> Vec<(f64, f64)> {
-    if !window_seconds.is_finite() || window_seconds <= 0.0 {
-        return Vec::new();
-    }
-    let duration = f64::from(window_seconds);
-    let horizon = f64::from(HORIZON_SECONDS);
-    if let Some(report) = rotation.filter(|r| r.window.is_finite() && r.window > 0.0) {
-        let casts: Vec<f64> = report
-            .actions
-            .iter()
-            .filter(|a| {
-                a.kind == ActionKind::Cast && a.skill.as_deref() == Some(skill.path.as_str())
-            })
-            .map(|a| a.t)
-            .filter(|t| (0.0..report.window).contains(t))
-            .collect();
-        if let Some(first) = casts.iter().copied().min_by(f64::total_cmp) {
-            if duration >= report.window {
-                return if first < horizon {
-                    vec![(first, horizon)]
-                } else {
-                    Vec::new()
-                };
-            }
-
-            // Repeat cast starts. A buff can stay active across a rotation boundary.
-            let mut windows = Vec::new();
-            let mut offset = 0.0;
-            while offset < horizon {
-                for &cast in &casts {
-                    let start = offset + cast;
-                    if start < horizon {
-                        windows.push((start, (start + duration).min(horizon)));
-                    }
-                }
-                offset += report.window;
-            }
-            return windows;
-        }
-    }
-    // Static cadence: the isolated interval `max(C, a)`.
-    let local_cdr = stat_sum_idx(stats, refs.cdr) + stat_sum_idx(stats, refs.cdr_mod);
-    let global_cdr = ev.refs.cooldown_reduction;
-    let global_cdr = if global_cdr == u16::MAX {
-        0.0
-    } else {
-        base[global_cdr as usize]
-    };
-    let cooldown = (stat_sum_idx(stats, refs.cooldown_time) as f64)
-        * (1.0 - local_cdr.clamp(0.0, 100.0) / 100.0) as f64
-        * (1.0 - global_cdr.clamp(0.0, 100.0) / 100.0) as f64;
-    let cast_time = if skill.cast_time_seconds > 0.0 {
-        skill.cast_time_seconds as f64 * 100.0 / sheet.cast_speed_pct.max(1.0) as f64
-    } else {
-        0.0
-    };
-    let interval = cooldown.max(cast_time).max(1e-9);
-    let mut windows = Vec::new();
-    let mut t = 0.0f64;
-    while t < horizon {
-        let end = (t + duration).min(horizon);
-        if end > t {
-            windows.push((t, end));
-        }
-        t += interval;
-        if windows.len() > 4096 {
-            break;
-        }
-    }
-    windows
-}
-
-/// The build's circuit breakers, data-derived from the allocated class
-/// skills: `Skill_PassiveOnLifeBuffSelf` (life-threshold breakers),
-/// on-hit/crit defensive procs, and pressed defensive buffs with a
-/// defensive payload.
-pub fn circuit_breakers(
-    ev: &Evaluator<'_>,
-    build: &Build,
-    base: &[f32],
-    sheet: &Sheet,
-    rotation: Option<&RotationReport>,
-) -> Vec<CircuitBreaker> {
-    let refs = cb_refs(ev.vocab);
-    let gear_bonuses = ev.prepare_gear_bonuses(build);
-    let mut out = Vec::new();
-    for (path, &pts) in &build.skills.points {
-        if pts == 0 {
-            continue;
-        }
-        let Some(skill) = ev.find_skill(path) else {
-            continue;
-        };
-        let level = pts
-            .saturating_add(gear_bonuses.skill_bonus(path))
-            .min(skill.ultimate);
-        let stats = ev.skill_at(skill, level);
-        let window = stat_sum_idx(stats, refs.active_duration);
-        let cooldown = stat_sum_idx(stats, refs.cooldown_time);
-        match skill.type_name.as_str() {
-            "Skill_PassiveOnLifeBuffSelf" => {
-                let threshold = stat_sum_idx(stats, refs.life_monitor);
-                if threshold <= 0.0 || threshold > 100.0 {
-                    continue;
-                }
-                out.push(CircuitBreaker {
-                    path: path.clone(),
-                    trigger: CbTrigger::OnLife {
-                        threshold_pct: threshold,
-                    },
-                    window_seconds: window,
-                    cooldown_seconds: cooldown,
-                    payload: cb_payload(&refs, stats),
-                    attacker_cc: AttackerCc::default(),
-                    schedule: Vec::new(),
-                });
-            }
-            t if t == "Skill_OnHitAttackRadius"
-                || t == "Skill_PassiveOnHitBuffSelf"
-                || t == "Skill_PassiveOnCritBuffSelf" =>
-            {
-                let chance = stat_sum_idx(stats, refs.on_hit_chance).max(0.0);
-                out.push(CircuitBreaker {
-                    path: path.clone(),
-                    trigger: CbTrigger::OnHit {
-                        chance_pct: chance.min(100.0),
-                    },
-                    window_seconds: window,
-                    cooldown_seconds: cooldown,
-                    payload: cb_payload(&refs, stats),
-                    attacker_cc: AttackerCc {
-                        // Durations are authored as single values in the
-                        // Min field; when both exist the longer wins.
-                        stun_duration: stat_sum_idx(stats, refs.stun_min)
-                            .max(stat_sum_idx(stats, refs.stun_max)),
-                        stun_chance: stat_sum_idx(stats, refs.stun_chance),
-                        slow_pct: stat_sum_idx(stats, refs.slow_pct),
-                        slow_duration: stat_sum_idx(stats, refs.slow_duration),
-                        fumble_pct: stat_sum_idx(stats, refs.fumble_pct),
-                        fumble_duration: stat_sum_idx(stats, refs.fumble_duration),
-                    },
-                    schedule: Vec::new(),
-                });
-            }
-            t if is_pressed_buff(t) => {
-                let payload = cb_payload(&refs, stats);
-                if payload_has_defense(&payload) {
-                    let schedule =
-                        active_buff_windows(ev, &refs, skill, stats, base, sheet, window, rotation);
-                    out.push(CircuitBreaker {
-                        path: path.clone(),
-                        trigger: CbTrigger::ActiveBuff,
-                        window_seconds: window,
-                        cooldown_seconds: cooldown,
-                        payload,
-                        attacker_cc: AttackerCc::default(),
-                        schedule,
-                    });
-                }
-            }
-            _ => {}
-        }
-    }
-    // Gear retaliation slow-attack-speed: the
-    // aggregated build vector carries the retaliation riders of armor,
-    // jewelry, offhands, and sheet-folded passives. They fire on every
-    // landed enemy hit (or at their authored chance), so they map onto the
-    // same OnHit breaker channel as the skill-carried attacker CC: no
-    // cooldown, payload empty — only the slow uptime enters the incoming
-    // model.
-    if let Some(breaker) = gear_retaliation_slow_breaker(&refs, base) {
-        out.push(breaker);
-    }
-    out
-}
-
-/// The synthesized gear-retaliation attacker-CC breaker: `Some` only when
-/// the build carries both a slow percent and a duration. Chance defaults to
-/// 100% when no gate field is authored.
-fn gear_retaliation_slow_breaker(refs: &CbRefs, base: &[f32]) -> Option<CircuitBreaker> {
-    let stat = |idx: u16| {
-        if idx == u16::MAX {
-            0.0
-        } else {
-            base[idx as usize]
-        }
-    };
-    let slow_pct = stat(refs.retal_slow_pct);
-    let slow_duration = stat(refs.retal_slow_duration);
-    if slow_pct <= 0.0 || slow_duration <= 0.0 {
-        return None;
-    }
-    let chance = stat(refs.retal_chance);
-    Some(CircuitBreaker {
-        path: "gear-retaliation-slow".to_string(),
-        trigger: CbTrigger::OnHit {
-            chance_pct: if chance > 0.0 {
-                chance.min(100.0)
-            } else {
-                100.0
-            },
-        },
-        window_seconds: 0.0,
-        cooldown_seconds: 0.0,
-        payload: CbPayload::default(),
-        attacker_cc: AttackerCc {
-            slow_pct,
-            slow_duration,
-            ..AttackerCc::default()
-        },
-        schedule: Vec::new(),
-    })
-}
-
-/// The full survival report: one fold, per-scenario outgoing DPS for
-/// the leech rate, the circuit-breaker extraction, and the per-scenario
-/// outcome simulation. In rotation mode the per-scenario DPS and the
-/// active-buff window schedules come from the action stream; in
-/// static mode from the static per-target pipeline and the isolated
-/// cadence.
-pub fn evaluate_survival(
-    ev: &Evaluator<'_>,
-    build: &Build,
-    main_skill: Option<&str>,
-    char_cfg: &CharConfig,
-    config: &SurvivalConfig,
-    rotation: Option<&RotationConfig>,
-) -> SurvivalReport {
-    let mut base = vec![0.0; ev.vocab.len()];
-    let mut min_only = vec![0.0; ev.vocab.len()];
-    charsheet::fold_character(&mut base, ev.vocab, char_cfg);
-    ev.fold_gear(&mut base, &mut min_only, build);
-    ev.fold_sets(&mut base, &mut min_only, build);
-    ev.fold_skills_scoped(&mut base, &mut min_only, build);
-    ev.fold_devotions(&mut base, &mut min_only, build);
-    let mut sheet = charsheet::compute_sheet_refs(&base, &ev.sheet_refs);
-    ev.apply_attack_speed_display(&mut sheet, build);
-
-    let scenarios: Vec<Scenario> = config
-        .scenarios
-        .iter()
-        .filter_map(|s| Scenario::preset(s.name))
-        .collect();
-
-    // Per-scenario evaluator-produced healing and the rotation report for
-    // active-buff window schedules. No survival path reconstructs leech from
-    // aggregate DPS.
-    let (per_scenario_leech, rotation_report): (Vec<f32>, Option<RotationReport>) = match rotation {
-        Some(rot) => {
-            let targets: Vec<TargetProfile> = scenarios.iter().map(|s| s.outgoing).collect();
-            let results = evaluate_rotation_targets(ev, build, main_skill, &targets, char_cfg, rot);
-            let report = results.first().and_then(|r| r.rotation.clone());
-            let leech = results.iter().map(|r| r.leech.health_per_second).collect();
-            (leech, report)
-        }
-        None => {
-            let targets: Vec<TargetProfile> = scenarios.iter().map(|s| s.outgoing).collect();
-            let leech = ev
-                .evaluate_targets(build, main_skill, &targets, char_cfg)
-                .into_iter()
-                .map(|result| result.leech.health_per_second)
-                .collect();
-            (leech, None)
-        }
-    };
-
-    let breakers = circuit_breakers(ev, build, &base, &sheet, rotation_report.as_ref());
-
-    // The base defense: the sheet minus the active-buff breaker payloads
-    // that leaked into the full-health baseline (they are re-applied
-    // during the breaker windows), plus the difficulty penalties.
-    let mut defense = PlayerDefense::from_sheet(&sheet);
-    let adjustment = config.difficulty.resistance_adjustment();
-    for (resist, adj) in defense.resists.iter_mut().zip(adjustment) {
-        *resist += adj;
-    }
-    subtract_active_buff_leaks(&breakers, &mut defense);
-
-    let mut outcomes = Vec::with_capacity(scenarios.len());
-    for (i, scenario) in scenarios.iter().enumerate() {
-        let sustain = SustainInput {
-            life_regen: defense.life_regen,
-            leech_per_sec: per_scenario_leech[i],
-        };
-        outcomes.push(evaluate_scenario(
-            scenario,
-            &defense,
-            sustain,
-            breakers.clone(),
-        ));
-    }
-
-    let scores = SurvivalScores::compute(config, outcomes);
-    SurvivalReport {
-        scores,
-        defense,
-        circuit_breakers: breakers,
-    }
-}
-
-/// The primary result of a survival evaluation (the primary scenario's
-/// outgoing-target result, else the first): backs the constraint report,
-/// whose sheet/energy/metrics fields are target-independent.
-pub fn survival_primary_result(
-    ev: &Evaluator<'_>,
-    build: &Build,
-    main_skill: Option<&str>,
-    char_cfg: &CharConfig,
-    config: &SurvivalConfig,
-    rotation: Option<&RotationConfig>,
-) -> BuildResult {
-    let targets: Vec<TargetProfile> = config
-        .scenarios
-        .iter()
-        .filter_map(|s| Scenario::preset(s.name))
-        .map(|s| s.outgoing)
-        .collect();
-    let results = match rotation {
-        Some(rot) => evaluate_rotation_targets(ev, build, main_skill, &targets, char_cfg, rot),
-        None => ev.evaluate_targets(build, main_skill, &targets, char_cfg),
-    };
-    config
-        .primary_index()
-        .and_then(|i| results.get(i).cloned())
-        .unwrap_or_else(|| results.first().cloned().unwrap())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gd_evaluator::build::Evaluator;
     use gd_model::items::{Classification, GrantLevel, Item, ItemDb, ItemGrant, Slot};
     use gd_model::procs::ProcTrigger;
     use gd_model::skills::{ClassTree, Skill};
-    use gd_model::vocab::{SparseStat, StatVocab};
+    use gd_model::vocab::StatVocab;
     use std::collections::HashMap;
     use std::sync::Arc;
+
+    /// Inverse standard-normal CDF (Acklam's rational approximation), used for
+    /// the burst-window percentiles. Deterministic, no RNG.
+    #[allow(clippy::excessive_precision)]
+    fn inv_normal(p: f64) -> f64 {
+        const A: [f64; 6] = [
+            -3.969683028665376e+01,
+            2.209460984245205e+02,
+            -2.759285104469687e+02,
+            1.383577518672690e+02,
+            -3.066479806614716e+01,
+            2.506628277459239e+00,
+        ];
+        const B: [f64; 5] = [
+            -5.447609879822406e+01,
+            1.615858368580409e+02,
+            -1.556989798598866e+02,
+            6.680131188771972e+01,
+            -1.328068155288572e+01,
+        ];
+        const C: [f64; 6] = [
+            -7.784894002430293e-03,
+            -3.223964580411365e-01,
+            -2.400758277161838e+00,
+            -2.549732539343734e+00,
+            4.374664141464968e+00,
+            2.938163982698783e+00,
+        ];
+        const D: [f64; 4] = [
+            7.784695709041462e-03,
+            3.224671290700398e-01,
+            2.445134137142996e+00,
+            3.754408661907416e+00,
+        ];
+        const PLOW: f64 = 0.02425;
+        const PHIGH: f64 = 1.0 - PLOW;
+        let p = p.clamp(1e-300, 1.0 - 1e-16);
+        if p < PLOW {
+            let q = (-2.0 * p.ln()).sqrt();
+            (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+                / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+        } else if p <= PHIGH {
+            let q = p - 0.5;
+            let r = q * q;
+            (((((A[0] * r + A[1]) * r + A[2]) * r + A[3]) * r + A[4]) * r + A[5]) * q
+                / (((((B[0] * r + B[1]) * r + B[2]) * r + B[3]) * r + B[4]) * r + 1.0)
+        } else {
+            let q = (-2.0 * (1.0 - p).ln()).sqrt();
+            -(((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+                / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+        }
+    }
+
+    /// The expected incoming process of one scenario against one defense state.
+    ///
+    /// Deterministic expectations: the OA/DA roll enters as the expected hit
+    /// chance and the expected crit multiplier per landed hit (`crit_mult /
+    /// pth`), dodge/deflect as an avoidance fraction, block as its cooldown-
+    /// adjusted expected reduction per hit, and armor as the per-hit factor of
+    /// the physical portion (nonlinear in hit size, so evaluated per mixture
+    /// bin). The burst second moment remains approximate: it squares the
+    /// expected post-block damage rather than modeling the Bernoulli block event.
+    ///
+    /// The scenario's DoT pressure joins AFTER dodge/block — applications are
+    /// not strikes, so no OA/DA roll, dodge, block, per-hit absorption, or crit
+    /// applies — but BEFORE armor/resist per type. Armor is evaluated at the
+    /// smoothed per-second tick scale (the engine's true tick cadence is not
+    /// modeled; documented approximation).
+    ///
+    /// Crowd control is absent: no CC-resist term exists,
+    /// and the scenario's descriptive CC stream never alters these rates.
+    struct Incoming {
+        /// Landed hits per second (after the DA roll and dodge).
+        landed: f32,
+        /// Expected mitigated STRIKE damage per landed hit (mixture-weighted;
+        /// excludes DoT pressure).
+        mean: f32,
+        /// Mixture-weighted second moment of the per-hit damage (burst input;
+        /// strikes only).
+        second: f32,
+        /// Expected total incoming DPS (`landed × mean` + DoT pressure).
+        incoming: f32,
+        /// Mitigated steady-state DoT DPS at this defense state.
+        dot_pressure: f32,
+        /// DoT burst-variance RATE: the variance of the DoT window integral per
+        /// second of window length, `Σ mitᵗ²/(3λᵗ)` (Poisson shot noise of the
+        /// applications' overlap with the window; spikier when applications are
+        /// rare and large).
+        dot_variance_rate: f32,
+    }
+
+    fn incoming_process(scenario: &Scenario, d: &PlayerDefense, attacker_cc: f32) -> Incoming {
+        let p = damage::pth(scenario.attacker_oa, d.da);
+        let hit_chance = (p / 100.0).clamp(0.0, 1.0);
+        // The expected per-attack multiplier (includes the miss band); the
+        // conditional per-landed-hit multiplier is `crit_mult / hit_chance`.
+        let crit = damage::crit_mult(
+            scenario.attacker_oa,
+            d.da,
+            scenario.attacker_crit_damage_pct,
+        );
+        let crit_cond = if hit_chance > 1e-6 {
+            crit / hit_chance
+        } else {
+            0.0
+        };
+        let avoid =
+            (d.dodge_pct + scenario.projectile_share * d.deflect_pct).clamp(0.0, 100.0) / 100.0;
+        let rate = scenario.attack_rate.max(0.0) * (1.0 - attacker_cc.clamp(0.0, 1.0));
+        let landed = rate * hit_chance * (1.0 - avoid);
+        let block_probability = d.effective_block_probability(landed) as f64;
+
+        let mut mean = 0.0f64;
+        let mut second = 0.0f64;
+        for &(frac, mult) in &scenario.hit_size_mix {
+            let mut raw = 0.0f64;
+            for t in 0..N_TYPES {
+                let h = scenario.dps_by_type[t] / scenario.attack_rate.max(1e-9) * mult;
+                raw += d.after_resist_and_armor(h, t);
+            }
+            // Block (expected value per hit), then % absorb (damage absorption
+            // only), then flat absorb. Energy absorption is NOT a damage term:
+            // CombatManager::TakeAttack feeds it to AddManaSlow (energy income)
+            // while ApplyDamage -> SubtractLife never reads it. It is reported
+            // per scenario, never folded here.
+            let blocked = block_probability * (d.block.max(0.0) as f64).min(raw);
+            let after = d.after_absorption(raw - blocked);
+            let after = after * crit_cond as f64;
+            mean += frac as f64 * after;
+            second += frac as f64 * after * after;
+        }
+        let mean = mean as f32;
+        // The DoT stream: mitigated per type by
+        // resist + armor only — it bypasses dodge/block/absorb/crit entirely
+        // (applications, not strikes).
+        let mut dot_pressure = 0.0f64;
+        let mut dot_variance_rate = 0.0f64;
+        for t in 0..N_TYPES {
+            let dps = scenario.dot.dps_by_type[t];
+            if dps <= 0.0 {
+                continue;
+            }
+            let rate = (scenario.dot.applications_per_sec[t] as f64).max(1e-9);
+            let post_resist = dps * d.resist_mult(t);
+            let mit = if t == damage::PHYS as usize {
+                post_resist
+                    * damage::armor_factor_post_resist(d.armor, d.absorption / 100.0, post_resist)
+            } else {
+                post_resist
+            };
+            dot_pressure += mit as f64;
+            // One application carries mit/rate total damage; the shot-noise
+            // variance of its window overlap is D²·λ/3 per second of window.
+            dot_variance_rate += mit as f64 * mit as f64 / (3.0 * rate);
+        }
+        Incoming {
+            landed,
+            mean,
+            second: second as f32,
+            incoming: landed * mean + dot_pressure as f32,
+            dot_pressure: dot_pressure as f32,
+            dot_variance_rate: dot_variance_rate as f32,
+        }
+    }
+
+    /// The percentile burst-window damage of a compound-Poisson process: the
+    /// normal approximation `λTμ + Φ⁻¹(p)·√(λT·E[X²])` over the strike mixture's
+    /// second moment, plus the DoT stream as an independent normal component
+    /// (`dot_pressure·W` mean, `W·dot_variance_rate` variance) — the joint tail
+    /// of the two processes shares the one z-quantile.
+    fn burst_percentile_damage(
+        landed: f32,
+        mean: f32,
+        second_moment: f32,
+        dot_pressure: f32,
+        dot_variance_rate: f32,
+        window: f32,
+        percentile: f32,
+    ) -> f32 {
+        let lambda_t = (landed * window).max(0.0) as f64;
+        let strike_mean = (landed * mean * window).max(0.0) as f64;
+        let dot_mean = (dot_pressure * window).max(0.0) as f64;
+        let variance =
+            (lambda_t * second_moment as f64 + window as f64 * dot_variance_rate as f64).max(0.0);
+        let z = inv_normal(percentile.clamp(1e-6, 0.999) as f64);
+        (strike_mean + dot_mean + z * variance.sqrt()).max(0.0) as f32
+    }
+
+    // ---------------------------------------------------------------------------
+    // The deterministic health simulation
+    // ---------------------------------------------------------------------------
+
+    /// The joint simulation state of every circuit breaker.
+    #[derive(Clone)]
+    struct SimCb {
+        breaker: CircuitBreaker,
+        /// Earliest time the breaker may trigger again.
+        ready_at: f64,
+        /// Window expiry; `NEG_INFINITY` when inactive.
+        window_end: f64,
+        triggers: u64,
+        active_time: f64,
+        /// Intervals the breaker's window was active (for counterfactual
+        /// attribution).
+        active_intervals: Vec<(f64, f64)>,
+    }
+
+    /// The deterministic health simulation over one scenario.
+    struct HealthSim<'a> {
+        scenario: &'a Scenario,
+        base: &'a PlayerDefense,
+        sustain: SustainInput,
+        cbs: Vec<SimCb>,
+        t: f64,
+        life: f64,
+        horizon: f64,
+        /// Accumulated incoming DPS × dt (coverage average).
+        coverage_acc: f64,
+        /// Whether breaker windows are enabled at all (the `no_cb` control).
+        cbs_enabled: bool,
+    }
+
+    impl<'a> HealthSim<'a> {
+        fn new(
+            scenario: &'a Scenario,
+            base: &'a PlayerDefense,
+            sustain: SustainInput,
+            cbs: Vec<CircuitBreaker>,
+            horizon: f64,
+            cbs_enabled: bool,
+        ) -> Self {
+            Self {
+                scenario,
+                base,
+                sustain,
+                cbs: cbs
+                    .into_iter()
+                    .map(|breaker| SimCb {
+                        breaker,
+                        ready_at: 0.0,
+                        window_end: f64::NEG_INFINITY,
+                        triggers: 0,
+                        active_time: 0.0,
+                        active_intervals: Vec::new(),
+                    })
+                    .collect(),
+                t: 0.0,
+                life: base.life as f64,
+                horizon,
+                coverage_acc: 0.0,
+                cbs_enabled,
+            }
+        }
+
+        /// The defense state at `t`: the base defense plus every active
+        /// breaker's payload.
+        fn defense_state(&self) -> PlayerDefense {
+            let mut d = self.base.clone();
+            if self.cbs_enabled {
+                for cb in &self.cbs {
+                    if self.cb_active(cb) {
+                        apply_payload(&mut d, &cb.breaker.payload);
+                    }
+                }
+            }
+            d
+        }
+
+        /// Whether a breaker's window is active at `t` (schedule-based for
+        /// active-buff breakers).
+        fn cb_active(&self, cb: &SimCb) -> bool {
+            match cb.breaker.trigger {
+                CbTrigger::ActiveBuff => cb
+                    .breaker
+                    .schedule
+                    .iter()
+                    .any(|&(s, e)| self.t >= s && self.t < e),
+                _ => self.t < cb.window_end,
+            }
+        }
+
+        /// The next schedule boundary of an active-buff breaker at or after `t`.
+        fn next_buff_boundary(&self, cb: &SimCb) -> Option<f64> {
+            for &(s, e) in &cb.breaker.schedule {
+                if e > self.t + 1e-12 {
+                    return Some(if self.t < s { s } else { e });
+                }
+            }
+            None
+        }
+
+        /// The expected incoming DPS of the current state, with the on-hit
+        /// breakers' attacker CC folded in. (Attacker-side CC — the player's
+        /// own procs slowing the enemy — is a distinct mechanic and stays; the
+        /// incoming-CC stream on the player is out of the model.)
+        fn rates(&self, d: &PlayerDefense) -> f32 {
+            let base = incoming_process(self.scenario, d, 0.0);
+            if !self.cbs_enabled || !self.scenario.cc_eligible {
+                return base.incoming;
+            }
+            let mut cc_uptime = 0.0;
+            let landed = base.landed as f64;
+            for cb in &self.cbs {
+                let CbTrigger::OnHit { chance_pct } = cb.breaker.trigger else {
+                    continue;
+                };
+                let p = (chance_pct / 100.0).clamp(0.0, 1.0) as f64;
+                let c = cb.breaker.cooldown_seconds.max(0.0) as f64;
+                let trigger_rate = if c > 0.0 {
+                    p * landed / (1.0 + p * landed * c)
+                } else {
+                    p * landed
+                };
+                let cc = &cb.breaker.attacker_cc;
+                let stun =
+                    (trigger_rate * cc.stun_duration as f64 * (cc.stun_chance / 100.0) as f64)
+                        .min(1.0);
+                let slow = (trigger_rate * cc.slow_duration as f64).min(1.0)
+                    * (cc.slow_pct as f64 / 100.0);
+                let fumble = (trigger_rate * cc.fumble_duration as f64).min(1.0)
+                    * (cc.fumble_pct as f64 / 100.0);
+                cc_uptime += stun + slow + fumble;
+            }
+            let attacker_cc = cc_uptime.min(1.0) as f32;
+            if attacker_cc > 0.0 {
+                return incoming_process(self.scenario, d, attacker_cc).incoming;
+            }
+            base.incoming
+        }
+
+        /// Effective sustain is regen plus leech, clamped to zero. It runs at
+        /// full rate in every scenario. Crowd control does not reduce sustain.
+        fn sustain_eff(&self) -> f64 {
+            (self.sustain.life_regen + self.sustain.leech_per_sec).max(0.0) as f64
+        }
+
+        /// Trigger every on-life breaker whose threshold is crossed at `t`.
+        /// Returns whether any triggered (the rates changed).
+        fn trigger_at(&mut self, t: f64) -> bool {
+            if !self.cbs_enabled {
+                return false;
+            }
+            let mut any = false;
+            for cb in &mut self.cbs {
+                let CbTrigger::OnLife { threshold_pct } = cb.breaker.trigger else {
+                    continue;
+                };
+                let threshold = threshold_pct as f64 / 100.0 * self.base.life as f64;
+                if self.life <= threshold + 1e-9
+                    && cb.ready_at <= t + 1e-9
+                    && self.t >= cb.window_end
+                {
+                    cb.triggers += 1;
+                    cb.window_end = t + cb.breaker.window_seconds as f64;
+                    cb.ready_at = t + cb.breaker.cooldown_seconds as f64;
+                    cb.active_intervals.push((t, cb.window_end));
+                    any = true;
+                }
+            }
+            any
+        }
+
+        /// Advance the simulation until death or the horizon. Returns the death
+        /// time (or the horizon) and whether the horizon was reached.
+        fn run(mut self) -> SimResult {
+            loop {
+                if self.t >= self.horizon {
+                    return SimResult {
+                        death_time: self.horizon,
+                        survived: true,
+                        cbs: self.cbs,
+                        coverage_acc: self.coverage_acc,
+                    };
+                }
+                if self.life <= 0.0 {
+                    return SimResult {
+                        death_time: self.t,
+                        survived: false,
+                        cbs: self.cbs,
+                        coverage_acc: self.coverage_acc,
+                    };
+                }
+                // Trigger check at the current time (window expired / cooldown
+                // ready while below the threshold).
+                if self.trigger_at(self.t) {
+                    continue;
+                }
+                let d = self.defense_state();
+                let incoming = self.rates(&d);
+                let sustain = self.sustain_eff();
+                let net = sustain - incoming as f64;
+                // The active state during the upcoming step (windows active at
+                // its start); accumulated over the step length below.
+                let step_active: Vec<bool> = if self.cbs_enabled {
+                    self.cbs.iter().map(|cb| self.cb_active(cb)).collect()
+                } else {
+                    Vec::new()
+                };
+
+                // The next event: the earliest window end, cooldown ready, buff
+                // boundary, on-life threshold crossing, or death.
+                let mut next = self.horizon;
+                if self.cbs_enabled {
+                    for cb in &self.cbs {
+                        if self.t < cb.window_end {
+                            next = next.min(cb.window_end);
+                        }
+                        if cb.ready_at > self.t {
+                            next = next.min(cb.ready_at);
+                        }
+                        if matches!(cb.breaker.trigger, CbTrigger::ActiveBuff)
+                            && let Some(b) = self.next_buff_boundary(cb)
+                        {
+                            next = next.min(b);
+                        }
+                    }
+                }
+                // The earliest on-life threshold crossing under the current
+                // rates (each breaker has its own threshold; only breakers
+                // ready now can trigger at the crossing).
+                let mut crossing = None;
+                if net < 0.0 && self.cbs_enabled {
+                    for cb in &self.cbs {
+                        let CbTrigger::OnLife { threshold_pct } = cb.breaker.trigger else {
+                            continue;
+                        };
+                        let threshold = threshold_pct as f64 / 100.0 * self.base.life as f64;
+                        if self.life > threshold + 1e-9 && cb.ready_at <= self.t + 1e-9 {
+                            let t_x = self.t + (self.life - threshold) / (-net);
+                            crossing = Some(crossing.map_or(t_x, |c: f64| c.min(t_x)));
+                        }
+                    }
+                }
+                if let Some(t_x) = crossing {
+                    next = next.min(t_x);
+                }
+                let t_death = if net < 0.0 {
+                    self.t + self.life / (-net)
+                } else {
+                    self.horizon
+                };
+                next = next.min(t_death);
+
+                let dt = (next - self.t).max(0.0);
+                if dt == 0.0 {
+                    // No progress possible (a degenerate state): advance to the
+                    // horizon to avoid an infinite loop.
+                    self.coverage_acc += incoming as f64 * (self.horizon - self.t);
+                    self.t = self.horizon;
+                    continue;
+                }
+                let mut died = false;
+                if next >= t_death && t_death < self.horizon {
+                    died = true;
+                    self.t = t_death;
+                    self.life = 0.0;
+                } else {
+                    self.life = (self.life + net * dt).max(0.0);
+                    self.t = next;
+                }
+                self.coverage_acc += incoming as f64 * dt;
+                for (cb, active) in self.cbs.iter_mut().zip(&step_active) {
+                    if *active {
+                        cb.active_time += dt;
+                    }
+                }
+                if died {
+                    return SimResult {
+                        death_time: self.t,
+                        survived: false,
+                        cbs: self.cbs,
+                        coverage_acc: self.coverage_acc,
+                    };
+                }
+            }
+        }
+    }
+
+    struct SimResult {
+        death_time: f64,
+        survived: bool,
+        cbs: Vec<SimCb>,
+        coverage_acc: f64,
+    }
+
+    fn apply_payload(d: &mut PlayerDefense, p: &CbPayload) {
+        d.da += p.da;
+        d.armor += p.armor;
+        d.damage_absorbed += p.absorb_flat;
+        d.damage_absorbed_pct += p.absorb_pct;
+        d.energy_absorption_pct += p.energy_absorb_pct;
+        d.dodge_pct += p.dodge_pct;
+        d.deflect_pct += p.deflect_pct;
+        for t in 0..N_TYPES {
+            d.resists[t] += p.resists[t];
+            d.max_resists[t] += p.max_resists[t];
+        }
+        d.block_recovery_reduction_pct += p.block_recovery_reduction_pct;
+    }
+
+    /// Remove every active-buff breaker's payload from the sheet-derived defense
+    /// (the full-health baseline leaks pressed-buff stats as permanent); the
+    /// payloads are re-applied during the breakers' windows.
+    pub fn subtract_active_buff_leaks(breakers: &[CircuitBreaker], defense: &mut PlayerDefense) {
+        for cb in breakers {
+            if !matches!(cb.trigger, CbTrigger::ActiveBuff) {
+                continue;
+            }
+            let mut subtract = CbPayload {
+                da: -cb.payload.da,
+                armor: -cb.payload.armor,
+                absorb_flat: -cb.payload.absorb_flat,
+                absorb_pct: -cb.payload.absorb_pct,
+                energy_absorb_pct: -cb.payload.energy_absorb_pct,
+                dodge_pct: -cb.payload.dodge_pct,
+                deflect_pct: -cb.payload.deflect_pct,
+                block_recovery_reduction_pct: -cb.payload.block_recovery_reduction_pct,
+                resists: [0.0; N_TYPES],
+                max_resists: [0.0; N_TYPES],
+            };
+            for t in 0..N_TYPES {
+                subtract.resists[t] = -cb.payload.resists[t];
+                subtract.max_resists[t] = -cb.payload.max_resists[t];
+            }
+            apply_payload(defense, &subtract);
+        }
+    }
+
+    /// Counterfactual single-breaker contribution: over the breaker's active
+    /// intervals, the incoming rate with only this breaker active vs the base.
+    fn breaker_contribution(
+        scenario: &Scenario,
+        base: &PlayerDefense,
+        breaker: &CircuitBreaker,
+        intervals: &[(f64, f64)],
+        horizon: f64,
+    ) -> f32 {
+        if intervals.is_empty() || horizon <= 0.0 {
+            return 0.0;
+        }
+        let mut with = base.clone();
+        apply_payload(&mut with, &breaker.payload);
+        let r_base = incoming_process(scenario, base, 0.0).incoming;
+        let r_with = incoming_process(scenario, &with, 0.0).incoming;
+        let reduced = (r_base as f64 - r_with as f64).max(0.0);
+        let total: f64 = intervals
+            .iter()
+            .map(|&(s, e)| (e - s).max(0.0))
+            .sum::<f64>()
+            * reduced;
+        (total / horizon) as f32
+    }
+
+    /// The on-hit breaker's CC metrics: the base incoming rate vs the rate with
+    /// the proc's stun/slow/fumble uptime applied, plus the proc's CC uptime and
+    /// trigger rate (the §8.1 renewal rate on the scenario's landed-hit stream).
+    fn onhit_metrics(
+        scenario: &Scenario,
+        defense: &PlayerDefense,
+        cb: &CircuitBreaker,
+    ) -> (f32, f32, f32) {
+        let landed = incoming_process(scenario, defense, 0.0).landed;
+        let CbTrigger::OnHit { chance_pct } = cb.trigger else {
+            return (0.0, 0.0, 0.0);
+        };
+        let p = (chance_pct / 100.0).clamp(0.0, 1.0) as f64;
+        let c = cb.cooldown_seconds.max(0.0) as f64;
+        let trigger_rate = if c > 0.0 {
+            p * landed as f64 / (1.0 + p * landed as f64 * c)
+        } else {
+            p * landed as f64
+        };
+        let cc = &cb.attacker_cc;
+        let stun =
+            (trigger_rate * cc.stun_duration as f64 * (cc.stun_chance / 100.0) as f64).min(1.0);
+        let slow = (trigger_rate * cc.slow_duration as f64).min(1.0) * (cc.slow_pct as f64 / 100.0);
+        let fumble =
+            (trigger_rate * cc.fumble_duration as f64).min(1.0) * (cc.fumble_pct as f64 / 100.0);
+        let uptime = (stun + slow + fumble).min(1.0) as f32;
+        let reduced = if scenario.cc_eligible && uptime > 0.0 {
+            let r_base = incoming_process(scenario, defense, 0.0).incoming;
+            let r_cc = incoming_process(scenario, defense, uptime).incoming;
+            (r_base - r_cc).max(0.0)
+        } else {
+            0.0
+        };
+        (uptime, (trigger_rate * 60.0) as f32, reduced)
+    }
+
+    /// Clip active-buff windows and collapse overlapping or adjacent coverage.
+    fn union_buff_windows(schedule: &mut Vec<(f64, f64)>, horizon: f64) {
+        schedule.retain_mut(|(start, end)| {
+            if *start < *end && *start < horizon && *end > 0.0 {
+                *start = start.max(0.0);
+                *end = end.min(horizon);
+                true
+            } else {
+                false
+            }
+        });
+        schedule.sort_by(|a, b| a.0.total_cmp(&b.0));
+        schedule.dedup_by(|next, previous| {
+            if next.0 <= previous.1 {
+                previous.1 = previous.1.max(next.1);
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    /// Evaluate one scenario end to end (test-only; stripped from all production
+    /// code paths in favor of analytical `defense_breakdown` / `analytical_scores`).
+    fn evaluate_scenario(
+        scenario: &Scenario,
+        defense: &PlayerDefense,
+        sustain: SustainInput,
+        mut breakers: Vec<CircuitBreaker>,
+    ) -> ScenarioOutcome {
+        let horizon = HORIZON_SECONDS as f64;
+        for breaker in &mut breakers {
+            if matches!(breaker.trigger, CbTrigger::ActiveBuff) {
+                union_buff_windows(&mut breaker.schedule, horizon);
+            }
+        }
+
+        let base = incoming_process(scenario, defense, 0.0);
+        let landed = base.landed;
+        let burst_damage = burst_percentile_damage(
+            landed,
+            base.mean,
+            base.second,
+            base.dot_pressure,
+            base.dot_variance_rate,
+            scenario.burst_window_seconds,
+            scenario.burst_percentile,
+        );
+
+        // TTW with no healing (breakers still trigger — they are part of the
+        // build's defense).
+        let no_heal = HealthSim::new(
+            scenario,
+            defense,
+            SustainInput {
+                life_regen: 0.0,
+                leech_per_sec: 0.0,
+            },
+            breakers.clone(),
+            HORIZON_SECONDS as f64,
+            true,
+        )
+        .run();
+
+        // TTW with sustain.
+        let with_sustain = HealthSim::new(
+            scenario,
+            defense,
+            sustain,
+            breakers.clone(),
+            HORIZON_SECONDS as f64,
+            true,
+        )
+        .run();
+
+        // The burst: the percentile window realized as a uniform rate multiplier
+        // over the window, with and without breaker coverage.
+        let window_mean = (base.incoming as f64) * scenario.burst_window_seconds as f64;
+        let rho = if window_mean > 0.0 {
+            (burst_damage as f64 / window_mean).max(1.0)
+        } else {
+            1.0
+        };
+        let burst_survived = burst_sim(
+            scenario,
+            defense,
+            sustain,
+            breakers.clone(),
+            rho,
+            scenario.burst_window_seconds as f64,
+            true,
+        );
+        let burst_survived_no_cb = burst_sim(
+            scenario,
+            defense,
+            sustain,
+            breakers.clone(),
+            rho,
+            scenario.burst_window_seconds as f64,
+            false,
+        );
+
+        // Per-breaker coverage from the with-sustain run.
+        let mut cb_outcomes = Vec::with_capacity(with_sustain.cbs.len());
+        for sim_cb in &with_sustain.cbs {
+            let cb = &sim_cb.breaker;
+            let (contribution, triggers_per_minute, window_uptime) = match cb.trigger {
+                CbTrigger::OnHit { .. } => {
+                    let (uptime, tpm, reduced) = onhit_metrics(scenario, defense, cb);
+                    (reduced, tpm, uptime)
+                }
+                CbTrigger::ActiveBuff => {
+                    let contribution =
+                        breaker_contribution(scenario, defense, cb, &cb.schedule, horizon);
+                    let covered: f64 = cb.schedule.iter().map(|&(s, e)| e - s).sum();
+                    let uptime = (covered / horizon).min(1.0) as f32;
+                    (contribution, 0.0, uptime)
+                }
+                _ => {
+                    let contribution = breaker_contribution(
+                        scenario,
+                        defense,
+                        cb,
+                        &sim_cb.active_intervals,
+                        horizon,
+                    );
+                    let tpm = sim_cb.triggers as f64 * 60.0 / horizon;
+                    let uptime = sim_cb.active_time / horizon;
+                    (contribution, tpm as f32, uptime.min(1.0) as f32)
+                }
+            };
+            cb_outcomes.push(CbOutcome {
+                path: cb.path.clone(),
+                trigger: cb.trigger.label(),
+                triggers_per_minute,
+                window_uptime,
+                damage_reduced_per_sec: contribution,
+            });
+        }
+
+        let ttw_no_heal = no_heal.death_time.min(HORIZON_SECONDS as f64) as f32;
+        let ttw_sustain = with_sustain.death_time.min(HORIZON_SECONDS as f64) as f32;
+        let incoming_coverage = if with_sustain.death_time > 0.0 {
+            (with_sustain.coverage_acc / with_sustain.death_time) as f32
+        } else {
+            base.incoming
+        };
+        // Sustain runs at full rate: the CC-fraction reduction is out of the
+        // model with the CC resists.
+        let sustain_per_sec = sustain.life_regen + sustain.leech_per_sec;
+        // Report-only energy absorption income: the raw (pre-
+        // mitigation) mean hit × landed rate × pct. The hit-size mixture is
+        // normalized to mean 1, so the raw mean per attack is the total DPS
+        // divided by the attack rate.
+        let raw_mean_hit =
+            scenario.dps_by_type.iter().sum::<f32>() / scenario.attack_rate.max(1e-9);
+        let energy_absorbed_per_sec =
+            landed * raw_mean_hit * defense.energy_absorption_pct.max(0.0) / 100.0;
+        ScenarioOutcome {
+            scenario: scenario.name.to_string(),
+            description: scenario.description,
+            hit_chance_pct: (damage::pth(scenario.attacker_oa, defense.da) / 100.0).clamp(0.0, 1.0)
+                * 100.0,
+            landed_hits_per_sec: landed,
+            incoming_dps_base: base.incoming,
+            incoming_dps_coverage: incoming_coverage,
+            sustain_per_sec,
+            leech_per_sec: sustain.leech_per_sec,
+            energy_absorbed_per_sec,
+            dot_pressure_per_sec: base.dot_pressure,
+            time_to_death_seconds: ttw_no_heal,
+            time_to_death_sustain_seconds: ttw_sustain,
+            survived_horizon: with_sustain.survived,
+            burst_window_seconds: scenario.burst_window_seconds,
+            burst_percentile: scenario.burst_percentile,
+            burst_damage_percentile: burst_damage,
+            burst_survived,
+            burst_survived_no_cb,
+            circuit_breakers: cb_outcomes,
+            score: ttw_sustain.min(SCORE_CAP_SECONDS),
+        }
+    }
+
+    /// The burst episode: run the health sim over the window with every
+    /// incoming stream (strikes AND DoT pressure) scaled by `rho` — the
+    /// percentile event realizes as one uniform multiplier, so the simulated
+    /// window total equals the reported percentile figure.
+    fn burst_sim(
+        scenario: &Scenario,
+        defense: &PlayerDefense,
+        sustain: SustainInput,
+        breakers: Vec<CircuitBreaker>,
+        rho: f64,
+        window: f64,
+        cbs_enabled: bool,
+    ) -> bool {
+        let rho = rho as f32;
+        let scaled = Scenario {
+            dps_by_type: std::array::from_fn(|t| scenario.dps_by_type[t] * rho),
+            dot: DotProfile {
+                dps_by_type: std::array::from_fn(|t| scenario.dot.dps_by_type[t] * rho),
+                applications_per_sec: std::array::from_fn(|t| {
+                    scenario.dot.applications_per_sec[t] * rho
+                }),
+                mean_duration_seconds: scenario.dot.mean_duration_seconds,
+            },
+            ..scenario.clone()
+        };
+        let sim = HealthSim::new(&scaled, defense, sustain, breakers, window, cbs_enabled);
+        sim.run().survived
+    }
+
+    // ---------------------------------------------------------------------------
+    // Evaluator integration: circuit-breaker extraction and the survival report
+    // ---------------------------------------------------------------------------
+
+    use gd_evaluator::build::{BuildResult, Evaluator};
+    use gd_model::build_spec::Build;
+    use gd_model::charsheet::{self, CharConfig};
+    use gd_model::rotation_report::{ActionKind, RotationReport};
+    use gd_model::vocab::SparseStat;
+    use gd_rotation::{RotationConfig, evaluate_rotation_targets};
+
+    /// The pressed defensive-buff templates whose payloads are modeled as
+    /// stream-scheduled circuit breakers (Arcane Shield and friends).
+    fn is_pressed_buff(type_name: &str) -> bool {
+        matches!(
+            type_name,
+            "Skill_BuffSelfDuration" | "Skill_BuffRadius" | "Skill_BuffSelfImmobilize"
+        )
+    }
+
+    /// Whether a payload carries anything the survival model can use. CC
+    /// resists do NOT count: the survival math no
+    /// longer consumes them, so a payload of only CC resists is not a breaker.
+    fn payload_has_defense(p: &CbPayload) -> bool {
+        p.da != 0.0
+            || p.armor != 0.0
+            || p.absorb_flat != 0.0
+            || p.absorb_pct != 0.0
+            || p.energy_absorb_pct != 0.0
+            || p.dodge_pct != 0.0
+            || p.deflect_pct != 0.0
+            || p.block_recovery_reduction_pct != 0.0
+            || p.resists.iter().any(|&v| v != 0.0)
+            || p.max_resists.iter().any(|&v| v != 0.0)
+    }
+
+    /// The vocab indices of every CB-relevant field, resolved once per
+    /// extraction call (the string `format!`s and lookups would otherwise
+    /// dominate the hot path — this is called per search candidate).
+    struct CbRefs {
+        da: u16,
+        da_mod: u16,
+        armor: u16,
+        armor_mod: u16,
+        absorb_flat: u16,
+        absorb_pct: u16,
+        energy_absorb_pct: u16,
+        dodge: u16,
+        deflect: u16,
+        block_recovery_reduction_pct: u16,
+        /// Gear/buff retaliation slow-attack-speed riders:
+        /// percent, duration seconds, and the per-hit chance gate.
+        retal_slow_pct: u16,
+        retal_slow_duration: u16,
+        retal_chance: u16,
+        all_res: u16,
+        all_max: u16,
+        elemental: u16,
+        resist: [u16; N_TYPES],
+        resist_mod: [u16; N_TYPES],
+        max_resist: [u16; N_TYPES],
+        life_monitor: u16,
+        active_duration: u16,
+        cooldown_time: u16,
+        on_hit_chance: u16,
+        stun_min: u16,
+        stun_max: u16,
+        stun_chance: u16,
+        slow_pct: u16,
+        slow_duration: u16,
+        fumble_pct: u16,
+        fumble_duration: u16,
+        cdr: u16,
+        cdr_mod: u16,
+    }
+
+    fn cb_refs(vocab: &gd_model::vocab::StatVocab) -> CbRefs {
+        let g = |n: &str| vocab.get(n).unwrap_or(u16::MAX);
+        CbRefs {
+            da: g("characterDefensiveAbility"),
+            da_mod: g("characterDefensiveAbilityModifier"),
+            armor: g("defensiveProtection"),
+            armor_mod: g("defensiveProtectionModifier"),
+            absorb_flat: g("damageAbsorption"),
+            absorb_pct: g("damageAbsorptionPercent"),
+            energy_absorb_pct: g("characterEnergyAbsorptionPercent"),
+            dodge: g("characterDodgePercent"),
+            deflect: g("characterDeflectProjectile"),
+            // The CC-resist vocab entries (defensiveCrowdControl, the six
+            // defensive*Type fields, defensiveCrowdControlMaxResist) are parsed
+            // and classified Supported in gd-model, but deliberately NOT
+            // extracted into breaker payloads: crowd control is out of the
+            // survival math.
+            block_recovery_reduction_pct: g("characterDefensiveBlockRecoveryReduction"),
+            // Retaliation slow-attack-speed riders on
+            // armor/jewelry/offhands and sheet-folded passives ("X% reduction to
+            // enemy attack speed" retaliation payloads). The chance field is
+            // authored only on chance-gated affixes; absent means the payload
+            // applies on every landed hit.
+            retal_slow_pct: g("retaliationSlowAttackSpeedMin"),
+            retal_slow_duration: g("retaliationSlowAttackSpeedDurationMin"),
+            retal_chance: g("retaliationSlowAttackSpeedChance"),
+            all_res: g("defensiveAllResistance"),
+            all_max: g("defensiveAllMaxResist"),
+            elemental: g("defensiveElementalResistance"),
+            resist: std::array::from_fn(|t| {
+                g(&format!("defensive{}", damage::field_name(t as u8)))
+            }),
+            resist_mod: std::array::from_fn(|t| {
+                g(&format!("defensive{}Modifier", damage::field_name(t as u8)))
+            }),
+            max_resist: std::array::from_fn(|t| {
+                g(&format!(
+                    "defensive{}MaxResist",
+                    damage::field_name(t as u8)
+                ))
+            }),
+            life_monitor: g("lifeMonitorPercent"),
+            active_duration: g("skillActiveDuration"),
+            cooldown_time: g("skillCooldownTime"),
+            on_hit_chance: g("onHitActivationChance"),
+            stun_min: g("offensiveStunMin"),
+            stun_max: g("offensiveStunMax"),
+            stun_chance: g("offensiveStunChance"),
+            slow_pct: g("offensiveSlowAttackSpeedMin"),
+            slow_duration: g("offensiveSlowAttackSpeedDurationMin"),
+            fumble_pct: g("offensiveFumbleMin"),
+            fumble_duration: g("offensiveFumbleDurationMin"),
+            cdr: g("skillCooldownReduction"),
+            cdr_mod: g("skillCooldownReductionModifier"),
+        }
+    }
+
+    /// Sum a stat's contributions in a sparse stat vector by vocab index.
+    fn stat_sum_idx(stats: &[SparseStat], idx: u16) -> f32 {
+        if idx == u16::MAX {
+            return 0.0;
+        }
+        stats
+            .iter()
+            .filter(|(i, _)| *i == idx)
+            .map(|(_, v)| *v)
+            .sum()
+    }
+
+    /// The defensive payload of a skill's stats at its effective level.
+    fn cb_payload(refs: &CbRefs, stats: &[SparseStat]) -> CbPayload {
+        let all_res = stat_sum_idx(stats, refs.all_res);
+        let all_max = stat_sum_idx(stats, refs.all_max);
+        let elemental = stat_sum_idx(stats, refs.elemental);
+        let mut p = CbPayload {
+            da: stat_sum_idx(stats, refs.da) + stat_sum_idx(stats, refs.da_mod),
+            armor: stat_sum_idx(stats, refs.armor) + stat_sum_idx(stats, refs.armor_mod),
+            absorb_flat: stat_sum_idx(stats, refs.absorb_flat),
+            absorb_pct: stat_sum_idx(stats, refs.absorb_pct),
+            energy_absorb_pct: stat_sum_idx(stats, refs.energy_absorb_pct),
+            dodge_pct: stat_sum_idx(stats, refs.dodge),
+            deflect_pct: stat_sum_idx(stats, refs.deflect),
+            block_recovery_reduction_pct: stat_sum_idx(stats, refs.block_recovery_reduction_pct),
+            ..CbPayload::default()
+        };
+        for t in 0..N_TYPES {
+            p.resists[t] =
+                stat_sum_idx(stats, refs.resist[t]) + stat_sum_idx(stats, refs.resist_mod[t]);
+            p.max_resists[t] = stat_sum_idx(stats, refs.max_resist[t]);
+        }
+        for &t in &[damage::FIRE, damage::COLD, damage::LIGHTNING] {
+            p.resists[t as usize] += elemental;
+        }
+        for v in p.resists.iter_mut() {
+            *v += all_res;
+        }
+        for v in p.max_resists.iter_mut() {
+            *v += all_max;
+        }
+        p
+    }
+
+    /// The stream-derived window schedule of an active defensive buff: the
+    /// action stream's casts of the skill repeated over the survival horizon, or
+    /// the static isolated cadence `max(C, a)` when the stream does not
+    /// press the skill — static mode, a buff outside the rotation, or a
+    /// DPS-ordered auto-priority that never reaches a defensive button (a
+    /// player managing defensives keeps it on cooldown).
+    #[allow(clippy::too_many_arguments)]
+    fn active_buff_windows(
+        ev: &Evaluator<'_>,
+        refs: &CbRefs,
+        skill: &Skill,
+        stats: &[SparseStat],
+        base: &[f32],
+        sheet: &Sheet,
+        window_seconds: f32,
+        rotation: Option<&RotationReport>,
+    ) -> Vec<(f64, f64)> {
+        if !window_seconds.is_finite() || window_seconds <= 0.0 {
+            return Vec::new();
+        }
+        let duration = f64::from(window_seconds);
+        let horizon = f64::from(HORIZON_SECONDS);
+        if let Some(report) = rotation.filter(|r| r.window.is_finite() && r.window > 0.0) {
+            let casts: Vec<f64> = report
+                .actions
+                .iter()
+                .filter(|a| {
+                    a.kind == ActionKind::Cast && a.skill.as_deref() == Some(skill.path.as_str())
+                })
+                .map(|a| a.t)
+                .filter(|t| (0.0..report.window).contains(t))
+                .collect();
+            if let Some(first) = casts.iter().copied().min_by(f64::total_cmp) {
+                if duration >= report.window {
+                    return if first < horizon {
+                        vec![(first, horizon)]
+                    } else {
+                        Vec::new()
+                    };
+                }
+
+                // Repeat cast starts. A buff can stay active across a rotation boundary.
+                let mut windows = Vec::new();
+                let mut offset = 0.0;
+                while offset < horizon {
+                    for &cast in &casts {
+                        let start = offset + cast;
+                        if start < horizon {
+                            windows.push((start, (start + duration).min(horizon)));
+                        }
+                    }
+                    offset += report.window;
+                }
+                return windows;
+            }
+        }
+        // Static cadence: the isolated interval `max(C, a)`.
+        let local_cdr = stat_sum_idx(stats, refs.cdr) + stat_sum_idx(stats, refs.cdr_mod);
+        let global_cdr = ev.refs.cooldown_reduction;
+        let global_cdr = if global_cdr == u16::MAX {
+            0.0
+        } else {
+            base[global_cdr as usize]
+        };
+        let cooldown = (stat_sum_idx(stats, refs.cooldown_time) as f64)
+            * (1.0 - local_cdr.clamp(0.0, 100.0) / 100.0) as f64
+            * (1.0 - global_cdr.clamp(0.0, 100.0) / 100.0) as f64;
+        let cast_time = if skill.cast_time_seconds > 0.0 {
+            skill.cast_time_seconds as f64 * 100.0 / sheet.cast_speed_pct.max(1.0) as f64
+        } else {
+            0.0
+        };
+        let interval = cooldown.max(cast_time).max(1e-9);
+        let mut windows = Vec::new();
+        let mut t = 0.0f64;
+        while t < horizon {
+            let end = (t + duration).min(horizon);
+            if end > t {
+                windows.push((t, end));
+            }
+            t += interval;
+            if windows.len() > 4096 {
+                break;
+            }
+        }
+        windows
+    }
+
+    /// Test-only circuit breaker extraction (stripped from production).
+    fn circuit_breakers(
+        ev: &Evaluator<'_>,
+        build: &Build,
+        base: &[f32],
+        sheet: &Sheet,
+        rotation: Option<&RotationReport>,
+    ) -> Vec<CircuitBreaker> {
+        let refs = cb_refs(ev.vocab);
+        let gear_bonuses = ev.prepare_gear_bonuses(build);
+        let mut out = Vec::new();
+        for (path, &pts) in &build.skills.points {
+            if pts == 0 {
+                continue;
+            }
+            let Some(skill) = ev.find_skill(path) else {
+                continue;
+            };
+            let level = pts
+                .saturating_add(gear_bonuses.skill_bonus(path))
+                .min(skill.ultimate);
+            let stats = ev.skill_at(skill, level);
+            let window = stat_sum_idx(stats, refs.active_duration);
+            let cooldown = stat_sum_idx(stats, refs.cooldown_time);
+            match skill.type_name.as_str() {
+                "Skill_PassiveOnLifeBuffSelf" => {
+                    let threshold = stat_sum_idx(stats, refs.life_monitor);
+                    if threshold <= 0.0 || threshold > 100.0 {
+                        continue;
+                    }
+                    out.push(CircuitBreaker {
+                        path: path.clone(),
+                        trigger: CbTrigger::OnLife {
+                            threshold_pct: threshold,
+                        },
+                        window_seconds: window,
+                        cooldown_seconds: cooldown,
+                        payload: cb_payload(&refs, stats),
+                        attacker_cc: AttackerCc::default(),
+                        schedule: Vec::new(),
+                    });
+                }
+                t if t == "Skill_OnHitAttackRadius"
+                    || t == "Skill_PassiveOnHitBuffSelf"
+                    || t == "Skill_PassiveOnCritBuffSelf" =>
+                {
+                    let chance = stat_sum_idx(stats, refs.on_hit_chance).max(0.0);
+                    out.push(CircuitBreaker {
+                        path: path.clone(),
+                        trigger: CbTrigger::OnHit {
+                            chance_pct: chance.min(100.0),
+                        },
+                        window_seconds: window,
+                        cooldown_seconds: cooldown,
+                        payload: cb_payload(&refs, stats),
+                        attacker_cc: AttackerCc {
+                            // Durations are authored as single values in the
+                            // Min field; when both exist the longer wins.
+                            stun_duration: stat_sum_idx(stats, refs.stun_min)
+                                .max(stat_sum_idx(stats, refs.stun_max)),
+                            stun_chance: stat_sum_idx(stats, refs.stun_chance),
+                            slow_pct: stat_sum_idx(stats, refs.slow_pct),
+                            slow_duration: stat_sum_idx(stats, refs.slow_duration),
+                            fumble_pct: stat_sum_idx(stats, refs.fumble_pct),
+                            fumble_duration: stat_sum_idx(stats, refs.fumble_duration),
+                        },
+                        schedule: Vec::new(),
+                    });
+                }
+                t if is_pressed_buff(t) => {
+                    let payload = cb_payload(&refs, stats);
+                    if payload_has_defense(&payload) {
+                        let schedule = active_buff_windows(
+                            ev, &refs, skill, stats, base, sheet, window, rotation,
+                        );
+                        out.push(CircuitBreaker {
+                            path: path.clone(),
+                            trigger: CbTrigger::ActiveBuff,
+                            window_seconds: window,
+                            cooldown_seconds: cooldown,
+                            payload,
+                            attacker_cc: AttackerCc::default(),
+                            schedule,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Gear retaliation slow-attack-speed: the
+        // aggregated build vector carries the retaliation riders of armor,
+        // jewelry, offhands, and sheet-folded passives. They fire on every
+        // landed enemy hit (or at their authored chance), so they map onto the
+        // same OnHit breaker channel as the skill-carried attacker CC: no
+        // cooldown, payload empty — only the slow uptime enters the incoming
+        // model.
+        if let Some(breaker) = gear_retaliation_slow_breaker(&refs, base) {
+            out.push(breaker);
+        }
+        out
+    }
+
+    /// The synthesized gear-retaliation attacker-CC breaker: `Some` only when
+    /// the build carries both a slow percent and a duration. Chance defaults to
+    /// 100% when no gate field is authored.
+    fn gear_retaliation_slow_breaker(refs: &CbRefs, base: &[f32]) -> Option<CircuitBreaker> {
+        let stat = |idx: u16| {
+            if idx == u16::MAX {
+                0.0
+            } else {
+                base[idx as usize]
+            }
+        };
+        let slow_pct = stat(refs.retal_slow_pct);
+        let slow_duration = stat(refs.retal_slow_duration);
+        if slow_pct <= 0.0 || slow_duration <= 0.0 {
+            return None;
+        }
+        let chance = stat(refs.retal_chance);
+        Some(CircuitBreaker {
+            path: "gear-retaliation-slow".to_string(),
+            trigger: CbTrigger::OnHit {
+                chance_pct: if chance > 0.0 {
+                    chance.min(100.0)
+                } else {
+                    100.0
+                },
+            },
+            window_seconds: 0.0,
+            cooldown_seconds: 0.0,
+            payload: CbPayload::default(),
+            attacker_cc: AttackerCc {
+                slow_pct,
+                slow_duration,
+                ..AttackerCc::default()
+            },
+            schedule: Vec::new(),
+        })
+    }
+
+    /// Test-only encounter survival simulation (stripped from all production
+    /// binaries — production uses instant analytical `defense_breakdown` / `analytical_scores`).
+    fn evaluate_survival(
+        ev: &Evaluator<'_>,
+        build: &Build,
+        main_skill: Option<&str>,
+        char_cfg: &CharConfig,
+        config: &SurvivalConfig,
+        rotation: Option<&RotationConfig>,
+    ) -> SurvivalReport {
+        let mut base = vec![0.0; ev.vocab.len()];
+        let mut min_only = vec![0.0; ev.vocab.len()];
+        charsheet::fold_character(&mut base, ev.vocab, char_cfg);
+        ev.fold_gear(&mut base, &mut min_only, build);
+        ev.fold_sets(&mut base, &mut min_only, build);
+        ev.fold_skills_scoped(&mut base, &mut min_only, build);
+        ev.fold_devotions(&mut base, &mut min_only, build);
+        let mut sheet = charsheet::compute_sheet_refs(&base, &ev.sheet_refs);
+        ev.apply_attack_speed_display(&mut sheet, build);
+
+        let scenarios: Vec<Scenario> = config
+            .scenarios
+            .iter()
+            .filter_map(|s| Scenario::preset(s.name))
+            .collect();
+
+        // Per-scenario evaluator-produced healing and the rotation report for
+        // active-buff window schedules. No survival path reconstructs leech from
+        // aggregate DPS.
+        let (per_scenario_leech, rotation_report): (Vec<f32>, Option<RotationReport>) =
+            match rotation {
+                Some(rot) => {
+                    let targets: Vec<TargetProfile> =
+                        scenarios.iter().map(|s| s.outgoing).collect();
+                    let results =
+                        evaluate_rotation_targets(ev, build, main_skill, &targets, char_cfg, rot);
+                    let report = results.first().and_then(|r| r.rotation.clone());
+                    let leech = results.iter().map(|r| r.leech.health_per_second).collect();
+                    (leech, report)
+                }
+                None => {
+                    let targets: Vec<TargetProfile> =
+                        scenarios.iter().map(|s| s.outgoing).collect();
+                    let leech = ev
+                        .evaluate_targets(build, main_skill, &targets, char_cfg)
+                        .into_iter()
+                        .map(|result| result.leech.health_per_second)
+                        .collect();
+                    (leech, None)
+                }
+            };
+
+        let breakers = circuit_breakers(ev, build, &base, &sheet, rotation_report.as_ref());
+
+        // The base defense: the sheet minus the active-buff breaker payloads
+        // that leaked into the full-health baseline (they are re-applied
+        // during the breaker windows), plus the difficulty penalties.
+        let mut defense = PlayerDefense::from_sheet(&sheet);
+        let adjustment = config.difficulty.resistance_adjustment();
+        for (resist, adj) in defense.resists.iter_mut().zip(adjustment) {
+            *resist += adj;
+        }
+        subtract_active_buff_leaks(&breakers, &mut defense);
+
+        let mut outcomes = Vec::with_capacity(scenarios.len());
+        for (i, scenario) in scenarios.iter().enumerate() {
+            let sustain = SustainInput {
+                life_regen: defense.life_regen,
+                leech_per_sec: per_scenario_leech[i],
+            };
+            outcomes.push(evaluate_scenario(
+                scenario,
+                &defense,
+                sustain,
+                breakers.clone(),
+            ));
+        }
+
+        let scores = SurvivalScores::compute(config, outcomes);
+        SurvivalReport {
+            scores,
+            defense,
+            circuit_breakers: breakers,
+        }
+    }
+
+    /// Test-only helper (stripped from production).
+    #[allow(dead_code)]
+    fn survival_primary_result(
+        ev: &Evaluator<'_>,
+        build: &Build,
+        main_skill: Option<&str>,
+        char_cfg: &CharConfig,
+        config: &SurvivalConfig,
+        rotation: Option<&RotationConfig>,
+    ) -> BuildResult {
+        let targets: Vec<TargetProfile> = config
+            .scenarios
+            .iter()
+            .filter_map(|s| Scenario::preset(s.name))
+            .map(|s| s.outgoing)
+            .collect();
+        let results = match rotation {
+            Some(rot) => evaluate_rotation_targets(ev, build, main_skill, &targets, char_cfg, rot),
+            None => ev.evaluate_targets(build, main_skill, &targets, char_cfg),
+        };
+        config
+            .primary_index()
+            .and_then(|i| results.get(i).cloned())
+            .unwrap_or_else(|| results.first().cloned().unwrap())
+    }
 
     /// A bare defensive baseline with no breaker interactions: 10k life, no
     /// resists, no armor, no dodge/block/absorb.

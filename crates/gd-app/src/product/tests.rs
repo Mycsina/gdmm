@@ -685,7 +685,7 @@ fn inspect_build_returns_baseline_inspection_without_running_search() {
     let inspection = app.inspect_build(&request).unwrap();
     assert_eq!(inspection.build, request.build);
     assert!(inspection.metrics.practical_dps > 0.0);
-    assert!(!inspection.survival.outcomes.is_empty());
+    assert!(inspection.metrics.ehp_reference.is_finite());
 }
 
 #[test]

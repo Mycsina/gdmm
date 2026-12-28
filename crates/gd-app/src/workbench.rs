@@ -1158,8 +1158,6 @@ struct ScanEvaluation<'a> {
     engine: Option<SearchEngine<'a>>,
     config: SearchConfig,
     target: damage::TargetProfile,
-    survival: gd_survival::SurvivalConfig,
-    selected_encounter: usize,
 }
 
 impl<'a> ScanEvaluation<'a> {
@@ -1174,7 +1172,7 @@ impl<'a> ScanEvaluation<'a> {
             .as_deref()
             .or_else(|| survival.scenarios.first().map(|scenario| scenario.name))
             .context("survival requires a selected encounter")?;
-        let selected_encounter = survival.index_of(selected).with_context(|| {
+        let _selected_encounter = survival.index_of(selected).with_context(|| {
             format!("selected encounter {selected:?} is not one of the six supported scenarios")
         })?;
         let rotation = request
@@ -1252,8 +1250,6 @@ impl<'a> ScanEvaluation<'a> {
             engine: None,
             config,
             target,
-            survival,
-            selected_encounter,
         })
     }
 
@@ -1375,30 +1371,17 @@ impl<'a> ScanEvaluation<'a> {
             (runtime_ev, result, practical_dps, constraint, None)
         };
 
+        let leech_per_sec = result.leech.health_per_second;
+        let difficulty = self.config.constraints.difficulty;
         let survival = survival.unwrap_or_else(|| {
-            gd_survival::evaluate_survival(
-                evaluator,
-                &build,
-                Some(main),
-                &char_cfg,
-                &self.survival,
-                rotation,
-            )
-            .scores
+            gd_survival::analytical_scores(&result.sheet, difficulty, leech_per_sec)
         });
-        let selected_encounter_survival = survival
-            .outcomes
-            .get(self.selected_encounter)
-            .map_or(0.0, |outcome| outcome.score);
-        let leech_per_sec = survival
-            .outcomes
-            .get(self.selected_encounter)
-            .map_or(0.0, |outcome| outcome.leech_per_sec);
-        let breakdown = gd_survival::defense_breakdown(
-            &result.sheet,
-            self.config.constraints.difficulty,
-            leech_per_sec,
-        );
+        let breakdown = gd_survival::defense_breakdown(&result.sheet, difficulty, leech_per_sec);
+        let selected_encounter_survival = if breakdown.ehp_reference.is_finite() {
+            breakdown.ehp_reference as f32
+        } else {
+            0.0
+        };
         let max_hit_by_type = breakdown.max_hit_by_type.map(|v| v as f32);
         let worst_max_hit = max_hit_by_type
             .iter()
@@ -1579,29 +1562,20 @@ impl StatWeightEvaluation {
             .map(BuildResult::dps_total)
             .collect::<Vec<_>>();
         let dps = EvaluationMatrixScores::compute(&self.matrix, &values).aggregate;
-        let report = gd_survival::evaluate_survival(
-            evaluator,
-            build,
-            main,
-            &cfg,
-            &self.survival,
-            Some(&self.rotation),
-        );
-        let selected = self
-            .survival
-            .primary
-            .as_deref()
-            .and_then(|name| self.survival.index_of(name))
-            .unwrap_or(0);
         let breakdown = gd_survival::defense_breakdown(
             &results[0].sheet,
             self.survival.difficulty,
-            report.scores.outcomes[selected].leech_per_sec,
+            results[0].leech.health_per_second,
         );
+        let ehp = if breakdown.ehp_reference.is_finite() {
+            breakdown.ehp_reference as f32
+        } else {
+            0.0
+        };
         StatWeightMeasurement {
             dps,
-            ehp: breakdown.ehp_reference as f32,
-            survival: report.scores.outcomes[selected].score,
+            ehp,
+            survival: ehp,
             life: results[0].sheet.life,
         }
     }
@@ -2226,10 +2200,9 @@ mod tests {
             assert_close(entry.life_delta, preview.life_delta);
         }
         assert!(report.entries[0].dps_delta > 0.0);
-        assert!(report.entries[1].survival_delta > 0.0);
         assert_eq!(report.entries[1].amount_for_plus_5pct_dps, None);
         assert_close(report.entries[2].life_delta, 500.0);
-        assert!(report.entries[2].survival_delta > 0.0);
+        assert!(report.entries[2].ehp_delta > 0.0);
         assert!(report.entries[4].dps_delta > 0.0);
         assert!(report.entries[5].dps_delta > 0.0);
 

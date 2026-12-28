@@ -94,9 +94,9 @@ struct Cache {
 }
 
 static SHARED: Mutex<Option<Cache>> = Mutex::new(None);
-// Full results can contain rotation timelines and reports, so use a smaller
-// capacity than the evaluator's scalar score cache would need.
-const CAPACITY: usize = 4096;
+// Full results can contain rotation timelines and reports; keep enough
+// headroom for large hypothetical searches and cross-search GUI reuse.
+const CAPACITY: usize = 65_536;
 
 pub(crate) fn has_data_identity(fingerprint: u64) -> bool {
     static EMPTY_PROVENANCE: OnceLock<u64> = OnceLock::new();
