@@ -19,6 +19,7 @@ pub(super) struct ItemPickerChoice {
     pub(super) locator: ItemPickerLocator,
     pub(super) path: String,
     pub(super) label: String,
+    pub(super) required_level: u32,
     pub(super) search_text: String,
     pub(super) rarity: palette::Rarity,
     pub(super) item_type: String,
@@ -82,6 +83,7 @@ impl PickerRequest {
 #[derive(Default)]
 pub(super) struct ItemPickerState {
     lifecycle: PickerLifecycle,
+    reset_scroll: bool,
 }
 
 #[derive(Default)]
@@ -110,6 +112,14 @@ pub(super) enum ItemPickerView {
 }
 
 impl ItemPickerState {
+    pub(super) fn reset_scroll(&mut self) {
+        self.reset_scroll = true;
+    }
+
+    pub(super) fn take_scroll_reset(&mut self) -> bool {
+        std::mem::take(&mut self.reset_scroll)
+    }
+
     pub(super) fn ensure(
         &mut self,
         model: &Arc<LoadedModel>,
@@ -208,6 +218,7 @@ impl ItemPickerState {
         {
             return Arc::clone(&previous.indices);
         }
+        self.reset_scroll = true;
         let indices: Arc<[usize]> = catalog
             .choices
             .iter()

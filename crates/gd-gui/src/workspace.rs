@@ -1,5 +1,7 @@
 //! Guided character intake and the player-facing improvement journey.
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use super::*;
 
 pub(super) const ACCENT: egui::Color32 = egui::Color32::from_rgb(230, 177, 93);
@@ -7,7 +9,11 @@ pub(super) const ACCENT: egui::Color32 = egui::Color32::from_rgb(230, 177, 93);
 pub(super) struct DetectedCharacter {
     path: PathBuf,
     name: String,
-    steam_account: String,
+    source: String,
+    active_cloud: bool,
+    modified: Option<SystemTime>,
+    modified_date: String,
+    other_paths: Vec<PathBuf>,
     folder: String,
     level: Option<u32>,
     masteries: Option<Vec<u8>>,
@@ -266,9 +272,168 @@ fn mastery_names(ids: Option<&[u8]>, model: Option<&gd_app::LoadedModel>) -> Str
     }
 }
 
+pub(super) fn combined_class_name(
+    ids: Option<&[u8]>,
+    model: Option<&gd_app::LoadedModel>,
+) -> String {
+    let Some([first, second]) = ids else {
+        return mastery_names(ids, model);
+    };
+    let (a, b) = ((*first).min(*second), (*first).max(*second));
+    if let Some(name) = model.and_then(|model| {
+        [(*first, *second), (*second, *first)]
+            .into_iter()
+            .find_map(|(a, b)| {
+                model
+                    .store
+                    .display_name(&format!("tagSkillClassName{a:02}{b:02}"))
+            })
+    }) {
+        return strip_game_markup(name);
+    }
+    let name = match (a, b) {
+        (1, 2) => "Commando",
+        (1, 3) => "Witchblade",
+        (1, 4) => "Blademaster",
+        (1, 5) => "Battlemage",
+        (1, 6) => "Warder",
+        (1, 7) => "Tactician",
+        (1, 8) => "Death Knight",
+        (1, 9) => "Warlord",
+        (2, 3) => "Pyromancer",
+        (2, 4) => "Saboteur",
+        (2, 5) => "Sorcerer",
+        (2, 6) => "Elementalist",
+        (2, 7) => "Purifier",
+        (2, 8) => "Defiler",
+        (2, 9) => "Shieldbreaker",
+        (3, 4) => "Witch Hunter",
+        (3, 5) => "Warlock",
+        (3, 6) => "Conjurer",
+        (3, 7) => "Deceiver",
+        (3, 8) => "Cabalist",
+        (3, 9) => "Sentinel",
+        (4, 5) => "Spellbreaker",
+        (4, 6) => "Trickster",
+        (4, 7) => "Infiltrator",
+        (4, 8) => "Reaper",
+        (4, 9) => "Dervish",
+        (5, 6) => "Druid",
+        (5, 7) => "Mage Hunter",
+        (5, 8) => "Spellbinder",
+        (5, 9) => "Templar",
+        (6, 7) => "Vindicator",
+        (6, 8) => "Ritualist",
+        (6, 9) => "Archon",
+        (7, 8) => "Apostate",
+        (7, 9) => "Paladin",
+        (8, 9) => "Oppressor",
+        _ => return mastery_names(ids, model),
+    };
+    name.into()
+}
+
+fn modified_date(modified: SystemTime) -> Option<String> {
+    let days = modified.duration_since(UNIX_EPOCH).ok()?.as_secs() / 86_400;
+    // Each 400-year Gregorian cycle contains 146,097 days.
+    let mut year = 1970 + 400 * (days / 146_097);
+    let mut days = days % 146_097;
+    let leap = |year: u64| {
+        year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
+    };
+    while days >= 365 + u64::from(leap(year)) {
+        days -= 365 + u64::from(leap(year));
+        year += 1;
+    }
+    let months = [
+        31,
+        28 + u64::from(leap(year)),
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    for (index, length) in months.into_iter().enumerate() {
+        if days < length {
+            return Some(format!("{year}-{:02}-{:02}", index + 1, days + 1));
+        }
+        days -= length;
+    }
+    None
+}
+
+fn active_steam_account(root: &Path) -> Option<u32> {
+    let users = std::fs::read_to_string(root.join("config/loginusers.vdf")).ok()?;
+    let mut account = None;
+    for line in users.lines() {
+        let mut quoted = line.split('"').skip(1).step_by(2);
+        let Some(key) = quoted.next() else { continue };
+        match (key, quoted.next()) {
+            (id, None) => {
+                account = id
+                    .parse::<u64>()
+                    .ok()
+                    .and_then(|id| id.checked_sub(76_561_197_960_265_728))
+                    .and_then(|id| u32::try_from(id).ok());
+            }
+            ("MostRecent", Some("1")) if account.is_some() => return account,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn deduplicate_characters(mut characters: Vec<DetectedCharacter>) -> Vec<DetectedCharacter> {
+    characters.sort_by(|a, b| {
+        b.active_cloud
+            .cmp(&a.active_cloud)
+            .then(b.modified.cmp(&a.modified))
+            .then(a.path.cmp(&b.path))
+    });
+    let mut unique = BTreeMap::<_, DetectedCharacter>::new();
+    for character in characters {
+        let identity = character
+            .masteries
+            .as_ref()
+            .filter(|ids| !ids.is_empty())
+            .map_or_else(
+                || character.folder.trim_start_matches('_').to_lowercase(),
+                |ids| {
+                    let mut ids = ids.clone();
+                    ids.sort_unstable();
+                    format!("{ids:?}")
+                },
+            );
+        let key = (character.name.to_lowercase(), identity);
+        match unique.entry(key) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(character);
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                entry.get_mut().other_paths.push(character.path);
+            }
+        }
+    }
+    let mut unique = unique.into_values().collect::<Vec<_>>();
+    unique.sort_by(|a, b| {
+        b.modified
+            .cmp(&a.modified)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then(a.path.cmp(&b.path))
+    });
+    unique
+}
+
 fn collect_characters_in_save_dir(
     saves: &Path,
-    account_label: &str,
+    source: &str,
+    active_cloud: bool,
     seen: &mut std::collections::HashSet<PathBuf>,
     characters: &mut Vec<DetectedCharacter>,
 ) {
@@ -277,7 +442,10 @@ fn collect_characters_in_save_dir(
     };
     for entry in entries.flatten() {
         let path = entry.path().join("player.gdc");
-        if !path.is_file() {
+        let Ok(metadata) = path.metadata() else {
+            continue;
+        };
+        if !metadata.is_file() {
             continue;
         }
         let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
@@ -296,10 +464,17 @@ fn collect_characters_in_save_dir(
         let masteries = parsed
             .as_ref()
             .and_then(|save| saved_masteries(&save.class_info));
+        let modified = metadata.modified().ok();
         characters.push(DetectedCharacter {
             path,
             name,
-            steam_account: account_label.to_string(),
+            source: source.into(),
+            active_cloud,
+            modified,
+            modified_date: modified
+                .and_then(modified_date)
+                .unwrap_or_else(|| "Date unavailable".into()),
+            other_paths: Vec::new(),
             folder,
             level,
             masteries,
@@ -326,17 +501,24 @@ fn discover_characters(game_dir: &Path) -> Vec<DetectedCharacter> {
         }
     }
     for steam in &steam_roots {
+        let active = active_steam_account(steam);
         if let Ok(accounts) = std::fs::read_dir(steam.join("userdata")) {
             for account in accounts.flatten() {
                 let label = account.file_name().to_string_lossy().to_string();
                 let saves = account.path().join("219990/remote/save/main");
-                collect_characters_in_save_dir(&saves, &label, &mut seen, &mut characters);
+                let active_cloud = active.is_some_and(|id| label.parse() == Ok(id));
+                collect_characters_in_save_dir(
+                    &saves,
+                    &format!("Steam Cloud · {label}"),
+                    active_cloud,
+                    &mut seen,
+                    &mut characters,
+                );
             }
         }
     }
 
     // 2. Local saves (Windows Documents / OneDrive Documents, Linux/Proton, CrossOver bottles)
-    //    when Steam Cloud is turned off or no Steam Cloud saves are present.
     if let Some(home) = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
@@ -345,24 +527,48 @@ fn discover_characters(game_dir: &Path) -> Vec<DetectedCharacter> {
             home.join("Documents/My Games/Grim Dawn/save/main"),
             home.join("OneDrive/Documents/My Games/Grim Dawn/save/main"),
         ] {
-            collect_characters_in_save_dir(&local_saves, "Local", &mut seen, &mut characters);
+            collect_characters_in_save_dir(
+                &local_saves,
+                "Local",
+                false,
+                &mut seen,
+                &mut characters,
+            );
         }
-        // Only check Steam Proton local saves when running on Linux
         for steam in &steam_roots {
             let proton_saves = steam.join(
                 "steamapps/compatdata/219990/pfx/drive_c/users/steamuser/Documents/My Games/Grim Dawn/save/main",
             );
-            collect_characters_in_save_dir(&proton_saves, "Proton", &mut seen, &mut characters);
+            collect_characters_in_save_dir(
+                &proton_saves,
+                "Proton",
+                false,
+                &mut seen,
+                &mut characters,
+            );
+        }
+        let bottles = home.join("Library/Application Support/CrossOver/Bottles");
+        if let Ok(entries) = std::fs::read_dir(bottles) {
+            for bottle in entries.flatten() {
+                if let Ok(profiles) = std::fs::read_dir(bottle.path().join("drive_c/users")) {
+                    for profile in profiles.flatten() {
+                        let saves = profile
+                            .path()
+                            .join("Documents/My Games/Grim Dawn/save/main");
+                        collect_characters_in_save_dir(
+                            &saves,
+                            "CrossOver local",
+                            false,
+                            &mut seen,
+                            &mut characters,
+                        );
+                    }
+                }
+            }
         }
     }
 
-    characters.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then(a.path.cmp(&b.path))
-    });
-    characters
+    deduplicate_characters(characters)
 }
 
 impl Gui {
@@ -475,14 +681,19 @@ impl Gui {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 5.0;
                 ui.horizontal(|ui| {
-                    ui.strong("Steam Cloud characters");
+                    ui.strong("Saved characters");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.character_filter)
+                            .hint_text("Search characters…")
+                            .desired_width(200.0),
+                    );
                     if ui.small_button("Refresh").clicked() {
                         self.detected_characters =
                             discover_characters(Path::new(self.game_dir.trim()));
                     }
                 });
                 if self.detected_characters.is_empty() {
-                    ui.label("No Steam Cloud characters found. You can choose a save below.");
+                    ui.label("No saved characters found. You can choose a save below.");
                 }
                 let mut chosen = None;
                 let spacing = ui.spacing().item_spacing.x;
@@ -492,13 +703,33 @@ impl Gui {
                 let width =
                     (ui.available_width() - spacing * (columns - 1) as f32) / columns as f32;
                 let model = self.app.as_ref().map(|app| app.model());
-                for row in self.detected_characters.chunks(columns) {
+                let filter = self.character_filter.trim().to_lowercase();
+                let roster = self
+                    .detected_characters
+                    .iter()
+                    .filter_map(|character| {
+                        let ids = character.masteries.as_deref();
+                        let pair = mastery_names(ids, model);
+                        let class = combined_class_name(ids, model);
+                        (filter.is_empty()
+                            || [&character.name, &class, &pair]
+                                .into_iter()
+                                .any(|value| value.to_lowercase().contains(&filter)))
+                        .then_some((character, class, pair))
+                    })
+                    .collect::<Vec<_>>();
+                if roster.is_empty() && !self.detected_characters.is_empty() {
+                    ui.label("No characters match your search.");
+                }
+                for row in roster.chunks(columns) {
                     ui.horizontal_top(|ui| {
-                        for character in row {
-                            let selected = match &self.workspace_intake {
-                                WorkspaceIntake::SwitchAfterSearch(path) => *path == character.path,
-                                _ => Path::new(self.save_path.trim()) == character.path,
+                        for (character, class, pair) in row {
+                            let active = match &self.workspace_intake {
+                                WorkspaceIntake::SwitchAfterSearch(path) => path.as_path(),
+                                _ => Path::new(self.save_path.trim()),
                             };
+                            let selected = active == character.path
+                                || character.other_paths.iter().any(|path| active == path);
                             let mut frame = card_frame()
                                 .inner_margin(egui::Margin::symmetric(12.0, 8.0))
                                 .begin(ui);
@@ -528,17 +759,31 @@ impl Gui {
                                         },
                                     );
                                 });
-                                content.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(mastery_names(
-                                            character.masteries.as_deref(),
-                                            model,
-                                        ))
-                                        .small()
-                                        .color(MUTED),
-                                    )
-                                    .truncate(),
-                                );
+                                content.horizontal(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(class).strong().color(ACCENT),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.small(
+                                                egui::RichText::new(&character.modified_date)
+                                                    .color(MUTED),
+                                            );
+                                        },
+                                    );
+                                });
+                                if class != pair {
+                                    content.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(pair).small().color(MUTED),
+                                        )
+                                        .truncate(),
+                                    );
+                                }
                             });
                             let rect = frame.allocate_space(ui).rect;
                             let response = ui.interact(
@@ -556,19 +801,16 @@ impl Gui {
                             }
                             frame.paint(ui);
                             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                            let response = if self.detected_characters.iter().any(|other| {
-                                other.path != character.path
-                                    && other.name == character.name
-                                    && other.level == character.level
-                            }) {
-                                response.on_hover_text(format!(
-                                    "{} · Steam account {}",
-                                    character.folder.trim_start_matches('_'),
-                                    character.steam_account
-                                ))
+                            let copies = if character.other_paths.is_empty() {
+                                String::new()
                             } else {
-                                response
+                                format!(" · {} other copies", character.other_paths.len())
                             };
+                            let response = response.on_hover_text(format!(
+                                "{}{copies}\n{}",
+                                character.source,
+                                character.path.display(),
+                            ));
                             if response.clicked() {
                                 chosen = Some(character.path.clone());
                             }
@@ -758,23 +1000,6 @@ impl Gui {
             });
         }
     }
-
-    pub(super) fn draw_inventory_source(&mut self, ui: &mut egui::Ui) {
-        card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            self.draw_item_source_choice(ui);
-            if self.owned_sources {
-                ui.small("Uses the items and bonuses you actually own.");
-            }
-            if self.owned_sources && !self.save_path.is_empty() {
-                ui.small(if self.transfer_path.is_empty() {
-                    "No matching transfer stash found."
-                } else {
-                    "Matching transfer stash detected."
-                });
-            }
-        });
-    }
 }
 
 #[cfg(test)]
@@ -800,6 +1025,44 @@ mod tests {
     }
 
     #[test]
+    fn roster_merges_case_and_mastery_order_and_prefers_active_cloud() {
+        use std::time::Duration;
+
+        let character = |name: &str, path: &str, masteries, age, active_cloud| DetectedCharacter {
+            name: name.into(),
+            path: PathBuf::from(path),
+            source: String::new(),
+            folder: format!("_{name}"),
+            masteries,
+            active_cloud,
+            modified: Some(UNIX_EPOCH + Duration::from_secs(age)),
+            modified_date: String::new(),
+            other_paths: Vec::new(),
+            level: None,
+        };
+        let roster = deduplicate_characters(vec![
+            character("asd", "/a", Some(vec![2, 5]), 20, false),
+            character("ASD", "/b", Some(vec![5, 2]), 10, true),
+            character("asd", "/c", Some(vec![1, 4]), 25, false),
+            character("Bate em mim", "/d", None, 15, false),
+            character("bate em mim", "/e", None, 30, false),
+        ]);
+        assert_eq!(
+            roster
+                .iter()
+                .map(|character| character.path.as_path())
+                .collect::<Vec<_>>(),
+            [Path::new("/e"), Path::new("/c"), Path::new("/b")]
+        );
+        assert_eq!(roster[0].other_paths, [PathBuf::from("/d")]);
+        assert_eq!(roster[2].other_paths, [PathBuf::from("/a")]);
+        assert_eq!(
+            modified_date(UNIX_EPOCH + Duration::from_secs(951_782_400)).as_deref(),
+            Some("2000-02-29")
+        );
+    }
+
+    #[test]
     fn character_cards_attack_choices_and_primary_action_fit_at_1280_by_852() {
         let mut gui = Gui::empty();
         let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 852.0));
@@ -808,7 +1071,11 @@ mod tests {
             gui.detected_characters.push(DetectedCharacter {
                 path: PathBuf::from(format!("/test/{index}/player.gdc")),
                 name: format!("Cloud character {index}"),
-                steam_account: "1234".into(),
+                source: "Steam Cloud".into(),
+                active_cloud: false,
+                modified: None,
+                modified_date: "Date unavailable".into(),
+                other_paths: Vec::new(),
                 folder: format!("_{index}"),
                 level: Some(42),
                 masteries: Some(if index < 3 { vec![2, 5] } else { vec![4] }),
@@ -866,6 +1133,7 @@ mod tests {
         );
         for label in [
             "Cloud character 9",
+            "Sorcerer",
             "Demolitionist / Arcanist",
             "Nightblade",
             "Test character · level 42",

@@ -154,6 +154,12 @@ pub struct WorkbenchDiagnostics {
     pub damage_walkthrough: Option<DamageWalkthrough>,
 }
 
+pub struct WorkbenchCoreDiagnostics {
+    pub build: BuildDiagnostics,
+    pub damage_walkthrough: Option<DamageWalkthrough>,
+    inspection: ProductInspection,
+}
+
 pub struct AttributeValue {
     pub attribute: &'static str,
     pub points: u16,
@@ -429,6 +435,21 @@ impl Application {
         request: &ProductImproveRequest,
         overcap_target: f32,
     ) -> Result<WorkbenchDiagnostics> {
+        let core = self.diagnose_workbench_core(request, overcap_target)?;
+        let attribute_values = self.workbench_attribute_values(request, &core)?;
+        Ok(WorkbenchDiagnostics {
+            build: core.build,
+            attribute_values,
+            damage_walkthrough: core.damage_walkthrough,
+        })
+    }
+
+    /// Build the Lab and Calcs view before running any perturbations.
+    pub fn diagnose_workbench_core(
+        &self,
+        request: &ProductImproveRequest,
+        overcap_target: f32,
+    ) -> Result<WorkbenchCoreDiagnostics> {
         let inspection = self.inspect_build(request)?;
         let build = &inspection.build;
         let runtime = workbench_runtime(&self.model, request, build)?;
@@ -440,11 +461,29 @@ impl Application {
             &request.context.target,
             diagnostics.calcs.as_ref(),
         );
-        Ok(WorkbenchDiagnostics {
+        Ok(WorkbenchCoreDiagnostics {
             build: diagnostics,
-            attribute_values: measure_attribute_values(request, evaluator, build)?,
             damage_walkthrough: walkthrough,
+            inspection,
         })
+    }
+
+    pub fn workbench_attribute_values(
+        &self,
+        request: &ProductImproveRequest,
+        core: &WorkbenchCoreDiagnostics,
+    ) -> Result<Vec<AttributeValue>> {
+        let build = &core.inspection.build;
+        let runtime = workbench_runtime(&self.model, request, build)?;
+        measure_attribute_values(request, runtime.evaluator(), build)
+    }
+
+    pub fn workbench_stat_weights(
+        &self,
+        request: &ProductImproveRequest,
+        core: &WorkbenchCoreDiagnostics,
+    ) -> Result<StatWeightsReport> {
+        self.stat_weights_for_inspection(request, &core.inspection)
     }
 
     fn build_diagnostics(
@@ -549,6 +588,14 @@ impl Application {
     /// selected survival encounter. The RR sample changes the outgoing target.
     pub fn stat_weights(&self, request: &ProductImproveRequest) -> Result<StatWeightsReport> {
         let inspection = self.inspect_build(request)?;
+        self.stat_weights_for_inspection(request, &inspection)
+    }
+
+    fn stat_weights_for_inspection(
+        &self,
+        request: &ProductImproveRequest,
+        inspection: &ProductInspection,
+    ) -> Result<StatWeightsReport> {
         let build = &inspection.build;
         let damage_type = primary_damage_type(&inspection.result);
         let samples = [
@@ -591,29 +638,39 @@ impl Application {
         )
         .map_err(anyhow::Error::msg)?;
         runtime.set_proc_credit_enabled(!request.no_proc_credit);
-        let mut evaluation = StatWeightEvaluation::new(request)?;
-        let baseline = evaluation.measure(runtime.evaluator(), build);
-        let mut entries = Vec::with_capacity(samples.len() + 1);
-        for (label, field, amount) in samples {
-            let mut perturbed = build.clone();
-            let sources = if perturbed.devotions.stars.is_empty() {
-                &mut perturbed.devotions.constellations
-            } else {
-                &mut perturbed.devotions.stars
-            };
-            sources.push(stat_weight_source(field));
-            let after = evaluation.measure(runtime.evaluator(), &perturbed);
-            entries.push(baseline.delta(&after, label.into(), amount));
-        }
-
+        let evaluation = StatWeightEvaluation::new(request)?;
+        let mut resistance_sample = evaluation.clone();
+        resistance_sample.matrix.targets[0].target.resists[damage_type as usize] -= 10.0;
         let damage_name = damage::type_name(damage_type);
-        evaluation.matrix.targets[0].target.resists[damage_type as usize] -= 10.0;
-        let after = evaluation.measure(runtime.evaluator(), build);
-        entries.push(baseline.delta(
-            &after,
-            format!("-10% Enemy Resistance (RR, {damage_name})"),
-            -10.0,
-        ));
+        let evaluator = runtime.evaluator();
+        let (baseline, entries) = std::thread::scope(|scope| {
+            let samples = samples.map(|(label, field, amount)| {
+                let evaluation = &evaluation;
+                scope.spawn(move || {
+                    let mut perturbed = build.clone();
+                    let sources = if perturbed.devotions.stars.is_empty() {
+                        &mut perturbed.devotions.constellations
+                    } else {
+                        &mut perturbed.devotions.stars
+                    };
+                    sources.push(stat_weight_source(field));
+                    (label, amount, evaluation.measure(evaluator, &perturbed))
+                })
+            });
+            let resistance = scope.spawn(|| resistance_sample.measure(evaluator, build));
+            let baseline = evaluation.measure(evaluator, build);
+            let mut entries = Vec::with_capacity(samples.len() + 1);
+            for sample in samples {
+                let (label, amount, after) = sample.join().expect("stat weight sample panicked");
+                entries.push(baseline.delta(&after, label.into(), amount));
+            }
+            entries.push(baseline.delta(
+                &resistance.join().expect("resistance sample panicked"),
+                format!("-10% Enemy Resistance (RR, {damage_name})"),
+                -10.0,
+            ));
+            (baseline, entries)
+        });
         Ok(StatWeightsReport {
             baseline_dps: baseline.dps,
             baseline_ehp: baseline.finite_ehp(),
@@ -1293,27 +1350,68 @@ fn damage_walkthrough(
             .get(path)
             .and_then(|&index| ev.items.items.get(index as usize))
     {
-        conversions.extend(
-            item.conversions
-                .iter()
-                .map(|&(from, to, percent)| DamageConversion {
-                    from,
-                    to,
-                    percent,
-                    scope: ConversionScope::Weapon,
-                    source: Some(path.clone()),
-                }),
+        append_conversions(
+            &mut conversions,
+            ConversionScope::Weapon,
+            path,
+            &item.conversions,
         );
     }
-    conversions.extend(inputs.skill_conversions.iter().map(|&(from, to, percent)| {
-        DamageConversion {
-            from,
-            to,
-            percent,
-            scope: ConversionScope::Skill,
-            source: None,
+    append_conversions(
+        &mut conversions,
+        ConversionScope::Skill,
+        &skill.path,
+        &skill.conversions,
+    );
+    let active_modifier = |path: &String| {
+        (build.skills.points.get(path).copied().unwrap_or_default() > 0)
+            .then(|| ev.find_skill(path))
+            .flatten()
+    };
+    for modifier in skill.modifiers.iter().filter_map(active_modifier) {
+        append_conversions(
+            &mut conversions,
+            ConversionScope::Skill,
+            &modifier.path,
+            &modifier.conversions,
+        );
+    }
+    for shape in ev
+        .trees
+        .iter()
+        .flat_map(|tree| &tree.skills)
+        .filter(|shape| {
+            build
+                .skills
+                .points
+                .get(&shape.path)
+                .copied()
+                .unwrap_or_default()
+                > 0
+                && shape.grants_form_attack(&skill.path)
+        })
+    {
+        for modifier in shape.modifiers.iter().filter_map(active_modifier) {
+            append_conversions(
+                &mut conversions,
+                ConversionScope::Skill,
+                &modifier.path,
+                &modifier.conversions,
+            );
         }
-    }));
+    }
+    for modifier in &inputs.item_modifiers {
+        if !modifier.conversions.is_empty() {
+            let source =
+                item_modifier_source(ev, build, modifier).unwrap_or(&modifier.modifier_skill);
+            append_conversions(
+                &mut conversions,
+                ConversionScope::Skill,
+                source,
+                &modifier.conversions,
+            );
+        }
+    }
     conversions.extend(
         ledger::gear_conversions_sourced(ev, build, true)
             .into_iter()
@@ -1390,6 +1488,88 @@ fn damage_walkthrough(
         conversions,
         conversion_flow,
         resistance_reductions,
+    })
+}
+
+fn append_conversions(
+    output: &mut Vec<DamageConversion>,
+    scope: ConversionScope,
+    source: &str,
+    terms: &[(u8, u8, f32)],
+) {
+    output.extend(terms.iter().map(|&(from, to, percent)| DamageConversion {
+        from,
+        to,
+        percent,
+        scope,
+        source: Some(source.to_owned()),
+    }));
+}
+
+fn item_modifier_source<'a>(
+    ev: &'a Evaluator<'_>,
+    build: &Build,
+    modifier: &gd_model::items::ItemSkillModifier,
+) -> Option<&'a str> {
+    // The evaluator supplies the actual modifier reference. Match its owner
+    // by identity since multiple items can grant the same modifier record.
+    let owns = |candidate: &gd_model::items::ItemSkillModifier| std::ptr::eq(candidate, modifier);
+    let owns_modifier = |item: &&gd_model::items::Item| item.skill_modifiers.iter().any(owns);
+    for slot in gd_model::items::SLOTS {
+        let Some(path) = build.gear.items.get(slot) else {
+            continue;
+        };
+        let items = [
+            ev.items
+                .by_path
+                .get(path)
+                .and_then(|&id| ev.items.items.get(id as usize)),
+            build
+                .gear
+                .prefix
+                .get(slot)
+                .and_then(|path| ev.find_affix(path)),
+            build
+                .gear
+                .suffix
+                .get(slot)
+                .and_then(|path| ev.find_affix(path)),
+            build
+                .gear
+                .ascended
+                .get(slot)
+                .and_then(|path| ev.find_affix(path)),
+            build
+                .gear
+                .augment
+                .get(slot)
+                .and_then(|path| ev.find_augment(path)),
+            build
+                .gear
+                .component
+                .get(slot)
+                .and_then(|path| ev.find_component(path)),
+        ];
+        if let Some(item) = items.into_iter().flatten().find(owns_modifier) {
+            return Some(&item.path);
+        }
+    }
+    if let Some(bonus) = build.gear.relic_bonus.as_deref()
+        && let Some(item) = ev
+            .items
+            .relic_bonuses
+            .iter()
+            .filter(owns_modifier)
+            .find(|item| item.path == bonus)
+    {
+        return Some(&item.path);
+    }
+    ev.sets.iter().find_map(|(path, set)| {
+        set.skill_modifiers
+            .iter()
+            .flatten()
+            .any(owns)
+            .then_some(path.as_str())
     })
 }
 
@@ -1729,6 +1909,7 @@ fn primary_damage_type(result: &BuildResult) -> u8 {
     primary
 }
 
+#[derive(Clone)]
 struct StatWeightEvaluation {
     matrix: EvaluationMatrixConfig,
     executions: Vec<gd_model::execution::ExecutionProfile>,
@@ -1742,30 +1923,40 @@ fn measure_attribute_values(
     build: &Build,
 ) -> Result<Vec<AttributeValue>> {
     let evaluation = StatWeightEvaluation::new(request)?;
-    let baseline = evaluation.measure(evaluator, build);
-    let mut values = Vec::with_capacity(6);
-    for (index, attribute) in ["Physique", "Cunning", "Spirit"].into_iter().enumerate() {
-        for points in [1, 10] {
-            let change = build.attributes[index]
-                .checked_add(points)
-                .map(|allocation| {
-                    let mut sample = build.clone();
-                    sample.attributes[index] = allocation;
-                    let after = evaluation.measure(evaluator, &sample);
+    Ok(std::thread::scope(|scope| {
+        let mut samples = Vec::with_capacity(6);
+        for (index, attribute) in ["Physique", "Cunning", "Spirit"].into_iter().enumerate() {
+            for points in [1, 10] {
+                let evaluation = &evaluation;
+                let sample = build.attributes[index]
+                    .checked_add(points)
+                    .map(|allocation| {
+                        scope.spawn(move || {
+                            let mut sample = build.clone();
+                            sample.attributes[index] = allocation;
+                            evaluation.measure(evaluator, &sample)
+                        })
+                    });
+                samples.push((attribute, points, sample));
+            }
+        }
+        let baseline = evaluation.measure(evaluator, build);
+        samples
+            .into_iter()
+            .map(|(attribute, points, sample)| AttributeValue {
+                attribute,
+                points,
+                change: sample.map(|sample| {
+                    let after = sample.join().expect("attribute sample panicked");
                     let ehp = after.ehp - baseline.ehp;
                     AttributeChange {
                         dps: after.dps - baseline.dps,
                         ehp: ehp.is_finite().then_some(ehp),
                     }
-                });
-            values.push(AttributeValue {
-                attribute,
-                points,
-                change,
-            });
-        }
-    }
-    Ok(values)
+                }),
+            })
+            .collect()
+    }))
 }
 
 impl StatWeightEvaluation {
@@ -2883,6 +3074,73 @@ mod tests {
         assert_eq!((rr.flat, rr.stacking, rr.relative), (8.0, 20.0, 15.0));
         assert_close(rr.effective_resist, 17.5);
         assert_close(rr.damage_gain_pct, 65.0);
+    }
+
+    #[test]
+    fn core_walkthrough_attributes_equal_conversion_terms_to_their_owners() {
+        let (mut app, request) = workbench_fixture();
+        let model = std::sync::Arc::get_mut(&mut app.model).unwrap();
+        let skill = &mut model.trees[0].skills[0];
+        let term = (damage::PHYS, damage::FIRE, 25.0);
+        skill.conversions.push(term);
+        let helm = &mut model.items.items[0];
+        helm.conversions.push(term);
+        helm.skill_modifiers
+            .push(gd_model::items::ItemSkillModifier {
+                modified_skill: skill.path.clone(),
+                modifier_skill: "records/skills/item-modifier.dbr".into(),
+                stats: Vec::new(),
+                conversions: vec![term],
+            });
+        let skill_path = skill.path.clone();
+        let helm_path = helm.path.clone();
+        let set_path = "records/items/test-set.dbr";
+        model.items.sets.insert(
+            set_path.into(),
+            gd_model::items::SetRecord {
+                path: set_path.into(),
+                name: "Test Set".into(),
+                members: vec![helm_path.clone()],
+                stats: vec![Vec::new()],
+                conversions: vec![term],
+                skill_bonuses: vec![Vec::new()],
+                mastery_bonuses: vec![Vec::new()],
+                skill_modifiers: vec![Vec::new()],
+                granted_skills: vec![Vec::new()],
+                dual_wield_melee: vec![false],
+                dual_wield_ranged: vec![false],
+            },
+        );
+
+        let core = app.diagnose_workbench_core(&request, 25.0).unwrap();
+        let flow = core.damage_walkthrough.unwrap();
+        let terms: Vec<_> = flow
+            .conversions
+            .iter()
+            .map(|term| {
+                assert_eq!(
+                    (term.from, term.to, term.percent),
+                    (damage::PHYS, damage::FIRE, 25.0)
+                );
+                (term.scope, term.source.as_deref().unwrap())
+            })
+            .collect();
+        assert!(
+            terms
+                == [
+                    (ConversionScope::Skill, skill_path.as_str()),
+                    (ConversionScope::Skill, helm_path.as_str()),
+                    (ConversionScope::Gear, helm_path.as_str()),
+                    (
+                        ConversionScope::Gear,
+                        "set records/items/test-set.dbr (1 piece tier)"
+                    ),
+                ]
+        );
+        assert_close(
+            flow.conversion_flow[damage::PHYS as usize][damage::FIRE as usize],
+            flow.base[damage::PHYS as usize] * (1.0 - 0.75_f32.powi(4)),
+        );
     }
 
     #[test]

@@ -6,10 +6,11 @@ use gd_app::workbench::{
     AddonUpgradeScan, AttributeValue, BuildDiagnostics, CalcsBreakdown, CalcsLine, ChangePreview,
     ConversionScope, DEFENSE_DAMAGE_TYPES, DamageConversion, DamageWalkthrough,
     DefensiveDiagnostics, ResistanceGap, ResistanceReduction, SkillPointScan, SlotUpgradeScan,
-    StatWeightsReport, WorkbenchDiagnostics,
+    StatWeightsReport, WorkbenchCoreDiagnostics,
 };
 use gd_model::{damage, items::ItemDb};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 type JobResult<T> = Result<T, String>;
@@ -131,8 +132,8 @@ enum ScanResult {
     Addons(AddonUpgradeScan),
 }
 
-struct LabReport {
-    diagnostics: WorkbenchDiagnostics,
+struct LabAnalysis {
+    attributes: JobResult<Vec<AttributeValue>>,
     weights: JobResult<StatWeightsReport>,
     skills: JobResult<SkillPointScan>,
 }
@@ -147,7 +148,8 @@ enum Tab {
 pub(super) struct DiagnosticsLifecycle {
     build_revision: u64,
     inspected_action: Option<String>,
-    diagnostics: RevisionJob<DiagnosticsKey, LabReport>,
+    diagnostics: RevisionJob<DiagnosticsKey, Arc<WorkbenchCoreDiagnostics>>,
+    analysis: RevisionJob<DiagnosticsKey, LabAnalysis>,
     scan: RevisionJob<ScanKey, ScanResult>,
     slot: Slot,
     tab: Tab,
@@ -161,6 +163,7 @@ impl Default for DiagnosticsLifecycle {
             build_revision: 0,
             inspected_action: None,
             diagnostics: RevisionJob::default(),
+            analysis: RevisionJob::default(),
             scan: RevisionJob::default(),
             slot: Slot::Head,
             tab: Tab::default(),
@@ -175,11 +178,14 @@ impl DiagnosticsLifecycle {
         self.build_revision = self.build_revision.wrapping_add(1);
         self.inspected_action = None;
         self.diagnostics.set_key(None);
+        self.analysis.set_key(None);
         self.scan.set_key(None);
     }
 
     pub(super) fn is_busy(&self) -> bool {
-        self.diagnostics.pending.is_some() || self.scan.pending.is_some()
+        self.diagnostics.pending.is_some()
+            || self.analysis.pending.is_some()
+            || self.scan.pending.is_some()
     }
 }
 
@@ -297,22 +303,39 @@ impl Gui {
         panel.scan.poll();
         panel.diagnostics.set_key(key.clone());
         panel.diagnostics.poll();
-        if self.page == Page::Workbench
-            && panel.diagnostics.pending.is_none()
+        panel.analysis.set_key(key.clone());
+        panel.analysis.poll();
+
+        if self.page != Page::Workbench {
+            return;
+        }
+        let Some(key) = &key else { return };
+        // A stale analysis can finish while the new build's core loads.
+        if panel.diagnostics.pending.is_none()
             && panel.diagnostics.result.is_none()
-            && let Some(key) = &key
             && let Some((app, request)) = self.workbench_request(key)
         {
             self.workbench.diagnostics.start(ctx, move || {
-                let diagnostics = app.diagnose_workbench(&request, 25.0)?;
+                app.diagnose_workbench_core(&request, 25.0).map(Arc::new)
+            });
+        } else if let Some(Ok(core)) = &self.workbench.diagnostics.result
+            && self.workbench.analysis.pending.is_none()
+            && self.workbench.analysis.result.is_none()
+            && let Some((app, request)) = self.workbench_request(key)
+        {
+            let core = Arc::clone(core);
+            self.workbench.analysis.start(ctx, move || {
+                let attributes = app
+                    .workbench_attribute_values(&request, &core)
+                    .map_err(|error| format!("{error:#}"));
                 let weights = app
-                    .stat_weights(&request)
+                    .workbench_stat_weights(&request, &core)
                     .map_err(|error| format!("{error:#}"));
                 let skills = app
                     .scan_skill_point_upgrades(&request, 10)
                     .map_err(|error| format!("{error:#}"));
-                Ok(LabReport {
-                    diagnostics,
+                Ok(LabAnalysis {
+                    attributes,
                     weights,
                     skills,
                 })
@@ -453,11 +476,12 @@ impl Gui {
                 );
                 if ui.button("Try again").clicked() {
                     self.workbench.diagnostics.invalidate();
+                    self.workbench.analysis.invalidate();
                 }
                 return;
             }
         };
-        let diagnostics = &report.diagnostics.build;
+        let diagnostics = &report.build;
         let mut scan_action = None;
         match self.workbench.tab {
             Tab::Lab => {
@@ -468,10 +492,26 @@ impl Gui {
                     draw_resistances(ui, diagnostics);
                     draw_defenses(ui, diagnostics);
                 };
-                let right = |ui: &mut egui::Ui| {
-                    draw_attribute_values(ui, &report.diagnostics.attribute_values);
-                    draw_stat_weights(ui, report);
-                    draw_skill_power(ui, &report.skills);
+                let right = |ui: &mut egui::Ui| match &self.workbench.analysis.result {
+                    Some(Ok(analysis)) => {
+                        match &analysis.attributes {
+                            Ok(values) => draw_attribute_values(ui, values),
+                            Err(_) => card(ui, "Attribute Value", |ui| {
+                                ui.label("Couldn’t estimate attribute changes for this build.");
+                            }),
+                        }
+                        draw_stat_weights(ui, diagnostics, &analysis.weights);
+                        draw_skill_power(ui, &analysis.skills);
+                    }
+                    Some(Err(_)) => {
+                        ui.label("Couldn’t calculate build change estimates.");
+                    }
+                    None => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Estimating attribute, stat, and skill changes…");
+                        });
+                    }
                 };
                 if ui.available_width() >= 680.0 {
                     ui.columns(2, |columns| {
@@ -479,10 +519,8 @@ impl Gui {
                         right(&mut columns[1]);
                     });
                 } else {
-                    draw_attribute_values(ui, &report.diagnostics.attribute_values);
                     left(ui);
-                    draw_stat_weights(ui, report);
-                    draw_skill_power(ui, &report.skills);
+                    right(ui);
                 }
                 scan_action = draw_slot_scan(
                     ui,
@@ -501,7 +539,11 @@ impl Gui {
                     names
                         .entry(record.to_string())
                         .or_insert_with(|| {
-                            self.localized_effect_name(record)
+                            self.app
+                                .as_ref()
+                                .and_then(|app| app.model().items.sets.get(record))
+                                .map(|set| set.name.clone())
+                                .or_else(|| self.localized_effect_name(record))
                                 .filter(|name| !name.to_ascii_lowercase().contains(".dbr"))
                                 .map_or_else(String::new, |name| super::strip_game_markup(&name))
                         })
@@ -513,7 +555,7 @@ impl Gui {
                 draw_calcs(
                     ui,
                     diagnostics,
-                    report.diagnostics.damage_walkthrough.as_ref(),
+                    report.damage_walkthrough.as_ref(),
                     &mut stage,
                     &mut query,
                     &mut display_name,
@@ -1192,13 +1234,85 @@ fn damage_type_label(ty: usize) -> &'static str {
     damage_label(damage::type_name(ty as u8))
 }
 
-fn conversion_label(conversion: &DamageConversion) -> String {
-    format!(
-        "{}% {} -> {}",
-        conversion.percent,
-        damage_type_label(usize::from(conversion.from)),
-        damage_type_label(usize::from(conversion.to)),
-    )
+fn conversion_source(source: &str, display_name: &mut impl FnMut(&str) -> String) -> String {
+    if let Some((record, tier)) = source
+        .strip_prefix("set ")
+        .and_then(|set| set.split_once(" ("))
+    {
+        return format!("{} ({tier}", conversion_source(record, display_name));
+    }
+    let name = display_name(source);
+    if name.is_empty() {
+        source.to_owned()
+    } else {
+        name
+    }
+}
+
+struct ConversionDetails {
+    total: f32,
+    tooltip: String,
+    source_summary: String,
+}
+
+impl ConversionDetails {
+    fn new<'a>(
+        conversions: impl Iterator<Item = &'a DamageConversion>,
+        display_name: &mut impl FnMut(&str) -> String,
+    ) -> Self {
+        let mut total = 0.0;
+        let mut contributors = BTreeMap::new();
+        let mut names = BTreeMap::new();
+        for term in conversions {
+            let scope = match term.scope {
+                ConversionScope::Weapon => "Weapon only, included in base",
+                ConversionScope::Skill => "Skill conversion",
+                ConversionScope::Gear => "Global gear conversion",
+                ConversionScope::ArmorPiercing => "Armor piercing",
+            };
+            let source = term.source.as_deref();
+            if let Some(path) = source {
+                names
+                    .entry(path)
+                    .or_insert_with(|| conversion_source(path, display_name));
+            }
+            total += term.percent;
+            *contributors
+                .entry((source, scope, term.percent.to_bits()))
+                .or_insert(0) += 1;
+        }
+        let source_summary = match names.len() {
+            0 => String::new(),
+            1 => names.values().next().unwrap().clone(),
+            count => format!("{count} sources"),
+        };
+        let mut lines = Vec::new();
+        for ((source, scope, percent), count) in contributors {
+            let percent = f32::from_bits(percent);
+            let multiplicity = if count > 1 {
+                format!(" ×{count}")
+            } else {
+                String::new()
+            };
+            let attribution = match source {
+                Some(path) => {
+                    let name = &names[path];
+                    if names.values().filter(|other| *other == name).count() > 1 {
+                        format!("{name} [{path}] ({scope})")
+                    } else {
+                        format!("{name} ({scope})")
+                    }
+                }
+                None => scope.to_owned(),
+            };
+            lines.push(format!("• {percent}%{multiplicity} — {attribution}"));
+        }
+        Self {
+            total,
+            tooltip: lines.join("\n"),
+            source_summary,
+        }
+    }
 }
 
 fn draw_resistance_shred(ui: &mut egui::Ui, rows: &[ResistanceReduction]) {
@@ -1340,11 +1454,8 @@ fn paint_horizontal_ribbon(
     let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
     for step in 0..=SLICES {
         let t = step as f32 / SLICES as f32;
-        // Smoothstep S-curve for classic Sankey horizontal tangents
-        let s = t * t * (3.0 - 2.0 * t);
         let x = egui::lerp(x0..=x1, t);
-        let y_top = egui::lerp(from.top()..=to.top(), s);
-        let y_bot = egui::lerp(from.bottom()..=to.bottom(), s);
+        let (y_top, y_bot) = ribbon_span(from, to, t).into_inner();
         let r = egui::lerp(f32::from(from_color.r())..=f32::from(to_color.r()), t).round() as u8;
         let g = egui::lerp(f32::from(from_color.g())..=f32::from(to_color.g()), t).round() as u8;
         let b = egui::lerp(f32::from(from_color.b())..=f32::from(to_color.b()), t).round() as u8;
@@ -1360,13 +1471,50 @@ fn paint_horizontal_ribbon(
     painter.add(egui::Shape::mesh(mesh));
 }
 
-fn connect_sankey_columns(
-    painter: &egui::Painter,
+struct SankeyRibbon {
+    pair: (usize, usize),
+    start: egui::Rect,
+    end: egui::Rect,
+}
+
+impl SankeyRibbon {
+    fn vertical_span(&self, x: f32) -> std::ops::RangeInclusive<f32> {
+        ribbon_span(
+            self.start,
+            self.end,
+            (x - self.start.right()) / (self.end.left() - self.start.right()),
+        )
+    }
+
+    fn contains(&self, pos: egui::Pos2) -> bool {
+        (self.start.right()..=self.end.left()).contains(&pos.x)
+            && self.vertical_span(pos.x).contains(&pos.y)
+    }
+
+    fn paint(&self, painter: &egui::Painter, opacity: f32) {
+        let (src, dst) = self.pair;
+        paint_horizontal_ribbon(
+            painter,
+            self.start,
+            self.end,
+            palette::damage_color(damage_type_label(src)),
+            palette::damage_color(damage_type_label(dst)),
+            opacity,
+        );
+    }
+}
+
+fn ribbon_span(from: egui::Rect, to: egui::Rect, t: f32) -> std::ops::RangeInclusive<f32> {
+    let s = t * t * (3.0 - 2.0 * t);
+    egui::lerp(from.top()..=to.top(), s)..=egui::lerp(from.bottom()..=to.bottom(), s)
+}
+
+fn layout_sankey_ribbons(
     from: &FlowColumn,
     to: &FlowColumn,
     links: &DamageLinks,
-    highlighted: Option<(usize, usize)>,
-) {
+) -> Vec<SankeyRibbon> {
+    let mut ribbons = Vec::new();
     let mut incoming = [0.0f32; damage::N_TYPES];
     let mut target_offsets = [0.0f32; damage::N_TYPES];
     for (src, row) in links.iter().enumerate() {
@@ -1410,24 +1558,18 @@ fn connect_sankey_columns(
                 egui::pos2(to_rect.left(), to_rect.top() + target_offsets[dst]),
                 egui::vec2(to_rect.width(), h_to),
             );
-            let opacity = match highlighted {
-                Some(pair) if pair == (src, dst) => 0.82,
-                Some(_) => 0.14,
-                None if src == dst => 0.30,
-                None => 0.62,
-            };
-            paint_horizontal_ribbon(
-                painter,
-                start,
-                end,
-                palette::damage_color(damage_type_label(src)),
-                palette::damage_color(damage_type_label(dst)),
-                opacity,
-            );
+            if start.right() < end.left() {
+                ribbons.push(SankeyRibbon {
+                    pair: (src, dst),
+                    start,
+                    end,
+                });
+            }
             source_offset += h_from;
             target_offsets[dst] += h_to;
         }
     }
+    ribbons
 }
 
 fn same_type_links(amounts: &DamageAmounts) -> DamageLinks {
@@ -1451,6 +1593,42 @@ fn format_compact_num(v: f32) -> String {
     } else {
         format!("{:.1}", v)
     }
+}
+
+fn paint_conversion_label(
+    painter: &egui::Painter,
+    ribbon: &SankeyRibbon,
+    details: &ConversionDetails,
+    occupied: &[egui::Rect],
+) -> Option<egui::Rect> {
+    let left = ribbon.start.right();
+    let right = ribbon.end.left();
+    let x = (left + right) * 0.5;
+    let (top, bottom) = ribbon.vertical_span(x).into_inner();
+    let center = egui::pos2(x, (top + bottom) * 0.5);
+    let percent = format!("{}%", details.total);
+    for label in [format!("{percent} · {}", details.source_summary), percent] {
+        let galley =
+            painter.layout_no_wrap(label, egui::FontId::proportional(10.0), workspace::TEXT);
+        let text_rect = egui::Rect::from_center_size(center, galley.size());
+        let background = text_rect.expand2(egui::vec2(3.0, 1.0));
+        if background.left() <= left
+            || background.right() >= right
+            || occupied.iter().any(|rect| rect.intersects(background))
+            || [background.left(), background.right()]
+                .into_iter()
+                .any(|x| {
+                    let span = ribbon.vertical_span(x);
+                    !span.contains(&background.top()) || !span.contains(&background.bottom())
+                })
+        {
+            continue;
+        }
+        painter.rect_filled(background, 3.0, egui::Color32::from_black_alpha(180));
+        painter.galley(text_rect.min, galley, workspace::TEXT);
+        return Some(background);
+    }
+    None
 }
 
 fn draw_damage_flow(
@@ -1497,38 +1675,60 @@ fn draw_damage_flow(
 
     ui.small("Damage flow from flat base damage through conversions, % multipliers, resistance shred, and crit/speed.");
 
-    // Interactive conversion chips above/below so hovering highlights the matching Sankey ribbon
-    let mut highlighted: Option<(usize, usize)> = None;
-    if !walkthrough.conversions.is_empty() {
+    let mut conversions_by_pair = BTreeMap::<_, Vec<_>>::new();
+    for conversion in &walkthrough.conversions {
+        if conversion.percent.is_finite() && conversion.percent > 0.0 {
+            conversions_by_pair
+                .entry((usize::from(conversion.from), usize::from(conversion.to)))
+                .or_default()
+                .push(conversion);
+        }
+    }
+    let mut highlighted = None;
+    let mut ribbon_details = BTreeMap::new();
+    if !conversions_by_pair.is_empty() {
         ui.horizontal_wrapped(|ui| {
-            ui.small(egui::RichText::new("Conversions:").strong());
-            for conversion in &walkthrough.conversions {
-                let scope = match conversion.scope {
-                    ConversionScope::Weapon => "Weapon only (included in base)",
-                    ConversionScope::Skill => "Skill conversion",
-                    ConversionScope::Gear => "Global gear conversion",
-                    ConversionScope::ArmorPiercing => "Armor piercing",
-                };
-                let source = conversion
-                    .source
-                    .as_deref()
-                    .map(&mut *display_name)
-                    .unwrap_or_default();
-                let to_name = damage_type_label(usize::from(conversion.to));
-                let text = if conversion.scope == ConversionScope::Weapon {
-                    format!("{} (weapon)", conversion_label(conversion))
-                } else {
-                    conversion_label(conversion)
-                };
-                let resp = ui.colored_label(palette::damage_color(to_name), text);
-                if resp.hovered() && conversion.scope != ConversionScope::Weapon {
-                    highlighted = Some((usize::from(conversion.from), usize::from(conversion.to)));
+            ui.small(egui::RichText::new("Conversions").strong());
+            for (&pair @ (from, to), terms) in &conversions_by_pair {
+                let from_name = damage_type_label(from);
+                let to_name = damage_type_label(to);
+                let applied = ConversionDetails::new(
+                    terms
+                        .iter()
+                        .copied()
+                        .filter(|term| term.scope != ConversionScope::Weapon),
+                    display_name,
+                );
+                let weapon = ConversionDetails::new(
+                    terms
+                        .iter()
+                        .copied()
+                        .filter(|term| term.scope == ConversionScope::Weapon),
+                    display_name,
+                );
+                let mut label = format!("{}% {from_name} -> {to_name}", applied.total);
+                let mut tooltip = format!(
+                    "{from_name} -> {to_name} · {}% listed total\n{}",
+                    applied.total, applied.tooltip
+                );
+                if weapon.total > 0.0 {
+                    if applied.total > 0.0 {
+                        label.push_str(&format!(" · {}% weapon", weapon.total));
+                        tooltip.push_str("\n");
+                    } else {
+                        label = format!("{}% {from_name} -> {to_name} (weapon)", weapon.total);
+                        tooltip.clear();
+                    }
+                    tooltip.push_str(&weapon.tooltip);
                 }
-                resp.on_hover_text(if source.is_empty() {
-                    scope.to_owned()
-                } else {
-                    format!("{scope} · {source}")
-                });
+                let response = ui.colored_label(palette::damage_color(to_name), label);
+                if applied.total > 0.0 {
+                    if response.hovered() {
+                        highlighted = Some(pair);
+                    }
+                    ribbon_details.insert(pair, applied);
+                }
+                response.on_hover_text(tooltip);
             }
         });
     }
@@ -1653,16 +1853,66 @@ fn draw_damage_flow(
         ));
     }
 
-    // Paint Sankey ribbons between columns 0->1, 1->2, 2->3
-    connect_sankey_columns(&painter, &c_base, &c_conv, &conv_links, highlighted);
-    connect_sankey_columns(&painter, &c_conv, &c_mult, &same_type_links(&hit), None);
-    connect_sankey_columns(
-        &painter,
-        &c_mult,
-        &c_rr,
-        &same_type_links(&after_resist),
-        None,
-    );
+    let ribbons = layout_sankey_ribbons(&c_base, &c_conv, &conv_links);
+    if let Some(pos) = hover_pos
+        && let Some(ribbon) = ribbons
+            .iter()
+            .rev()
+            .find(|ribbon| ribbon.pair.0 != ribbon.pair.1 && ribbon.contains(pos))
+    {
+        let (from, to) = ribbon.pair;
+        highlighted = Some(ribbon.pair);
+        let route = format!("{} -> {}", damage_type_label(from), damage_type_label(to));
+        let amount = conv_links[from][to];
+        hover_tip = Some(match ribbon_details.get(&ribbon.pair) {
+            Some(details) => format!(
+                "{route} · {}% listed total\n{}\n{amount:.1} flat damage converted",
+                details.total, details.tooltip
+            ),
+            None => format!("{route} · {amount:.1} flat damage converted"),
+        });
+    }
+    for ribbon in &ribbons {
+        if highlighted != Some(ribbon.pair) {
+            let opacity = if highlighted.is_some() {
+                0.14
+            } else if ribbon.pair.0 == ribbon.pair.1 {
+                0.30
+            } else {
+                0.62
+            };
+            ribbon.paint(&painter, opacity);
+        }
+    }
+    if let Some(ribbon) = ribbons
+        .iter()
+        .find(|ribbon| highlighted == Some(ribbon.pair))
+    {
+        ribbon.paint(&painter, 0.88);
+    }
+    for ribbon in layout_sankey_ribbons(&c_conv, &c_mult, &same_type_links(&hit))
+        .into_iter()
+        .chain(layout_sankey_ribbons(
+            &c_mult,
+            &c_rr,
+            &same_type_links(&after_resist),
+        ))
+    {
+        ribbon.paint(&painter, 0.30);
+    }
+
+    let mut conversion_labels = Vec::new();
+    for ribbon in &ribbons {
+        let Some(details) = ribbon_details.get(&ribbon.pair) else {
+            continue;
+        };
+        if highlighted.is_some() && highlighted != Some(ribbon.pair) {
+            continue;
+        }
+        if let Some(rect) = paint_conversion_label(&painter, ribbon, details, &conversion_labels) {
+            conversion_labels.push(rect);
+        }
+    }
 
     // Paint ribbons from column 3 (After RR) into column 4 (Final DPS sink)
     let hit_dps_total: f32 = hit_dps.iter().sum();
@@ -1717,13 +1967,18 @@ fn draw_damage_flow(
                             egui::Align2::RIGHT_CENTER,
                         )
                     };
-                    painter.text(
-                        pos,
-                        align,
+                    let galley = painter.layout_no_wrap(
                         label,
                         egui::FontId::proportional(10.0),
                         workspace::TEXT,
                     );
+                    let bounds = align.anchor_size(pos, galley.size());
+                    if conversion_labels
+                        .iter()
+                        .all(|rect| !rect.intersects(bounds))
+                    {
+                        painter.galley(bounds.min, galley, workspace::TEXT);
+                    }
                 }
             }
         }
@@ -1952,12 +2207,16 @@ fn strongest_dps_lever(weights: &StatWeightsReport) -> Option<String> {
     ))
 }
 
-fn draw_stat_weights(ui: &mut egui::Ui, report: &LabReport) {
+fn draw_stat_weights(
+    ui: &mut egui::Ui,
+    diagnostics: &BuildDiagnostics,
+    result: &JobResult<StatWeightsReport>,
+) {
     card(ui, "Stat Weights", |ui| {
-        if report.diagnostics.build.confidence.blocks_dps_ranking {
+        if diagnostics.confidence.blocks_dps_ranking {
             ui.colored_label(AMBER, "DPS changes are estimates.");
         }
-        let weights = match &report.weights {
+        let weights = match result {
             Ok(weights) => weights,
             Err(_) => {
                 ui.label("Couldn’t estimate stat changes for this build.");
@@ -2297,13 +2556,15 @@ mod tests {
             base: [0.0; damage::N_TYPES],
             converted: [0.0; damage::N_TYPES],
             multipliers: [1.0; damage::N_TYPES],
-            conversions: vec![DamageConversion {
-                from: damage::PHYS,
-                to: damage::FIRE,
-                percent: 45.25,
-                scope: ConversionScope::Skill,
-                source: None,
-            }],
+            conversions: ["Item A", "Item B"]
+                .map(|source| DamageConversion {
+                    from: damage::PHYS,
+                    to: damage::FIRE,
+                    percent: 25.0,
+                    scope: ConversionScope::Gear,
+                    source: Some(source.into()),
+                })
+                .into(),
             conversion_flow: [[0.0; damage::N_TYPES]; damage::N_TYPES],
             resistance_reductions: Vec::new(),
         };
@@ -2313,23 +2574,29 @@ mod tests {
         walkthrough.conversion_flow[phys][phys] = 109.5;
         walkthrough.conversion_flow[phys][fire] = 90.5;
 
+        let details = ConversionDetails::new(walkthrough.conversions.iter(), &mut str::to_owned);
+        assert_eq!(details.total, 50.0);
+        assert!(details.tooltip.contains("25% — Item A"));
+        assert!(details.tooltip.contains("25% — Item B"));
+
         for width in [460.0, 1100.0] {
             let ctx = egui::Context::default();
             let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 630.0));
+            let render = |ctx: &egui::Context| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    card(ui, "Damage Walkthrough", |ui| {
+                        draw_damage_flow(ui, &calcs, &walkthrough, &mut str::to_owned);
+                    });
+                });
+            };
             let output = ctx.run(
                 egui::RawInput {
                     screen_rect: Some(viewport),
                     ..Default::default()
                 },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        card(ui, "Damage Walkthrough", |ui| {
-                            draw_damage_flow(ui, &calcs, &walkthrough, &mut str::to_owned);
-                        });
-                    });
-                },
+                render,
             );
-            for label in ["45.25% Physical -> Fire", "Final DPS"] {
+            for label in ["50% Physical -> Fire", "Final DPS"] {
                 assert!(output.shapes.iter().any(|clipped| {
                     matches!(&clipped.shape, egui::Shape::Text(text)
                         if text.galley.text() == label && viewport.contains_rect(text.visual_bounding_rect()))
@@ -2352,6 +2619,30 @@ mod tests {
                 ribbons
                     .iter()
                     .all(|mesh| viewport.contains_rect(mesh.calc_bounds()))
+            );
+            let conversion = ribbons
+                .iter()
+                .find(|mesh| mesh.vertices[0].color.a() == 158)
+                .unwrap();
+            let bounds = conversion.calc_bounds();
+            let mid = conversion.vertices.len() / 2;
+            let center = conversion.vertices[mid]
+                .pos
+                .lerp(conversion.vertices[mid + 1].pos, 0.5);
+            let hovered = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(viewport),
+                    events: vec![egui::Event::PointerMoved(center)],
+                    ..Default::default()
+                },
+                render,
+            );
+            assert!(
+                hovered.shapes.iter().any(|clipped| {
+                    matches!(&clipped.shape, egui::Shape::Mesh(mesh)
+                    if mesh.calc_bounds() == bounds && mesh.vertices[0].color.a() > 200)
+                }),
+                "hovering the ribbon should highlight it at width {width}"
             );
         }
     }

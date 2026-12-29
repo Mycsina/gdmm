@@ -33,7 +33,6 @@ use settings::Settings;
 use skills_devotions_panel::{BuildTab, SkillsDevotionsPanel};
 use workspace::{DetectedCharacter, WorkspaceIntake};
 
-const WIDE_BREAKPOINT: f32 = 1050.0;
 const PARTS: [MutablePart; 7] = [
     MutablePart::Base,
     MutablePart::Prefix,
@@ -189,76 +188,35 @@ impl ScopeMatrix {
         Ok(value)
     }
 
-    fn summary(
-        &self,
-        locked_slots: &[String],
-        item_locks: &[LockSpec],
-    ) -> Vec<(&'static str, String)> {
-        let locked_names = SLOTS
-            .iter()
-            .filter(|slot| {
-                locked_slots
-                    .iter()
-                    .any(|name| name.eq_ignore_ascii_case(slot.name()))
-            })
-            .map(|slot| pretty_slot(slot.name()))
-            .collect::<Vec<_>>();
-        let systems = self
-            .non_slot
-            .iter()
-            .zip(["skill points", "Devotions", "attribute points"])
-            .filter_map(|(enabled, name)| enabled.then_some(name))
-            .collect::<Vec<_>>();
-        let active = |indices: &[usize]| {
+    fn allowed_changes(&self, locked_slots: &[String]) -> String {
+        let active = |parts: &[usize]| {
             self.cells.iter().zip(SLOTS).any(|(row, slot)| {
                 !locked_slots
                     .iter()
                     .any(|name| name.eq_ignore_ascii_case(slot.name()))
-                    && indices.iter().any(|index| row[*index])
+                    && parts.iter().any(|&part| row[part])
             })
         };
-        let mut equipment = Vec::new();
-        if active(&[0]) {
-            equipment.push("base items");
+        let labels = [
+            (active(&[0]), "Gear"),
+            (active(&[1, 2]), "affixes"),
+            (active(&[3]), "Ascended bonuses"),
+            (active(&[4]), "components"),
+            (active(&[5]), "augments"),
+            (self.non_slot[0], "skills"),
+            (self.non_slot[1], "devotions"),
+            (self.non_slot[2], "attributes"),
+            (active(&[6]), "relic bonus"),
+        ];
+        let enabled = labels
+            .into_iter()
+            .filter_map(|(enabled, label)| enabled.then_some(label))
+            .collect::<Vec<_>>();
+        if enabled.is_empty() {
+            "No changes allowed".into()
+        } else {
+            enabled.join(", ")
         }
-        if active(&[1, 2]) {
-            equipment.push("affixes");
-        }
-        if active(&[3]) {
-            equipment.push("Ascended bonuses");
-        }
-        if active(&[4]) {
-            equipment.push("components");
-        }
-        if active(&[5]) {
-            equipment.push("augments");
-        }
-        if active(&[6]) {
-            equipment.push("relic completion bonus");
-        }
-        let mut summary = vec![(
-            "Allowed changes",
-            if systems.is_empty() && equipment.is_empty() {
-                "None selected".into()
-            } else {
-                systems
-                    .into_iter()
-                    .chain(equipment)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            },
-        )];
-        if !locked_names.is_empty() {
-            summary.push(("Locked slots", locked_names.join(", ")));
-        }
-        if !item_locks.is_empty() {
-            let required = item_locks
-                .iter()
-                .map(|lock| format!("{} × {}", lock.count, lock.fragment))
-                .collect::<Vec<_>>();
-            summary.push(("Required items", required.join(", ")));
-        }
-        summary
     }
 }
 
@@ -529,7 +487,7 @@ struct HudStats {
     oa_da: String,
     armor_absorb: String,
     energy_regen: String,
-    resists: Vec<(&'static str, f32, f32)>,
+    resists: Vec<(&'static str, f32, f32, f32)>,
     worst_resist_value: String,
     worst_resist_name: String,
     worst_resist_deficit: bool,
@@ -546,6 +504,7 @@ struct Gui {
     page: Page,
     last_scrolled_page: Option<Page>,
     detected_characters: Vec<DetectedCharacter>,
+    character_filter: String,
     workspace_intake: WorkspaceIntake,
     app: Option<Arc<Application>>,
     workbench: workbench_panel::DiagnosticsLifecycle,
@@ -579,6 +538,7 @@ struct Gui {
     skills_devotions: SkillsDevotionsPanel,
     build_tab: BuildTab,
     selected_equipment_slot: Option<Slot>,
+    last_inspected_slot: Option<Slot>,
     manual_build: bool,
     imported_save_fingerprint: String,
     source_metadata: Option<serde_json::Value>,
@@ -662,6 +622,7 @@ impl Gui {
             page: Page::Character,
             last_scrolled_page: None,
             detected_characters: Vec::new(),
+            character_filter: String::new(),
             workspace_intake: WorkspaceIntake::Idle,
             app: None,
             workbench: workbench_panel::DiagnosticsLifecycle::default(),
@@ -695,6 +656,7 @@ impl Gui {
             skills_devotions: SkillsDevotionsPanel::default(),
             build_tab: BuildTab::Gear,
             selected_equipment_slot: None,
+            last_inspected_slot: None,
             manual_build: false,
             imported_save_fingerprint: String::new(),
             source_metadata: None,
@@ -836,12 +798,12 @@ impl Gui {
             && !errors.is_empty()
         {
             return Some(format!(
-                "Fix {} build validation issue(s) in Gear & Changes first.",
+                "Fix {} build validation issue(s) in Build & Gear first.",
                 errors.len()
             ));
         }
         if build.main_skill.as_deref() != Some(self.main_skill.trim()) {
-            return Some("Choose a valid main attack in Gear & Changes first.".into());
+            return Some("Choose a valid main attack in Build & Gear first.".into());
         }
         None
     }
@@ -1368,13 +1330,17 @@ impl Gui {
         };
         match task.receiver.try_recv() {
             Ok(Ok((items, stamp))) => {
-                if self.owned_sources && task.key == self.current_owned_catalog_key() {
+                if (self.owned_sources || self.base_picker_needs_inventory())
+                    && task.key == self.current_owned_catalog_key()
+                {
                     self.owned_item_catalog = items;
                     self.owned_catalog_status = OwnedCatalogStatus::Ready(task.key, stamp);
                 }
             }
             Ok(Err(error)) => {
-                if self.owned_sources && task.key == self.current_owned_catalog_key() {
+                if (self.owned_sources || self.base_picker_needs_inventory())
+                    && task.key == self.current_owned_catalog_key()
+                {
                     self.owned_item_catalog.clear();
                     self.owned_catalog_status =
                         OwnedCatalogStatus::Stale(task.key, format!("{error:#}"));
@@ -1382,7 +1348,9 @@ impl Gui {
             }
             Err(TryRecvError::Empty) => self.owned_catalog_task = Some(task),
             Err(TryRecvError::Disconnected) => {
-                if self.owned_sources && task.key == self.current_owned_catalog_key() {
+                if (self.owned_sources || self.base_picker_needs_inventory())
+                    && task.key == self.current_owned_catalog_key()
+                {
                     self.owned_catalog_status = OwnedCatalogStatus::Stale(
                         task.key,
                         "Inventory check stopped before returning a result.".into(),
@@ -1465,7 +1433,8 @@ impl Gui {
     }
 
     fn sync_owned_catalog(&mut self) {
-        if !self.owned_sources {
+        let picker_needs_inventory = self.base_picker_needs_inventory();
+        if !self.owned_sources && !picker_needs_inventory {
             self.owned_item_catalog.clear();
             self.owned_catalog_task = None;
             self.owned_catalog_check_task = None;
@@ -1474,7 +1443,7 @@ impl Gui {
             self.start_after_owned_check = false;
             return;
         }
-        if self.page != Page::Search {
+        if self.page != Page::Search && !picker_needs_inventory {
             self.owned_catalog_dirty = true;
             return;
         }
@@ -2464,17 +2433,8 @@ impl Gui {
 
     fn localized_effect_name(&self, record_path: &str) -> Option<String> {
         let model = self.app.as_ref()?.model();
-        if let Some(skill) = model
-            .trees
-            .iter()
-            .flat_map(|tree| &tree.skills)
-            .find(|skill| skill.path == record_path)
-            && let Some(name) = skill
-                .name_tag
-                .as_deref()
-                .and_then(|tag| model.store.display_name(tag))
-        {
-            return Some(name.to_string());
+        if let Some(name) = localized_skill_name(model, record_path) {
+            return Some(name);
         }
         if let Some(name) = model.devotions.names.get(record_path) {
             return Some(name.clone());
@@ -2488,59 +2448,28 @@ impl Gui {
         }) {
             return Some(skill.name.clone());
         }
-        if let Some(item) = model
-            .items
-            .items
-            .iter()
-            .chain(&model.items.augments)
-            .chain(&model.items.components)
-            .chain(&model.items.prefixes)
-            .chain(&model.items.suffixes)
-            .chain(&model.items.relic_bonuses)
-            .find(|item| item.path == record_path)
-        {
-            return Some(item.name.clone());
+        if let Some(item) = item_for_path(model, record_path) {
+            return Some(strip_game_markup(&item.name));
         }
-        let record_name = model.store.get(record_path).and_then(|record| {
-            [
-                "skillDisplayName",
-                "itemName",
-                "displayName",
-                "skillName",
-                "FileDescription",
-            ]
-            .iter()
-            .find_map(|field_name| {
-                record
-                    .fields
+        ["itemName", "displayName", "skillName"]
+            .into_iter()
+            .find_map(|field| record_display_name(model, record_path, field))
+            .or_else(|| {
+                if !record_path.contains("/devotion/") {
+                    return None;
+                }
+                model
+                    .devotions
+                    .constellations
                     .iter()
-                    .find(|field| field.name == *field_name)
-                    .and_then(|field| {
-                        field.values.iter().find_map(|value| match value {
-                            gd_data::record::FieldValue::Str(tag) => {
-                                model.store.display_name(tag).map(str::to_string)
-                            }
-                            _ => None,
-                        })
+                    .filter_map(|(path, stars)| {
+                        let index = stars.iter().position(|star| star == record_path)?;
+                        let name = model.devotions.names.get(path)?;
+                        Some((name, index))
                     })
+                    .min()
+                    .map(|(name, index)| format!("{name} · Star {}", index + 1))
             })
-        });
-        record_name.or_else(|| {
-            if !record_path.contains("/devotion/") {
-                return None;
-            }
-            model
-                .devotions
-                .constellations
-                .iter()
-                .filter_map(|(path, stars)| {
-                    let index = stars.iter().position(|star| star == record_path)?;
-                    let name = model.devotions.names.get(path)?;
-                    Some((name, index))
-                })
-                .min()
-                .map(|(name, index)| format!("{name} · Star {}", index + 1))
-        })
     }
 
     fn confidence_player_summary(
@@ -2722,24 +2651,13 @@ impl Gui {
         self.sync_selector_from_scope();
     }
 
-    fn lock_all_search_changes(&mut self) {
-        self.apply_preset(ScopePreset::Clear);
-        self.locked_slots.clear();
-    }
-
-    fn unlock_all_search_changes(&mut self) {
-        self.apply_preset(ScopePreset::Everything);
-        self.locked_slots.clear();
-    }
-
-    fn draw_build_editor(&mut self, ui: &mut egui::Ui, wide: bool) {
+    fn draw_build_editor(&mut self, ui: &mut egui::Ui) {
         let Some(model) = self.app.as_deref().map(Application::model_handle) else {
             ui.heading("Build");
             ui.label("Load Grim Dawn data in Character first.");
             return;
         };
         ui.heading("Build & Gear");
-        ui.label("Set limits for the search, then review your current equipment. Build edits must be applied before searching.");
         if self.draft.is_none()
             && let Some(build) = self.build.clone()
         {
@@ -2762,13 +2680,12 @@ impl Gui {
                 "An upgrade search is running in the background. You can keep reviewing and editing your draft here.",
             );
         }
-        self.draw_build_draft(ui, wide, draft, &model);
+        self.draw_build_draft(ui, draft, &model);
     }
 
     fn draw_build_draft(
         &mut self,
         ui: &mut egui::Ui,
-        _wide: bool,
         mut draft: BuildDraft,
         model: &Arc<gd_app::LoadedModel>,
     ) {
@@ -2782,14 +2699,7 @@ impl Gui {
             }
         });
         match self.build_tab {
-            BuildTab::Gear => {
-                self.draw_manual_equipment(ui, &mut draft, model);
-                ui.add_space(8.0);
-                ui.columns(2, |columns| {
-                    self.draw_scope(&mut columns[0]);
-                    self.draw_inventory_source(&mut columns[1]);
-                });
-            }
+            BuildTab::Gear => self.draw_manual_equipment(ui, &mut draft, model),
             BuildTab::Skills => self.skills_devotions.draw_skills(
                 ui,
                 model,
@@ -2805,9 +2715,6 @@ impl Gui {
             ),
         }
         let choices = allocated_main_skills(&draft.build, &model.trees, &model);
-        if ui.is_enabled() {
-            self.draw_item_picker(ui.ctx(), &mut draft, model);
-        }
 
         let errors = self
             .build_validation_errors(&draft.build)
@@ -2913,115 +2820,190 @@ impl Gui {
         model: &gd_app::LoadedModel,
     ) {
         workspace::card_frame().show(ui, |ui| {
-            ui.columns(2, |columns| {
-                columns[0].heading("Equipment");
-                self.draw_paperdoll(&mut columns[0], &draft.build, model);
-                let slot = self.selected_equipment_slot.unwrap_or(Slot::Head);
-                self.draw_selected_equipment(&mut columns[1], draft, model, slot);
+            let width = ui.available_width();
+            let gap = ui.spacing().item_spacing.x;
+            let doll_width = (width * 0.46).min(400.0);
+            let scale = doll_width / 320.0;
+            let height = 360.0 * scale;
+            ui.horizontal_top(|ui| {
+                self.draw_paperdoll(ui, draft, model, scale);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width - doll_width - gap, height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(width - doll_width - gap);
+                        let slot = self.selected_equipment_slot.unwrap_or(Slot::Head);
+                        self.draw_selected_equipment(ui, draft, model, slot, height);
+                    },
+                );
             });
         });
-        if self.scope.canonical().unwrap_or_default() != self.selector_text.trim() {
-            self.sync_selector_from_scope();
+    }
+
+    fn draw_paperdoll(
+        &mut self,
+        ui: &mut egui::Ui,
+        draft: &mut BuildDraft,
+        model: &gd_app::LoadedModel,
+        scale: f32,
+    ) {
+        use Slot::*;
+        const RECTS: [(Slot, &str, [f32; 4]); 14] = [
+            (MainHand, "Main Hand", [4., 4., 64., 120.]),
+            (OffHand, "Off Hand", [252., 4., 64., 120.]),
+            (Head, "Head", [128., 4., 64., 64.]),
+            (Amulet, "Neck", [210., 4., 34., 32.]),
+            (Ring1, "Ring 1", [76., 40., 34., 32.]),
+            (Ring2, "Ring 2", [210., 40., 34., 32.]),
+            (Chest, "Chest", [4., 136., 64., 94.]),
+            (Legs, "Legs", [4., 240., 64., 94.]),
+            (Shoulders, "Shoulders", [252., 130., 64., 64.]),
+            (Hands, "Hands", [252., 200., 64., 64.]),
+            (Feet, "Feet", [252., 270., 64., 64.]),
+            (Relic, "Relic", [76., 320., 34., 34.]),
+            (Waist, "Waist", [128., 320., 64., 34.]),
+            (Medal, "Medal", [210., 320., 34., 34.]),
+        ];
+        let (canvas, _) =
+            ui.allocate_exact_size(egui::vec2(320., 360.) * scale, egui::Sense::hover());
+        let rect_at = |[x, y, w, h]: [f32; 4]| {
+            egui::Rect::from_min_size(
+                canvas.min + egui::vec2(x, y) * scale,
+                egui::vec2(w, h) * scale,
+            )
+        };
+        let painter = ui.painter_at(canvas);
+        painter.rect_filled(canvas, 5.0, ui.visuals().extreme_bg_color);
+        let center = rect_at([76., 78., 168., 236.]);
+        painter.rect(
+            center,
+            4.0,
+            workspace::SURFACE,
+            egui::Stroke::new(1.0, workspace::BORDER),
+        );
+        let emblem = center.center() - egui::vec2(0., 34.) * scale;
+        let radius = 27.0 * scale;
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                emblem - egui::vec2(0., radius),
+                emblem + egui::vec2(radius, 0.),
+                emblem + egui::vec2(0., radius),
+                emblem - egui::vec2(radius, 0.),
+            ],
+            workspace::SELECTED,
+            egui::Stroke::new(1.0, workspace::ACCENT.gamma_multiply(0.6)),
+        ));
+        let classes = draft
+            .build
+            .classes
+            .into_iter()
+            .filter(|&id| id != 0)
+            .collect::<Vec<_>>();
+        let class = workspace::combined_class_name(Some(&classes), Some(model));
+        for (text, y, size, color) in [
+            (
+                format!("{}", draft.build.level),
+                -34.,
+                17.,
+                workspace::ACCENT,
+            ),
+            (class, 19., 14., workspace::TEXT),
+            (self.character_name.clone(), 42., 12., workspace::MUTED),
+        ] {
+            let galley = painter.layout(
+                text,
+                egui::FontId::proportional(size * scale),
+                color,
+                center.width() - 12. * scale,
+            );
+            painter.galley(
+                egui::Align2::CENTER_CENTER
+                    .anchor_size(center.center() + egui::vec2(0., y) * scale, galley.size())
+                    .min,
+                galley,
+                color,
+            );
+        }
+
+        for (slot, label, coords) in RECTS {
+            let rect = rect_at(coords);
+            let response = ui.interact(
+                rect,
+                ui.id().with(("paper_doll", slot)),
+                egui::Sense::click(),
+            );
+            let item = slot_base_item(model, &draft.build, slot);
+            let selected = self.selected_equipment_slot.unwrap_or(Head) == slot;
+            let rarity = item.map_or(workspace::BORDER, |item| {
+                palette::Rarity::for_item(item).color()
+            });
+            let fill = if response.hovered() || selected {
+                workspace::SELECTED
+            } else {
+                workspace::SURFACE
+            };
+            painter.rect(rect, 3.0, fill, egui::Stroke::new(1.0, rarity));
+            if let Some(item) = item {
+                if let Some(texture) = self.item_icon_texture(ui.ctx(), model, item) {
+                    let available = rect.shrink(4.0 * scale);
+                    let size = texture.size_vec2();
+                    let fit = (available.width() / size.x).min(available.height() / size.y);
+                    painter.image(
+                        texture.id(),
+                        egui::Rect::from_center_size(rect.center(), size * fit),
+                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                        egui::Color32::WHITE,
+                    );
+                } else {
+                    paint_missing_icon(&painter, rect.shrink(5.0 * scale), "?");
+                }
+            } else {
+                let font_size = if coords[2] <= 34.0 { 9.0 } else { 10.0 };
+                painter.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    label,
+                    egui::FontId::proportional(font_size * scale),
+                    workspace::MUTED,
+                );
+            }
+            if selected || response.has_focus() {
+                painter.rect_stroke(
+                    rect.expand(1.0),
+                    3.0,
+                    egui::Stroke::new(1.5, workspace::ACCENT),
+                );
+            }
+            let tooltip = item.map_or_else(
+                || format!("{label} · Empty"),
+                |item| slot_preview(model, &draft.build, slot, &item.path),
+            );
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::Button,
+                    ui.is_enabled(),
+                    selected,
+                    &tooltip,
+                )
+            });
+            if response.clicked() || response.double_clicked() {
+                self.selected_equipment_slot = Some(slot);
+            }
+            if response.double_clicked() {
+                self.open_item_picker(draft, slot, ItemLayer::Base);
+            }
+            response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(tooltip);
         }
     }
 
-    fn draw_paperdoll(&mut self, ui: &mut egui::Ui, build: &Build, model: &gd_app::LoadedModel) {
-        use Slot::*;
-        let rows = [
-            [None, Some(Head), Some(Amulet)],
-            [Some(Shoulders), Some(Chest), Some(Medal)],
-            [Some(Hands), Some(Waist), Some(Ring1)],
-            [Some(MainHand), Some(Legs), Some(OffHand)],
-            [Some(Relic), Some(Feet), Some(Ring2)],
-        ];
-        let width = ((ui.available_width() - 12.0) / 3.0).clamp(54.0, 100.0);
-        ui.vertical_centered(|ui| {
-            egui::Grid::new("paper_doll")
-                .spacing([6.0, 6.0])
-                .show(ui, |ui| {
-                    for row in rows {
-                        for slot in row {
-                            let Some(slot) = slot else {
-                                ui.allocate_space(egui::vec2(width, 70.0));
-                                continue;
-                            };
-                            ui.push_id(slot, |ui| {
-                                let item = slot_base_item(model, build, slot);
-                                let color = item.map_or(workspace::BORDER, |item| {
-                                    palette::Rarity::for_item(item).color()
-                                });
-                                let selected =
-                                    self.selected_equipment_slot.unwrap_or(Slot::Head) == slot;
-                                let label = if slot == Amulet {
-                                    "Neck".into()
-                                } else {
-                                    pretty_slot(slot.name())
-                                };
-                                let response = egui::Frame::none()
-                                    .fill(if selected {
-                                        workspace::SELECTED
-                                    } else {
-                                        ui.visuals().extreme_bg_color
-                                    })
-                                    .stroke(egui::Stroke::new(
-                                        if selected { 2.0 } else { 1.0 },
-                                        color,
-                                    ))
-                                    .rounding(4.0)
-                                    .inner_margin(3.0)
-                                    .show(ui, |ui| {
-                                        ui.set_width(width - 10.0);
-                                        ui.vertical_centered(|ui| {
-                                            if let Some(item) = item {
-                                                self.draw_item_icon(ui, model, item, 38.0);
-                                            } else {
-                                                self.draw_slot_placeholder(ui, slot, 38.0);
-                                            }
-                                            ui.add(
-                                                egui::Label::new(
-                                                    egui::RichText::new(label).small(),
-                                                )
-                                                .truncate(),
-                                            );
-                                        });
-                                    })
-                                    .response
-                                    .interact(egui::Sense::click());
-                                let name = item.map_or_else(
-                                    || format!("{label} · Empty"),
-                                    |item| {
-                                        full_item_name(
-                                            model,
-                                            &item.path,
-                                            build_layer_path(build, slot, ItemLayer::Prefix),
-                                            build_layer_path(build, slot, ItemLayer::Suffix),
-                                        )
-                                    },
-                                );
-                                response.widget_info(|| {
-                                    egui::WidgetInfo::selected(
-                                        egui::WidgetType::Button,
-                                        ui.is_enabled(),
-                                        selected,
-                                        &name,
-                                    )
-                                });
-                                if response.clicked() {
-                                    self.selected_equipment_slot = Some(slot);
-                                }
-                                if let Some(item) = item {
-                                    response.on_hover_text(slot_preview(
-                                        model, build, slot, &item.path,
-                                    ));
-                                } else {
-                                    response.on_hover_text(name);
-                                }
-                            });
-                        }
-                        ui.end_row();
-                    }
-                });
-        });
+    fn open_item_picker(&mut self, draft: &mut BuildDraft, slot: Slot, layer: ItemLayer) {
+        draft.picker = Some((slot, layer));
+        draft.item_filter.clear();
+        self.picker_filters = ItemPickerFilters::default();
+        draft.preview_item = build_layer_path(&draft.build, slot, layer).map(str::to_string);
+        self.item_picker.reset_scroll();
     }
 
     fn draw_selected_equipment(
@@ -3030,169 +3012,140 @@ impl Gui {
         draft: &mut BuildDraft,
         model: &gd_app::LoadedModel,
         slot: Slot,
+        height: f32,
     ) {
-        ui.push_id(("equipment_editor", slot.name()), |ui| {
-            ui.heading(pretty_slot(slot.name()));
-            let base = slot_base_item(model, &draft.build, slot);
+        let base = slot_base_item(model, &draft.build, slot);
+        let mut pick = None;
+        let top = ui.cursor().top();
+        ui.horizontal(|ui| {
+            ui.small(pretty_slot(slot.name()));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button(if base.is_some() {
+                        "Replace"
+                    } else {
+                        "Choose item"
+                    })
+                    .clicked()
+                {
+                    pick = Some(ItemLayer::Base);
+                }
+            });
+        });
+        if let Some(item) = base {
+            let name = full_item_name(
+                model,
+                &item.path,
+                build_layer_path(&draft.build, slot, ItemLayer::Prefix),
+                build_layer_path(&draft.build, slot, ItemLayer::Suffix),
+            );
+            self.draw_item_heading(ui, item, &name, ItemLayer::Base);
+        }
+        let available = base
+            .and_then(|item| model.items.by_path.get(&item.path))
+            .map(|&base_index| {
+                *self
+                    .layer_availability
+                    .entry((slot, base_index, draft.build.level))
+                    .or_insert_with(|| {
+                        EDIT_LAYERS.map(|layer| {
+                            layer_picker_available(
+                                model,
+                                &draft.build,
+                                slot,
+                                layer,
+                                &self.relic_bonus_indices,
+                            )
+                        })
+                    })
+            })
+            .unwrap_or_default();
+        let show_layer = |layer: ItemLayer| {
+            let index = EDIT_LAYERS
+                .iter()
+                .position(|&candidate| candidate == layer)
+                .unwrap();
+            available[index] || build_layer_path(&draft.build, slot, layer).is_some()
+        };
+
+        // Reserve the bottom controls first, then give the stats the space between them and the header.
+        let header_bottom = ui.cursor().top();
+        let width = ui.available_width();
+        let body = egui::Rect::from_min_size(
+            ui.next_widget_position(),
+            egui::vec2(width, (top + height - header_bottom).max(145.0)),
+        );
+        let mut footer = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("equipment_footer")
+                .max_rect(body)
+                .layout(egui::Layout::bottom_up(egui::Align::Min)),
+        );
+        footer.horizontal_wrapped(|ui| {
+            for (layer, label) in [
+                (ItemLayer::Component, "Component"),
+                (ItemLayer::Augment, "Augment"),
+                (ItemLayer::Ascended, "Ascended Bonus"),
+                (ItemLayer::RelicBonus, "Completion Bonus"),
+            ] {
+                if (layer == ItemLayer::Ascended && slot == Slot::Relic)
+                    || (layer == ItemLayer::RelicBonus && slot != Slot::Relic)
+                {
+                    continue;
+                }
+                let response = ui.add_enabled(show_layer(layer), egui::Button::new(label));
+                if response.clicked() {
+                    pick = Some(layer);
+                }
+                if let Some(path) = build_layer_path(&draft.build, slot, layer) {
+                    response.on_hover_text(item_preview(model, path, layer));
+                }
+            }
+            if show_layer(ItemLayer::Prefix) || show_layer(ItemLayer::Suffix) {
+                ui.menu_button("Affixes", |ui| {
+                    for (layer, label) in
+                        [(ItemLayer::Prefix, "Prefix"), (ItemLayer::Suffix, "Suffix")]
+                    {
+                        if ui
+                            .add_enabled(show_layer(layer), egui::Button::new(label))
+                            .clicked()
+                        {
+                            pick = Some(layer);
+                            ui.close_menu();
+                        }
+                    }
+                });
+            }
+        });
+        let mut stats_rect = body;
+        stats_rect.max.y = (footer.min_rect().top() - ui.spacing().item_spacing.y).max(body.top());
+        let mut stats_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("equipment_stats")
+                .max_rect(stats_rect),
+        );
+        stats_ui.set_clip_rect(stats_ui.clip_rect().intersect(stats_rect));
+        let mut scroll = egui::ScrollArea::vertical()
+            .max_height(stats_rect.height())
+            .auto_shrink([false, false]);
+        if self.last_inspected_slot.replace(slot) != Some(slot) {
+            scroll = scroll.vertical_scroll_offset(0.0);
+        }
+        scroll.show(&mut stats_ui, |ui| {
             if let Some(item) = base {
-                let name = full_item_name(
-                    model,
-                    &item.path,
-                    build_layer_path(&draft.build, slot, ItemLayer::Prefix),
-                    build_layer_path(&draft.build, slot, ItemLayer::Suffix),
-                );
-                self.draw_item_heading(ui, model, item, &name, slot);
                 let mut layers = vec![item];
                 layers.extend(EDIT_LAYERS[1..].iter().filter_map(|&layer| {
-                    let path = build_layer_path(&draft.build, slot, layer)?;
-                    item_for_path(model, path)
+                    item_for_path(model, build_layer_path(&draft.build, slot, layer)?)
                 }));
-                egui::ScrollArea::vertical()
-                    .id_salt("equipment_stats")
-                    .max_height(280.0)
-                    .show(ui, |ui| draw_equipment_stats(ui, model, &layers));
+                draw_equipment_stats(ui, model, &layers);
             } else {
                 ui.label("No item equipped.");
             }
-            let mut slot_locked = self.locked_slots.iter().any(|name| name == slot.name());
-            let response = ui.checkbox(&mut slot_locked, "Lock this slot in Search");
-            response.widget_info(|| {
-                egui::WidgetInfo::selected(
-                    egui::WidgetType::Checkbox,
-                    ui.is_enabled(),
-                    slot_locked,
-                    whole_slot_lock_accessible_name(slot.name()),
-                )
-            });
-            if response.on_hover_text(lock_tooltip(slot_locked)).changed() {
-                if slot_locked {
-                    self.locked_slots.push(slot.name().to_string());
-                } else {
-                    self.locked_slots.retain(|name| name != slot.name());
-                }
-            }
-            ui.separator();
-            let available = base
-                .and_then(|item| model.items.by_path.get(&item.path))
-                .map(|&base_index| {
-                    *self
-                        .layer_availability
-                        .entry((slot, base_index, draft.build.level))
-                        .or_insert_with(|| {
-                            EDIT_LAYERS.map(|layer| {
-                                layer_picker_available(
-                                    model,
-                                    &draft.build,
-                                    slot,
-                                    layer,
-                                    &self.relic_bonus_indices,
-                                )
-                            })
-                        })
-                })
-                .unwrap_or([true, false, false, false, false, false, false]);
-            let can_edit_affixes = base.is_some_and(|item| {
-                matches!(
-                    palette::Rarity::for_item(item),
-                    palette::Rarity::Magical
-                        | palette::Rarity::Rare
-                        | palette::Rarity::MonsterInfrequent
-                )
-            });
-            for (index, layer) in EDIT_LAYERS.into_iter().enumerate() {
-                if matches!(layer, ItemLayer::Prefix | ItemLayer::Suffix) {
-                    continue;
-                }
-                self.draw_equipment_layer(
-                    ui,
-                    draft,
-                    model,
-                    slot,
-                    slot_locked,
-                    layer,
-                    available[index],
-                );
-            }
-            if can_edit_affixes {
-                ui.collapsing("Edit item affixes", |ui| {
-                    for (index, layer) in [(1, ItemLayer::Prefix), (2, ItemLayer::Suffix)] {
-                        self.draw_equipment_layer(
-                            ui,
-                            draft,
-                            model,
-                            slot,
-                            slot_locked,
-                            layer,
-                            available[index],
-                        );
-                    }
-                });
-            }
         });
-    }
-
-    fn draw_equipment_layer(
-        &mut self,
-        ui: &mut egui::Ui,
-        draft: &mut BuildDraft,
-        model: &gd_app::LoadedModel,
-        slot: Slot,
-        slot_locked: bool,
-        layer: ItemLayer,
-        available: bool,
-    ) {
-        let value = build_layer_path(&draft.build, slot, layer);
-        if (!available && value.is_none()) || (layer == ItemLayer::Ascended && slot == Slot::Relic)
-        {
-            return;
+        ui.advance_cursor_after_rect(body);
+        if let Some(layer) = pick {
+            self.open_item_picker(draft, slot, layer);
         }
-        ui.push_id(layer.label(), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let name = value.map_or_else(
-                    || {
-                        if layer == ItemLayer::Base {
-                            "Choose item".into()
-                        } else {
-                            format!("Add {}", layer.label())
-                        }
-                    },
-                    |path| {
-                        if layer == ItemLayer::Base {
-                            "Replace item".into()
-                        } else {
-                            item_layer_name(model, path, layer)
-                        }
-                    },
-                );
-                let button = ui.button(name);
-                let clicked = button.clicked();
-                if let Some(path) = value {
-                    button.on_hover_text(item_preview(model, path, layer));
-                }
-                if clicked {
-                    draft.picker = Some((slot, layer));
-                    draft.item_filter.clear();
-                    self.picker_filters = ItemPickerFilters::default();
-                    draft.preview_item = value.map(str::to_string);
-                }
-                let slot_index = SLOTS
-                    .iter()
-                    .position(|&candidate| candidate == slot)
-                    .unwrap();
-                let part_index = EDIT_LAYERS.iter().position(|&part| part == layer).unwrap();
-                let cell = &mut self.scope.cells[slot_index][part_index];
-                let mut layer_locked = !*cell;
-                ui.add_enabled_ui(!slot_locked, |ui| {
-                    if draw_lock_toggle(
-                        ui,
-                        &mut layer_locked,
-                        &format!("{} {}", pretty_slot(slot.name()), layer.label()),
-                    ) {
-                        *cell = !layer_locked;
-                    }
-                });
-            });
-        });
     }
 
     fn clear_error(&mut self) {
@@ -3201,95 +3154,20 @@ impl Gui {
     }
 
     fn draw_player_navigation(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new("gdmm")
-                    .size(20.0)
-                    .strong()
-                    .color(workspace::ACCENT),
-            );
-            if let Some(search) = &self.pending_improvement {
-                ui.spinner();
-                if search.operation.is_cancelled() {
-                    ui.small("Canceling search…");
-                } else if search.operation.is_stopping() {
-                    ui.small("Finishing best upgrades…");
-                } else {
-                    let elapsed = search.started_at.elapsed().as_secs();
-                    let time_str = format!("{}:{:02}", elapsed / 60, elapsed % 60);
-                    let progress_label = self.progress.as_ref().map_or_else(
-                        || {
-                            if search.unlimited {
-                                format!("Searching… {time_str}")
-                            } else {
-                                format!("Optimizing… {time_str}")
-                            }
-                        },
-                        |p| {
-                            if search.unlimited {
-                                format!("Searching · {} checked · {time_str}", p.evals)
-                            } else if p.chains_total > 0 {
-                                format!("Optimizing · {} checked · {time_str}", p.evals)
-                            } else {
-                                format!("Optimizing… {time_str}")
-                            }
-                        },
-                    );
-                    ui.colored_label(
-                        workspace::ACCENT,
-                        egui::RichText::new(progress_label).small().strong(),
-                    );
-                    if ui.small_button("Stop & Keep Best").clicked() {
-                        search.operation.stop_and_keep_best();
-                        self.status = "Finishing search and collecting best upgrades found…".into();
-                    }
-                    if ui.small_button("Cancel").clicked() {
-                        search.operation.cancel();
-                        self.status = "Canceling search…".into();
-                    }
-                }
-            } else if self.background.is_some() || self.source_check.is_some() {
-                ui.spinner();
-                ui.small("Loading…");
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let compact = ui.ctx().screen_rect().width() < WIDE_BREAKPOINT;
-                if ui
-                    .small_button(if compact {
-                        "Expand window"
-                    } else {
-                        "Compact window"
-                    })
-                    .clicked()
-                {
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::Maximized(false));
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::InnerSize(if compact {
-                            egui::vec2(1280.0, 820.0)
-                        } else {
-                            egui::vec2(900.0, 760.0)
-                        }));
-                }
-            });
-        });
-        ui.add_space(4.0);
         let build = self.build.is_some();
         let ready = self.has_ready_character();
         let tabs = [
             (Page::Character, "Character", true),
             (
-                Page::Workbench,
-                "Lab & Calcs",
-                build || self.workbench_save().is_some(),
-            ),
-            (Page::Vault, "Stash", true),
-            (
                 Page::Changes,
                 "Build & Gear",
                 build || self.draft.is_some() || ready,
+            ),
+            (Page::Vault, "Stash", true),
+            (
+                Page::Workbench,
+                "Lab & Calcs",
+                build || self.workbench_save().is_some(),
             ),
             (
                 Page::Search,
@@ -3298,49 +3176,80 @@ impl Gui {
             ),
             (Page::Compare, "Compare", self.result.is_some()),
         ];
-        ui.columns(tabs.len(), |columns| {
-            for (index, (page, label, enabled)) in tabs.into_iter().enumerate() {
-                let ui = &mut columns[index];
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 18.0;
+            for (page, label, enabled) in tabs {
                 let selected = self.page == page;
-                let button =
+                let response = ui.add_enabled(
+                    enabled,
                     egui::Button::new(egui::RichText::new(label).strong().color(if selected {
                         workspace::ACCENT
                     } else {
                         workspace::TEXT
                     }))
-                    .min_size(egui::vec2(ui.available_width(), 32.0))
-                    .fill(if selected {
-                        workspace::SELECTED
-                    } else {
-                        workspace::SURFACE
-                    })
-                    .stroke(egui::Stroke::new(
-                        1.0,
-                        if selected {
-                            workspace::ACCENT
-                        } else {
-                            workspace::BORDER
-                        },
-                    ));
-                let response = ui.add_enabled(enabled, button).on_disabled_hover_text(
-                    if page == Page::Compare {
-                        "Run a search to compare upgrades."
-                    } else {
-                        "Load a character first."
-                    },
+                    .frame(false)
+                    .min_size(egui::vec2(0., 36.)),
                 );
-                if selected {
-                    let rect = response.rect.shrink2(egui::vec2(10.0, 0.0));
+                if selected || response.hovered() {
                     ui.painter().hline(
-                        rect.x_range(),
-                        rect.bottom() - 2.0,
-                        egui::Stroke::new(2.0, workspace::ACCENT),
+                        response.rect.shrink2(egui::vec2(6.0, 0.0)).x_range(),
+                        response.rect.bottom() - 1.0,
+                        egui::Stroke::new(
+                            2.0,
+                            if selected {
+                                workspace::ACCENT
+                            } else {
+                                workspace::BORDER
+                            },
+                        ),
                     );
                 }
                 if response.clicked() {
                     self.open_workspace_page(page);
                 }
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(search) = &self.pending_improvement {
+                    let status = if search.operation.is_cancelled() {
+                        "Canceling search…".into()
+                    } else if search.operation.is_stopping() {
+                        "Finishing best upgrades…".into()
+                    } else {
+                        if ui.small_button("Cancel").clicked() {
+                            search.operation.cancel();
+                            self.status = "Canceling search…".into();
+                        }
+                        if ui.small_button("Stop & Keep Best").clicked() {
+                            search.operation.stop_and_keep_best();
+                            self.status =
+                                "Finishing search and collecting best upgrades found…".into();
+                        }
+                        let elapsed = search.started_at.elapsed().as_secs();
+                        let time = format!("{}:{:02}", elapsed / 60, elapsed % 60);
+                        self.progress.as_ref().map_or_else(
+                            || format!("Searching · {time}"),
+                            |progress| {
+                                format!(
+                                    "{} checked · {time}",
+                                    grouped_number(progress.evals as f64, 0)
+                                )
+                            },
+                        )
+                    };
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(status).small().color(workspace::ACCENT),
+                        )
+                        .truncate(),
+                    );
+                    if ui.available_width() >= 20.0 {
+                        ui.spinner();
+                    }
+                } else if self.background.is_some() || self.source_check.is_some() {
+                    ui.small("Loading…");
+                    ui.spinner();
+                }
+            });
         });
     }
 
@@ -3359,24 +3268,11 @@ impl Gui {
         }
     }
 
-    fn draw_build_hud(&mut self, ui: &mut egui::Ui) {
-        let Some((build, app)) = self.build.as_ref().zip(self.app.as_ref()) else {
-            return;
-        };
-        let Some(main_skill) = build.main_skill.as_deref() else {
-            return;
-        };
-        let name = self
-            .localized_effect_name(main_skill)
-            .map(|name| strip_game_markup(&name))
-            .unwrap_or_else(|| readable_identifier(main_skill));
-        let key = BuildHudKey {
-            build: build.clone(),
-            difficulty: self.difficulty,
-            aggregation: self.aggregation,
-            encounter: self.encounter.clone(),
-        };
-        if self.build_hud.key.as_ref() != Some(&key) && self.build_hud.pending.is_none() {
+    fn request_build_hud(&mut self, ctx: &egui::Context, key: &BuildHudKey) {
+        if self.build_hud.key.as_ref() != Some(key)
+            && self.build_hud.pending.is_none()
+            && let Some(app) = &self.app
+        {
             let encounter = if key.encounter.is_empty() {
                 "sustained-boss".into()
             } else {
@@ -3385,8 +3281,8 @@ impl Gui {
             let survival = self.survival_config(&encounter);
             let difficulty = survival.difficulty;
             let request = ProductImproveRequest {
-                build: build.clone(),
-                roll_mode: if build.rolls.is_empty() {
+                build: key.build.clone(),
+                roll_mode: if key.build.rolls.is_empty() {
                     RollMode::Nominal
                 } else {
                     RollMode::Imported
@@ -3401,25 +3297,25 @@ impl Gui {
             self.build_hud.stats = None;
             self.build_hud.key = Some(key.clone());
             self.build_hud.pending = Some((key.clone(), receiver));
-            let ctx = ui.ctx().clone();
+            let ctx = ctx.clone();
             std::thread::spawn(move || {
                 let stats = app.inspect_build(&request).ok().map(|inspection| {
                     let sheet = &inspection.result.sheet;
                     let resists = difficulty.sheet_resistances(sheet);
                     let resist_rows = gd_model::charsheet::CONSTRAINT_RESISTS
                         .into_iter()
+                        .chain([gd_model::damage::PHYS])
                         .map(|kind| {
-                            let label = match gd_model::damage::field_name(kind) {
-                                "Life" => "Vitality",
-                                "Poison" => "Acid",
-                                "Lightning" => "Light.",
-                                "Bleeding" => "Bleed",
+                            let label = match gd_model::damage::type_name(kind) {
+                                "Poison" => "Acid & Poison",
                                 other => other,
                             };
                             (
                                 label,
                                 resists.displayed[kind as usize],
                                 resists.caps[kind as usize],
+                                resists.effective_uncapped[kind as usize]
+                                    - resists.caps[kind as usize],
                             )
                         })
                         .collect::<Vec<_>>();
@@ -3435,24 +3331,32 @@ impl Gui {
                         |kind| {
                             let val = resists.displayed[kind as usize];
                             (
-                                format!("{val:.0}%"),
+                                format!("{}%", grouped_number(val as f64, 0)),
                                 gd_model::damage::type_name(kind).to_string(),
                                 val < resists.caps[kind as usize] - 0.5,
                             )
                         },
                     );
                     HudStats {
-                        dps: format!("{:.0}", inspection.metrics.practical_dps),
-                        ehp: format!("{:.0}", inspection.metrics.ehp_reference),
-                        worst_max_hit: format!("{:.0}", inspection.metrics.worst_max_hit),
-                        life: format!("{:.0}", sheet.life),
+                        dps: grouped_number(inspection.metrics.practical_dps as f64, 0),
+                        ehp: grouped_number(inspection.metrics.ehp_reference as f64, 0),
+                        worst_max_hit: grouped_number(inspection.metrics.worst_max_hit as f64, 0),
+                        life: grouped_number(sheet.life as f64, 0),
                         recovery_per_sec: format!(
-                            "{:.0}/s",
-                            inspection.metrics.total_recovery_per_sec
+                            "{}/s",
+                            grouped_number(inspection.metrics.total_recovery_per_sec as f64, 0)
                         ),
-                        oa_da: format!("{:.0} / {:.0}", sheet.oa, sheet.da),
-                        armor_absorb: format!("{:.0} ({:.0}%)", sheet.armor, sheet.absorption),
-                        energy_regen: format!("{:.1}/s", sheet.energy_regen),
+                        oa_da: format!(
+                            "{} / {}",
+                            grouped_number(sheet.oa as f64, 0),
+                            grouped_number(sheet.da as f64, 0)
+                        ),
+                        armor_absorb: format!(
+                            "{} ({}%)",
+                            grouped_number(sheet.armor as f64, 0),
+                            grouped_number(sheet.absorption as f64, 0)
+                        ),
+                        energy_regen: format!("{}/s", grouped_number(sheet.energy_regen as f64, 1)),
                         resists: resist_rows,
                         worst_resist_value: worst_value,
                         worst_resist_name: worst_name,
@@ -3463,6 +3367,26 @@ impl Gui {
                 ctx.request_repaint();
             });
         }
+    }
+
+    fn draw_build_hud(&mut self, ui: &mut egui::Ui) {
+        let Some(build) = self.build.as_ref() else {
+            return;
+        };
+        let Some(main_skill) = build.main_skill.as_deref() else {
+            return;
+        };
+        let name = self
+            .localized_effect_name(main_skill)
+            .map(|name| strip_game_markup(&name))
+            .unwrap_or_else(|| readable_identifier(main_skill));
+        let key = BuildHudKey {
+            build: build.clone(),
+            difficulty: self.difficulty,
+            aggregation: self.aggregation,
+            encounter: self.encounter.clone(),
+        };
+        self.request_build_hud(ui.ctx(), &key);
         workspace::card_frame()
             .inner_margin(egui::Margin::symmetric(12.0, 7.0))
             .show(ui, |ui| {
@@ -3472,7 +3396,7 @@ impl Gui {
                     ui.label(
                         egui::RichText::new(format!(
                             "{} · lvl {} · {name}",
-                            self.character_name, build.level
+                            self.character_name, key.build.level
                         ))
                         .strong()
                         .color(workspace::TEXT),
@@ -3534,7 +3458,7 @@ impl Gui {
     }
 
     fn draw_build_hud_sidebar(&mut self, ui: &mut egui::Ui) {
-        let Some((build, app)) = self.build.as_ref().zip(self.app.as_ref()) else {
+        let Some(build) = self.build.as_ref() else {
             return;
         };
         let Some(main_skill) = build.main_skill.as_deref() else {
@@ -3550,95 +3474,9 @@ impl Gui {
             aggregation: self.aggregation,
             encounter: self.encounter.clone(),
         };
-        // Trigger background evaluation via the same HUD task if needed.
-        if self.build_hud.key.as_ref() != Some(&key) && self.build_hud.pending.is_none() {
-            let encounter = if key.encounter.is_empty() {
-                "sustained-boss".into()
-            } else {
-                key.encounter.clone()
-            };
-            let survival = self.survival_config(&encounter);
-            let difficulty = survival.difficulty;
-            let request = ProductImproveRequest {
-                build: build.clone(),
-                roll_mode: if build.rolls.is_empty() {
-                    RollMode::Nominal
-                } else {
-                    RollMode::Imported
-                },
-                survival,
-                selected_encounter: Some(encounter),
-                source_metadata: self.source_metadata.clone(),
-                ..Default::default()
-            };
-            let app = app.clone();
-            let (sender, receiver) = mpsc::channel();
-            self.build_hud.stats = None;
-            self.build_hud.key = Some(key.clone());
-            self.build_hud.pending = Some((key.clone(), receiver));
-            let ctx = ui.ctx().clone();
-            std::thread::spawn(move || {
-                let stats = app.inspect_build(&request).ok().map(|inspection| {
-                    let sheet = &inspection.result.sheet;
-                    let resists = difficulty.sheet_resistances(sheet);
-                    let resist_rows = gd_model::charsheet::CONSTRAINT_RESISTS
-                        .into_iter()
-                        .map(|kind| {
-                            let label = match gd_model::damage::field_name(kind) {
-                                "Life" => "Vitality",
-                                "Poison" => "Acid",
-                                "Lightning" => "Light.",
-                                "Bleeding" => "Bleed",
-                                other => other,
-                            };
-                            (
-                                label,
-                                resists.displayed[kind as usize],
-                                resists.caps[kind as usize],
-                            )
-                        })
-                        .collect::<Vec<_>>();
-                    let worst =
-                        gd_model::charsheet::CONSTRAINT_RESISTS
-                            .into_iter()
-                            .min_by(|a, b| {
-                                resists.displayed[*a as usize]
-                                    .total_cmp(&resists.displayed[*b as usize])
-                            });
-                    let (worst_value, worst_name, worst_deficit) = worst.map_or_else(
-                        || ("—".into(), String::new(), false),
-                        |kind| {
-                            let val = resists.displayed[kind as usize];
-                            (
-                                format!("{val:.0}%"),
-                                gd_model::damage::type_name(kind).to_string(),
-                                val < resists.caps[kind as usize] - 0.5,
-                            )
-                        },
-                    );
-                    HudStats {
-                        dps: format!("{:.0}", inspection.metrics.practical_dps),
-                        ehp: format!("{:.0}", inspection.metrics.ehp_reference),
-                        worst_max_hit: format!("{:.0}", inspection.metrics.worst_max_hit),
-                        life: format!("{:.0}", sheet.life),
-                        recovery_per_sec: format!(
-                            "{:.0}/s",
-                            inspection.metrics.total_recovery_per_sec
-                        ),
-                        oa_da: format!("{:.0} / {:.0}", sheet.oa, sheet.da),
-                        armor_absorb: format!("{:.0} ({:.0}%)", sheet.armor, sheet.absorption),
-                        energy_regen: format!("{:.1}/s", sheet.energy_regen),
-                        resists: resist_rows,
-                        worst_resist_value: worst_value,
-                        worst_resist_name: worst_name,
-                        worst_resist_deficit: worst_deficit,
-                    }
-                });
-                let _ = sender.send(stats);
-                ctx.request_repaint();
-            });
-        }
-        ui.spacing_mut().item_spacing.y = 6.0;
+        self.request_build_hud(ui.ctx(), &key);
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.heading("Build Summary");
         ui.label(
             egui::RichText::new(&self.character_name)
                 .size(16.0)
@@ -3646,7 +3484,7 @@ impl Gui {
                 .color(workspace::ACCENT),
         );
         ui.small(
-            egui::RichText::new(format!("Level {} · {skill_name}", build.level))
+            egui::RichText::new(format!("Level {} · {skill_name}", key.build.level))
                 .color(workspace::MUTED),
         );
         ui.separator();
@@ -3656,15 +3494,20 @@ impl Gui {
             .as_ref()
             .filter(|_| self.build_hud.key.as_ref() == Some(&key));
         let Some(stats) = stats else {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.small("Evaluating build…");
-            });
+            if self.build_hud.pending.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.small("Evaluating build…");
+                });
+            } else {
+                ui.small("Build stats unavailable.");
+            }
             return;
         };
         egui::Grid::new("sidebar_hud_metrics")
             .num_columns(2)
-            .spacing([10.0, 5.0])
+            .spacing([8.0, 4.0])
+            .min_row_height(18.0)
             .show(ui, |ui| {
                 for (label, value, color) in [
                     ("Practical DPS", stats.dps.as_str(), workspace::ACCENT),
@@ -3709,33 +3552,42 @@ impl Gui {
             .color(workspace::MUTED),
         );
         egui::Grid::new("sidebar_hud_resists")
-            .num_columns(3)
+            .num_columns(2)
+            .min_row_height(18.0)
             .spacing([8.0, 4.0])
             .show(ui, |ui| {
-                for row in stats.resists.chunks(3) {
-                    for &(label, val, cap) in row {
-                        let color = palette::damage_color(match label {
-                            "Acid" => "Poison & Acid",
-                            "Light." => "Lightning",
-                            "Bleed" => "Bleeding",
-                            other => other,
-                        });
-                        let val_color = if val + 0.5 < cap {
+                for &(label, value, cap, overcap) in &stats.resists {
+                    ui.small(egui::RichText::new(label).color(palette::damage_color(
+                        if label == "Acid & Poison" {
+                            "Poison & Acid"
+                        } else {
+                            label
+                        },
+                    )));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if overcap >= 0.5 {
+                            ui.small(
+                                egui::RichText::new(format!(
+                                    "+{}",
+                                    grouped_number(overcap as f64, 0)
+                                ))
+                                .color(workspace::MUTED),
+                            )
+                            .on_hover_text("Resistance above the current cap");
+                        }
+                        let color = if label == "Physical" {
+                            workspace::TEXT
+                        } else if value + 0.5 < cap {
                             palette::NEGATIVE
                         } else {
                             palette::POSITIVE
                         };
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 3.0;
-                            ui.label(egui::RichText::new(label).small().color(color));
-                            ui.label(
-                                egui::RichText::new(format!("{val:.0}%"))
-                                    .small()
-                                    .strong()
-                                    .color(val_color),
-                            );
-                        });
-                    }
+                        ui.label(
+                            egui::RichText::new(format!("{}%", grouped_number(value as f64, 0)))
+                                .strong()
+                                .color(color),
+                        );
+                    });
                     ui.end_row();
                 }
             });
@@ -3754,38 +3606,237 @@ impl Gui {
         draft: &mut BuildDraft,
         model: &Arc<gd_app::LoadedModel>,
     ) {
-        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-            draft.picker = None;
-            return;
-        }
         let Some((slot, layer)) = draft.picker else {
             return;
         };
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            draft.picker = None;
+            return;
+        }
         let view =
             self.item_picker
                 .ensure(model, &draft.build, slot, layer, &self.relic_bonus_indices);
-        let mut open = true;
-        let mut close_picker = false;
-        let mut retry_picker = false;
-        let mut selected: Option<Option<String>> = None;
+        let mut close = false;
+        let mut selected = None;
         let screen = ctx.screen_rect();
-        let width = (screen.width() - 70.0).clamp(580.0, 900.0);
-        let height = (screen.height() - 145.0).clamp(320.0, 560.0);
-        egui::Window::new(format!(
-            "Choose {} · {}",
-            layer.label(),
-            pretty_slot(slot.name())
-        ))
-        .id(egui::Id::new(("manual_item_picker", slot, layer.label())))
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .default_width(width)
-        .show(ctx, |ui| {
-            let ItemPickerView::CatalogReady = view else {
-                if matches!(view, ItemPickerView::Failed) {
+        let size = (screen.size() - egui::vec2(36.0, 36.0)).min(egui::vec2(900.0, 600.0));
+        egui::Area::new(egui::Id::new("item_picker_overlay"))
+            .fixed_pos(screen.min)
+            .default_size(screen.size())
+            .constrain(false)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.set_min_size(screen.size());
+                ui.painter()
+                    .rect_filled(screen, 0.0, egui::Color32::from_black_alpha(155));
+                let modal = egui::Rect::from_center_size(screen.center(), size);
+                ui.painter().rect(
+                    modal,
+                    10.0,
+                    workspace::SURFACE,
+                    egui::Stroke::new(1.0, workspace::BORDER),
+                );
+                let mut ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt((slot, layer.label()))
+                        .max_rect(modal.shrink(16.0)),
+                );
+                ui.horizontal(|ui| {
+                    let title = if layer == ItemLayer::Base {
+                        format!("Choose {} Item", pretty_slot(slot.name()))
+                    } else {
+                        format!("Choose {} · {}", layer.label(), pretty_slot(slot.name()))
+                    };
+                    ui.heading(title);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        close = ui.button("×").on_hover_text("Close picker (Esc)").clicked();
+                    });
+                });
+                ui.separator();
+
+                let footer = egui::Rect::from_min_max(
+                    egui::pos2(ui.max_rect().left(), ui.max_rect().bottom() - 34.0),
+                    ui.max_rect().right_bottom(),
+                );
+                let mut body = ui.available_rect_before_wrap();
+                body.max.y = footer.top() - 12.0;
+                let gap = 20.0;
+                let middle = body.center().x;
+                let left = egui::Rect::from_min_max(
+                    body.min,
+                    egui::pos2(middle - gap / 2.0, body.bottom()),
+                );
+                let right =
+                    egui::Rect::from_min_max(egui::pos2(middle + gap / 2.0, body.top()), body.max);
+                ui.painter().vline(
+                    middle,
+                    body.y_range(),
+                    egui::Stroke::new(1.0, workspace::BORDER),
+                );
+
+                let catalog = self.item_picker.catalog();
+                let mut preview = None;
+                if let Some(catalog) = &catalog {
+                    let mut list_ui =
+                        ui.new_child(egui::UiBuilder::new().id_salt("choices").max_rect(left));
+                    list_ui.set_clip_rect(left);
+                    list_ui.add(
+                        egui::TextEdit::singleline(&mut draft.item_filter)
+                            .hint_text("Search by name, level, or stat…")
+                            .desired_width(left.width()),
+                    );
+                    self.draw_item_picker_filters(&mut list_ui, layer, &catalog.types);
+                    let indices = self
+                        .item_picker
+                        .filtered(&draft.item_filter, &self.picker_filters);
+                    list_ui.small(format!(
+                        "{} matches",
+                        grouped_number(indices.len() as f64, 0)
+                    ));
+                    if draft
+                        .preview_item
+                        .as_ref()
+                        .and_then(|path| catalog.by_path.get(path))
+                        .is_none_or(|index| indices.binary_search(index).is_err())
+                    {
+                        draft.preview_item = indices
+                            .first()
+                            .map(|&index| catalog.choices[index].path.clone());
+                    }
+                    let mut scroll = egui::ScrollArea::vertical()
+                        .max_height(list_ui.available_height())
+                        .auto_shrink([false, false]);
+                    if self.item_picker.take_scroll_reset() {
+                        scroll = scroll.vertical_scroll_offset(0.0);
+                    }
+                    list_ui.spacing_mut().item_spacing.y = 3.0;
+                    scroll.show_rows(&mut list_ui, 34.0, indices.len(), |ui, rows| {
+                        for row in rows {
+                            let choice = &catalog.choices[indices[row]];
+                            let Some(item) = item_picker_item(model, choice.locator) else {
+                                continue;
+                            };
+                            let active =
+                                draft.preview_item.as_deref() == Some(choice.path.as_str());
+                            let ownership =
+                                self.picker_ownership(&draft.build, slot, layer, &choice.path);
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), 34.0),
+                                egui::Sense::hover(),
+                            );
+                            let mut content = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .id_salt(&choice.path)
+                                    .max_rect(rect.shrink2(egui::vec2(4., 1.)))
+                                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                            );
+                            let response =
+                                ui.interact(rect, content.id().with("row"), egui::Sense::click());
+                            if active || response.hovered() {
+                                ui.painter().rect_filled(
+                                    rect,
+                                    4.0,
+                                    if active {
+                                        workspace::SELECTED
+                                    } else {
+                                        workspace::BORDER
+                                    },
+                                );
+                            }
+                            if active || response.has_focus() {
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    4.0,
+                                    egui::Stroke::new(1.0, workspace::ACCENT),
+                                );
+                            }
+                            self.draw_item_icon(&mut content, model, item, 30.0);
+                            content.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if let Some(badge) = &ownership {
+                                        ui.small(
+                                            egui::RichText::new(badge).color(workspace::MUTED),
+                                        );
+                                    }
+                                    ui.small(
+                                        egui::RichText::new(format!(
+                                            "Lvl {}",
+                                            choice.required_level
+                                        ))
+                                        .color(workspace::MUTED),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&choice.label)
+                                                        .color(choice.rarity.color()),
+                                                )
+                                                .truncate(),
+                                            );
+                                        },
+                                    );
+                                },
+                            );
+                            let label = format!("{} · Lvl {}", choice.label, choice.required_level);
+                            response.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::WidgetType::Button,
+                                    true,
+                                    active,
+                                    &label,
+                                )
+                            });
+                            if response.clicked() {
+                                draft.preview_item = Some(choice.path.clone());
+                            }
+                            response
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(label);
+                        }
+                    });
+
+                    preview = draft
+                        .preview_item
+                        .as_ref()
+                        .and_then(|path| catalog.by_path.get(path))
+                        .map(|&index| &catalog.choices[index])
+                        .and_then(|choice| {
+                            item_picker_item(model, choice.locator).map(|item| (choice, item))
+                        });
+                    let mut detail =
+                        ui.new_child(egui::UiBuilder::new().id_salt("details").max_rect(right));
+                    detail.set_clip_rect(right);
+                    if let Some((choice, item)) = preview {
+                        egui::ScrollArea::vertical()
+                            .id_salt(&choice.path)
+                            .max_height(right.height())
+                            .auto_shrink([false, false])
+                            .show(&mut detail, |ui| {
+                                ui.horizontal_top(|ui| {
+                                    self.draw_item_icon(ui, model, item, 46.0);
+                                    ui.vertical(|ui| {
+                                        let name = match layer {
+                                            ItemLayer::Ascended => "Ascended Bonus",
+                                            ItemLayer::RelicBonus => "Completion Bonus",
+                                            _ => &choice.label,
+                                        };
+                                        self.draw_item_heading(ui, item, name, layer);
+                                    });
+                                });
+                                ui.separator();
+                                draw_equipment_stats(ui, model, &[item]);
+                            });
+                    } else {
+                        detail.label("No matching item to preview.");
+                    }
+                } else if matches!(view, ItemPickerView::Failed) {
                     ui.label("Compatible items could not be loaded.");
-                    retry_picker = ui.button("Try again").clicked();
+                    if ui.button("Try again").clicked() {
+                        self.item_picker.retry();
+                    }
                 } else {
                     ui.horizontal(|ui| {
                         ui.spinner();
@@ -3796,205 +3847,145 @@ impl Gui {
                         });
                     });
                 }
-                return;
-            };
-            let Some(catalog) = self.item_picker.catalog() else {
-                return;
-            };
-            ui.set_width(width);
-            ui.horizontal_top(|ui| {
-                let left_width = width * 0.48 - 12.0;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(left_width, height),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_width(left_width);
-                        ui.add(
-                            egui::TextEdit::singleline(&mut draft.item_filter)
-                                .hint_text("Search by name or stat…")
-                                .desired_width(left_width),
-                        );
-                        if layer == ItemLayer::Base {
-                            ui.horizontal_wrapped(|ui| {
-                                egui::ComboBox::from_id_salt("picker_rarity")
-                                    .selected_text(
-                                        self.picker_filters
-                                            .rarity
-                                            .map_or("Any rarity", |rarity| rarity.label()),
-                                    )
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(
-                                            &mut self.picker_filters.rarity,
-                                            None,
-                                            "Any rarity",
-                                        );
-                                        for rarity in [
-                                            palette::Rarity::Common,
-                                            palette::Rarity::Magical,
-                                            palette::Rarity::Rare,
-                                            palette::Rarity::MonsterInfrequent,
-                                            palette::Rarity::Epic,
-                                            palette::Rarity::Legendary,
-                                            palette::Rarity::Set,
-                                        ] {
-                                            ui.selectable_value(
-                                                &mut self.picker_filters.rarity,
-                                                Some(rarity),
-                                                egui::RichText::new(rarity.label())
-                                                    .color(rarity.color()),
-                                            );
-                                        }
-                                    });
-                                egui::ComboBox::from_id_salt("picker_type")
-                                    .selected_text(
-                                        self.picker_filters
-                                            .item_type
-                                            .as_deref()
-                                            .unwrap_or("Any type"),
-                                    )
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(
-                                            &mut self.picker_filters.item_type,
-                                            None,
-                                            "Any type",
-                                        );
-                                        for item_type in &catalog.types {
-                                            ui.selectable_value(
-                                                &mut self.picker_filters.item_type,
-                                                Some(item_type.clone()),
-                                                item_type,
-                                            );
-                                        }
-                                    });
-                            });
-                        }
-                        let indices = self
-                            .item_picker
-                            .filtered(&draft.item_filter, &self.picker_filters);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.small(format!("{} matches", indices.len()));
-                            if ui
-                                .add_enabled(
-                                    build_layer_path(&draft.build, slot, layer).is_some(),
-                                    egui::Button::new("Remove equipped"),
-                                )
-                                .clicked()
-                            {
-                                selected = Some(None);
-                            }
-                        });
-                        if draft
-                            .preview_item
-                            .as_ref()
-                            .is_none_or(|path| !catalog.by_path.contains_key(path))
-                        {
-                            draft.preview_item = indices
-                                .first()
-                                .map(|&index| catalog.choices[index].path.clone());
-                        }
-                        let list_height = (height
-                            - if layer == ItemLayer::Base {
-                                113.0
-                            } else {
-                                77.0
-                            })
-                        .max(160.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("picker_results")
-                            .max_height(list_height)
-                            .show_rows(ui, 38.0, indices.len(), |ui, rows| {
-                                for row in rows {
-                                    let choice = &catalog.choices[indices[row]];
-                                    let Some(item) = item_picker_item(model, choice.locator) else {
-                                        continue;
-                                    };
-                                    ui.push_id(&choice.path, |ui| {
-                                        let response = ui
-                                            .horizontal(|ui| {
-                                                self.draw_item_icon(ui, model, item, 34.0);
-                                                ui.add(
-                                                    egui::Button::new(
-                                                        egui::RichText::new(&choice.label)
-                                                            .color(choice.rarity.color()),
-                                                    )
-                                                    .selected(
-                                                        draft.preview_item.as_deref()
-                                                            == Some(choice.path.as_str()),
-                                                    )
-                                                    .min_size(egui::vec2(
-                                                        (left_width - 58.0).max(0.0),
-                                                        38.0,
-                                                    ))
-                                                    .truncate(),
-                                                )
-                                            })
-                                            .inner;
-                                        if response.clicked() {
-                                            draft.preview_item = Some(choice.path.clone());
-                                        }
-                                        response.on_hover_text(&choice.label);
-                                    });
-                                }
-                            });
-                    },
+
+                ui.painter().hline(
+                    footer.x_range(),
+                    footer.top() - 6.0,
+                    egui::Stroke::new(1.0, workspace::BORDER),
                 );
-                ui.separator();
-                let right_width = width - left_width - 24.0;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(right_width, height),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_width(right_width);
-                        let item = draft
-                            .preview_item
-                            .as_ref()
-                            .and_then(|path| catalog.by_path.get(path))
-                            .map(|&index| &catalog.choices[index])
-                            .and_then(|choice| {
-                                item_picker_item(model, choice.locator).map(|item| (choice, item))
-                            });
-                        if let Some((choice, item)) = item {
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .add_enabled(
-                                        item_available_at_build_level(item, &draft.build),
-                                        workspace::primary_button("Equip"),
-                                    )
-                                    .on_disabled_hover_text(format!(
-                                        "Requires character level {}.",
-                                        item.reqs[0]
-                                    ))
-                                    .clicked()
-                                {
-                                    selected = Some(Some(item.path.clone()));
-                                }
-                                close_picker = ui.button("Close").clicked();
-                            });
-                            egui::ScrollArea::vertical()
-                                .id_salt("picker_preview")
-                                .max_height(height - 50.0)
-                                .show(ui, |ui| {
-                                    self.draw_item_heading(ui, model, item, &choice.label, slot);
-                                    draw_equipment_stats(ui, model, &[item]);
-                                });
-                        } else {
-                            close_picker = ui.button("Close").clicked();
-                            ui.label("No matching item to preview.");
-                        }
-                    },
+                let mut footer_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("actions")
+                        .max_rect(footer)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
+                if footer_ui
+                    .add_enabled(
+                        build_layer_path(&draft.build, slot, layer).is_some(),
+                        egui::Button::new("Unequip"),
+                    )
+                    .clicked()
+                {
+                    selected = Some(None);
+                }
+                footer_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let equip = ui.add_enabled(
+                        preview.is_some_and(|(_, item)| {
+                            item_available_at_build_level(item, &draft.build)
+                        }),
+                        workspace::primary_button("Equip").min_size(egui::vec2(92.0, 32.0)),
+                    );
+                    if let Some((choice, item)) = preview {
+                        if equip.clicked() {
+                            selected = Some(Some(item.path.clone()));
+                        }
+                        equip.on_disabled_hover_text(format!(
+                            "Requires character level {}.",
+                            choice.required_level
+                        ));
+                    }
+                });
             });
-        });
-        if !open || close_picker {
-            draft.picker = None;
-        }
-        if retry_picker {
-            self.item_picker.retry();
-        }
         if let Some(value) = selected {
             set_build_layer(&mut draft.build, slot, layer, value.as_deref());
+            close = true;
+        }
+        if close {
             draft.picker = None;
         }
+    }
+
+    fn draw_item_picker_filters(&mut self, ui: &mut egui::Ui, layer: ItemLayer, types: &[String]) {
+        if layer == ItemLayer::Base {
+            ui.horizontal_wrapped(|ui| {
+                egui::ComboBox::from_id_salt("picker_rarity")
+                    .selected_text(
+                        self.picker_filters
+                            .rarity
+                            .map_or("Any rarity", |rarity| rarity.label()),
+                    )
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.picker_filters.rarity, None, "Any rarity");
+                        for rarity in [
+                            palette::Rarity::Common,
+                            palette::Rarity::Magical,
+                            palette::Rarity::Rare,
+                            palette::Rarity::MonsterInfrequent,
+                            palette::Rarity::Epic,
+                            palette::Rarity::Legendary,
+                            palette::Rarity::Set,
+                        ] {
+                            ui.selectable_value(
+                                &mut self.picker_filters.rarity,
+                                Some(rarity),
+                                egui::RichText::new(rarity.label()).color(rarity.color()),
+                            );
+                        }
+                    });
+                egui::ComboBox::from_id_salt("picker_type")
+                    .selected_text(
+                        self.picker_filters
+                            .item_type
+                            .as_deref()
+                            .unwrap_or("Any type"),
+                    )
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.picker_filters.item_type, None, "Any type");
+                        for item_type in types {
+                            ui.selectable_value(
+                                &mut self.picker_filters.item_type,
+                                Some(item_type.clone()),
+                                item_type,
+                            );
+                        }
+                    });
+            });
+        }
+    }
+
+    fn picker_ownership(
+        &self,
+        build: &Build,
+        slot: Slot,
+        layer: ItemLayer,
+        path: &str,
+    ) -> Option<String> {
+        if build_layer_path(build, slot, layer) == Some(path) {
+            return Some("Equipped".into());
+        }
+        if layer != ItemLayer::Base {
+            return None;
+        }
+        if build.gear.items.values().any(|equipped| equipped == path) {
+            return Some("Equipped".into());
+        }
+        if matches!(&self.owned_catalog_status, OwnedCatalogStatus::Ready(key, _)
+            if *key == self.current_owned_catalog_key())
+        {
+            let count = self
+                .owned_item_catalog
+                .iter()
+                .find(|item| item.path == path)
+                .and_then(|item| item.owned_count);
+            return Some(count.map_or_else(|| "Unowned".into(), |count| format!("Owned ×{count}")));
+        }
+        None
+    }
+
+    fn base_picker_needs_inventory(&self) -> bool {
+        self.page == Page::Changes
+            && self
+                .draft
+                .as_ref()
+                .is_some_and(|draft| matches!(draft.picker, Some((_, ItemLayer::Base))))
+            && [
+                &self.save_path,
+                &self.transfer_path,
+                &self.gdia_path,
+                &self.envelope_path,
+            ]
+            .iter()
+            .any(|path| !path.trim().is_empty())
     }
 
     fn poll_item_picker_candidates(&mut self) {
@@ -4006,38 +3997,50 @@ impl Gui {
         self.item_picker.poll(context);
     }
 
-    fn draw_item_heading(
+    fn draw_item_heading(&self, ui: &mut egui::Ui, item: &Item, name: &str, layer: ItemLayer) {
+        let rarity = palette::Rarity::for_item(item);
+        let (color, kind) = match layer {
+            ItemLayer::Ascended | ItemLayer::RelicBonus => (workspace::ACCENT, String::new()),
+            _ => (
+                rarity.color(),
+                format!("{} · {}", rarity.label(), item_type_label(item)),
+            ),
+        };
+        ui.label(egui::RichText::new(name).strong().color(color));
+        if !kind.is_empty() {
+            ui.small(egui::RichText::new(kind).color(workspace::MUTED));
+        }
+        let requirements = item
+            .reqs
+            .into_iter()
+            .zip(["Lvl", "Physique", "Cunning", "Spirit"])
+            .filter(|&(value, _)| value > 0)
+            .map(|(value, label)| format!("{label} {value}"))
+            .collect::<Vec<_>>();
+        if !requirements.is_empty() {
+            ui.small(format!("Requires {}", requirements.join(" · ")));
+        }
+    }
+
+    fn item_icon_texture(
         &mut self,
-        ui: &mut egui::Ui,
+        ctx: &egui::Context,
         model: &gd_app::LoadedModel,
         item: &Item,
-        name: &str,
-        slot: Slot,
-    ) {
-        let rarity = palette::Rarity::for_item(item);
-        ui.horizontal_top(|ui| {
-            self.draw_item_icon(ui, model, item, 46.0);
-            ui.vertical(|ui| {
-                ui.label(egui::RichText::new(name).strong().color(rarity.color()));
-                let kind = item_type_label(item);
-                ui.small(format!(
-                    "{} · {} · {}",
-                    pretty_slot(slot.name()),
-                    rarity.label(),
-                    kind
-                ));
-                let requirements = item
-                    .reqs
-                    .into_iter()
-                    .zip(["level", "Physique", "Cunning", "Spirit"])
-                    .filter(|&(value, _)| value > 0)
-                    .map(|(value, label)| format!("{label} {value}"))
-                    .collect::<Vec<_>>();
-                if !requirements.is_empty() {
-                    ui.small(format!("Requires {}", requirements.join(" · ")));
-                }
-            });
-        });
+    ) -> Option<&egui::TextureHandle> {
+        let record = model.store.get(&item.path)?;
+        let bitmap = icons::item_bitmaps(record).find(|bitmap| {
+            cached_icon_texture_id(
+                &mut self.icons,
+                ctx,
+                &self.item_archives,
+                bitmap,
+                "item-icon",
+                load_item_icon,
+            )
+            .is_some()
+        })?;
+        self.icons.get(bitmap)?.texture.as_ref()
     }
 
     fn draw_item_icon(
@@ -4047,52 +4050,14 @@ impl Gui {
         item: &Item,
         size: f32,
     ) {
-        ui.push_id(("item_icon", item.slot.name(), item.path.as_str()), |ui| {
-            let texture = model.store.get(&item.path).and_then(|record| {
-                let bitmap = icons::item_bitmaps(record).find(|bitmap| {
-                    cached_icon_texture_id(
-                        &mut self.icons,
-                        ui.ctx(),
-                        &self.item_archives,
-                        bitmap,
-                        "item-icon",
-                        load_item_icon,
-                    )
-                    .is_some()
-                })?;
-                self.icons.get(bitmap)?.texture.as_ref()
-            });
-            icons::draw_item_tile(
-                ui,
-                texture,
-                egui::vec2(size, size),
-                palette::Rarity::for_item(item),
-            )
-            .on_hover_text(palette::slot_label(item.slot));
-        });
-    }
-
-    fn draw_slot_placeholder(&mut self, ui: &mut egui::Ui, slot: Slot, size: f32) {
-        ui.push_id(("slot_placeholder", slot.name()), |ui| {
-            let texture = slot_placeholder_bitmap(slot).and_then(|bitmap| {
-                cached_icon_texture_id(
-                    &mut self.icons,
-                    ui.ctx(),
-                    &self.ui_archives,
-                    bitmap,
-                    "slot-icon",
-                    load_skill_icon,
-                )
-            });
-            if let Some(texture) = texture {
-                ui.add(egui::Image::new((texture, egui::vec2(size, size))));
-            } else {
-                let (rect, response) =
-                    ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-                paint_missing_icon(ui.painter(), rect, "+");
-                response.on_hover_text(format!("{} slot", pretty_slot(slot.name())));
-            }
-        });
+        let texture = self.item_icon_texture(ui.ctx(), model, item);
+        icons::draw_item_tile(
+            ui,
+            texture,
+            egui::vec2(size, size),
+            palette::Rarity::for_item(item),
+        )
+        .on_hover_text(palette::slot_label(item.slot));
     }
 
     fn draw_difficulty_choice(&mut self, ui: &mut egui::Ui) {
@@ -4175,50 +4140,103 @@ impl Gui {
     fn draw_scope(&mut self, ui: &mut egui::Ui) {
         workspace::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.heading("Search Rules & Item Source");
-            ui.small("Unchecked systems and locked equipment stay fixed.");
+            ui.heading("Search Rules");
+            ui.strong("Allowed changes");
+            let mut changed = false;
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Lock all").clicked() {
-                    self.lock_all_search_changes();
+                for (label, parts) in [
+                    ("Equipment", &[0][..]),
+                    ("Affixes", &[1, 2][..]),
+                    ("Ascended bonuses", &[3][..]),
+                    ("Components", &[4][..]),
+                    ("Augments", &[5][..]),
+                    ("Relic bonus", &[6][..]),
+                ] {
+                    let cells = self
+                        .scope
+                        .cells
+                        .iter()
+                        .zip(SLOTS)
+                        .filter(|(_, slot)| parts != [6] || **slot == Slot::Relic)
+                        .flat_map(|(row, _)| parts.iter().map(|&index| row[index]));
+                    let any = cells.clone().any(|enabled| enabled);
+                    let mut all = cells.clone().all(|enabled| enabled);
+                    let mixed = any && !all;
+                    if ui
+                        .add(egui::Checkbox::new(&mut all, label).indeterminate(mixed))
+                        .changed()
+                    {
+                        for (row, slot) in self.scope.cells.iter_mut().zip(SLOTS) {
+                            if parts == [6] && *slot != Slot::Relic {
+                                continue;
+                            }
+                            for &index in parts {
+                                row[index] = all;
+                            }
+                        }
+                        changed = true;
+                    }
                 }
-                if ui.button("Unlock all").clicked() {
-                    self.unlock_all_search_changes();
+                for (enabled, label) in
+                    self.scope
+                        .non_slot
+                        .iter_mut()
+                        .zip(["Skills", "Devotions", "Attributes"])
+                {
+                    changed |= ui.checkbox(enabled, label).changed();
                 }
             });
-            ui.label("Presets");
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Everything").clicked() {
-                    self.apply_preset(ScopePreset::Everything);
-                }
-                if ui.button("Gear + add-ons").clicked() {
-                    self.apply_preset(ScopePreset::GearAddons);
-                }
-                if ui.button("Add-ons only").clicked() {
-                    self.apply_preset(ScopePreset::Addons);
-                }
-                if ui.button("Clear").clicked() {
-                    self.apply_preset(ScopePreset::Clear);
-                }
-            });
-            ui.label("Character systems");
-            ui.horizontal_wrapped(|ui| {
-                let mut changed = false;
-                changed |= ui.checkbox(&mut self.scope.non_slot[0], "Skills").changed();
-                changed |= ui
-                    .checkbox(&mut self.scope.non_slot[1], "Devotions")
-                    .changed();
-                changed |= ui
-                    .checkbox(&mut self.scope.non_slot[2], "Attributes")
-                    .changed();
-                if changed {
-                    self.sync_selector_from_scope();
+            if changed {
+                self.sync_selector_from_scope();
+            }
+            ui.menu_button("Presets", |ui| {
+                for (preset, label) in [
+                    (ScopePreset::Everything, "Everything"),
+                    (ScopePreset::GearAddons, "Gear + add-ons"),
+                    (ScopePreset::Addons, "Add-ons only"),
+                    (ScopePreset::Clear, "Clear allowed changes"),
+                ] {
+                    if ui.button(label).clicked() {
+                        self.apply_preset(preset);
+                        ui.close_menu();
+                    }
                 }
             });
+            ui.separator();
+            egui::CollapsingHeader::new(format!("Slot Locks ({})", self.locked_slots.len()))
+                .id_salt("search_slot_locks")
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for slot in SLOTS {
+                            let mut locked =
+                                self.locked_slots.iter().any(|name| name == slot.name());
+                            if ui.checkbox(&mut locked, pretty_slot(slot.name())).changed() {
+                                if locked {
+                                    self.locked_slots.push(slot.name().into());
+                                } else {
+                                    self.locked_slots.retain(|name| name != slot.name());
+                                }
+                            }
+                        }
+                    });
+                });
+            egui::CollapsingHeader::new(format!("Item Locks ({})", self.item_locks.len()))
+                .id_salt("search_item_locks")
+                .show(ui, |ui| self.draw_item_locks(ui));
+            if let Err(error) = self.item_lock_specs() {
+                ui.colored_label(
+                    palette::NEGATIVE,
+                    format!("Required items need attention: {error}"),
+                );
+            }
+            if self.scope.canonical().is_none() {
+                ui.colored_label(palette::WARNING, "Select at least one allowed change.");
+            }
         });
     }
 
     fn draw_advanced_search(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Advanced selectors and item locks").show(ui, |ui| {
+        egui::CollapsingHeader::new("Advanced allowed-change selectors").show(ui, |ui| {
             ui.label("Advanced allowed-change selectors");
             let response = ui.add(
                 egui::TextEdit::multiline(&mut self.selector_text)
@@ -4285,7 +4303,6 @@ impl Gui {
             ) {
                 ui.colored_label(egui::Color32::YELLOW, warning);
             }
-            self.draw_item_locks(ui);
         });
         if self.selector_suggestions_open {
             self.draw_selector_browser(ui.ctx());
@@ -4514,201 +4531,95 @@ impl Gui {
             .sum()
     }
 
-    fn draw_search_summary(&mut self, ui: &mut egui::Ui) {
-        workspace::card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.heading("Search summary");
-            let (item_locks, item_lock_error) = match self.item_lock_specs() {
-                Ok(locks) => (locks, None),
-                Err(error) => (Vec::new(), Some(error.to_string())),
-            };
-            let value_col_width = (ui.available_width() - 165.0).max(200.0);
-            egui::Grid::new("search_summary_details")
-                .num_columns(2)
-                .max_col_width(value_col_width)
-                .spacing([14.0, 5.0])
-                .striped(true)
-                .show(ui, |ui| {
-                    let rows = [
-                        ("Character", self.character_name.clone()),
-                        ("Difficulty", DIFFICULTIES[self.difficulty.min(3)].into()),
-                        (
-                            "Search Effort",
-                            if self.unlimited || self.timeout.trim() == "0" {
-                                "Unlimited (until stopped)".into()
-                            } else {
-                                format!("{} seconds", self.timeout.trim())
-                            },
-                        ),
-                        (
-                            "Item Source",
-                            if self.owned_sources {
-                                format!("Owned ({})", self.vault.summary_badge())
-                            } else {
-                                "Any item in the game".into()
-                            },
-                        ),
-                    ];
-                    for (label, value) in rows
-                        .into_iter()
-                        .chain(self.scope.summary(&self.locked_slots, &item_locks))
-                    {
-                        ui.strong(label);
-                        ui.add(egui::Label::new(value).wrap());
-                        ui.end_row();
-                    }
-                    for (label, value) in [
-                        ("Equipment replacements", &self.budget_gear),
-                        ("Ascended bonuses", &self.budget_ascended),
-                        ("Skill points moved", &self.budget_skills),
-                        ("Attribute points moved", &self.budget_attributes),
-                        ("Components changed", &self.budget_components),
-                        ("Augments changed", &self.budget_augments),
-                        ("Devotion points moved", &self.budget_devotions),
-                        ("Constellations changed", &self.budget_constellations),
-                        ("Buttons changed", &self.budget_buttons),
-                    ] {
-                        if !value.trim().is_empty() {
-                            ui.strong(label);
-                            ui.label(format!("At most {}", value.trim()));
-                            ui.end_row();
-                        }
-                    }
-                });
-
-            if let Some(error) = &item_lock_error {
-                ui.colored_label(
-                    palette::NEGATIVE,
-                    format!("Required items need attention: {error}"),
-                );
-            }
-            if let Some(error) = self.owned_catalog_error() {
-                ui.colored_label(palette::WARNING, error);
-            }
-            ui.add_space(6.0);
-            if self.pending_improvement.is_none() {
-                let enabled = self.search_disabled_reason().is_none()
-                    && self.source_check.is_none()
-                    && self.can_start_search();
-                let mut start_clicked = false;
-                ui.horizontal(|ui| {
-                    start_clicked = ui
-                        .add_enabled(
-                            enabled,
-                            workspace::primary_button("Find Upgrades")
-                                .min_size(egui::vec2(170.0, 32.0)),
-                        )
-                        .clicked();
-                });
-                if start_clicked {
-                    if self.owned_sources {
-                        self.check_owned_catalog_then_start();
-                    } else {
-                        self.start();
-                    }
-                }
-            } else if let Some(search) = &self.pending_improvement {
-                let elapsed = search.started_at.elapsed().as_secs();
-                let time_str = format!("{}:{:02}", elapsed / 60, elapsed % 60);
-                let evals = self.progress.as_ref().map_or(0, |p| p.evals);
-                if search.unlimited {
-                    ui.colored_label(
-                        workspace::ACCENT,
-                        egui::RichText::new(format!(
-                            "Continuous search · {evals} builds checked · {time_str} elapsed"
-                        ))
-                        .strong(),
-                    );
+    fn draw_search_action_bar(&mut self, ui: &mut egui::Ui) {
+        let source = if self.owned_sources {
+            "Owned items"
+        } else {
+            "Any item"
+        };
+        let effort = if self.unlimited || self.timeout.trim() == "0" {
+            "Unlimited".into()
+        } else {
+            format!("{} s", self.timeout.trim())
+        };
+        let changes = self.scope.allowed_changes(&self.locked_slots);
+        let lock_count = self.locked_slots.len() + self.item_locks.len();
+        let summary = format!(
+            "{} · {source} · {effort} · {lock_count} locks · {changes}",
+            DIFFICULTIES[self.difficulty.min(3)],
+        );
+        let reason = self
+            .search_disabled_reason()
+            .or_else(|| self.owned_catalog_error());
+        let enabled = self.pending_improvement.is_none()
+            && self.source_check.is_none()
+            && reason.is_none()
+            && self.can_start_search();
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let action = ui.add_enabled(enabled, workspace::primary_button("Find Upgrades"));
+            if action.clicked() {
+                if self.owned_sources {
+                    self.check_owned_catalog_then_start();
                 } else {
-                    ui.add(
-                        egui::ProgressBar::new(search.progress_high_water)
-                            .text(format!("{evals} builds checked · {time_str}")),
-                    );
-                }
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    if search.operation.is_cancelled() {
-                        ui.label("Canceling search…");
-                    } else if search.operation.is_stopping() {
-                        ui.label("Collecting the best upgrades found so far…");
-                    } else {
-                        ui.label("Exploring damage, defense, and resistance upgrades…");
-                    }
-                });
-                if !search.operation.is_cancelled() && !search.operation.is_stopping() {
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add(workspace::primary_button("Stop & Keep Best"))
-                            .clicked()
-                        {
-                            search.operation.stop_and_keep_best();
-                            self.status =
-                                "Finishing search and collecting best upgrades found…".into();
-                        }
-                        if ui.button("Cancel").clicked() {
-                            search.operation.cancel();
-                            self.status = "Canceling search…".into();
-                        }
-                    });
+                    self.start();
                 }
             }
-            if self.scope.canonical().is_none() {
-                ui.colored_label(egui::Color32::YELLOW, "Select at least one allowed change.");
+            if let Some(reason) = reason {
+                action.on_disabled_hover_text(reason);
             }
-            if self.error.is_some() {
-                self.draw_error(ui);
-            }
-            if !self.status.is_empty() {
-                ui.label(&self.status);
-            }
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(&summary)
+                        .small()
+                        .color(workspace::MUTED),
+                )
+                .truncate(),
+            )
+            .on_hover_text(&summary);
         });
     }
 
-    fn draw_search(&mut self, ui: &mut egui::Ui, wide: bool) {
+    fn draw_search(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("Optimize");
+            if ui.button("Change character").clicked() {
+                self.navigate_to(Page::Character);
+            }
+            if ui.button("Edit build & gear").clicked() {
+                self.navigate_to(Page::Changes);
+            }
+        });
         if self.pending_improvement.is_none()
             && let Some(reason) = self.search_disabled_reason()
         {
             ui.colored_label(workspace::ACCENT, reason);
         }
-        ui.horizontal(|ui| {
-            ui.heading("Optimize");
-            ui.label(format!(
-                "{} · {}",
-                self.character_name,
-                if self.owned_sources {
-                    "Your stash & bags"
-                } else {
-                    "Any item"
-                }
-            ));
-            if ui.button("Change character").clicked() {
-                self.navigate_to(Page::Character);
-            }
-            if ui.button("Edit gear & changes").clicked() {
-                self.navigate_to(Page::Changes);
-            }
-        });
-        ui.add_space(8.0);
-        if wide {
+        let setup = |this: &mut Self, ui: &mut egui::Ui| {
+            this.draw_encounter(ui);
+            this.draw_advanced_search(ui);
+        };
+        if ui.available_width() >= 710.0 {
             ui.columns(2, |columns| {
-                columns[0].vertical(|ui| {
-                    self.draw_encounter(ui);
-                    ui.add_space(8.0);
-                    ui.collapsing("Advanced search settings", |ui| {
-                        self.draw_advanced_search(ui)
-                    });
-                });
-                self.draw_search_summary(&mut columns[1]);
+                setup(self, &mut columns[0]);
+                self.draw_scope(&mut columns[1]);
             });
         } else {
-            self.draw_encounter(ui);
-            ui.add_space(8.0);
-            ui.collapsing("Advanced search settings", |ui| {
-                self.draw_advanced_search(ui)
-            });
-            ui.add_space(8.0);
-            self.draw_search_summary(ui);
+            setup(self, ui);
+            self.draw_scope(ui);
+        }
+        if let Some(search) = &self.pending_improvement
+            && !search.unlimited
+        {
+            ui.add(egui::ProgressBar::new(search.progress_high_water).show_percentage());
+        }
+        if let Some(error) = self.owned_catalog_error() {
+            ui.colored_label(palette::WARNING, error);
+        }
+        if self.error.is_some() {
+            self.draw_error(ui);
+        }
+        if !self.status.is_empty() {
+            ui.label(&self.status);
         }
     }
 
@@ -5203,26 +5114,36 @@ impl eframe::App for Gui {
         self.refresh_import_staleness();
         self.refresh_workbench(ctx);
         self.allow_navigation_dismissal = self.error_revision == error_revision_before_update;
-        egui::TopBottomPanel::top("navigation").show(ctx, |ui| {
-            let width = ui.available_width().min(1220.0);
-            let margin = ((ui.available_width() - width) / 2.0).max(0.0);
-            ui.add_space(3.0);
-            ui.horizontal_top(|ui| {
-                ui.add_space(margin);
-                ui.vertical(|ui| {
-                    ui.set_width(width);
-                    self.draw_player_navigation(ui);
+        let picker_open = self.page == Page::Changes
+            && self
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.picker.is_some());
+        egui::TopBottomPanel::top("navigation")
+            .exact_height(44.0)
+            .show(ctx, |ui| {
+                if picker_open {
+                    ui.disable();
+                }
+                let width = ui.available_width().min(1220.0);
+                let margin = ((ui.available_width() - width) / 2.0).max(0.0);
+                ui.add_space(3.0);
+                ui.horizontal_top(|ui| {
+                    ui.add_space(margin);
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        self.draw_player_navigation(ui);
+                    });
                 });
+                ui.add_space(3.0);
             });
-            ui.add_space(3.0);
-        });
         let show_sidebar = self.build.is_some()
             && self.page != Page::Character
             && ctx.screen_rect().width() >= 1140.0;
         if show_sidebar {
             egui::SidePanel::right("build_summary_hud")
                 .resizable(false)
-                .exact_width(256.0)
+                .exact_width(228.0)
                 .frame(
                     egui::Frame::none()
                         .fill(workspace::SURFACE)
@@ -5230,6 +5151,9 @@ impl eframe::App for Gui {
                         .inner_margin(egui::Margin::same(12.0)),
                 )
                 .show(ctx, |ui| {
+                    if picker_open {
+                        ui.disable();
+                    }
                     egui::ScrollArea::vertical()
                         .id_salt("hud_sidebar_scroll")
                         .show(ui, |ui| {
@@ -5237,7 +5161,15 @@ impl eframe::App for Gui {
                         });
                 });
         }
+        if self.page == Page::Search {
+            egui::TopBottomPanel::bottom("optimize_action_bar").show(ctx, |ui| {
+                self.draw_search_action_bar(ui);
+            });
+        }
         egui::CentralPanel::default().show(ctx, |ui| {
+            if picker_open {
+                ui.disable();
+            }
             let width = (ui.available_width() - 32.0).min(1220.0).max(300.0);
             let margin = ((ui.available_width() - width) / 2.0).max(0.0);
             ui.horizontal_top(|ui| {
@@ -5261,8 +5193,8 @@ impl eframe::App for Gui {
                         ui.add_space(8.0);
                         match self.page {
                             Page::Character => self.draw_configuration(ui, frame),
-                            Page::Changes => self.draw_build_editor(ui, wide),
-                            Page::Search => self.draw_search(ui, wide),
+                            Page::Changes => self.draw_build_editor(ui),
+                            Page::Search => self.draw_search(ui),
                             Page::Compare => self.draw_results(ui, wide),
                             Page::Workbench => self.draw_workbench(ui),
                             Page::Vault => self.draw_vault(ui, wide),
@@ -5272,6 +5204,17 @@ impl eframe::App for Gui {
                 });
             });
         });
+        if self.page == Page::Changes
+            && self
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.picker.is_some())
+            && let Some(model) = self.app.as_deref().map(Application::model_handle)
+            && let Some(mut draft) = self.draft.take()
+        {
+            self.draw_item_picker(ctx, &mut draft, &model);
+            self.draft = Some(draft);
+        }
         self.sync_owned_catalog();
         self.refresh_workbench(ctx);
         if self.page == Page::Compare
@@ -5654,23 +5597,6 @@ fn archive_icon_entry(bitmap: &str, strip_prefix: &str) -> String {
         .strip_prefix(strip_prefix)
         .unwrap_or(&normalized)
         .to_string()
-}
-
-fn slot_placeholder_bitmap(slot: Slot) -> Option<&'static str> {
-    Some(match slot {
-        Slot::Head => "character/character_equipslothead.tex",
-        Slot::Shoulders => "character/character_equipslotshoulders.tex",
-        Slot::Chest => "character/character_equipslotchest.tex",
-        Slot::Hands => "character/character_equipslothands.tex",
-        Slot::Legs => "character/character_equipslotlegs.tex",
-        Slot::Waist => "character/character_equipslotwaist.tex",
-        Slot::Feet => "character/character_equipslotfeet.tex",
-        Slot::Amulet => "character/character_equipslotneck.tex",
-        Slot::Medal => "character/character_equipslotmedal.tex",
-        Slot::Ring1 | Slot::Ring2 => "character/character_equipslotfingers.tex",
-        Slot::Relic => "character/character_equipslotrelic.tex",
-        Slot::MainHand | Slot::OffHand => return None,
-    })
 }
 
 fn paint_missing_icon(painter: &egui::Painter, rect: egui::Rect, label: &str) {
@@ -6093,39 +6019,6 @@ fn retained_result_is_stale(already_stale: bool, previous_matches_current: bool)
     already_stale || !previous_matches_current
 }
 
-fn whole_slot_lock_accessible_name(slot: &str) -> String {
-    format!("{} — lock all equipment changes", pretty_slot(slot))
-}
-
-fn lock_tooltip(locked: bool) -> &'static str {
-    if locked {
-        "Locked: Search will keep this unchanged. Click to unlock."
-    } else {
-        "Unlocked: Search may change this. Click to lock."
-    }
-}
-
-fn draw_lock_toggle(ui: &mut egui::Ui, locked: &mut bool, target: &str) -> bool {
-    let action = if *locked { "Unlock" } else { "Lock" };
-    let label = format!("{action} {target}");
-    let response = ui.small_button(if *locked { "🔒" } else { "🔓" });
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::Button,
-            ui.is_enabled(),
-            *locked,
-            label.clone(),
-        )
-    });
-    let response = response.on_hover_text(lock_tooltip(*locked));
-    if response.clicked() {
-        *locked = !*locked;
-        true
-    } else {
-        false
-    }
-}
-
 fn owned_player_fingerprint_matches_import(
     source_fingerprints: &BTreeMap<String, String>,
     imported_save_fingerprint: &str,
@@ -6220,6 +6113,30 @@ fn nearest_plot_point(points: &[(f64, f64)], x: f64, y: f64) -> Option<usize> {
         .filter(|(_, distance)| *distance <= 1.0)
         .min_by(|(_, left), (_, right)| left.total_cmp(right))
         .map(|(index, _)| index)
+}
+
+fn grouped_number(value: f64, precision: usize) -> String {
+    let formatted = format!("{value:.precision$}");
+    let (whole, fraction) = formatted.split_once('.').unwrap_or((&formatted, ""));
+    let digits = whole.trim_start_matches('-');
+    if !digits.bytes().all(|digit| digit.is_ascii_digit()) {
+        return formatted;
+    }
+    let mut grouped = String::new();
+    if whole.starts_with('-') {
+        grouped.push('-');
+    }
+    for (index, digit) in digits.bytes().enumerate() {
+        if index != 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(char::from(digit));
+    }
+    if !fraction.is_empty() {
+        grouped.push('.');
+        grouped.push_str(fraction);
+    }
+    grouped
 }
 
 fn budget_row(ui: &mut egui::Ui, label: &str, value: &mut String) {
@@ -6397,7 +6314,12 @@ fn item_picker_candidates(
             };
             let rarity = palette::Rarity::for_item(item);
             let item_type = item_type_label(item);
-            let mut search_text = format!("{label} {} {item_type}", rarity.label());
+            let mut search_text = format!(
+                "{label} {} {item_type} lvl {} level {}",
+                rarity.label(),
+                item.reqs[0],
+                item.reqs[0]
+            );
             if !matches!(layer, ItemLayer::Ascended | ItemLayer::RelicBonus) {
                 for (stat, _) in &item.stats {
                     search_text.push(' ');
@@ -6412,6 +6334,7 @@ fn item_picker_candidates(
                 locator,
                 path: item.path.clone(),
                 label,
+                required_level: item.reqs[0],
                 rarity,
                 item_type,
                 search_text: search_text.to_ascii_lowercase(),
@@ -6422,6 +6345,7 @@ fn item_picker_candidates(
     choices.sort_by(|left, right| {
         left.label
             .cmp(&right.label)
+            .then(left.required_level.cmp(&right.required_level))
             .then(left.path.cmp(&right.path))
     });
     choices.dedup_by(|left, right| left.path == right.path);
@@ -6608,6 +6532,57 @@ fn item_available_at_build_level(item: &Item, build: &Build) -> bool {
     item.reqs[0] <= build.level
 }
 
+fn record_display_name(model: &gd_app::LoadedModel, path: &str, field: &str) -> Option<String> {
+    let value = model.store.string(path, field)?;
+    let name = strip_game_markup(model.store.display_name(value).unwrap_or(value));
+    palette::player_label(&name).map(str::to_string)
+}
+
+fn localized_skill_name(model: &gd_app::LoadedModel, path: &str) -> Option<String> {
+    let path = path.replace('\\', "/").to_ascii_lowercase();
+    let bare_name = (!path.contains('/')).then(|| path.trim_end_matches(".dbr"));
+    let tree_name = model
+        .trees
+        .iter()
+        .flat_map(|tree| &tree.skills)
+        .filter(|skill| {
+            skill.path == path
+                || bare_name.is_some_and(|name| {
+                    skill
+                        .path
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|file| file.trim_end_matches(".dbr") == name)
+                })
+        })
+        .filter_map(|skill| {
+            let tag = skill.name_tag.as_deref()?;
+            let name = strip_game_markup(model.store.display_name(tag).unwrap_or(tag));
+            palette::player_label(&name).map(str::to_string)
+        })
+        .next();
+    if tree_name.is_some() {
+        return tree_name;
+    }
+
+    let mut pending = std::collections::VecDeque::from([path.clone()]);
+    let mut visited = std::collections::HashSet::from([path.clone()]);
+    while let Some(record) = pending.pop_front() {
+        if let Some(name) = record_display_name(model, &record, "skillDisplayName") {
+            return Some(name);
+        }
+        for field in ["buffSkillName", "petSkillName"] {
+            if let Some(target) = model.store.string(&record, field) {
+                let target = target.replace('\\', "/").to_ascii_lowercase();
+                if visited.insert(target.clone()) {
+                    pending.push_back(target);
+                }
+            }
+        }
+    }
+    record_display_name(model, &path, "FileDescription")
+}
+
 fn effect_name(model: &gd_app::LoadedModel, path: &str) -> String {
     if let Some(class) = path
         .strip_prefix("records/skills/playerclass")
@@ -6618,14 +6593,7 @@ fn effect_name(model: &gd_app::LoadedModel, path: &str) -> String {
     {
         return format!("{} Skills", strip_game_markup(&tree.name));
     }
-    ["skillDisplayName", "FileDescription"]
-        .into_iter()
-        .filter_map(|field| model.store.string(path, field))
-        .find_map(|value| {
-            let name = strip_game_markup(model.store.display_name(value).unwrap_or(value));
-            palette::player_label(&name).map(str::to_string)
-        })
-        .unwrap_or_else(|| readable_identifier(path))
+    localized_skill_name(model, path).unwrap_or_else(|| readable_identifier(path))
 }
 
 fn stat_display(field: &str) -> (String, bool) {
@@ -6649,6 +6617,15 @@ fn stat_display(field: &str) -> (String, bool) {
         "offensiveCritDamage" => "Critical Damage",
         "offensiveTotalDamage" => "All Damage",
         "defensiveProtection" => "Armor",
+        "defensiveElementalResistance" => "Elemental Resistance",
+        "attributeScalePercent" => "Armor/Attribute Req. Reduction",
+        "refreshDurationAmount" => "Duration Refresh (s)",
+        "refreshDurationChance" => "Chance to Refresh Duration",
+        "refreshDurationMax" => "Max Duration Refreshes",
+        "skillCooldownTime" => "Skill Cooldown",
+        "skillActiveDuration" => "Skill Duration",
+        "skillTargetRadius" => "Skill Radius",
+        "skillProjectileNumber" => "Projectiles",
         "defensiveAbsorption" => "Armor Absorption",
         "skillCooldownReduction" => "Skill Cooldown Reduction",
         "skillManaCostReduction" => "Skill Energy Cost Reduction",
@@ -6664,11 +6641,42 @@ fn stat_display(field: &str) -> (String, bool) {
                 | "offensiveCritDamage"
                 | "offensiveTotalDamage"
                 | "defensiveAbsorption"
+                | "defensiveElementalResistance"
+                | "attributeScalePercent"
+                | "refreshDurationChance"
                 | "skillCooldownReduction"
                 | "skillManaCostReduction"
         );
     if !label.is_empty() {
         return (label.into(), percent);
+    }
+    if let Some(kind) = field.strip_prefix("offensiveSlow") {
+        let damage = kind
+            .trim_end_matches("Min")
+            .trim_end_matches("Max")
+            .trim_end_matches("Duration")
+            .trim_end_matches("Chance");
+        let label = match damage {
+            "Fire" => Some("Burn Damage"),
+            "Cold" => Some("Frostburn Damage"),
+            "Lightning" => Some("Electrocute Damage"),
+            "Physical" => Some("Internal Trauma Damage"),
+            "Poison" => Some("Poison Damage"),
+            "Life" => Some("Vitality Decay"),
+            "Bleeding" => Some("Bleeding Damage"),
+            _ => None,
+        };
+        if let Some(label) = label {
+            return match kind.strip_prefix(damage) {
+                Some("Min") => (format!("{label} (min)"), percent),
+                Some("Max") => (format!("{label} (max)"), percent),
+                Some("Duration" | "DurationMin" | "DurationMax") => {
+                    (format!("{label} Duration (s)"), percent)
+                }
+                Some("Chance") => (format!("Chance to Apply {label}"), true),
+                _ => (label.into(), percent),
+            };
+        }
     }
     for (prefix, suffix) in [("offensive", "Damage"), ("defensive", "Resistance")] {
         if let Some(kind) = field.strip_prefix(prefix) {
@@ -7052,18 +7060,18 @@ fn item_display_name(item: &gd_model::items::Item, path: &str) -> (String, bool)
 }
 
 fn strip_game_markup(value: &str) -> String {
-    let mut chars = value.chars().peekable();
-    let mut visible = String::with_capacity(value.len());
+    let trimmed = if let Some(rest) = value.strip_prefix("[ms]") {
+        rest.split("[fs]").next().unwrap_or(rest)
+    } else if let Some(rest) = value.strip_prefix("[mp]") {
+        rest.split("[fp]").next().unwrap_or(rest)
+    } else {
+        value
+    };
+    let mut chars = trimmed.chars().peekable();
+    let mut visible = String::with_capacity(trimmed.len());
     while let Some(character) = chars.next() {
-        if character == '^' {
-            if chars
-                .peek()
-                .is_some_and(|code| matches!(code, 'k' | 'w' | 'r' | 'g' | 'b' | 'y' | 'n' | 'o'))
-            {
-                chars.next();
-                continue;
-            }
-            visible.push(character);
+        if character == '^' && chars.peek().is_some_and(char::is_ascii_alphabetic) {
+            chars.next();
         } else {
             visible.push(character);
         }
@@ -7462,6 +7470,110 @@ mod tests {
                 affinity: Default::default(),
                 procs: Default::default(),
             },
+        }
+    }
+
+    #[test]
+    fn item_tooltip_resolves_linked_skill_names_and_normalizes_stat_labels() {
+        use gd_data::record::{Field, FieldValue, Record};
+
+        let mut model = item_preview_model();
+        let wrapper = "records/skills/devotion/amatokpact1.dbr";
+        let payload = "records/skills/devotion/blizzard.dbr";
+        let field = |name: &str, value: &str| Field {
+            name: name.into(),
+            values: vec![FieldValue::Str(value.into())],
+        };
+        for (path, fields) in [
+            (
+                wrapper,
+                vec![
+                    field("buffSkillName", payload),
+                    field("FileDescription", "Internal effect"),
+                ],
+            ),
+            (
+                payload,
+                vec![
+                    field("skillDisplayName", "tagBlizzard"),
+                    field("buffSkillName", wrapper),
+                ],
+            ),
+        ] {
+            model.store.records.insert(
+                path.into(),
+                Record {
+                    path: path.into(),
+                    type_name: "SkillBuff".into(),
+                    fields,
+                },
+            );
+        }
+        model
+            .store
+            .tags
+            .insert("tagBlizzard".into(), "^Y^S^W^G^K^E^yBlizzard".into());
+        assert_eq!(effect_name(&model, wrapper), "Blizzard");
+        assert_eq!(strip_game_markup("^WPower ^2 ^"), "Power ^2 ^");
+        assert_eq!(
+            stat_line("offensiveSlowLightningModifier", 42.0),
+            "+42% Electrocute Damage"
+        );
+        assert_eq!(
+            stat_line("defensiveElementalResistance", 15.0),
+            "+15% Elemental Resistance"
+        );
+        assert_eq!(
+            stat_line("refreshDurationChance", 30.0),
+            "+30% Chance to Refresh Duration"
+        );
+        assert_eq!(grouped_number(-200830.5, 1), "-200,830.5");
+    }
+
+    #[test]
+    fn equipment_inspector_keeps_name_stats_and_layer_controls_visible() {
+        let model = item_preview_model();
+        let mut build = Build {
+            level: 94,
+            ..Default::default()
+        };
+        build
+            .gear
+            .items
+            .insert(Slot::Head, model.items.items[0].path.clone());
+        let mut draft = BuildDraft::from_build(build);
+        let mut gui = Gui::empty();
+        for width in [680.0, 1000.0] {
+            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 550.0));
+            let ctx = egui::Context::default();
+            workspace::configure_style(&ctx);
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(viewport),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| gui.draw_manual_equipment(ui, &mut draft, &model));
+                },
+            );
+            let visible = |label| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| {
+                        let egui::Shape::Text(glyphs) = &shape.shape else {
+                            return None;
+                        };
+                        let rect = glyphs.visual_bounding_rect();
+                        (glyphs.galley.text().contains(label)
+                            && shape.clip_rect.contains_rect(rect))
+                        .then_some(rect)
+                    })
+                    .unwrap_or_else(|| panic!("{label} should be visible at {width} points"))
+            };
+            assert!(visible("Dawnshard Helm").bottom() < visible("Fire Damage").top());
+            assert!(visible("Fire Damage").bottom() < visible("Component").top());
         }
     }
 

@@ -330,8 +330,8 @@ impl Gui {
                             });
                             ui.end_row();
                             for (layer, title) in [
-                                (ItemLayer::Ascended, "Ascended bonus"),
-                                (ItemLayer::RelicBonus, "Completion bonus"),
+                                (ItemLayer::Ascended, "Ascended Bonus"),
+                                (ItemLayer::RelicBonus, "Completion Bonus"),
                             ] {
                                 let before = build_layer_path(current, slot, layer);
                                 let after = build_layer_path(candidate, slot, layer);
@@ -472,7 +472,7 @@ impl Gui {
         } else {
             self.localized_effect_name(path)
                 .map(|name| strip_game_markup(&name))
-                .filter(|name| !name.is_empty() && !name.to_ascii_lowercase().contains(".dbr"))
+                .and_then(|name| palette::player_label(&name).map(str::to_string))
                 .unwrap_or_else(|| readable_identifier(path))
         }
     }
